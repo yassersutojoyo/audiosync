@@ -18,8 +18,11 @@
 # --latency-frames). Sources, the cargo target and results stay under
 # airplay/target/scratch-badday. Phase lengths in seconds: BAD_DAY_CLEAN_S,
 # BAD_DAY_BAD_S, BAD_DAY_AFTER_S (60, 240, 120); Lf: BAD_DAY_LF (15435
-# frames, what the apps pick for shairport-sync); BAD_DAY_PROFILES picks
-# profiles by name.
+# frames, what the apps pick for shairport-sync), or BAD_DAY_LFS with one value
+# per label in label order; BAD_DAY_PROFILES picks profiles by name. An
+# inorder- profile draws its delay evenly from 20 to 150 ms and adds a netem
+# rate, which sends no packet before the one queued ahead of it, so the
+# jitter keeps order as a congested link does.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -29,6 +32,7 @@ clean_s=${BAD_DAY_CLEAN_S:-60}
 bad_s=${BAD_DAY_BAD_S:-240}
 after_s=${BAD_DAY_AFTER_S:-120}
 lf=${BAD_DAY_LF:-15435}
+read -r -a lfs <<<"${BAD_DAY_LFS:-}"
 
 base_delay="delay 85ms 65ms distribution pareto"
 spike_delay="delay 300ms"
@@ -38,6 +42,11 @@ declare -A profile_loss=(
     [jitter-loss1]="loss random 1%"
     [jitter-loss3]="loss random 3%"
     [jitter-burst]="loss gemodel 1% 30%"
+    [inorder-loss05]="loss random 0.5%"
+    [inorder-loss1]="loss random 1%"
+    [inorder-loss3]="loss random 3%"
+    [inorder-loss5]="loss random 5%"
+    [inorder-loss10]="loss random 10%"
 )
 
 usage() {
@@ -131,11 +140,18 @@ if [ -f "$git_dir" ]; then
 fi
 mkdir -p "$work/bin" "$results"
 labels=()
+declare -A built=()
 for pair in "$@"; do
     label=${pair%%=*}
     ref=${pair#*=}
     [ -n "$label" ] && [ "$label" != "$pair" ] || usage
     labels+=("$label")
+    if [ -n "${built[$ref]:-}" ]; then
+        cp "$work/bin/rx_pair-${built[$ref]}" "$work/bin/rx_pair-$label"
+        echo "copied $label from ${built[$ref]}, md5 $(md5sum <"$work/bin/rx_pair-$label" | cut -c1-12)"
+        continue
+    fi
+    built[$ref]=$label
     src=$work/src-$label
     rm -rf "$src"
     mkdir -p "$src"
@@ -176,6 +192,11 @@ for profile in "${profiles[@]}"; do
     read -r -a loss <<<"${profile_loss[$profile]}"
     read -r -a base <<<"$base_delay"
     read -r -a spike <<<"$spike_delay"
+    if [[ $profile == inorder-* ]]; then
+        # Uniform 20-150 ms, his ping range: kept in order, a pareto tail holds every packet behind it.
+        base=(delay 85ms 65ms rate 1gbit)
+        spike+=(rate 1gbit)
+    fi
     pids=()
     for i in "${!labels[@]}"; do
         label=${labels[$i]}
@@ -194,7 +215,7 @@ EOF
     for i in "${!labels[@]}"; do
         label=${labels[$i]}
         "$work/bin/rx_pair-$label" --rx "127.0.0.1:$((5800 + i)),ap1" --tone --every 10 \
-            --latency-frames "$lf" --seconds $((clean_s + bad_s + after_s)) \
+            --latency-frames "${lfs[$i]:-$lf}" --seconds $((clean_s + bad_s + after_s)) \
             >"$results/$profile.$label.tx.out" 2>"$results/$profile.$label.tx.err" &
         senders+=($!)
     done
