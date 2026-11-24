@@ -22,7 +22,7 @@
 # per label in label order; BAD_DAY_PROFILES picks profiles by name. An
 # inorder- profile draws its delay evenly from 20 to 150 ms and adds a netem
 # rate, which sends no packet before the one queued ahead of it, so the
-# jitter keeps order as a congested link does.
+# jitter keeps order as a congested link does; a steady- profile only loses.
 set -euo pipefail
 
 root=$(cd "$(dirname "$0")/.." && pwd)
@@ -47,6 +47,7 @@ declare -A profile_loss=(
     [inorder-loss3]="loss random 3%"
     [inorder-loss5]="loss random 5%"
     [inorder-loss10]="loss random 10%"
+    [steady-loss5]="loss random 5%"
 )
 
 usage() {
@@ -189,6 +190,9 @@ for i in "${!labels[@]}"; do
 done
 
 for profile in "${profiles[@]}"; do
+    # A change keeps every netem option it does not name (a rate too), so each profile starts afresh.
+    tc qdisc del dev lo parent 1:4 handle 40:
+    tc qdisc add dev lo parent 1:4 handle 40: netem limit 10000
     read -r -a loss <<<"${profile_loss[$profile]}"
     read -r -a base <<<"$base_delay"
     read -r -a spike <<<"$spike_delay"
@@ -196,6 +200,9 @@ for profile in "${profiles[@]}"; do
         # Uniform 20-150 ms, his ping range: kept in order, a pareto tail holds every packet behind it.
         base=(delay 85ms 65ms rate 1gbit)
         spike+=(rate 1gbit)
+    elif [[ $profile == steady-* ]]; then
+        base=(delay 0ms)
+        spike=(delay 0ms)
     fi
     pids=()
     for i in "${!labels[@]}"; do
