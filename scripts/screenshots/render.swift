@@ -367,6 +367,9 @@ func layarElements(in view: NSView, rep: NSBitmapImageRep, top: CGFloat, behind:
     }
 }
 
+/// The real dark window measures #2b2b29; offscreen on the CI runner .windowBackgroundColor draws #1e1e1e.
+let layarDarkWindow = NSColor(srgbRed: 0x2b / 255, green: 0x2b / 255, blue: 0x29 / 255, alpha: 1)
+
 /// The main window's content as MainWindowController sets it up
 /// (MainWindow.swift:22-38), at its default 696 x 600 points or at `size`.
 /// A `sheet` is laid over the content's top centre, where macOS attaches it:
@@ -389,9 +392,7 @@ func layarMain(_ model: AppModel, look: Look, size: NSSize = NSSize(width: 696, 
                             styleMask: [.titled, .resizable, .closable, .miniaturizable],
                             backing: .buffered, defer: false)
     window.appearance = look.appearance
-    // The real dark window measures #2b2b29; offscreen on the CI runner .windowBackgroundColor draws #1e1e1e.
-    window.backgroundColor = look == .dark
-        ? NSColor(srgbRed: 0x2b / 255, green: 0x2b / 255, blue: 0x29 / 255, alpha: 1) : .white
+    window.backgroundColor = look == .dark ? layarDarkWindow : .white
     window.contentViewController = host
     window.titleVisibility = .hidden
     window.titlebarAppearsTransparent = true
@@ -413,6 +414,7 @@ func layarEqualizer(look: Look) -> (NSWindow, NSView) {
     let window = ShotWindow(contentViewController: NSHostingController(rootView: EqualizerView(
         model: Mock.equalizer(), curveName: CurveNameDraft(), curvesFull: {}, askRename: { _ in }).layarRecorded()))
     window.appearance = look.appearance
+    if look == .dark { window.backgroundColor = layarDarkWindow }
     window.styleMask = [.titled, .closable]
     guard let content = window.contentView else { fatalError("The equalizer window has no content view") }
     return (window, content)
@@ -465,9 +467,15 @@ func layarModel(_ configure: (AppModel) -> Void = { _ in }) -> AppModel {
     model.deviceVolumes = ["speakers": .low(percent: 13)]
     model.builtInVolume = 0.13
     model.airPlayDelayMs = 1750
+    // The AirPlay Delay row shows the adjustment; the desktop photos show 1750 ms there.
+    model.airPlayExtraMs = 1750
     // Google Cast on, as in the real app, so the list offers Add by Address.
     model.castCanAdd = true
     configure(model)
+    // pushModel derives this from the switches (AppDelegate+Windows.swift:638).
+    model.noSpeakerOn = StreamingPolicy.showsNoSpeakerOn(
+        streaming: model.running, enabledAirPlay: Set(model.airplay.filter(\.enabled).map(\.id)),
+        enabledLocal: Set(model.local.filter(\.enabled).map(\.id)))
     return model
 }
 
@@ -568,6 +576,7 @@ func layarSettings(_ model: AppModel, look: Look) -> (NSWindow, NSView) {
     host.sizingOptions = []
     let window = ShotWindow(contentViewController: host)
     window.appearance = look.appearance
+    if look == .dark { window.backgroundColor = layarDarkWindow }
     window.title = model.text.settingsTitle
     window.styleMask = [.titled, .closable]
     window.setContentSize(NSSize(width: SettingsView.width, height: host.sizeThatFits(in: PanelTopLayout.measuring).height))
@@ -584,6 +593,7 @@ func layarRemote(look: Look, _ configure: (WebRemoteSettings) -> Void = { _ in }
     let window = ShotWindow(contentViewController: NSHostingController(rootView: WebRemoteView(
         settings: settings, text: text, announcer: WebRemoteAnnouncer()).layarRecorded()))
     window.appearance = look.appearance
+    if look == .dark { window.backgroundColor = layarDarkWindow }
     window.title = text.webRemoteTitle
     window.styleMask = [.titled, .closable]
     guard let content = window.contentView else { fatalError("The Web Remote window has no content view") }
@@ -616,6 +626,82 @@ func layarScrolled(_ shown: (NSWindow, NSView), by points: CGFloat) -> (NSWindow
         scroll.reflectScrolledClipView(scroll.contentView)
     }
     return shown
+}
+
+/// Scrolls until the element keyed `key` sits `y` points below the content's
+/// top, as the desktop scrolls Home Theater into view (layar_shots.rs `zones_with_one_not_found`).
+func layarScrolled(_ shown: (NSWindow, NSView), toMark key: String, at y: CGFloat) -> (NSWindow, NSView) {
+    shown.1.layoutSubtreeIfNeeded()
+    settle()
+    // Left unscrolled rather than stopped, so one missing mark doesn't cost every other row.
+    guard let mark = layarSink.marks.first(where: { $0.key == key }) else {
+        FileHandle.standardError.write(Data("No \(key) element to scroll to\n".utf8))
+        return shown
+    }
+    return layarScrolled(shown, by: max(0, mark.frame.midY - y).rounded(.up))
+}
+
+/// The desktop's zones example (ui_model.rs `zones_preview`), the zone rows
+/// as AppDelegate+Zones.swift `zoneSnapshot` words them: Living Room with
+/// Kitchen reconnecting, a stereo pair, a Cast speaker kept off while Porch
+/// plays and Home Theater not found; Upstairs with Left playing in the pair;
+/// Office empty. The hidden Den is left out, as the Mac leaves hidden members out.
+func layarZones(_ model: AppModel, notice: Bool = true) {
+    let text = model.text
+    let pair = AppModel.Speaker(id: "pair", name: "Living Room Pair", tag: .airplay, enabled: true, volume: 60,
+                                offsetMs: nil, systemName: "Living Room Pair", airPlay2: true,
+                                airPlayTarget: AirPlayTargetRow(kind: .stereoPair, members: ["Left", "Right"],
+                                                                missing: [], incomplete: false))
+    model.airplay.append(pair)
+    model.cast = [("attic", "Attic", false), ("porch", "Porch", true)].map { id, name, on in
+        AppModel.Speaker(id: CastID.app(id), name: name, tag: .cast, enabled: on, volume: 60, offsetMs: 0,
+                         systemName: name, cast: CastRow(status: .idle, muted: false, volumeFixed: false, group: nil))
+    }
+    layarEdit(model, "kitchen") { $0.reconnecting = true }
+    if notice {
+        model.notices.post(text.groupsBecameZones, subject: Notice.zones, shortName: text.groupsBecameZonesNoticeName,
+                           info: true)
+    }
+    func listed(_ id: String, note: String? = nil) -> AppModel.ZoneMember {
+        guard let speaker = (model.local + model.airplay + model.cast).first(where: { $0.id == id }) else {
+            fatalError("No example speaker \(id)")
+        }
+        return AppModel.ZoneMember(key: speaker.key, name: speaker.name, symbol: speaker.symbol, speakerID: speaker.id,
+                                   note: note, target: nil)
+    }
+    let theater = AppModel.ZoneMember(key: SpeakerKey.make(id: "theater", kind: .airplay), name: "Home Theater",
+                                      symbol: .settop, speakerID: nil, note: text.zoneMemberNotFound)
+    let left = AppModel.ZoneMember(key: SpeakerKey.make(id: "left", kind: .airplay), name: "Left", symbol: .smartSpeaker,
+                                   speakerID: nil, note: text.zoneMemberInTarget(pair.name),
+                                   target: AppModel.ZoneTarget(key: pair.key, name: pair.name))
+    // Volume 100: DEFAULT_ZONE_VOLUME (core/src/policy/zones.rs:14).
+    model.zones = [
+        AppModel.Zone(id: "zone:living", name: "Living Room", volume: 100,
+                      members: [listed("kitchen"), listed("pair"), listed(CastID.app("attic"), note: text.castStayedOff),
+                                listed("desk"), theater],
+                      on: 2, waiting: 1, present: 4),
+        AppModel.Zone(id: "zone:upstairs", name: "Upstairs", volume: 100, members: [listed("bedroom"), left],
+                      present: 1, inPair: 1),
+        AppModel.Zone(id: "zone:office", name: "Office", volume: 100),
+    ]
+}
+
+/// The permission setup window as a first install opens it
+/// (SetupWindowController.show, SetupWindow.swift:57-64), nothing asked yet.
+func layarSetup(look: Look) -> (NSWindow, NSView) {
+    let setup = PermissionSetupModel(text: UIStrings())
+    let players = PermissionSetup.players.map { _ in AutomationConsent.Verdict.undecided }
+    setup.players = players
+    setup.rows = [.localNetwork: .notAsked, .audioCapture: .notAsked, .microphone: .notAsked,
+                  .accessibility: .notAsked, .automation: PermissionSetup.automation(players)]
+    let window = ShotWindow(contentViewController: NSHostingController(rootView: PermissionSetupView(model: setup)
+        .layarRecorded()))
+    window.appearance = look.appearance
+    if look == .dark { window.backgroundColor = layarDarkWindow }
+    window.title = setup.text.setupWindowTitle
+    window.styleMask = [.titled, .closable]
+    guard let content = window.contentView else { fatalError("The setup window has no content view") }
+    return (window, content)
 }
 
 /// The desktop's three presets (ui_model.rs `presets_preview`), Evening in use.
@@ -869,13 +955,23 @@ let layarRows: [(id: String, draw: (Look) -> (NSWindow, NSView))] = [
         $0.presetsListOpen = true
     }, look: $0) }),
     ("MAIN-PRESETS-EMPTY", { layarMain(layarModel { $0.presetsListOpen = true }, look: $0) }),
+    ("MAIN-ZONE-CARD", { layarScrolled(layarMain(layarModel { layarZones($0) }, look: $0), toMark: "Home Theater", at: 460) }),
+    ("MAIN-ROWS-TIDY", { layarScrolled(layarMain(layarModel { layarZones($0) }, look: $0), toMark: "Home Theater", at: 460) }),
+    // As the desktop's: a song playing and a Bluetooth speaker lost, the only notice.
+    ("MAIN-ZONE-HEADER", { layarMain(layarModel {
+        layarZones($0, notice: false)
+        $0.nowPlaying = layarTrack()
+        $0.notices.post($0.text.outputLost(name: "Headset"), subject: SpeakerKey.make(id: "headset", airplay: false),
+                        shortName: $0.text.speakerLostNoticeName("Headset"))
+    }, look: $0) }),
+    ("SETUP-WAITING", { layarSetup(look: $0) }),
 ]
 
 /// The desktop's rows the Mac renderer does not set up, and why; written to
 /// not-set-up.txt as layar_shots writes its own, for scripts/screen_compare.py.
 let layarNotSetUp: [(ids: [String], reason: String)] = [
     (["MAIN-ROW-HOVER", "MAIN-ROW-OFF-HOVER", "MAIN-TRANSPORT-HOVER", "MAIN-EQ-BUTTON-HOVER", "TRAY-HOVER",
-      "TRAY-ROW-OFF-HOVER", "MAIN-ROW-FOCUS", "MAIN-ZONE-PLACEHOLDER", "EQ-SLIDER-DRAG"],
+      "TRAY-ROW-OFF-HOVER", "MAIN-ROW-FOCUS", "MAIN-ZONE-PLACEHOLDER", "EQ-SLIDER-DRAG", "MAIN-ROW-VOLUME-DRAG"],
      "needs a pointer, keyboard focus or scroll the renderer does not drive"),
     (["MAIN-ROW-MENU", "MAIN-ROW-MOVE-ZONE-MENU", "MAIN-SOURCE-MENU", "MAIN-SOURCE-MENU-LONG", "MAIN-GEAR-MENU",
       "MAIN-ZONE-MENU", "MAIN-PRESET-ROW-MENU", "TRAY-SOURCE-MENU", "EQ-CURVE-MENU"],
@@ -885,10 +981,16 @@ let layarNotSetUp: [(ids: [String], reason: String)] = [
      "a popover, which opens in its own window on a click the renderer does not make"),
     (["MAIN-ROW-RENAME", "MAIN-ZONE-RENAME", "MAIN-PRESET-RENAME", "MAIN-DELAY-EDIT"],
      "needs typing in a field the renderer does not drive"),
+    (["MAIN-PRESET-SAVE-FIELD"],
+     "the field opens on a click on Save as Preset, held in PresetsRow's own PresetNameDraft (MainWindow.swift:889)"),
+    (["ALERT-PAIR-PIN", "ALERT-PRESET-NAME"],
+     "an NSAlert that AppDelegate's private makeCodePrompt and askPresetName build and run modally"),
+    (["ALERT-DOUBLE"], "the Mac has no heard-twice message: it is the desktop's HeardTwice notice for Windows' default output"),
+    (["ABOUT-PANEL"], "the standard macOS About panel (AboutPanel.swift, orderFrontStandardAboutPanel), drawn by AppKit"),
     (["MAIN-ADD-ADDRESS-ERROR"],
      "the reason shows only after Add looked the address up; the sheet keeps it in its own CastAddressDraft"),
-    (["MAIN-ZONE-CARD", "MAIN-ZONE-COLLAPSED", "TRAY-ZONE-HEADER"],
-     "the desktop's zones_preview example (a stereo pair, a Cast speaker, three zones) is not mirrored here yet"),
+    (["MAIN-ZONE-COLLAPSED"], "a zone folds on a click; each view keeps its own ZoneDisclosure (MainWindow.swift:1817)"),
+    (["TRAY-ZONE-HEADER"], "not mirrored here yet"),
     (["MAIN-DELAY-LONGNAME", "MAIN-ROW-LOWVOL-LONGNAME", "MAIN-ROW-THISPC-LONG", "MAIN-ROW-HINT-LONG",
       "MAIN-ROW-HINT-TALL", "MAIN-ROW-CANTPLAY"],
      "not mirrored here yet"),
@@ -903,6 +1005,21 @@ let layarNotSetUp: [(ids: [String], reason: String)] = [
 /// The fewest keyed elements MAIN-PLAYING may list: its header, source,
 /// Now Playing card, sidebar buttons and speaker rows come to well over this.
 let layarPlayingFloor = 20
+
+/// `rep` over the window's fill: a window's content view leaves out the
+/// background its frame view draws, so a dark window came out transparent.
+func layarOpaque(_ rep: NSBitmapImageRep, behind: [Int]) -> NSBitmapImageRep {
+    let canvas = blankImage(rep.size)
+    NSGraphicsContext.saveGraphicsState()
+    defer { NSGraphicsContext.restoreGraphicsState() }
+    NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: canvas)
+    let rgb = behind.map { CGFloat($0) / 255 }
+    NSColor(srgbRed: rgb[0], green: rgb[1], blue: rgb[2], alpha: 1).setFill()
+    let rect = NSRect(origin: .zero, size: rep.size)
+    rect.fill()
+    rep.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: false, hints: nil)
+    return canvas
+}
 
 /// Writes `<ID>-terang|gelap.png` and `.json` per row, unframed, at `scale`.
 func writeLayar() {
@@ -923,7 +1040,7 @@ func writeLayar() {
                     behind = [fill.redComponent, fill.greenComponent, fill.blueComponent].map { Int(($0 * 255).rounded()) }
                 }
             }
-            let rep = capture(view)
+            let rep = layarOpaque(capture(view), behind: behind)
             write(rep, "\(id)-\(theme).png")
             let elements = layarElements(in: view, rep: rep, top: top, behind: behind)
             if id == "MAIN-PLAYING", look == .light { playingCount = elements.count }
