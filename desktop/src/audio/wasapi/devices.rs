@@ -14,7 +14,7 @@ use windows::Win32::Media::Audio::{
     DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
     IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
     PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, PKEY_AudioEngine_DeviceFormat,
-    eCapture, eConsole, eRender,
+    PKEY_AudioEngine_OEMFormat, eCapture, eConsole, eRender,
 };
 use windows::Win32::Media::KernelStreaming::KSNODETYPE_DISPLAYPORT_INTERFACE;
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
@@ -128,6 +128,14 @@ pub(super) fn properties(device: &IMMDevice) -> Result<EndpointProperties, Strin
             )
         }),
     })
+}
+
+/// The channels of `device`'s driver default format; none when its store or
+/// the property can't be read.
+pub(super) fn oem_channels(device: &IMMDevice) -> Option<u16> {
+    // SAFETY: opens the endpoint's own property store for reading.
+    let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;
+    format_channels(&store, &PKEY_AudioEngine_OEMFormat)
 }
 
 /// System.Devices.AudioDevice.RawProcessingSupported, as Microsoft documents

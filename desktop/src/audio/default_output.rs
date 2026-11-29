@@ -64,6 +64,9 @@ pub struct Candidate {
     pub vb_cable: bool,
     /// The channels of its device format, when they could be read.
     pub channels: Option<u16>,
+    /// The channels of its driver's default format, when they could be read;
+    /// only logged, to tell VB-CABLE's endpoints apart.
+    pub oem_channels: Option<u16>,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -137,12 +140,17 @@ fn described(endpoints: &[Candidate]) -> String {
     endpoints
         .iter()
         .map(|candidate| {
-            let channels = candidate
-                .channels
-                .map_or("unreadable".to_owned(), |count| count.to_string());
+            let read = |channels: Option<u16>| {
+                channels.map_or("unreadable".to_owned(), |count| count.to_string())
+            };
             format!(
-                "{}: vb_cable {}, channels {channels}, listened {}, communications {}",
-                candidate.id, candidate.vb_cable, candidate.listened, candidate.communications
+                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}",
+                candidate.id,
+                candidate.vb_cable,
+                read(candidate.channels),
+                read(candidate.oem_channels),
+                candidate.listened,
+                candidate.communications
             )
         })
         .collect::<Vec<_>>()
@@ -277,11 +285,11 @@ impl DefaultSwitch {
         let listed = endpoints
             .endpoints()
             .map_err(|error| not_moved(format!("the endpoints couldn't be listed: {error}")))?;
+        let candidates = described(&listed);
         let Some(silent) = self.silent(&listed, chosen) else {
             self.state = State::AwaitsSilent(None);
             return Err(not_moved(format!(
-                "no silent endpoint (candidates: {})",
-                described(&listed)
+                "no silent endpoint (candidates: {candidates})"
             )));
         };
         let mut previous = Vec::new();
@@ -309,7 +317,7 @@ impl DefaultSwitch {
         if previous.iter().all(|id| *id == silent) {
             self.state = State::NotNeeded;
             return Ok(format!(
-                "default output: not moved, it already is the silent endpoint {silent}"
+                "default output: not moved, it already is the silent endpoint {silent}                  (candidates: {candidates})"
             ));
         }
         let record = Record {
@@ -338,7 +346,7 @@ impl DefaultSwitch {
         }
         let line = format!(
             "default output: moved to the silent endpoint {} for Console and Multimedia (was {} \
-             and {})",
+             and {}; candidates: {candidates})",
             record.silent, record.console, record.multimedia
         );
         self.state = State::Switched(record);
@@ -657,6 +665,7 @@ pub(crate) mod tests {
             communications: false,
             vb_cable: false,
             channels: None,
+            oem_channels: None,
         }
     }
 
