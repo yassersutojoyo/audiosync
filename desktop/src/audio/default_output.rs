@@ -110,15 +110,15 @@ pub struct DefaultSwitch {
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
-/// the `chosen` outputs and not VB-CABLE's 16-channel input, which played
-/// nothing (VC75), one nobody listens to first, then one of at most two
-/// channels, then the smallest ID.
+/// the `chosen` outputs and, when it is VB-CABLE's, reads exactly two
+/// channels, since the 16-channel input played nothing (VC75); one nobody
+/// listens to first, then one of at most two channels, then the smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
         .filter(|candidate| {
             candidate.kind == OutputKind::Virtual
-                && !(candidate.vb_cable && candidate.channels.unwrap_or(2) > 2)
+                && !(candidate.vb_cable && candidate.channels != Some(2))
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
@@ -130,6 +130,23 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
             )
         })
         .map(|candidate| candidate.id.as_str())
+}
+
+/// What the choice read of each of `endpoints`, for the switch's log line.
+fn described(endpoints: &[Candidate]) -> String {
+    endpoints
+        .iter()
+        .map(|candidate| {
+            let channels = candidate
+                .channels
+                .map_or("unreadable".to_owned(), |count| count.to_string());
+            format!(
+                "{}: vb_cable {}, channels {channels}, listened {}, communications {}",
+                candidate.id, candidate.vb_cable, candidate.listened, candidate.communications
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Whether `role`'s default reads back as `id`.
@@ -262,7 +279,10 @@ impl DefaultSwitch {
             .map_err(|error| not_moved(format!("the endpoints couldn't be listed: {error}")))?;
         let Some(silent) = self.silent(&listed, chosen) else {
             self.state = State::AwaitsSilent(None);
-            return Err(not_moved("no silent endpoint".to_owned()));
+            return Err(not_moved(format!(
+                "no silent endpoint (candidates: {})",
+                described(&listed)
+            )));
         };
         let mut previous = Vec::new();
         for role in ROLES {
@@ -518,7 +538,10 @@ pub(crate) mod tests {
                 endpoints: vec![
                     candidate(SPEAKERS, OutputKind::BuiltIn),
                     candidate(HEADSET, OutputKind::Usb),
-                    candidate(CABLE, OutputKind::Virtual),
+                    Candidate {
+                        channels: Some(2),
+                        ..candidate(CABLE, OutputKind::Virtual)
+                    },
                 ],
                 console: Some(SPEAKERS.to_owned()),
                 multimedia: Some(SPEAKERS.to_owned()),
