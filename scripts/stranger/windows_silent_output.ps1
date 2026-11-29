@@ -295,7 +295,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
   New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.1 -PrefixLength 24 | Out-Null
   New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.2 -PrefixLength 24 -PreferredLifetime ([TimeSpan]::Zero) | Out-Null
   if (-not (Wait-For { (Get-NetIPAddress -IPAddress 192.0.2.1).AddressState -eq 'Preferred' } 30)) { throw 'the loopback adapter address never became preferred' }
-  $state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState
+  # Run 46211830368 read it while duplicate address detection still held it Tentative.
+  Wait-For { ($script:state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState) -eq 'Deprecated' } 30 | Out-Null
   if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
   $rxIp = '192.0.2.2'
   Note "receiver: stranger_rx at $rxIp, deprecated on the loopback adapter"
