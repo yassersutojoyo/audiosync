@@ -379,6 +379,7 @@ impl DefaultEndpoints for SinkDefaults {
                 vb_cable: false,
                 channels: None,
                 oem_channels: None,
+                probe: String::new(),
             })
             .collect();
         if graph.named(OWN_SINK).is_some() {
@@ -390,6 +391,7 @@ impl DefaultEndpoints for SinkDefaults {
                 vb_cable: false,
                 channels: None,
                 oem_channels: None,
+                probe: String::new(),
             });
         }
         Ok(candidates)

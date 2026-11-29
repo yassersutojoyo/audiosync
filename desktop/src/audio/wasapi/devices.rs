@@ -11,22 +11,27 @@ use windows::Win32::Devices::FunctionDiscovery::{
 };
 use windows::Win32::Foundation::PROPERTYKEY;
 use windows::Win32::Media::Audio::{
-    DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDevice, IMMDeviceEnumerator,
-    IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator,
-    PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType, PKEY_AudioEngine_DeviceFormat,
-    PKEY_AudioEngine_OEMFormat, eCapture, eConsole, eRender,
+    DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioClient, IDeviceTopology, IMMDevice,
+    IMMDeviceEnumerator, IMMNotificationClient, IMMNotificationClient_Impl, IPart,
+    MMDeviceEnumerator, PKEY_AudioEndpoint_FormFactor, PKEY_AudioEndpoint_JackSubType,
+    PKEY_AudioEndpoint_PhysicalSpeakers, PKEY_AudioEngine_DeviceFormat, PKEY_AudioEngine_OEMFormat,
+    eCapture, eConsole, eRender,
 };
-use windows::Win32::Media::KernelStreaming::KSNODETYPE_DISPLAYPORT_INTERFACE;
+use windows::Win32::Media::KernelStreaming::{
+    IKsControl, KSDATAFORMAT_TYPE_AUDIO, KSDATARANGE_AUDIO, KSIDENTIFIER, KSIDENTIFIER_0_0,
+    KSNODETYPE_DISPLAYPORT_INTERFACE, KSP_PIN, KSPROPERTY_PIN_DATARANGES, KSPROPERTY_TYPE_GET,
+    KSPROPSETID_Pin,
+};
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
 use windows::Win32::System::Threading::{INFINITE, WaitForSingleObject};
 use windows::Win32::System::Variant::{VT_BLOB, VT_BOOL, VT_LPWSTR, VT_UI4};
 use windows::Win32::UI::Shell::PropertiesSystem::IPropertyStore;
-use windows::core::{GUID, PCWSTR};
+use windows::core::{GUID, Interface, PCWSTR};
 use windows_core::implement;
 
 use super::com::{
-    Apartment, Event, READY_TIMEOUT, Ready, StuckThreads, WINDOWS_AUDIO, Worker,
+    Apartment, ComMemory, Event, READY_TIMEOUT, Ready, StuckThreads, WINDOWS_AUDIO, Worker,
     spawn_worker_within, system_error, take_com_string,
 };
 use crate::audio::backend::BackendError;
@@ -136,6 +141,132 @@ pub(super) fn oem_channels(device: &IMMDevice) -> Option<u16> {
     // SAFETY: opens the endpoint's own property store for reading.
     let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok()?;
     format_channels(&store, &PKEY_AudioEngine_OEMFormat)
+}
+
+/// What else `device` reports that might tell VB-CABLE's two inputs apart,
+/// for the switch's log line only: its speaker mask, form factor, jack
+/// subtype, mix format channels and the widest data range of its KS pin.
+pub(super) fn probe(device: &IMMDevice) -> String {
+    let read = |value: Option<String>| value.unwrap_or_else(|| "unreadable".to_owned());
+    // SAFETY: opens the endpoint's own property store for reading.
+    let store = unsafe { device.OpenPropertyStore(STGM_READ) }.ok();
+    let property = |key: &PROPERTYKEY| store.as_ref().and_then(|store| u32_property(store, key));
+    format!(
+        "physical speakers {}, form factor {}, jack subtype {}, mix channels {}, pin {}",
+        read(property(&PKEY_AudioEndpoint_PhysicalSpeakers).map(|mask| format!("0x{mask:X}"))),
+        read(property(&PKEY_AudioEndpoint_FormFactor).map(|form| form.to_string())),
+        read(
+            store
+                .as_ref()
+                .and_then(|store| string_property(store, &PKEY_AudioEndpoint_JackSubType))
+        ),
+        read(mix_channels(device).map(|channels| channels.to_string())),
+        pin_channels(device).unwrap_or_else(|why| why),
+    )
+}
+
+/// The channels of the shared-mode mix format of `device`.
+fn mix_channels(device: &IMMDevice) -> Option<u16> {
+    // SAFETY: activates an audio client on the live endpoint and reads the
+    // mix format it hands over, which ComMemory frees.
+    unsafe {
+        let client: IAudioClient = device.Activate(CLSCTX_ALL, None).ok()?;
+        let format = ComMemory::new(client.GetMixFormat().ok()?);
+        (!format.as_ptr().is_null()).then(|| (*format.as_ptr()).nChannels)
+    }
+}
+
+/// The KS pin behind `device` and the most channels its audio data ranges
+/// allow, as "<pin> max <channels>", or which call failed.
+fn pin_channels(device: &IMMDevice) -> Result<String, String> {
+    let short =
+        |call: &str, error: windows::core::Error| format!("{call} 0x{:08X}", error.code().0);
+    // SAFETY: COM calls on live objects; the connected device ID is copied
+    // and freed by take_com_string; the data range buffer is owned here and
+    // read only within the byte count the driver returned.
+    unsafe {
+        let topology: IDeviceTopology = device
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|error| short("IDeviceTopology", error))?;
+        let connector = topology
+            .GetConnector(0)
+            .map_err(|error| short("GetConnector", error))?;
+        let connected = connector
+            .GetConnectedTo()
+            .map_err(|error| short("GetConnectedTo", error))?;
+        let pin = connected
+            .cast::<IPart>()
+            .and_then(|part| part.GetLocalId())
+            .map_err(|error| short("GetLocalId", error))?
+            & 0xFFFF;
+        let filter_id = take_com_string(
+            connector
+                .GetDeviceIdConnectedTo()
+                .map_err(|error| short("GetDeviceIdConnectedTo", error))?,
+        )
+        .ok_or_else(|| "GetDeviceIdConnectedTo empty".to_owned())?;
+        let filter_wide: Vec<u16> = filter_id.encode_utf16().chain([0]).collect();
+        let control: IKsControl = enumerator()
+            .map_err(|error| error.to_string())?
+            .GetDevice(PCWSTR(filter_wide.as_ptr()))
+            .map_err(|error| short("GetDevice", error))?
+            .Activate(CLSCTX_ALL, None)
+            .map_err(|error| short("IKsControl", error))?;
+        let mut request = KSP_PIN {
+            PinId: pin,
+            ..Default::default()
+        };
+        request.Property.Anonymous.Anonymous = KSIDENTIFIER_0_0 {
+            Set: KSPROPSETID_Pin,
+            Id: KSPROPERTY_PIN_DATARANGES.0 as u32,
+            Flags: KSPROPERTY_TYPE_GET,
+        };
+        let mut buffer = vec![0u8; 4096];
+        let mut returned = 0u32;
+        control
+            .KsProperty(
+                (&raw const request).cast::<KSIDENTIFIER>(),
+                size_of::<KSP_PIN>() as u32,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as u32,
+                &mut returned,
+            )
+            .map_err(|error| short("KSPROPERTY_PIN_DATARANGES", error))?;
+        let ranges = &buffer[..(returned as usize).min(buffer.len())];
+        Ok(format!(
+            "{pin} max {}",
+            max_range_channels(ranges).map_or("unreadable".to_owned(), |max| max.to_string())
+        ))
+    }
+}
+
+/// The largest `MaximumChannels` among the audio ranges of a
+/// `KSMULTIPLE_ITEM` list of `KSDATARANGE`s.
+fn max_range_channels(list: &[u8]) -> Option<u32> {
+    let word = |at: usize| {
+        list.get(at..at + 4)
+            .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+    };
+    let count = word(4)?;
+    let mut at = 8;
+    let mut max = None;
+    for _ in 0..count {
+        let size = word(at)? as usize;
+        if size == 0 {
+            break;
+        }
+        let major = KSDATAFORMAT_TYPE_AUDIO;
+        let mut expected = major.data1.to_le_bytes().to_vec();
+        expected.extend(major.data2.to_le_bytes());
+        expected.extend(major.data3.to_le_bytes());
+        expected.extend(major.data4);
+        let audio = list.get(at + 16..at + 32) == Some(&expected[..]);
+        if audio && size >= size_of::<KSDATARANGE_AUDIO>() {
+            max = max.max(word(at + 64));
+        }
+        at += (size + 7) & !7;
+    }
+    max
 }
 
 /// System.Devices.AudioDevice.RawProcessingSupported, as Microsoft documents

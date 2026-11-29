@@ -17,7 +17,7 @@ use windows::Win32::System::Variant::VT_CLSID;
 use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR};
 
 use super::com::Apartment;
-use super::devices::{device_id, enumerator, oem_channels, properties};
+use super::devices::{device_id, enumerator, oem_channels, probe, properties};
 use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
 use crate::audio::outputs::output_kind;
 
@@ -95,6 +95,7 @@ impl DefaultEndpoints for WasapiDefaults {
                     vb_cable: properties.vb_cable,
                     channels: properties.channels,
                     oem_channels: oem_channels(device),
+                    probe: probe(device),
                 })
             })
             .collect())

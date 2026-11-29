@@ -67,6 +67,8 @@ pub struct Candidate {
     /// The channels of its driver's default format, when they could be read;
     /// only logged, to tell VB-CABLE's endpoints apart.
     pub oem_channels: Option<u16>,
+    /// Further properties read only for the log line (VC75's probe).
+    pub probe: String,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -144,13 +146,14 @@ fn described(endpoints: &[Candidate]) -> String {
                 channels.map_or("unreadable".to_owned(), |count| count.to_string())
             };
             format!(
-                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}",
+                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}, {}",
                 candidate.id,
                 candidate.vb_cable,
                 read(candidate.channels),
                 read(candidate.oem_channels),
                 candidate.listened,
-                candidate.communications
+                candidate.communications,
+                candidate.probe
             )
         })
         .collect::<Vec<_>>()
@@ -666,6 +669,7 @@ pub(crate) mod tests {
             vb_cable: false,
             channels: None,
             oem_channels: None,
+            probe: String::new(),
         }
     }
 
