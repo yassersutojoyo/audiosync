@@ -299,7 +299,8 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
   if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
   $rxIp = '192.0.2.2'
   Note "receiver: stranger_rx at $rxIp, deprecated on the loopback adapter"
-  $rxRun = "`"$((Resolve-Path $Rx).Path)`""
+  # Unquoted: cmd /c strips a leading quote and the last one, which broke run 46210200607.
+  $rxRun = (Resolve-Path $Rx).Path
 }
 $receiver = Start-Process -FilePath cmd.exe -PassThru -WindowStyle Hidden -ArgumentList '/c', `
   "$rxRun $rxIp `"Stranger Receiver`" 2> `"$rxLog`" | python -I `"$here\heard.py`" record `"$Work\receiver.wav`" `"$Work\receiver.stamps`" --rate 44100"
