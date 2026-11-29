@@ -557,6 +557,7 @@ pub(crate) mod tests {
                     candidate(HEADSET, OutputKind::Usb),
                     Candidate {
                         channels: Some(2),
+                        form_factor: Some(form_factor::SPEAKERS),
                         ..candidate(CABLE, OutputKind::Virtual)
                     },
                 ],
