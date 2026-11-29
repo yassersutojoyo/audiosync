@@ -275,6 +275,20 @@ $scream = Get-Checked 'https://github.com/duncanthrax/scream/releases/download/4
   'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520'
 $driver = Join-Path $scream "Install/driver/$Arch"
 $devcon = Join-Path $scream "Install/helpers/devcon-$Arch.exe"
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+  # The ARM64 image ships no Docker. The receiver binds a deprecated address on a
+  # loopback adapter: the app takes only preferred addresses as its own (P234), and
+  # the receiver's mDNS still announces it, being in the adapter's subnet.
+  # Installed before Scream: run 46215866010 lost the Scream devnode to this install.
+  & $devcon install "$env:windir\inf\netloop.inf" '*msloop' | Out-File -Append "$Work/env.txt"
+  if (-not (Wait-For { ($script:loop = Get-NetAdapter | Where-Object InterfaceDescription -match 'KM-TEST Loopback' | Select-Object -First 1) } 60)) { throw 'no loopback adapter for the receiver' }
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.1 -PrefixLength 24 | Out-Null
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.2 -PrefixLength 24 -PreferredLifetime ([TimeSpan]::Zero) | Out-Null
+  if (-not (Wait-For { (Get-NetIPAddress -IPAddress 192.0.2.1).AddressState -eq 'Preferred' } 30)) { throw 'the loopback adapter address never became preferred' }
+  # Run 46211830368 read it while duplicate address detection still held it Tentative.
+  Wait-For { ($script:state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState) -eq 'Deprecated' } 30 | Out-Null
+  if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
+}
 # The catalog signed again with a certificate this machine trusts, as windows_default_device.ps1 does.
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
 $cer = Join-Path $fixture 'ci-driver.cer'
@@ -326,17 +340,6 @@ if (Get-Command docker -ErrorAction SilentlyContinue) {
   Note "receiver: stranger_rx in a container at $rxIp"
   $rxRun = "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx)"
 } else {
-  # The ARM64 image ships no Docker. The receiver binds a deprecated address on a
-  # loopback adapter: the app takes only preferred addresses as its own (P234), and
-  # the receiver's mDNS still announces it, being in the adapter's subnet.
-  & $devcon install "$env:windir\inf\netloop.inf" '*msloop' | Out-File -Append "$Work/env.txt"
-  if (-not (Wait-For { ($script:loop = Get-NetAdapter | Where-Object InterfaceDescription -match 'KM-TEST Loopback' | Select-Object -First 1) } 60)) { throw 'no loopback adapter for the receiver' }
-  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.1 -PrefixLength 24 | Out-Null
-  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.2 -PrefixLength 24 -PreferredLifetime ([TimeSpan]::Zero) | Out-Null
-  if (-not (Wait-For { (Get-NetIPAddress -IPAddress 192.0.2.1).AddressState -eq 'Preferred' } 30)) { throw 'the loopback adapter address never became preferred' }
-  # Run 46211830368 read it while duplicate address detection still held it Tentative.
-  Wait-For { ($script:state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState) -eq 'Deprecated' } 30 | Out-Null
-  if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
   $rxIp = '192.0.2.2'
   Note "receiver: stranger_rx at $rxIp, deprecated on the loopback adapter"
   # Unquoted: cmd /c strips a leading quote and the last one, which broke run 46210200607.
@@ -375,6 +378,10 @@ function Test-Heard([string] $Phase) {
   $prefix
 }
 
+Save-Devices 'before red'
+$screamUp = @(Get-PnpDevice -PresentOnly -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object FriendlyName -match 'Scream').Count -ge 1
+"Scream endpoint active before red: $screamUp" | Out-File -Append "$Work/env.txt"
+if (-not $screamUp) { throw 'the Scream endpoint is gone before red, so the PC has nothing to play through' }
 # VC51: today's behavior, the baseline.
 $red = Test-Heard 'red'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
