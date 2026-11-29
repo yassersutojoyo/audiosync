@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::backend::OutputKind;
+use super::outputs::form_factor;
 use super::silent_output::GUARD;
 use std::time::{Duration, Instant};
 
@@ -116,14 +117,17 @@ pub struct DefaultSwitch {
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
 /// the `chosen` outputs and, when it is VB-CABLE's, reads exactly two
-/// channels, since the 16-channel input played nothing (VC75); one nobody
+/// channels and the Speakers form factor, since the 16-channel input, which
+/// can read two channels too, played nothing (VC75); one nobody
 /// listens to first, then one of at most two channels, then the smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
         .filter(|candidate| {
             candidate.kind == OutputKind::Virtual
-                && !(candidate.vb_cable && candidate.channels != Some(2))
+                && !(candidate.vb_cable
+                    && (candidate.channels != Some(2)
+                        || candidate.form_factor != Some(form_factor::SPEAKERS)))
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
@@ -519,7 +523,6 @@ impl DefaultSwitch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::audio::outputs::form_factor;
     use crate::audio::test_cells::SyncRefCell;
     use std::sync::Arc;
 
@@ -1046,6 +1049,7 @@ pub(crate) mod tests {
             cable.vb_cable = true;
         }
         listed[1].channels = Some(2);
+        listed[1].form_factor = Some(form_factor::SPEAKERS);
         listed[1].communications = true;
         assert_eq!(silent_endpoint(&listed, &[]), None);
         listed[1].communications = false;
