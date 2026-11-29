@@ -955,7 +955,7 @@ let layarRows: [(id: String, draw: (Look) -> (NSWindow, NSView))] = [
         $0.presetsListOpen = true
     }, look: $0) }),
     ("MAIN-PRESETS-EMPTY", { layarMain(layarModel { $0.presetsListOpen = true }, look: $0) }),
-    ("MAIN-ZONE-CARD", { layarScrolled(layarMain(layarModel { layarZones($0) }, look: $0), toMark: "Home Theater", at: 460) }),
+    ("MAIN-ZONE-CARD", { layarMain(layarModel { layarZones($0) }, look: $0) }),
     ("MAIN-ROWS-TIDY", { layarScrolled(layarMain(layarModel { layarZones($0) }, look: $0), toMark: "Home Theater", at: 460) }),
     // As the desktop's: a song playing and a Bluetooth speaker lost, the only notice.
     ("MAIN-ZONE-HEADER", { layarMain(layarModel {
