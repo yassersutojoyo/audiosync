@@ -2,7 +2,8 @@
 # run by .github/workflows/silent-output-windows.yml on a clean runner.
 # The runner's only output is the Scream sound card (MS-PL, checked by hash,
 # runner only), sending what it plays to 127.0.0.1:4010; the receiver is the
-# airplay crate's stranger_rx in a Windows container, since discovery drops
+# airplay crate's stranger_rx in a Windows container (on ARM64, which has no
+# Docker, at a deprecated loopback adapter address), since discovery drops
 # this computer's own addresses (P234). A player plays heard.py's click train
 # on the default output the whole time while AudioSync streams All System
 # Audio to the receiver:
@@ -78,6 +79,39 @@ public static class Endpoints {
     uint count;
     return devices.GetCount(out count) == 0 ? (int)count : 0;
   }
+
+  // The first active render endpoint made the default for all three roles.
+  public static string SetFirstRenderDefault() {
+    IMMDeviceCollection devices;
+    IMMDevice device;
+    string id;
+    if (Enumerator().EnumAudioEndpoints(0, 1, out devices) != 0 || devices.Item(0, out device) != 0 || device.GetId(out id) != 0) return "no active output";
+    var policy = (IPolicyConfig)new PolicyConfigClass();
+    for (int role = 0; role < 3; role++) {
+      int hr = policy.SetDefaultEndpoint(id, role);
+      if (hr != 0) return string.Format("0x{0:X8} for role {1}", hr, role);
+    }
+    return "0x00000000: " + id;
+  }
+}
+
+// Undocumented; only SetDefaultEndpoint is called, the other methods hold its vtable slots.
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+class PolicyConfigClass {}
+
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig {
+  [PreserveSig] int GetMixFormat();
+  [PreserveSig] int GetDeviceFormat();
+  [PreserveSig] int ResetDeviceFormat();
+  [PreserveSig] int SetDeviceFormat();
+  [PreserveSig] int GetProcessingPeriod();
+  [PreserveSig] int SetProcessingPeriod();
+  [PreserveSig] int GetShareMode();
+  [PreserveSig] int SetShareMode();
+  [PreserveSig] int GetPropertyValue();
+  [PreserveSig] int SetPropertyValue();
+  [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
 }
 
 // cfgmgr32's software device API (swdevice.h): a device under SWD\, which
@@ -241,6 +275,20 @@ $scream = Get-Checked 'https://github.com/duncanthrax/scream/releases/download/4
   'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520'
 $driver = Join-Path $scream "Install/driver/$Arch"
 $devcon = Join-Path $scream "Install/helpers/devcon-$Arch.exe"
+if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+  # The ARM64 image ships no Docker. The receiver binds a deprecated address on a
+  # loopback adapter: the app takes only preferred addresses as its own (P234), and
+  # the receiver's mDNS still announces it, being in the adapter's subnet.
+  # Installed before Scream: run 46215866010 lost the Scream devnode to this install.
+  & $devcon install "$env:windir\inf\netloop.inf" '*msloop' | Out-File -Append "$Work/env.txt"
+  if (-not (Wait-For { ($script:loop = Get-NetAdapter | Where-Object InterfaceDescription -match 'KM-TEST Loopback' | Select-Object -First 1) } 60)) { throw 'no loopback adapter for the receiver' }
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.1 -PrefixLength 24 | Out-Null
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.2 -PrefixLength 24 -PreferredLifetime ([TimeSpan]::Zero) | Out-Null
+  if (-not (Wait-For { (Get-NetIPAddress -IPAddress 192.0.2.1).AddressState -eq 'Preferred' } 30)) { throw 'the loopback adapter address never became preferred' }
+  # Run 46211830368 read it while duplicate address detection still held it Tentative.
+  Wait-For { ($script:state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState) -eq 'Deprecated' } 30 | Out-Null
+  if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
+}
 # The catalog signed again with a certificate this machine trusts, as windows_default_device.ps1 does.
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
 $cer = Join-Path $fixture 'ci-driver.cer'
@@ -275,22 +323,30 @@ $bus = ($render | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyCon
 Note "Scream endpoint enumerator: $bus"
 if (-not $bus -or $bus -match 'ROOT') { throw "the Scream endpoint is still ROOT ($created, $bus), listed as virtual, so there is no double audio to prove" }
 if (-not (Wait-For { [Endpoints]::Count(0) -ge 1 } 60)) { throw 'Scream gave no active output' }
+# Run 46213720771: the ARM64 image left Scream active but no default, so the player played nowhere.
+if ([Endpoints]::Default(0, 0).StartsWith('none')) {
+  $made = [Endpoints]::SetFirstRenderDefault()
+  Note "no default output; Scream made the default: $made"
+  if (-not $made.StartsWith('0x00000000')) { throw "Scream could not be made the default output ($made)" }
+}
 Save-Devices 'with Scream'
 
 $rxLog = Join-Path $Work 'receiver.log'
 $rxDir = Split-Path -Parent (Resolve-Path $Rx).Path
-# The Windows 11 ARM64 runner image ships no Docker, so the receiver has nowhere to run.
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-  Note "untested: no Docker on the $Arch runner for the receiver container; Scream installed, nothing was checked"
-  "- UNTESTED: no Docker on the $Arch runner for the receiver container" | Out-File -Append -Encoding utf8 $summary
-  exit 0
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+  docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
+  $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+  Note "receiver: stranger_rx in a container at $rxIp"
+  $rxRun = "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx)"
+} else {
+  $rxIp = '192.0.2.2'
+  Note "receiver: stranger_rx at $rxIp, deprecated on the loopback adapter"
+  # Unquoted: cmd /c strips a leading quote and the last one, which broke run 46210200607.
+  $rxRun = (Resolve-Path $Rx).Path
 }
-docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
-$rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
-Note "receiver: stranger_rx in a container at $rxIp"
 $receiver = Start-Process -FilePath cmd.exe -PassThru -WindowStyle Hidden -ArgumentList '/c', `
-  "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`" 2> `"$rxLog`" | python -I `"$here\heard.py`" record `"$Work\receiver.wav`" `"$Work\receiver.stamps`" --rate 44100"
+  "$rxRun $rxIp `"Stranger Receiver`" 2> `"$rxLog`" | python -I `"$here\heard.py`" record `"$Work\receiver.wav`" `"$Work\receiver.stamps`" --rate 44100"
 
 # One click train long enough for the whole job, played once, so no loop seam breaks the cycle.
 $clicks = Join-Path $Work 'clicks.wav'
@@ -322,6 +378,10 @@ function Test-Heard([string] $Phase) {
   $prefix
 }
 
+Save-Devices 'before red'
+$screamUp = @(Get-PnpDevice -PresentOnly -Class AudioEndpoint -Status OK -ErrorAction SilentlyContinue | Where-Object FriendlyName -match 'Scream').Count -ge 1
+"Scream endpoint active before red: $screamUp" | Out-File -Append "$Work/env.txt"
+if (-not $screamUp) { throw 'the Scream endpoint is gone before red, so the PC has nothing to play through' }
 # VC51: today's behavior, the baseline.
 $red = Test-Heard 'red'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
@@ -445,7 +505,7 @@ if ($leg -like 'installer*' -and (Test-Path $uninstaller)) {
 
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue
-docker rm -f stranger-rx | Out-Null
+if ($rxRun -like 'docker*') { docker rm -f stranger-rx | Out-Null } else { Stop-Process -Name stranger_rx -Force -ErrorAction SilentlyContinue }
 $receiver.WaitForExit(15000) | Out-Null
 if (Test-Path $log) { Copy-Item $log (Join-Path $Work 'audiosync-debug.log') }
 
