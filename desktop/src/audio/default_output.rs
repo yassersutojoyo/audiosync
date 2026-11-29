@@ -994,4 +994,22 @@ pub(crate) mod tests {
         listed[1].channels = Some(16);
         assert_eq!(silent_endpoint(&listed, &[]), None);
     }
+
+    // covers: VC75
+    #[test]
+    fn a_cable_endpoint_whose_channels_cant_be_read_is_never_the_silent_one() {
+        const STEREO: &str = "{0.0.0.00000000}.cable-2";
+        let mut listed = vec![
+            candidate("{0.0.0.00000000}.cable-16", OutputKind::Virtual),
+            candidate(STEREO, OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+        }
+        listed[1].channels = Some(2);
+        listed[1].communications = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+        listed[1].communications = false;
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+    }
 }
