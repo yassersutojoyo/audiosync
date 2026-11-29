@@ -95,6 +95,7 @@ impl DefaultEndpoints for WasapiDefaults {
                     vb_cable: properties.vb_cable,
                     channels: properties.channels,
                     oem_channels: oem_channels(device),
+                    form_factor: properties.form_factor,
                 })
             })
             .collect())

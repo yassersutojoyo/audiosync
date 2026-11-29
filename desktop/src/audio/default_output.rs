@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::backend::OutputKind;
+use super::outputs::form_factor;
 use super::silent_output::GUARD;
 use std::time::{Duration, Instant};
 
@@ -67,6 +68,8 @@ pub struct Candidate {
     /// The channels of its driver's default format, when they could be read;
     /// only logged, to tell VB-CABLE's endpoints apart.
     pub oem_channels: Option<u16>,
+    /// Its `PKEY_AudioEndpoint_FormFactor`, when it could be read.
+    pub form_factor: Option<u32>,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -114,14 +117,17 @@ pub struct DefaultSwitch {
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
 /// the `chosen` outputs and, when it is VB-CABLE's, reads exactly two
-/// channels, since the 16-channel input played nothing (VC75); one nobody
+/// channels and the Speakers form factor, since the 16-channel input, which
+/// can read two channels too, played nothing (VC75); one nobody
 /// listens to first, then one of at most two channels, then the smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
         .filter(|candidate| {
             candidate.kind == OutputKind::Virtual
-                && !(candidate.vb_cable && candidate.channels != Some(2))
+                && !(candidate.vb_cable
+                    && (candidate.channels != Some(2)
+                        || candidate.form_factor != Some(form_factor::SPEAKERS)))
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
@@ -144,11 +150,14 @@ fn described(endpoints: &[Candidate]) -> String {
                 channels.map_or("unreadable".to_owned(), |count| count.to_string())
             };
             format!(
-                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}",
+                "{}: vb_cable {}, channels {}, oem channels {}, form factor {}, listened {}, communications {}",
                 candidate.id,
                 candidate.vb_cable,
                 read(candidate.channels),
                 read(candidate.oem_channels),
+                candidate
+                    .form_factor
+                    .map_or("unreadable".to_owned(), |form| form.to_string()),
                 candidate.listened,
                 candidate.communications
             )
@@ -548,6 +557,7 @@ pub(crate) mod tests {
                     candidate(HEADSET, OutputKind::Usb),
                     Candidate {
                         channels: Some(2),
+                        form_factor: Some(form_factor::SPEAKERS),
                         ..candidate(CABLE, OutputKind::Virtual)
                     },
                 ],
@@ -666,6 +676,7 @@ pub(crate) mod tests {
             vb_cable: false,
             channels: None,
             oem_channels: None,
+            form_factor: None,
         }
     }
 
@@ -1039,9 +1050,33 @@ pub(crate) mod tests {
             cable.vb_cable = true;
         }
         listed[1].channels = Some(2);
+        listed[1].form_factor = Some(form_factor::SPEAKERS);
         listed[1].communications = true;
         assert_eq!(silent_endpoint(&listed, &[]), None);
         listed[1].communications = false;
         assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+    }
+
+    // covers: VC75
+    #[test]
+    fn of_the_cables_two_stereo_inputs_only_the_speakers_one_is_silent() {
+        const WIDE: &str = "{0.0.0.00000000}.{0-line-level}";
+        const STEREO: &str = "{0.0.0.00000000}.{9-speakers}";
+        let mut listed = vec![
+            candidate(WIDE, OutputKind::Virtual),
+            candidate(STEREO, OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+            cable.channels = Some(2);
+        }
+        listed[0].form_factor = Some(form_factor::LINE_LEVEL);
+        listed[1].form_factor = Some(form_factor::SPEAKERS);
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+        listed[1].communications = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+        listed[1].communications = false;
+        listed[1].form_factor = None;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
     }
 }
