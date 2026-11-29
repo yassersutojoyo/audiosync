@@ -62,6 +62,8 @@ pub struct Candidate {
     pub communications: bool,
     /// Its device is VB-CABLE (`crate::audio::silent_output::is_vb_cable`).
     pub vb_cable: bool,
+    /// The channels of its device format, when they could be read.
+    pub channels: Option<u16>,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -108,7 +110,9 @@ pub struct DefaultSwitch {
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
-/// the `chosen` outputs, one nobody listens to first, then the smallest ID.
+/// the `chosen` outputs, one nobody listens to first, then one of at most two
+/// channels (VB-CABLE's 16-channel input played nothing, VC75), then the
+/// smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
@@ -117,7 +121,13 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
-        .min_by(|a, b| (a.listened, &a.id).cmp(&(b.listened, &b.id)))
+        .min_by_key(|candidate| {
+            (
+                candidate.listened,
+                candidate.channels.unwrap_or(2) > 2,
+                &candidate.id,
+            )
+        })
         .map(|candidate| candidate.id.as_str())
 }
 
@@ -622,6 +632,7 @@ pub(crate) mod tests {
             listened: false,
             communications: false,
             vb_cable: false,
+            channels: None,
         }
     }
 
@@ -949,5 +960,21 @@ pub(crate) mod tests {
         assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
         listed[0].communications = true;
         assert_eq!(silent_endpoint(&listed, &[]), None);
+    }
+
+    // covers: S469, VC75
+    #[test]
+    fn the_cables_two_channel_input_is_the_silent_one_whatever_its_id() {
+        const WIDE: &str = "{0.0.0.00000000}.cable-16";
+        const STEREO: &str = "{0.0.0.00000000}.cable-2";
+        let mut listed = vec![
+            candidate(WIDE, OutputKind::Virtual),
+            candidate(STEREO, OutputKind::Virtual),
+        ];
+        listed[0].channels = Some(16);
+        listed[1].channels = Some(2);
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+        listed[1].channels = None;
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
     }
 }

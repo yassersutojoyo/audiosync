@@ -93,6 +93,7 @@ impl DefaultEndpoints for WasapiDefaults {
                     kind,
                     listened,
                     vb_cable: properties.vb_cable,
+                    channels: properties.channels,
                 })
             })
             .collect())

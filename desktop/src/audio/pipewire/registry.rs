@@ -377,6 +377,7 @@ impl DefaultEndpoints for SinkDefaults {
                 kind: endpoint.kind,
                 id: endpoint.id,
                 vb_cable: false,
+                channels: None,
             })
             .collect();
         if graph.named(OWN_SINK).is_some() {
@@ -386,6 +387,7 @@ impl DefaultEndpoints for SinkDefaults {
                 listened: false,
                 communications: false,
                 vb_cable: false,
+                channels: None,
             });
         }
         Ok(candidates)
