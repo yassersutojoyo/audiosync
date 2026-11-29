@@ -2,7 +2,8 @@
 # run by .github/workflows/silent-output-windows.yml on a clean runner.
 # The runner's only output is the Scream sound card (MS-PL, checked by hash,
 # runner only), sending what it plays to 127.0.0.1:4010; the receiver is the
-# airplay crate's stranger_rx in a Windows container, since discovery drops
+# airplay crate's stranger_rx in a Windows container (on ARM64, which has no
+# Docker, at a deprecated loopback adapter address), since discovery drops
 # this computer's own addresses (P234). A player plays heard.py's click train
 # on the default output the whole time while AudioSync streams All System
 # Audio to the receiver:
@@ -279,18 +280,29 @@ Save-Devices 'with Scream'
 
 $rxLog = Join-Path $Work 'receiver.log'
 $rxDir = Split-Path -Parent (Resolve-Path $Rx).Path
-# The Windows 11 ARM64 runner image ships no Docker, so the receiver has nowhere to run.
-if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
-  Note "untested: no Docker on the $Arch runner for the receiver container; Scream installed, nothing was checked"
-  "- UNTESTED: no Docker on the $Arch runner for the receiver container" | Out-File -Append -Encoding utf8 $summary
-  exit 0
+if (Get-Command docker -ErrorAction SilentlyContinue) {
+  docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
+  $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+  Note "receiver: stranger_rx in a container at $rxIp"
+  $rxRun = "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx)"
+} else {
+  # The ARM64 image ships no Docker. The receiver binds a deprecated address on a
+  # loopback adapter: the app takes only preferred addresses as its own (P234), and
+  # the receiver's mDNS still announces it, being in the adapter's subnet.
+  & $devcon install "$env:windir\inf\netloop.inf" '*msloop' | Out-File -Append "$Work/env.txt"
+  if (-not (Wait-For { ($script:loop = Get-NetAdapter | Where-Object InterfaceDescription -match 'KM-TEST Loopback' | Select-Object -First 1) } 60)) { throw 'no loopback adapter for the receiver' }
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.1 -PrefixLength 24 | Out-Null
+  New-NetIPAddress -InterfaceIndex $loop.ifIndex -IPAddress 192.0.2.2 -PrefixLength 24 -PreferredLifetime ([TimeSpan]::Zero) | Out-Null
+  if (-not (Wait-For { (Get-NetIPAddress -IPAddress 192.0.2.1).AddressState -eq 'Preferred' } 30)) { throw 'the loopback adapter address never became preferred' }
+  $state = (Get-NetIPAddress -IPAddress 192.0.2.2).AddressState
+  if ($state -ne 'Deprecated') { throw "the receiver's address is $state, not Deprecated, so the app would drop it as its own" }
+  $rxIp = '192.0.2.2'
+  Note "receiver: stranger_rx at $rxIp, deprecated on the loopback adapter"
+  $rxRun = "`"$((Resolve-Path $Rx).Path)`""
 }
-docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
-$rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
-Note "receiver: stranger_rx in a container at $rxIp"
 $receiver = Start-Process -FilePath cmd.exe -PassThru -WindowStyle Hidden -ArgumentList '/c', `
-  "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`" 2> `"$rxLog`" | python -I `"$here\heard.py`" record `"$Work\receiver.wav`" `"$Work\receiver.stamps`" --rate 44100"
+  "$rxRun $rxIp `"Stranger Receiver`" 2> `"$rxLog`" | python -I `"$here\heard.py`" record `"$Work\receiver.wav`" `"$Work\receiver.stamps`" --rate 44100"
 
 # One click train long enough for the whole job, played once, so no loop seam breaks the cycle.
 $clicks = Join-Path $Work 'clicks.wav'
@@ -445,7 +457,7 @@ if ($leg -like 'installer*' -and (Test-Path $uninstaller)) {
 
 Stop-Process -Id $app.Id -Force -ErrorAction SilentlyContinue
 Stop-Process -Id $player.Id -Force -ErrorAction SilentlyContinue
-docker rm -f stranger-rx | Out-Null
+if ($rxRun -like 'docker*') { docker rm -f stranger-rx | Out-Null } else { Stop-Process -Name stranger_rx -Force -ErrorAction SilentlyContinue }
 $receiver.WaitForExit(15000) | Out-Null
 if (Test-Path $log) { Copy-Item $log (Join-Path $Work 'audiosync-debug.log') }
 
