@@ -79,6 +79,39 @@ public static class Endpoints {
     uint count;
     return devices.GetCount(out count) == 0 ? (int)count : 0;
   }
+
+  // The first active render endpoint made the default for all three roles.
+  public static string SetFirstRenderDefault() {
+    IMMDeviceCollection devices;
+    IMMDevice device;
+    string id;
+    if (Enumerator().EnumAudioEndpoints(0, 1, out devices) != 0 || devices.Item(0, out device) != 0 || device.GetId(out id) != 0) return "no active output";
+    var policy = (IPolicyConfig)new PolicyConfigClass();
+    for (int role = 0; role < 3; role++) {
+      int hr = policy.SetDefaultEndpoint(id, role);
+      if (hr != 0) return string.Format("0x{0:X8} for role {1}", hr, role);
+    }
+    return "0x00000000: " + id;
+  }
+}
+
+// Undocumented; only SetDefaultEndpoint is called, the other methods hold its vtable slots.
+[ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")]
+class PolicyConfigClass {}
+
+[ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IPolicyConfig {
+  [PreserveSig] int GetMixFormat();
+  [PreserveSig] int GetDeviceFormat();
+  [PreserveSig] int ResetDeviceFormat();
+  [PreserveSig] int SetDeviceFormat();
+  [PreserveSig] int GetProcessingPeriod();
+  [PreserveSig] int SetProcessingPeriod();
+  [PreserveSig] int GetShareMode();
+  [PreserveSig] int SetShareMode();
+  [PreserveSig] int GetPropertyValue();
+  [PreserveSig] int SetPropertyValue();
+  [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
 }
 
 // cfgmgr32's software device API (swdevice.h): a device under SWD\, which
@@ -276,6 +309,12 @@ $bus = ($render | ForEach-Object { (Get-ItemProperty $_ -ErrorAction SilentlyCon
 Note "Scream endpoint enumerator: $bus"
 if (-not $bus -or $bus -match 'ROOT') { throw "the Scream endpoint is still ROOT ($created, $bus), listed as virtual, so there is no double audio to prove" }
 if (-not (Wait-For { [Endpoints]::Count(0) -ge 1 } 60)) { throw 'Scream gave no active output' }
+# Run 46213720771: the ARM64 image left Scream active but no default, so the player played nowhere.
+if ([Endpoints]::Default(0, 0).StartsWith('none')) {
+  $made = [Endpoints]::SetFirstRenderDefault()
+  Note "no default output; Scream made the default: $made"
+  if (-not $made.StartsWith('0x00000000')) { throw "Scream could not be made the default output ($made)" }
+}
 Save-Devices 'with Scream'
 
 $rxLog = Join-Path $Work 'receiver.log'
