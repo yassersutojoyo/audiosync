@@ -110,14 +110,15 @@ pub struct DefaultSwitch {
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
-/// the `chosen` outputs, one nobody listens to first, then one of at most two
-/// channels (VB-CABLE's 16-channel input played nothing, VC75), then the
-/// smallest ID.
+/// the `chosen` outputs and not VB-CABLE's 16-channel input, which played
+/// nothing (VC75), one nobody listens to first, then one of at most two
+/// channels, then the smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
         .filter(|candidate| {
             candidate.kind == OutputKind::Virtual
+                && !(candidate.vb_cable && candidate.channels.unwrap_or(2) > 2)
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
