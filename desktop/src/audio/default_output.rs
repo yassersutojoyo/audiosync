@@ -64,6 +64,9 @@ pub struct Candidate {
     pub vb_cable: bool,
     /// The channels of its device format, when they could be read.
     pub channels: Option<u16>,
+    /// The channels of its driver's default format, when they could be read;
+    /// only logged, to tell VB-CABLE's endpoints apart.
+    pub oem_channels: Option<u16>,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -110,14 +113,15 @@ pub struct DefaultSwitch {
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
-/// the `chosen` outputs, one nobody listens to first, then one of at most two
-/// channels (VB-CABLE's 16-channel input played nothing, VC75), then the
-/// smallest ID.
+/// the `chosen` outputs and, when it is VB-CABLE's, reads exactly two
+/// channels, since the 16-channel input played nothing (VC75); one nobody
+/// listens to first, then one of at most two channels, then the smallest ID.
 pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -> Option<&'a str> {
     endpoints
         .iter()
         .filter(|candidate| {
             candidate.kind == OutputKind::Virtual
+                && !(candidate.vb_cable && candidate.channels != Some(2))
                 && !candidate.communications
                 && !chosen.contains(&candidate.id.as_str())
         })
@@ -129,6 +133,28 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
             )
         })
         .map(|candidate| candidate.id.as_str())
+}
+
+/// What the choice read of each of `endpoints`, for the switch's log line.
+fn described(endpoints: &[Candidate]) -> String {
+    endpoints
+        .iter()
+        .map(|candidate| {
+            let read = |channels: Option<u16>| {
+                channels.map_or("unreadable".to_owned(), |count| count.to_string())
+            };
+            format!(
+                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}",
+                candidate.id,
+                candidate.vb_cable,
+                read(candidate.channels),
+                read(candidate.oem_channels),
+                candidate.listened,
+                candidate.communications
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ")
 }
 
 /// Whether `role`'s default reads back as `id`.
@@ -259,9 +285,12 @@ impl DefaultSwitch {
         let listed = endpoints
             .endpoints()
             .map_err(|error| not_moved(format!("the endpoints couldn't be listed: {error}")))?;
+        let candidates = described(&listed);
         let Some(silent) = self.silent(&listed, chosen) else {
             self.state = State::AwaitsSilent(None);
-            return Err(not_moved("no silent endpoint".to_owned()));
+            return Err(not_moved(format!(
+                "no silent endpoint (candidates: {candidates})"
+            )));
         };
         let mut previous = Vec::new();
         for role in ROLES {
@@ -288,7 +317,7 @@ impl DefaultSwitch {
         if previous.iter().all(|id| *id == silent) {
             self.state = State::NotNeeded;
             return Ok(format!(
-                "default output: not moved, it already is the silent endpoint {silent}"
+                "default output: not moved, it already is the silent endpoint {silent}                  (candidates: {candidates})"
             ));
         }
         let record = Record {
@@ -317,7 +346,7 @@ impl DefaultSwitch {
         }
         let line = format!(
             "default output: moved to the silent endpoint {} for Console and Multimedia (was {} \
-             and {})",
+             and {}; candidates: {candidates})",
             record.silent, record.console, record.multimedia
         );
         self.state = State::Switched(record);
@@ -517,7 +546,10 @@ pub(crate) mod tests {
                 endpoints: vec![
                     candidate(SPEAKERS, OutputKind::BuiltIn),
                     candidate(HEADSET, OutputKind::Usb),
-                    candidate(CABLE, OutputKind::Virtual),
+                    Candidate {
+                        channels: Some(2),
+                        ..candidate(CABLE, OutputKind::Virtual)
+                    },
                 ],
                 console: Some(SPEAKERS.to_owned()),
                 multimedia: Some(SPEAKERS.to_owned()),
@@ -633,6 +665,7 @@ pub(crate) mod tests {
             communications: false,
             vb_cable: false,
             channels: None,
+            oem_channels: None,
         }
     }
 
@@ -975,6 +1008,40 @@ pub(crate) mod tests {
         listed[1].channels = Some(2);
         assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
         listed[1].channels = None;
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+    }
+
+    // covers: VC75
+    #[test]
+    fn the_cables_16_channel_input_is_never_the_silent_one() {
+        let mut listed = vec![
+            candidate("{0.0.0.00000000}.cable-2", OutputKind::Virtual),
+            candidate("{0.0.0.00000000}.cable-16", OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+        }
+        listed[0].channels = Some(2);
+        listed[0].communications = true;
+        listed[1].channels = Some(16);
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+    }
+
+    // covers: VC75
+    #[test]
+    fn a_cable_endpoint_whose_channels_cant_be_read_is_never_the_silent_one() {
+        const STEREO: &str = "{0.0.0.00000000}.cable-2";
+        let mut listed = vec![
+            candidate("{0.0.0.00000000}.cable-16", OutputKind::Virtual),
+            candidate(STEREO, OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+        }
+        listed[1].channels = Some(2);
+        listed[1].communications = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+        listed[1].communications = false;
         assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
     }
 }
