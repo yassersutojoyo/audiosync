@@ -977,4 +977,20 @@ pub(crate) mod tests {
         listed[1].channels = None;
         assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
     }
+
+    // covers: VC75
+    #[test]
+    fn the_cables_16_channel_input_is_never_the_silent_one() {
+        let mut listed = vec![
+            candidate("{0.0.0.00000000}.cable-2", OutputKind::Virtual),
+            candidate("{0.0.0.00000000}.cable-16", OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+        }
+        listed[0].channels = Some(2);
+        listed[0].communications = true;
+        listed[1].channels = Some(16);
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+    }
 }
