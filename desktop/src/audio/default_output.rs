@@ -67,8 +67,8 @@ pub struct Candidate {
     /// The channels of its driver's default format, when they could be read;
     /// only logged, to tell VB-CABLE's endpoints apart.
     pub oem_channels: Option<u16>,
-    /// Further properties read only for the log line (VC75's probe).
-    pub probe: String,
+    /// Its `PKEY_AudioEndpoint_FormFactor`, when it could be read.
+    pub form_factor: Option<u32>,
 }
 
 /// Windows' default output per role, and the active render endpoints.
@@ -146,14 +146,16 @@ fn described(endpoints: &[Candidate]) -> String {
                 channels.map_or("unreadable".to_owned(), |count| count.to_string())
             };
             format!(
-                "{}: vb_cable {}, channels {}, oem channels {}, listened {}, communications {}, {}",
+                "{}: vb_cable {}, channels {}, oem channels {}, form factor {}, listened {}, communications {}",
                 candidate.id,
                 candidate.vb_cable,
                 read(candidate.channels),
                 read(candidate.oem_channels),
+                candidate
+                    .form_factor
+                    .map_or("unreadable".to_owned(), |form| form.to_string()),
                 candidate.listened,
-                candidate.communications,
-                candidate.probe
+                candidate.communications
             )
         })
         .collect::<Vec<_>>()
@@ -517,6 +519,7 @@ impl DefaultSwitch {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::audio::outputs::form_factor;
     use crate::audio::test_cells::SyncRefCell;
     use std::sync::Arc;
 
@@ -669,7 +672,7 @@ pub(crate) mod tests {
             vb_cable: false,
             channels: None,
             oem_channels: None,
-            probe: String::new(),
+            form_factor: None,
         }
     }
 
@@ -1047,5 +1050,28 @@ pub(crate) mod tests {
         assert_eq!(silent_endpoint(&listed, &[]), None);
         listed[1].communications = false;
         assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+    }
+
+    // covers: VC75
+    #[test]
+    fn of_the_cables_two_stereo_inputs_only_the_speakers_one_is_silent() {
+        const WIDE: &str = "{0.0.0.00000000}.{0-line-level}";
+        const STEREO: &str = "{0.0.0.00000000}.{9-speakers}";
+        let mut listed = vec![
+            candidate(WIDE, OutputKind::Virtual),
+            candidate(STEREO, OutputKind::Virtual),
+        ];
+        for cable in &mut listed {
+            cable.vb_cable = true;
+            cable.channels = Some(2);
+        }
+        listed[0].form_factor = Some(form_factor::LINE_LEVEL);
+        listed[1].form_factor = Some(form_factor::SPEAKERS);
+        assert_eq!(silent_endpoint(&listed, &[]), Some(STEREO));
+        listed[1].communications = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+        listed[1].communications = false;
+        listed[1].form_factor = None;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
     }
 }
