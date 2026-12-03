@@ -2,6 +2,30 @@
 
 User-visible changes in each version. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/). Downloads are on the [Releases](https://github.com/yassersutojoyo/audiosync/releases) page.
 
+## [Unreleased]
+
+### Added
+
+- On the Mac, Windows and Linux, a Denon or Marantz receiver that turns its network off in standby shows Standby on its row, with a popover that tells you which receiver setting keeps it reachable. Its row and last name stay in the list when it's asleep when AudioSync starts.
+
+### Changed
+
+- On the Mac, Windows and Linux, each speaker row shows its status as a short word, like Waiting, Needs password or In use, and an info button next to it opens a popover with the rest.
+- On Windows and Linux, the About dialog's text sizes and copyright color, the Guide's headings and list spacing, the Save Curve item's indent, the Add by Address item's position, a missing group member's badge, and the AirPlay Delay row's padding and timer size now match the Mac.
+- On the Mac, Windows and Linux, the note shown when no speaker is found names one fix: on Windows, setting a Public network to Private, otherwise checking that the computer is on the same network as your speakers; on the Mac, allowing Local Network access.
+- On Windows and Linux, when the window's graphics are lost after the app has been running, as after a graphics driver reset, AudioSync starts again in place with your window as it was, instead of quitting with an error box. After a third loss within ten minutes, Windows switches AudioSync to software drawing for good, and on Linux it stops with a message.
+
+### Fixed
+
+- On the Mac, a trackpad tap on the menu bar icon opens the closed panel on the first tap instead of being ignored.
+- On Windows and Linux, the Presets and Equalizer rows stay tall enough for their second line when the left column scrolls, so the curve or preset name no longer runs into the next row, and the dot under Shuffle and Repeat slides with its icon on hover, as on the Mac.
+- On the Mac, Windows and Linux, when another device takes over an AirPlay speaker, AudioSync lets it keep the speaker whichever of the speaker's connections closes first, instead of sometimes taking it back after a second.
+- On Windows, AudioSync picks VB-CABLE's two-channel speakers output as the silent output, never its 16-channel one, which played nothing.
+
+### Security
+
+- On the Mac, Windows and Linux, the curve25519-dalek library is updated to 5.1.0, which clears advisory RUSTSEC-2026-0620. AudioSync never used the affected code, so nothing changes in how it works.
+
 ## [0.9.4] - 2026-11-25
 
 ### Added
