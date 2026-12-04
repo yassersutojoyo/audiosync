@@ -3638,10 +3638,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn airplay_sender_runs(&mut self) {
         for &notice in sender_notices_cleared(SenderNews::Runs) {
             self.clear_if(sender_subject(notice), |message| {
-                matches!(
-                    message,
-                    NoticeMessage::AirPlayStopped | NoticeMessage::AirPlayPtpPortsTaken
-                )
+                matches!(message, NoticeMessage::AirPlayStopped)
             });
         }
         for id in std::mem::take(&mut self.airplay_unrestored) {

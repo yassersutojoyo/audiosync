@@ -1,7 +1,8 @@
 //! The host's side of AirPlay rows and groups: which receiver gets a row
 //! (S222, P176), when a stereo pair or home theater group holds its member
 //! (P176), how a target reads from its members (P176, P181), why an Apple TV
-//! and its home theater group never play at once (P177, P229).
+//! and its home theater group never play at once (P177, P229), and a target
+//! that left discovery while it plays (P176).
 //!
 //! Plain data in and out; the Mac host keeps its own copy in Swift for now.
 
@@ -68,6 +69,13 @@ pub fn home_theater_conflict(
     }
 }
 
+/// Whether a target discovery no longer reports keeps its row: one the
+/// sender plays stays until it is switched off, so its members stay held
+/// and never join twice (P176).
+pub fn target_kept_when_gone(in_sender: bool) -> bool {
+    in_sender
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -110,5 +118,12 @@ mod tests {
             Some(HomeTheaterConflict::GroupPlays)
         );
         assert_eq!(home_theater_conflict(false, false), None);
+    }
+
+    #[test]
+    fn a_target_gone_while_it_plays_is_kept_until_switched_off() {
+        // covers: P176
+        assert!(target_kept_when_gone(true));
+        assert!(!target_kept_when_gone(false));
     }
 }

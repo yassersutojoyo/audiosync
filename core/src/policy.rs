@@ -25,6 +25,7 @@
 //! - [`zones`]: zones, their click plan and the migration from groups (S150, S245 to S248).
 //! - [`presets`]: speaker presets, their recall plan, the current-preset check and the migration from groups (S251 to S254).
 //! - [`remote`]: remote commands from AirPlay speakers (S273 to S279).
+//! - [`wake_resume`]: resuming the player after a sleep (S465).
 
 #![forbid(unsafe_code)]
 
@@ -49,4 +50,5 @@ pub mod session;
 pub mod source;
 pub mod source_quit;
 pub mod speakers;
+pub mod wake_resume;
 pub mod zones;

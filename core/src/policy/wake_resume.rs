@@ -1,12 +1,21 @@
 //! Resume Playback After Sleep (S465): what a sleep notes of the player that
 //! plays, and whether the wake sends that player play.
+//!
+//! Plain data in and out; the Mac host keeps its own copy in Swift for now.
 
 use std::time::{Duration, Instant};
 
 use audiosync_airplay::ap2::session::FEEDBACK_INTERVAL;
 use audiosync_airplay::session::RESPONSE_TIMEOUT;
 
-use super::now_playing::MediaSession;
+/// A media session as the host reads it.
+pub trait Reading {
+    fn app_id(&self) -> &str;
+    fn title(&self) -> &str;
+    fn artist(&self) -> &str;
+    fn album(&self) -> &str;
+    fn playing(&self) -> bool;
+}
 
 /// A wake's Wi-Fi rejoin and AirPlay reconnect take seconds; past 30 s a play
 /// would surprise rather than resume.
@@ -57,25 +66,25 @@ pub fn airplay_back(stale: &mut Vec<String>, playing: &[String], survived: bool)
 
 /// What a sleep notes: the session read last, when it plays while streaming
 /// runs and the switch is on.
-pub fn noted(enabled: bool, streaming: bool, reading: Option<&MediaSession>) -> Option<Noted> {
-    let session = reading.filter(|session| enabled && streaming && session.playing)?;
+pub fn noted<R: Reading>(enabled: bool, streaming: bool, reading: Option<&R>) -> Option<Noted> {
+    let session = reading.filter(|session| enabled && streaming && session.playing())?;
     Some(Noted {
-        app_id: session.app_id.clone(),
-        title: session.title.clone(),
-        artist: session.artist.clone(),
-        album: session.album.clone(),
+        app_id: session.app_id().to_owned(),
+        title: session.title().to_owned(),
+        artist: session.artist().to_owned(),
+        album: session.album().to_owned(),
     })
 }
 
 /// `after`: the reading taken once the outputs were back, `None` until one
 /// came; `Some(None)` when it found no session.
-pub fn decide(
+pub fn decide<R: Reading>(
     enabled: bool,
     noted: Option<&Noted>,
     streaming: bool,
     user_acted: bool,
     outputs_back: bool,
-    after: Option<Option<&MediaSession>>,
+    after: Option<Option<&R>>,
     waited: Duration,
 ) -> Verdict {
     if !enabled {
@@ -100,13 +109,19 @@ pub fn decide(
     let Some(after) = after else {
         return Verdict::Skip("the player quit or no session is read");
     };
-    if after.app_id != noted.app_id {
+    if after.app_id() != noted.app_id {
         return Verdict::Skip("another player is read");
     }
-    if (&after.title, &after.artist, &after.album) != (&noted.title, &noted.artist, &noted.album) {
+    if (after.title(), after.artist(), after.album())
+        != (
+            noted.title.as_str(),
+            noted.artist.as_str(),
+            noted.album.as_str(),
+        )
+    {
         return Verdict::Skip("another song is read");
     }
-    if after.playing {
+    if after.playing() {
         return Verdict::Skip("the player already plays");
     }
     Verdict::Resume
@@ -115,7 +130,43 @@ pub fn decide(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::now_playing::fake::session;
+
+    #[derive(Debug)]
+    struct MediaSession {
+        app_id: String,
+        title: String,
+        artist: String,
+        album: String,
+        playing: bool,
+    }
+
+    impl Reading for MediaSession {
+        fn app_id(&self) -> &str {
+            &self.app_id
+        }
+        fn title(&self) -> &str {
+            &self.title
+        }
+        fn artist(&self) -> &str {
+            &self.artist
+        }
+        fn album(&self) -> &str {
+            &self.album
+        }
+        fn playing(&self) -> bool {
+            self.playing
+        }
+    }
+
+    fn session(app_id: &str, title: &str, playing: bool) -> MediaSession {
+        MediaSession {
+            app_id: app_id.to_owned(),
+            title: title.to_owned(),
+            artist: format!("{title} artist"),
+            album: format!("{title} album"),
+            playing,
+        }
+    }
 
     fn spotify(playing: bool) -> MediaSession {
         session("Spotify.exe", "Song", playing)
@@ -158,7 +209,7 @@ mod tests {
         assert_eq!(noted(false, true, Some(&spotify(true))), None);
         assert_eq!(noted(true, false, Some(&spotify(true))), None);
         assert_eq!(noted(true, true, Some(&spotify(false))), None);
-        assert_eq!(noted(true, true, None), None);
+        assert_eq!(noted::<MediaSession>(true, true, None), None);
     }
 
     // covers: S465

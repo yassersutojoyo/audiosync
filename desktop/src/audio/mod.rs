@@ -78,7 +78,6 @@ pub mod routing;
 pub mod silent_output;
 #[cfg(test)]
 pub mod test_cells;
-pub mod wake_resume;
 #[cfg(windows)]
 pub mod wasapi;
 

@@ -3583,7 +3583,11 @@ impl AirPlaySpeakers {
             .added
             .iter()
             .filter(|(id, _)| {
-                !self.streaming || !self.settings(id).enabled || self.let_go.contains(*id)
+                !reconnect::stays_in_sender(
+                    self.streaming,
+                    self.settings(id).enabled,
+                    self.let_go.contains(*id),
+                )
             })
             .map(|(id, _)| id.clone())
             .collect();
@@ -4350,7 +4354,7 @@ impl AirPlaySpeakers {
                 let id = id.to_string();
                 // One the sender plays stays until it is switched off, so its
                 // members never join twice.
-                if self.added.contains_key(&id) {
+                if group_rules::target_kept_when_gone(self.added.contains_key(&id)) {
                     if self.targets.contains_key(&id) && self.gone_targets.insert(id.clone()) {
                         self.log.log(|| {
                             format!(

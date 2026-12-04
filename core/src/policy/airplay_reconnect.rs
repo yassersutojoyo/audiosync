@@ -1,7 +1,8 @@
 //! The host's side of an AirPlay speaker the sender retries: when the
 //! reconnecting notice shows and clears (S222, S412), a speaker the sender
 //! makes wait (P169, S285), a sender that couldn't start (S101), the PTP
-//! ports notice (S358) and speakers across a sleep (S412). The sender's own
+//! ports notice (S358), speakers across a sleep (S412) and one that left the
+//! network (P215). The sender's own
 //! backoff is the airplay crate's (P142).
 //!
 //! Plain data in and out; the Mac host keeps its own copy in Swift for now.
@@ -209,6 +210,14 @@ pub fn records_wait_for_wake(asleep: bool) -> bool {
     asleep
 }
 
+/// Whether a speaker in the sender stays there: while streaming runs and it
+/// is on, listed or not, as the sender keeps trying to reach it or waits
+/// until it is announced again, and its row stays with it (P215). One the
+/// host let go of leaves.
+pub fn stays_in_sender(streaming: bool, on: bool, let_go: bool) -> bool {
+    streaming && on && !let_go
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -349,5 +358,14 @@ mod tests {
         assert!(!speakers_join(false, false));
         assert!(records_wait_for_wake(true));
         assert!(!records_wait_for_wake(false));
+    }
+
+    #[test]
+    fn a_speaker_that_left_the_network_stays_in_the_sender_until_switched_off() {
+        // covers: P215
+        assert!(stays_in_sender(true, true, false));
+        assert!(!stays_in_sender(true, false, false), "switched off");
+        assert!(!stays_in_sender(false, true, false), "streaming stopped");
+        assert!(!stays_in_sender(true, true, true), "let go");
     }
 }

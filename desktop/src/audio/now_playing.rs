@@ -45,6 +45,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use audiosync_airplay::metadata::{Artwork as SenderArtwork, TrackInfo as TrackFields};
 use audiosync_airplay::sender::{NowPlaying, Progress};
 use audiosync_cast::media::Metadata;
+use audiosync_core::policy::wake_resume::Reading as WakeReading;
 
 use super::cast::CastTrack;
 use crate::debug_log::DebugLog;
@@ -178,6 +179,24 @@ pub struct MediaSession {
     /// The app reports itself paused: false while it plays, and while it is
     /// stopped, changing tracks or opening.
     pub paused: bool,
+}
+
+impl WakeReading for MediaSession {
+    fn app_id(&self) -> &str {
+        &self.app_id
+    }
+    fn title(&self) -> &str {
+        &self.title
+    }
+    fn artist(&self) -> &str {
+        &self.artist
+    }
+    fn album(&self) -> &str {
+        &self.album
+    }
+    fn playing(&self) -> bool {
+        self.playing
+    }
 }
 
 /// Which sessions count, from the capture source.
