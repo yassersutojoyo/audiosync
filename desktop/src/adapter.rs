@@ -74,7 +74,8 @@ use audiosync_core::policy::airplay_pairing::{
     self as pairing_rules, Appeared, EveryTimeAction, EveryTimeListed, OffReason,
 };
 use audiosync_core::policy::airplay_reconnect::{
-    NoticeClear, NoticeEnd, notice_clear, ptp_notice_clears, ptp_notice_raised,
+    NoticeClear, NoticeEnd, SenderNews, SenderNotice, notice_clear, ptp_notice_clears,
+    ptp_notice_raised, sender_notices_cleared,
 };
 use audiosync_core::policy::airplay_standby::StandbyMarks;
 use audiosync_core::policy::auto_connect;
@@ -2338,8 +2339,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.ptp_taken = None;
         self.ptp_off.clear();
         self.ptp_played = false;
-        self.notices
-            .clear(&[NoticeSubject::AirPlay, NoticeSubject::AirPlayPtp]);
+        let subjects: Vec<_> = sender_notices_cleared(SenderNews::Starts)
+            .iter()
+            .map(|&notice| sender_subject(notice))
+            .collect();
+        self.notices.clear(&subjects);
         self.audio.retry_airplay();
         self.take_events();
     }
@@ -3632,9 +3636,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// 10 s after a failed start, S101): its stopped notice goes, and the
     /// speakers saved as on switch on as at a launch with a sender.
     fn airplay_sender_runs(&mut self) {
-        self.clear_if(NoticeSubject::AirPlay, |message| {
-            matches!(message, NoticeMessage::AirPlayStopped)
-        });
+        for &notice in sender_notices_cleared(SenderNews::Runs) {
+            self.clear_if(sender_subject(notice), |message| {
+                matches!(
+                    message,
+                    NoticeMessage::AirPlayStopped | NoticeMessage::AirPlayPtpPortsTaken
+                )
+            });
+        }
         for id in std::mem::take(&mut self.airplay_unrestored) {
             if !self.is_hidden(&airplay_key(&id))
                 && self.audio.set_airplay_enabled(&id, true).is_err()
@@ -3729,17 +3738,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .into_iter()
             .filter(|id| {
                 let key = airplay_key(id);
+                let marked = self.auto_connect.contains(&key);
                 let hidden = self.is_hidden(&key);
-                pairing_rules::auto_connects(Appeared {
-                    auto_connect: auto_connect::switches_on(
-                        self.auto_connect.contains(&key),
+                auto_connect::switches_on(marked, hidden, self.auto_connect_skipped)
+                    && pairing_rules::auto_connects(Appeared {
+                        auto_connect: marked,
                         hidden,
-                        self.auto_connect_skipped,
-                    ),
-                    hidden,
-                    refused: self.airplay_refused.contains_key(id),
-                    every_time: false,
-                })
+                        refused: self.airplay_refused.contains_key(id),
+                        every_time: false,
+                    })
             })
             .collect();
         if hits.is_empty() {
@@ -4281,8 +4288,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             format!("the user switched {} {state}", self.airplay_name(id))
         });
         if on {
-            // A new attempt.
-            self.notices.clear(&[airplay_subject(id)]);
+            self.end_reconnect_notice(id, NoticeEnd::SwitchedOn);
         }
         if let Err(problem) = self.switch_airplay_by_user(id, on) {
             self.airplay_switch_failed(id, problem);
@@ -6720,6 +6726,13 @@ fn speaker_subject(endpoint_id: &str) -> NoticeSubject {
 /// What a notice about one AirPlay speaker is about.
 fn airplay_subject(id: &str) -> NoticeSubject {
     NoticeSubject::Speaker(SpeakerKey::AirPlay(id.to_owned()))
+}
+
+fn sender_subject(notice: SenderNotice) -> NoticeSubject {
+    match notice {
+        SenderNotice::Stopped => NoticeSubject::AirPlay,
+        SenderNotice::PtpPorts => NoticeSubject::AirPlayPtp,
+    }
 }
 
 /// How an AirPlay speaker's row shows whether it can play.

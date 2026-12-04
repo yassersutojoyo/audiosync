@@ -92,6 +92,8 @@ pub enum NoticeEnd {
     LeftNetwork,
     /// It left the sender, or its row went: nothing retries it.
     LeftSender,
+    /// The user switched it on: a new attempt, so its old notice goes (S223).
+    SwitchedOn,
 }
 
 /// Which of a speaker's notices clear.
@@ -103,7 +105,7 @@ pub enum NoticeClear {
 
 pub fn notice_clear(end: NoticeEnd) -> NoticeClear {
     match end {
-        NoticeEnd::Plays => NoticeClear::All,
+        NoticeEnd::Plays | NoticeEnd::SwitchedOn => NoticeClear::All,
         NoticeEnd::WaitOver | NoticeEnd::LeftNetwork | NoticeEnd::LeftSender => {
             NoticeClear::Reconnecting
         }
@@ -153,6 +155,32 @@ impl SenderRestart {
 
     pub fn pending(&self) -> bool {
         self.polls_left.is_some()
+    }
+}
+
+/// What the host learns of its sender.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderNews {
+    /// A new one is asked for (Retry, Refresh Devices after it stopped).
+    Starts,
+    /// One runs, maybe started after launch.
+    Runs,
+}
+
+/// A notice about the sender as a whole, not one speaker.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SenderNotice {
+    Stopped,
+    PtpPorts,
+}
+
+/// The sender notices that go (S101, S358): a new sender binds the PTP
+/// ports anew and reports a clash itself, while a PTP notice a running one
+/// raised stands.
+pub fn sender_notices_cleared(news: SenderNews) -> &'static [SenderNotice] {
+    match news {
+        SenderNews::Starts => &[SenderNotice::Stopped, SenderNotice::PtpPorts],
+        SenderNews::Runs => &[SenderNotice::Stopped],
     }
 }
 
@@ -262,6 +290,25 @@ mod tests {
         ] {
             assert_eq!(notice_clear(end), NoticeClear::Reconnecting);
         }
+    }
+
+    #[test]
+    fn switching_a_speaker_on_clears_its_old_notice() {
+        // covers: S223
+        assert_eq!(notice_clear(NoticeEnd::SwitchedOn), NoticeClear::All);
+    }
+
+    #[test]
+    fn a_new_sender_clears_the_stopped_and_ptp_notices_and_a_running_one_only_the_stopped() {
+        // covers: S101, S358
+        assert_eq!(
+            sender_notices_cleared(SenderNews::Starts),
+            [SenderNotice::Stopped, SenderNotice::PtpPorts]
+        );
+        assert_eq!(
+            sender_notices_cleared(SenderNews::Runs),
+            [SenderNotice::Stopped]
+        );
     }
 
     #[test]
