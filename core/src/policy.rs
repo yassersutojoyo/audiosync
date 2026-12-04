@@ -12,6 +12,7 @@
 //! - [`airplay_pairing`]: the host's side of pairing AirPlay speakers, their PIN and password prompts and the pairings file's notices, with the switches where the hosts still differ (S222 to S224, S349).
 //! - [`airplay_reconnect`]: the host's side of AirPlay speakers the sender retries or makes wait, of a sender that couldn't start, of the PTP ports notice and of speakers across a sleep (S101, S222, S285, S358, S412).
 //! - [`airplay_volume`]: the host's side of an AirPlay speaker's own volume: its reads, their echo window, the held slider, the level kept for the next session and the explicit pause's timing, with the switch where the hosts still differ (S271, S291, P213).
+//! - [`auto_connect`]: which speakers auto-connect switches on, at launch and when they appear (S383).
 //! - [`delay`]: local output delays and the local delay model (S3, S79, S124, S172 to S179).
 //! - [`on_demand`]: lasting sound in the source, yielding a speaker another sender took, and releasing speakers when nothing plays (S481 to S483).
 //! - [`device_volume`]: an output device's own volume and mute, and the fix (S192 to S202).
@@ -36,6 +37,7 @@ pub mod airplay_pairing;
 pub mod airplay_reconnect;
 pub mod airplay_standby;
 pub mod airplay_volume;
+pub mod auto_connect;
 pub mod call_listeners;
 pub mod capture;
 pub mod delay;

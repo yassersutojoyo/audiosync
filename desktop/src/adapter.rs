@@ -77,6 +77,7 @@ use audiosync_core::policy::airplay_reconnect::{
     NoticeClear, NoticeEnd, notice_clear, ptp_notice_clears, ptp_notice_raised,
 };
 use audiosync_core::policy::airplay_standby::StandbyMarks;
+use audiosync_core::policy::auto_connect;
 use audiosync_core::policy::delay::{
     native_airplay_adjustment_ms, native_airplay_latency_ms, sanitize_airplay_adjustment_ms,
     sanitize_offset_ms,
@@ -981,7 +982,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 self.audio.set_output_delay(id, speaker.delay_ms);
             }
             self.audio.set_output_volume(id, speaker.volume);
-            if speaker.enabled && !self.is_hidden(&speaker_key(id)) && !self.auto_connect_skipped {
+            if auto_connect::switches_on(
+                speaker.enabled,
+                self.is_hidden(&speaker_key(id)),
+                self.auto_connect_skipped,
+            ) {
                 // Nothing streams yet, so this only marks it on.
                 let _ = self.audio.set_output_enabled(id, true);
             }
@@ -1003,10 +1008,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .restore_airplay_standby_marks(marks, saved.standby_names.clone());
         for (id, speaker) in &saved.airplay {
             self.audio.set_airplay_volume(id, speaker.volume);
-            if speaker.enabled
-                && !self.is_hidden(&airplay_key(id))
-                && !self.auto_connect_skipped
-                && self.audio.set_airplay_enabled(id, true).is_err()
+            if auto_connect::switches_on(
+                speaker.enabled,
+                self.is_hidden(&airplay_key(id)),
+                self.auto_connect_skipped,
+            ) && self.audio.set_airplay_enabled(id, true).is_err()
             {
                 self.airplay_unrestored.insert(id.clone());
             }
@@ -1067,8 +1073,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
         }
         if let Some(id) = &saved.cast_on
-            && !self.is_hidden(&cast_key(id))
-            && !self.auto_connect_skipped
+            && auto_connect::switches_on(
+                true,
+                self.is_hidden(&cast_key(id)),
+                self.auto_connect_skipped,
+            )
             && !self.audio.turn_cast_on_when_listed(id)
         {
             self.cast_unrestored = Some(id.clone());
@@ -3720,15 +3729,20 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .into_iter()
             .filter(|id| {
                 let key = airplay_key(id);
+                let hidden = self.is_hidden(&key);
                 pairing_rules::auto_connects(Appeared {
-                    auto_connect: self.auto_connect.contains(&key),
-                    hidden: self.is_hidden(&key),
+                    auto_connect: auto_connect::switches_on(
+                        self.auto_connect.contains(&key),
+                        hidden,
+                        self.auto_connect_skipped,
+                    ),
+                    hidden,
                     refused: self.airplay_refused.contains_key(id),
                     every_time: false,
                 })
             })
             .collect();
-        if hits.is_empty() || self.auto_connect_skipped {
+        if hits.is_empty() {
             return;
         }
         self.log.log(|| {
@@ -3901,10 +3915,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .iter()
             .filter(|id| {
                 let key = speaker_key(id);
-                self.auto_connect.contains(&key) && !self.is_hidden(&key)
+                auto_connect::switches_on(
+                    self.auto_connect.contains(&key),
+                    self.is_hidden(&key),
+                    self.auto_connect_skipped,
+                )
             })
             .collect();
-        if hits.is_empty() || self.auto_connect_skipped {
+        if hits.is_empty() {
             return;
         }
         self.log.log(|| {
