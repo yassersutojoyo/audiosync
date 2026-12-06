@@ -87,10 +87,10 @@ jobs:
       - name: Toolchain versions (Swift)
         run: swift --version
 
-      - name: Rust toolchain (1.99.1, with the Apple silicon and Intel targets)
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           rustc --version
 
@@ -255,10 +255,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with the Apple silicon and Intel targets)
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
 
       - name: Build the app (./build.sh --no-install, with the local identity make-local-cert.sh creates)

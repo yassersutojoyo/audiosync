@@ -1,0 +1,3 @@
+# New crate versions are picked up only after three days on the registry.
+[registry]
+global-min-publish-age = "3 days"

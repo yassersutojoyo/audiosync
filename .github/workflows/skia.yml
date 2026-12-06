@@ -20,7 +20,9 @@ jobs:
       fail-fast: false
       matrix:
         target: [x86_64-pc-windows-msvc, aarch64-pc-windows-msvc]
-    runs-on: windows-latest
+    # The VS 2026 image's C++ library (MSVC 14.52) needs Clang 22, and its LLVM is
+    # 20.1.8; the VS 2022 image builds Skia with the same LLVM.
+    runs-on: windows-2022
     # windows.yml and msix.yml call this together; queueing them per target lets
     # the second one find the archive the first just saved.
     concurrency:
@@ -36,10 +38,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with the ${{ matrix.target }} target)
+      - name: Rust toolchain (1.100.1, with the ${{ matrix.target }} target)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add ${{ matrix.target }}
           rustc --version
 

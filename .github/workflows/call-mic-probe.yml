@@ -49,10 +49,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1)
+      - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add x86_64-pc-windows-msvc
 
       - name: Skia cache key

@@ -248,7 +248,7 @@ The AppImage is built by `.github/workflows/linux.yml` on ubuntu-24.04, so glibc
 
 #### Building on Linux
 
-This is what `.github/workflows/linux.yml` does, on Ubuntu 24.04 with Rust 1.99.1 (`desktop/` needs 1.99 or newer). First the libraries for Slint, the Cast sender's OpenSSL and the PipeWire client, whose bindings need libclang:
+This is what `.github/workflows/linux.yml` does, on Ubuntu 24.04 with Rust 1.100.1 (`desktop/` needs 1.100 or newer). First the libraries for Slint, the Cast sender's OpenSSL and the PipeWire client, whose bindings need libclang:
 
 ```bash
 sudo apt-get install libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \

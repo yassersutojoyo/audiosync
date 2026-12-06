@@ -94,10 +94,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1)
+      - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustc --version
 
       # Build: Slint's fonts and windows, the Cast sender's OpenSSL, the PipeWire

@@ -84,10 +84,10 @@ jobs:
       - name: The heard-once check tells once from twice (heard.py --self-test)
         run: python3 -I scripts/stranger/heard.py --self-test
 
-      - name: Rust toolchain (1.99.1)
+      - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
       # Build: as linux.yml. On ubuntu the session's desktop stand-ins:
       # PipeWire, WirePlumber, its PulseAudio server and tools, Xvfb, a session
@@ -219,10 +219,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1)
+      - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add x86_64-pc-windows-msvc
 
       - name: Skia cache key

@@ -68,10 +68,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with rustfmt and clippy)
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
           rustc --version
 
       - name: Format
@@ -99,10 +99,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1)
+      - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
       - name: Cells
         run: bash scripts/fake_tv_cells.sh --pause-minutes 1

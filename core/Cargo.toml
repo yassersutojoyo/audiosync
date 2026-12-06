@@ -2,7 +2,7 @@
 name = "audiosync-core"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.99"
+rust-version = "1.100"
 license = "GPL-3.0-or-later"
 description = "Platform-independent audio core of AudioSync: delay ring buffer, drift correction, resampling, equalizer, volume and sync policy, plus the C interface of AudioSync's own AirPlay and Google Cast senders."
 repository = "https://github.com/yassersutojoyo/audiosync"

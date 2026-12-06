@@ -29,7 +29,7 @@ def main(argv: list[str]) -> int:
         return 2
     profile, store = pathlib.Path(argv[1]), pathlib.Path(argv[2])
     builds = sorted(
-        (p for p in profile.glob("build/skia-bindings-*/out/skia") if (p / "bindings.rs").is_file()),
+        (p for p in profile.glob("build/skia-bindings/*/out/skia") if (p / "bindings.rs").is_file()),
         key=lambda p: (p / "bindings.rs").stat().st_mtime,
     )
     if not builds:
@@ -39,9 +39,9 @@ def main(argv: list[str]) -> int:
     if len(argv) == 5:
         tag, key = argv[3], argv[4]
     else:
-        found = TRIED.search((skia.parent.parent / "output").read_text(encoding="utf-8", errors="replace"))
+        found = TRIED.search((skia.parent.parent / "run" / "stdout").read_text(encoding="utf-8", errors="replace"))
         if not found:
-            print(f"no tag and key in {skia.parent.parent / 'output'}", file=sys.stderr)
+            print(f"no tag and key in {skia.parent.parent / 'run' / 'stdout'}", file=sys.stderr)
             return 1
         tag, key = found.groups()
     files = sorted(p for p in skia.iterdir() if p.is_file() and NAMES.match(p.name))

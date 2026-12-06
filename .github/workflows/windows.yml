@@ -78,10 +78,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with rustfmt and clippy)
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
           rustc --version
 
       - name: Skia cache key
@@ -120,10 +120,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with rustfmt and clippy)
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
           rustc --version
 
       # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
@@ -277,10 +277,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Rust toolchain (1.99.1, with the ${{ matrix.target }} target)
+      - name: Rust toolchain (1.100.1, with the ${{ matrix.target }} target)
         run: |
-          rustup toolchain install 1.99.1 --profile minimal
-          rustup default 1.99.1
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustup target add ${{ matrix.target }}
           rustc --version
 
