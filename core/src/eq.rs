@@ -878,7 +878,8 @@ struct Limiter {
     touched: Box<[bool]>,
     slot: usize,
     /// Ascending minimum queue of (frame count, target gain) over the newest
-    /// `lookahead + 1` frames, circular.
+    /// `lookahead + 1` frames, circular; it holds one more between a push
+    /// and the pop of the frame that left the window.
     queue: Box<[(u64, f64)]>,
     front: usize,
     queued: usize,
@@ -899,7 +900,7 @@ impl Limiter {
             delayed: vec![[0.0; 2]; MAX_LOOKAHEAD_FRAMES].into_boxed_slice(),
             touched: vec![false; MAX_LOOKAHEAD_FRAMES].into_boxed_slice(),
             slot: 0,
-            queue: vec![(0, 1.0); MAX_LOOKAHEAD_FRAMES + 1].into_boxed_slice(),
+            queue: vec![(0, 1.0); MAX_LOOKAHEAD_FRAMES + 2].into_boxed_slice(),
             front: 0,
             queued: 0,
             count: 0,
@@ -999,6 +1000,19 @@ mod tests {
                 [x, x]
             })
             .collect()
+    }
+
+    #[test]
+    fn the_limiter_buffers_hold_the_window_at_every_rate() {
+        let limiter = Limiter::new();
+        for rate in [
+            8_000.0, 11_025.0, 16_000.0, 22_050.0, 32_000.0, 44_100.0, 48_000.0, 88_200.0,
+            96_000.0, 176_400.0, 192_000.0, 352_800.0, 384_000.0, 768_000.0,
+        ] {
+            let span = lookahead_frames(rate);
+            assert!(span + 2 <= limiter.queue.len(), "{rate}");
+            assert!(span <= limiter.delayed.len() && span <= limiter.recent.len());
+        }
     }
 
     fn snapshot_of(k: u64) -> Snapshot {
