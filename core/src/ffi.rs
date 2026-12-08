@@ -571,33 +571,22 @@ pub unsafe extern "C" fn asc_eq_nan_resets(eq: *const AscEqualizer) -> u64 {
     })
 }
 
-/// Control thread: a local output's linear `gain` with the equalizer's
-/// headroom cut given back as far as unity allows (S26, S71); the dB given
-/// back goes to `returned_db` when it isn't null. A null handle gives `gain`.
+/// Control thread: the limiter's deepest gain reduction in dB since the last
+/// call, for the debug log (S26). A null handle gives 0.
 ///
 /// # Safety
 ///
 /// `eq` is null or a live handle, called under the threading contract (a
-/// control call); `returned_db` is null or points to a writable double.
+/// control call).
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn asc_eq_returned_gain(
-    eq: *const AscEqualizer,
-    gain: f64,
-    returned_db: *mut f64,
-) -> f64 {
-    guard(gain, || {
-        let (played, db) = if eq.is_null() {
-            (gain, 0.0)
-        } else {
-            // SAFETY: the handle is live; the control thread reads only the
-            // `control` field, which the capture thread never touches.
-            unsafe { &(*eq).control }.returned_gain(gain)
-        };
-        if !returned_db.is_null() {
-            // SAFETY: non-null, and by the caller's contract writable.
-            unsafe { *returned_db = db };
+pub unsafe extern "C" fn asc_eq_take_gain_reduction_db(eq: *const AscEqualizer) -> f64 {
+    guard(0.0, || {
+        if eq.is_null() {
+            return 0.0;
         }
-        played
+        // SAFETY: the handle is live; the control thread reads only the
+        // `control` field, which the capture thread never touches.
+        unsafe { &(*eq).control }.take_gain_reduction_db()
     })
 }
 
@@ -2023,9 +2012,7 @@ mod tests {
             assert!(!asc_eq_set_sample_rate(std::ptr::null_mut(), 48_000.0));
             asc_eq_process(std::ptr::null_mut(), block.as_mut_ptr(), 4);
             assert_eq!(asc_eq_nan_resets(std::ptr::null()), 0);
-            let returned = asc_eq_returned_gain(std::ptr::null(), 0.5, std::ptr::null_mut());
-            assert_eq!(returned, 0.5);
-            asc_eq_give_back(std::ptr::null(), std::ptr::null_mut(), 0.5);
+            assert_eq!(asc_eq_take_gain_reduction_db(std::ptr::null()), 0.0);
             asc_apply_gain(std::ptr::null_mut(), 4, 0.5);
         }
         assert_eq!(block, copy);
@@ -2666,7 +2653,7 @@ mod realtime {
                                     -1.0,
                                     gains.as_ptr(),
                                 );
-                                asc_eq_give_back(eq_h.get(), renderer_h.get(), 0.5);
+                                asc_eq_take_gain_reduction_db(eq_h.get());
                             }
                             if round % 777 == 0 {
                                 asc_reader_reset_prime(far_h.get());

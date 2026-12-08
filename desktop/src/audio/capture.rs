@@ -1741,7 +1741,7 @@ mod tests {
             2,
             false,
         );
-        assert_eq!(newest(&ring, 2), [0.3, 0.4, 0.7, 0.8]);
+        assert_eq!(out(&ring, &mut converter, 2), [0.3, 0.4, 0.7, 0.8]);
     }
 
     // covers: S10
@@ -2459,6 +2459,14 @@ mod tests {
         }
     }
 
+    /// The `frames` frames pushed last, once silence has pushed them through
+    /// the equalizer limiter's delay (S26).
+    fn out(ring: &Arc<Ring>, converter: &mut CaptureConverter, frames: usize) -> Vec<f32> {
+        let held = audiosync_core::eq::lookahead_frames(f64::from(SESSION_RATE));
+        converter.push(&[], held, true);
+        newest(ring, frames)
+    }
+
     fn f32_bytes(samples: &[f32]) -> Vec<u8> {
         samples.iter().flat_map(|s| s.to_le_bytes()).collect()
     }
@@ -2604,7 +2612,7 @@ mod tests {
         let samples: Vec<f32> = (0..3000).map(|i| (i as f32 / 3000.0) - 0.5).collect();
         converter.push(&f32_bytes(&samples), 1500, false);
         assert_eq!(ring.frames_written(), LEAD_IN + 1500);
-        assert_eq!(newest(&ring, 1500), samples);
+        assert_eq!(out(&ring, &mut converter, 1500), samples);
     }
 
     // covers: S355
@@ -2620,7 +2628,7 @@ mod tests {
         let samples: [i16; 4] = [i16::MIN, 16_384, 0, -16_384];
         let bytes: Vec<u8> = samples.iter().flat_map(|s| s.to_le_bytes()).collect();
         converter.push(&bytes, 2, false);
-        assert_eq!(newest(&ring, 2), [-1.0, 0.5, 0.0, -0.5]);
+        assert_eq!(out(&ring, &mut converter, 2), [-1.0, 0.5, 0.0, -0.5]);
     }
 
     // covers: S16
@@ -2631,7 +2639,7 @@ mod tests {
         converter.push(&f32_bytes(&[0.25; 8]), 4, false);
         converter.push(&f32_bytes(&[0.75; 8]), 4, true);
         assert_eq!(ring.frames_written(), LEAD_IN + 8);
-        let out = newest(&ring, 8);
+        let out = out(&ring, &mut converter, 8);
         assert_eq!(&out[..8], &[0.25; 8]);
         assert_eq!(&out[8..], &[0.0; 8]);
     }
@@ -2647,7 +2655,10 @@ mod tests {
         };
         let mut converter = new_converter(format, writer).unwrap();
         converter.push(&f32_bytes(&[0.1, 0.2, 0.3]), 3, false);
-        assert_eq!(newest(&ring, 3), [0.1, 0.1, 0.2, 0.2, 0.3, 0.3]);
+        assert_eq!(
+            out(&ring, &mut converter, 3),
+            [0.1, 0.1, 0.2, 0.2, 0.3, 0.3]
+        );
     }
 
     // covers: S16
@@ -2672,7 +2683,7 @@ mod tests {
             .collect();
         converter.push(&f32_bytes(&samples), frames, false);
         assert_eq!(ring.frames_written(), LEAD_IN + frames as u64);
-        assert_eq!(newest(&ring, frames), samples);
+        assert_eq!(out(&ring, &mut converter, frames), samples);
     }
 
     // covers: S355
@@ -2821,11 +2832,15 @@ mod tests {
         )
         .unwrap();
         converter.push(&f32_bytes(&[0.25; 8]), 4, false);
-        assert_eq!(newest(&ring, 4), [0.25; 8], "off, audio passes unchanged");
+        assert_eq!(
+            out(&ring, &mut converter, 4),
+            [0.25; 8],
+            "off, audio passes unchanged"
+        );
 
         control.set_settings(preamp_only(6.0));
-        // Past the 10 ms on ramp (S28).
-        converter.push(&f32_bytes(&[0.25; 960]), 480, false);
+        // Past the 10 ms on ramp (S28) and the limiter's 2 ms delay (S26).
+        converter.push(&f32_bytes(&[0.25; 1920]), 960, false);
         converter.push(&f32_bytes(&[0.25; 8]), 4, false);
         let raised = 0.25 * 10f32.powf(6.0 / 20.0);
         for sample in newest(&ring, 4) {

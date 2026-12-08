@@ -538,11 +538,10 @@ void asc_eq_process(AscEqualizer *eq, float *interleaved, size_t frames);
 uint64_t asc_eq_nan_resets(const AscEqualizer *eq);
 
 /*
- * Control thread: a local output's linear gain with the equalizer's headroom
- * cut given back as far as unity allows (S26, S71). The dB given back goes to
- * returned_db when it isn't NULL. A NULL eq gives gain unchanged.
+ * Control thread: the limiter's deepest gain reduction in dB since the last
+ * call, for the debug log (S26). A NULL eq gives 0.
  */
-double asc_eq_returned_gain(const AscEqualizer *eq, double gain, double *returned_db);
+double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
 
 /* ---- Delay ring, writer and readers ------------------------------------- */
 
@@ -891,14 +890,6 @@ void asc_renderer_set_gain(AscRenderer *renderer, float gain);
 
 /* Any thread: the gain last set. */
 float asc_renderer_gain(const AscRenderer *renderer);
-
-/*
- * Control thread: sets the renderer's linear gain with each headroom cut of
- * eq given back from the ring frame it starts at, so the gain changes with
- * the first frame equalized with that cut (S26, S71). A NULL eq sets gain
- * as is.
- */
-void asc_eq_give_back(const AscEqualizer *eq, AscRenderer *renderer, double gain);
 
 /*
  * Any thread: a new delay in capture-rate frames. A renderer that plays
@@ -1999,13 +1990,6 @@ void asc_airplay_read_volumes(AscAirPlay *airplay);
 void asc_airplay_set_master(AscAirPlay *airplay, double master);
 
 /*
- * Takes the equalizer's headroom cut (gains_db holds ASC_EQ_BANDS values, at
- * 48 kHz), which the stream's gain gives back under the master as far as
- * unity allows (S26, S413). Returns false when airplay or gains_db is NULL.
- */
-bool asc_airplay_set_equalizer(AscAirPlay *airplay, bool enabled, const double *gains_db);
-
-/*
  * Holds every speaker back by hold_back_ms on top of L, live, and every
  * speaker added later, so they meet an output that plays later than L, such
  * as a Google Cast speaker with a longer offset. The sender caps a speaker's
@@ -2580,13 +2564,6 @@ bool asc_cast_step_volume(AscCast *cast, bool up);
  * no device is sent a volume (S415). A master that isn't finite is ignored.
  */
 void asc_cast_set_master(AscCast *cast, double master);
-
-/*
- * Takes the equalizer's headroom cut (gains_db holds ASC_EQ_BANDS values, at
- * 48 kHz), which the master's gain gives back as far as unity allows (S26,
- * S415). Returns false when cast or gains_db is NULL.
- */
-bool asc_cast_set_equalizer(AscCast *cast, bool enabled, const double *gains_db);
 
 /*
  * The speaker's zone level (0 to 1, 1 outside a zone) on a Cast speaker's

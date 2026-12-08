@@ -710,8 +710,7 @@ final class StreamEngine {
         guard let renderer = parts.makeRenderer(captureRate: capture.sampleRate) else {
             throw OutputRenderer.StartFailure.coreUnavailable
         }
-        let (played, returnedDb) = parts.equalizer.returnedGain(gain)
-        renderer.setGain(linear: gain, givingBack: parts.equalizer)
+        renderer.setGain(linear: gain)
         renderer.onDeviceGone = { [weak self, weak renderer] in
             guard let self, let renderer else { return }
             self.handleOutputLost(uid, renderer, .deviceGone)
@@ -732,8 +731,8 @@ final class StreamEngine {
         try renderer.start(on: device, captureRate: capture.sampleRate, delayMs: delayMs)
         renderers[uid] = renderer
         attachTokens.attached(uid)
-        DebugTrace.log("[AudioSync] output added: \(uid) on device \(device), delay \(delayMs) ms, gain \(played), "
-            + "EQ headroom returned \(String(format: "%.2f", returnedDb)) dB")
+        DebugTrace.log("[AudioSync] output added: \(uid) on device \(device), delay \(delayMs) ms, gain \(gain), "
+            + "EQ limiter took up to \(String(format: "%.2f", parts.equalizer.takeGainReductionDb())) dB")
         if DebugTrace.enabled {
             DispatchQueue.main.asyncAfter(deadline: .now() + 60) { [weak self, weak renderer] in
                 guard let self, let renderer, self.renderers[uid] === renderer else { return }
@@ -838,19 +837,23 @@ final class StreamEngine {
             + "output latency \(renderer.outputLatencyNs / 1000) µs"
     }
 
-    /// A new linear gain for output `uid`, with the equalizer's headroom cut
-    /// given back (S26, S71), applied from its next callback (S64).
+    /// A new linear gain for output `uid`, applied from its next callback (S64).
     func setGain(uid: String, g: Double) {
-        renderers[uid]?.setGain(linear: g, givingBack: parts?.equalizer)
+        renderers[uid]?.setGain(linear: g)
     }
 
-    /// Logs the gain output `uid` plays linear gain `g` at, the equalizer's
-    /// headroom cut given back; nothing when it isn't playing.
-    func logGain(uid: String, g: Double) {
-        guard DebugTrace.enabled, renderers[uid] != nil, let parts else { return }
-        let (played, returnedDb) = parts.equalizer.returnedGain(g)
-        DebugTrace.log("[AudioSync] output gain: \(uid), gain \(String(format: "%.3f", played)), "
-            + "EQ headroom returned \(String(format: "%.2f", returnedDb)) dB")
+    /// The equalizer limiter's deepest gain reduction in dB since the last
+    /// call, for the debug log (S26).
+    func takeLimiterDb() -> Double {
+        parts?.equalizer.takeGainReductionDb() ?? 0
+    }
+
+    /// Logs output `uid`'s linear gain `g` and the limiter's `limiterDb`;
+    /// nothing when it isn't playing.
+    func logGain(uid: String, g: Double, limiterDb: Double) {
+        guard DebugTrace.enabled, renderers[uid] != nil else { return }
+        DebugTrace.log("[AudioSync] output gain: \(uid), gain \(String(format: "%.3f", g)), "
+            + "EQ limiter took up to \(String(format: "%.2f", limiterDb)) dB")
     }
 
     /// The device of output `uid` is gone (S68), its render callback stopped

@@ -21,9 +21,7 @@
 
 use std::f64::consts::PI;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, AtomicUsize, Ordering};
-
-use crate::volume::{GAIN_STEPS, SharedGain};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 #[cfg(not(target_has_atomic = "64"))]
 compile_error!(
@@ -58,6 +56,17 @@ pub const GAIN_STEP_DB: f64 = 0.5;
 
 /// Length of the dry/wet ramp when the equalizer is turned on or off (S27, S28).
 const TOGGLE_RAMP_SECONDS: f64 = 0.010;
+
+/// How far the peak limiter looks ahead, and so how long the stage delays
+/// every frame, equalizer on or off (S26).
+const LOOKAHEAD_SECONDS: f64 = 0.002;
+
+/// Time constant of the limiter's return to unity after a peak (S26).
+const RELEASE_SECONDS: f64 = 0.150;
+
+/// The lookahead at the highest capture rate, 384 kHz (S16); buffers are
+/// sized for it once, so a rate change never allocates on the capture thread.
+const MAX_LOOKAHEAD_FRAMES: usize = 768;
 
 /// Equalizer settings as the host persists them (S24).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -380,15 +389,27 @@ pub fn design_bands(gains_db: &[f64; BAND_COUNT], sample_rate: f64) -> [Biquad; 
     std::array::from_fn(|band| Biquad::peaking(BAND_CENTERS_HZ[band], gains_db[band], sample_rate))
 }
 
+/// How many frames the limiter delays every frame at `sample_rate`, the
+/// equalizer on or off (S26).
+pub fn lookahead_frames(sample_rate: f64) -> usize {
+    ((LOOKAHEAD_SECONDS * sample_rate).round() as usize).clamp(1, MAX_LOOKAHEAD_FRAMES)
+}
+
 /// Everything the capture thread needs for one block, copied as a whole.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Snapshot {
     enabled: bool,
-    /// Linear preamp factor, 10^(preamp/20), with the headroom of S26 taken off.
+    /// Linear preamp factor, 10^(preamp/20).
     preamp: f64,
     bands: [Biquad; BAND_COUNT],
     /// Output frames of the on/off ramp at the design rate (S27, S28).
     fade_frames: u64,
+    /// The limiter's lowest gain, 10^(-P/20), so it never plays quieter than
+    /// a fixed cut of the cascade peak P would (S26).
+    floor: f64,
+    /// Limiter lookahead in frames and release coefficient per frame (S26).
+    lookahead: u64,
+    release: f64,
     /// Changes with every rate change; a processor that adopts a set with a new
     /// epoch zeroes its filter state first (S30).
     epoch: u64,
@@ -396,12 +417,15 @@ struct Snapshot {
 
 impl Snapshot {
     fn design(settings: &EqSettings, sample_rate: f64, epoch: u64) -> Snapshot {
-        let headroom_db = cascade_peak_db(&settings.gains_db, sample_rate).max(0.0);
+        let peak_db = cascade_peak_db(&settings.gains_db, sample_rate).max(0.0);
         Snapshot {
             enabled: settings.enabled,
-            preamp: 10f64.powf((settings.preamp_db - headroom_db) / 20.0),
+            preamp: 10f64.powf(settings.preamp_db / 20.0),
             bands: design_bands(&settings.gains_db, sample_rate),
             fade_frames: (TOGGLE_RAMP_SECONDS * sample_rate).round().max(1.0) as u64,
+            floor: 10f64.powf(-peak_db / 20.0),
+            lookahead: lookahead_frames(sample_rate) as u64,
+            release: 1.0 - (-1.0 / (RELEASE_SECONDS * sample_rate)).exp(),
             epoch,
         }
     }
@@ -414,6 +438,9 @@ struct SharedSet {
     preamp: AtomicU64,
     bands: [[AtomicU64; 5]; BAND_COUNT],
     fade_frames: AtomicU64,
+    floor: AtomicU64,
+    lookahead: AtomicU64,
+    release: AtomicU64,
     epoch: AtomicU64,
 }
 
@@ -424,6 +451,9 @@ impl SharedSet {
             preamp: AtomicU64::new(0),
             bands: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
             fade_frames: AtomicU64::new(0),
+            floor: AtomicU64::new(0),
+            lookahead: AtomicU64::new(0),
+            release: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
         };
         set.store(snapshot);
@@ -443,6 +473,11 @@ impl SharedSet {
         }
         self.fade_frames
             .store(snapshot.fade_frames, Ordering::Relaxed);
+        self.floor
+            .store(snapshot.floor.to_bits(), Ordering::Relaxed);
+        self.lookahead.store(snapshot.lookahead, Ordering::Relaxed);
+        self.release
+            .store(snapshot.release.to_bits(), Ordering::Relaxed);
         self.epoch.store(snapshot.epoch, Ordering::Relaxed);
     }
 
@@ -463,6 +498,9 @@ impl SharedSet {
                 }
             }),
             fade_frames: self.fade_frames.load(Ordering::Relaxed),
+            floor: value(&self.floor),
+            lookahead: self.lookahead.load(Ordering::Relaxed),
+            release: value(&self.release),
             epoch: self.epoch.load(Ordering::Relaxed),
         }
     }
@@ -482,15 +520,9 @@ struct Shared {
     version: AtomicU64,
     /// Channels reset after a non-finite cascade output, for diagnostics (S131).
     nan_resets: AtomicU64,
-    /// Odd while the capture thread picks up a block's coefficients and
-    /// updates the three fields below (a sequence lock).
-    pick: AtomicU64,
-    /// The version the capture thread equalizes with.
-    seen: AtomicU64,
-    /// The ring frame that version started at.
-    curve_start: AtomicI64,
-    /// The ring frame the capture thread's next block starts at.
-    next_start: AtomicI64,
+    /// The limiter's deepest gain reduction in dB since the control side last
+    /// took it, as f64 bits (non-negative, so the bits order like the values).
+    reduction: AtomicU64,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -505,20 +537,15 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         reading: AtomicUsize::new(NOT_READING),
         version: AtomicU64::new(0),
         nan_resets: AtomicU64::new(0),
-        pick: AtomicU64::new(0),
-        seen: AtomicU64::new(0),
-        curve_start: AtomicI64::new(i64::MIN),
-        next_start: AtomicI64::new(0),
+        reduction: AtomicU64::new(0),
     });
-    let mut control = EqControl {
+    let control = EqControl {
         shared: Arc::clone(&shared),
         settings,
         sample_rate: DEFAULT_SAMPLE_RATE,
         epoch: 0,
-        cuts: Vec::with_capacity(GAIN_STEPS),
     };
-    control.cuts.push((i64::MIN, 0.0));
-    let processor = EqProcessor {
+    let mut processor = EqProcessor {
         shared,
         current: snapshot,
         state: [[BandState::ZERO; BAND_COUNT]; 2],
@@ -527,11 +554,11 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         preamp_from: snapshot.preamp,
         preamp_frames: snapshot.fade_frames,
         seen_version: 0,
-        position: 0,
-        curve_start: i64::MIN,
+        limiter: Limiter::new(),
         #[cfg(test)]
         biquad_steps: 0,
     };
+    processor.limiter.reset(&snapshot);
     (control, processor)
 }
 
@@ -544,10 +571,6 @@ pub struct EqControl {
     settings: EqSettings,
     sample_rate: f64,
     epoch: u64,
-    /// The headroom cut of S26 in dB (0 while disabled) by the ring frame it
-    /// starts at, oldest first, at most [`GAIN_STEPS`]; the first also
-    /// covers every frame before it. Allocated once, so control calls don't.
-    cuts: Vec<(i64, f64)>,
 }
 
 impl EqControl {
@@ -569,9 +592,7 @@ impl EqControl {
     /// Publishes new settings. They take effect at the next block boundary,
     /// all ten bands, the preamp and the enabled flag together; filter state is
     /// kept (S31). Any finite gain is applied as given (S23); a non-finite gain
-    /// or preamp counts as 0 dB. The new cut is given back from the ring
-    /// frame the capture thread starts equalizing with them
-    /// ([`EqControl::give_back`], S26, S71).
+    /// or preamp counts as 0 dB.
     pub fn set_settings(&mut self, settings: EqSettings) {
         let settings = EqSettings {
             enabled: settings.enabled,
@@ -582,7 +603,7 @@ impl EqControl {
             return;
         }
         self.settings = settings;
-        self.publish(false);
+        self.publish();
     }
 
     /// Sets the design rate, called only while capture is stopped (S30, S114):
@@ -602,7 +623,7 @@ impl EqControl {
             return true;
         }
         self.sample_rate = sample_rate;
-        self.publish(true);
+        self.publish();
         true
     }
 
@@ -612,65 +633,15 @@ impl EqControl {
         self.shared.nan_resets.load(Ordering::Relaxed)
     }
 
-    /// A local output's linear `gain` with the headroom cut of S26 given back
-    /// as far as unity allows (S71): the gain to play and the dB given back.
-    pub fn returned_gain(&self, gain: f64) -> (f64, f64) {
-        returned(gain, self.cuts.last().map_or(0.0, |&(_, cut)| cut))
+    /// The limiter's deepest gain reduction in dB since the last call, for
+    /// the debug log (S26). 0 when it left every frame alone.
+    pub fn take_gain_reduction_db(&self) -> f64 {
+        f64::from_bits(self.shared.reduction.swap(0, Ordering::Relaxed))
     }
 
-    /// Sets a local output's `shared` gain to `gain` with each cut given back
-    /// from the ring frame it starts at, so the renderer changes it with the
-    /// first frame equalized with that cut (S26, S71).
-    pub fn give_back(&self, gain: f64, shared: &SharedGain) {
-        let mut steps = [(i64::MIN, 0.0f32); GAIN_STEPS];
-        for (step, &(from, cut)) in steps.iter_mut().zip(&self.cuts) {
-            *step = (from, returned(gain, cut).0 as f32);
-        }
-        shared.set_steps(&steps[..self.cuts.len()]);
-    }
-
-    /// Publishes the settings; a `fresh` cut covers every frame.
-    fn publish(&mut self, fresh: bool) {
-        let cut = headroom_cut_db(&self.settings, self.sample_rate);
+    fn publish(&mut self) {
         let snapshot = Snapshot::design(&self.settings, self.sample_rate, self.epoch);
         self.publish_snapshot(&snapshot);
-        let from = if fresh { i64::MIN } else { self.adopted_from() };
-        let newest = self.cuts.last().map_or(i64::MIN, |&(start, _)| start);
-        if from == i64::MIN {
-            self.cuts.clear();
-            self.cuts.push((i64::MIN, cut));
-        } else if let Some(last) = self.cuts.last_mut().filter(|_| from <= newest) {
-            last.1 = cut;
-        } else {
-            if self.cuts.len() == GAIN_STEPS {
-                self.cuts.remove(0);
-                self.cuts[0].0 = i64::MIN;
-            }
-            self.cuts.push((from, cut));
-        }
-    }
-
-    /// The ring frame the capture thread equalizes the newest published
-    /// settings from: where it picked them up, or else where its next block
-    /// starts. Waits out a pick-up in progress, a few dozen loads (S31).
-    fn adopted_from(&self) -> i64 {
-        let shared = &*self.shared;
-        let version = shared.version.load(Ordering::SeqCst);
-        loop {
-            let pick = shared.pick.load(Ordering::SeqCst);
-            if pick % 2 == 0 {
-                let seen = shared.seen.load(Ordering::SeqCst);
-                let from = if seen == version {
-                    shared.curve_start.load(Ordering::SeqCst)
-                } else {
-                    shared.next_start.load(Ordering::SeqCst)
-                };
-                if shared.pick.load(Ordering::SeqCst) == pick {
-                    return from;
-                }
-            }
-            std::thread::yield_now();
-        }
     }
 
     fn publish_snapshot(&mut self, snapshot: &Snapshot) {
@@ -684,26 +655,6 @@ impl EqControl {
         shared.sets[idle].store(snapshot);
         shared.active.store(idle, Ordering::SeqCst);
         shared.version.fetch_add(1, Ordering::SeqCst);
-    }
-}
-
-/// The headroom cut of S26 in dB that `settings` take at `sample_rate`: 0
-/// while disabled. Non-finite gains count as 0 dB.
-pub fn headroom_cut_db(settings: &EqSettings, sample_rate: f64) -> f64 {
-    if settings.enabled {
-        cascade_peak_db(&settings.gains_db.map(finite_or_zero), sample_rate).max(0.0)
-    } else {
-        0.0
-    }
-}
-
-/// `gain` with `cut_db` given back as far as unity allows, and the dB given back.
-pub fn returned(gain: f64, cut_db: f64) -> (f64, f64) {
-    let db = cut_db.min(-20.0 * gain.log10()).max(0.0);
-    if db > 0.0 && gain > 0.0 {
-        ((gain * 10f64.powf(db / 20.0)).min(1.0), db)
-    } else {
-        (gain, 0.0)
     }
 }
 
@@ -755,10 +706,7 @@ pub struct EqProcessor {
     preamp_from: f64,
     preamp_frames: u64,
     seen_version: u64,
-    /// The ring frame the next block starts at.
-    position: i64,
-    /// The ring frame the coefficients of `seen_version` started at.
-    curve_start: i64,
+    limiter: Limiter,
     /// Biquad steps taken, to check the O(20·N) bound (S127).
     #[cfg(test)]
     biquad_steps: u64,
@@ -769,17 +717,33 @@ impl EqProcessor {
     ///
     /// The block holds `interleaved.len() / 2` frames; an odd trailing sample is
     /// left untouched. Turning on or off ramps between the dry and the equalized
-    /// signal over 10 ms (S27, S28); disabled after that, the block is left
-    /// untouched. Real-time
+    /// signal over 10 ms (S27, S28). Every frame then passes the lookahead
+    /// limiter, which delays it by 2 ms; disabled, that delay is all that
+    /// happens to it (S26). Real-time
     /// safe: no allocation, lock, wait or system call (S126); 20 biquad steps
     /// per frame (S127). State too small to hear is cleared after each block,
     /// so silence never leaves the filters working on subnormal numbers.
     pub fn process(&mut self, interleaved: &mut [f32]) {
-        self.pick_up_block(interleaved.len() / 2);
+        self.pick_up();
+        let samples = interleaved.len() / 2 * 2;
+        let block = &mut interleaved[..samples];
+        let wet = self.filter(block);
+        let lowest = self.limiter.run(block, wet, self.current.floor);
+        if lowest < 1.0 {
+            let db = -20.0 * lowest.log10();
+            self.shared
+                .reduction
+                .fetch_max(db.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// The bands and the on/off ramp, unclamped: the number of leading frames
+    /// of `block` the equalizer touched.
+    fn filter(&mut self, block: &mut [f32]) -> usize {
         let enabled = self.current.enabled;
         if !enabled && self.wet_frames == 0 {
             self.running = false;
-            return;
+            return 0;
         }
         if !self.running {
             // S28: the first enabled block after a disabled stretch starts
@@ -788,18 +752,19 @@ impl EqProcessor {
             self.preamp_frames = self.current.fade_frames;
             self.running = true;
         }
-        let samples = interleaved.len() / 2 * 2;
-        let block = &mut interleaved[..samples];
+        let samples = block.len();
         let (from, to) = (self.preamp_from, self.current.preamp);
         let ramp = self.preamp_frames;
         let bands = &self.current.bands;
         let full = self.current.fade_frames;
         let start = self.wet_frames.min(full);
         let mut end = start;
+        let mut touched = 0;
         let mut resets = 0u64;
         for (channel, saved) in self.state.iter_mut().enumerate() {
             let mut state = *saved;
             let mut wet = start;
+            touched = samples / 2;
             for (index, frame) in block.chunks_exact_mut(2).enumerate() {
                 wet = if enabled {
                     (wet + 1).min(full)
@@ -807,6 +772,7 @@ impl EqProcessor {
                     wet - 1
                 };
                 if wet == 0 {
+                    touched = index;
                     break;
                 }
                 let dry = f64::from(frame[channel]);
@@ -823,10 +789,10 @@ impl EqProcessor {
                     resets += 1;
                     0.0
                 } else if wet == full {
-                    y.clamp(-1.0, 1.0) as f32
+                    y as f32
                 } else {
                     let mix = wet as f64 / full as f64;
-                    (dry + mix * (y - dry)).clamp(-1.0, 1.0) as f32
+                    (dry + mix * (y - dry)) as f32
                 };
             }
             for band in &mut state {
@@ -847,6 +813,7 @@ impl EqProcessor {
         if resets != 0 {
             self.shared.nan_resets.fetch_add(resets, Ordering::Relaxed);
         }
+        touched
     }
 
     /// Equalizes `block` once, in place, then hands the same samples to the
@@ -861,32 +828,6 @@ impl EqProcessor {
         self.process(block);
         to_ring(block);
         to_airplay(block);
-    }
-
-    /// Counts ring frames from `frame` on: the writer's position when this
-    /// capture takes it over.
-    pub fn start_at(&mut self, frame: u64) {
-        self.position = frame as i64;
-        self.shared
-            .next_start
-            .store(self.position, Ordering::SeqCst);
-    }
-
-    /// [`EqProcessor::pick_up`] for a block of `frames` ring frames, telling
-    /// the control half the ring frame its curve started at (S26, S71).
-    fn pick_up_block(&mut self, frames: usize) {
-        self.shared.pick.fetch_add(1, Ordering::SeqCst);
-        let seen = self.seen_version;
-        self.pick_up();
-        if self.seen_version != seen {
-            self.curve_start = self.position;
-        }
-        self.position += frames as i64;
-        let shared = &*self.shared;
-        shared.seen.store(self.seen_version, Ordering::SeqCst);
-        shared.curve_start.store(self.curve_start, Ordering::SeqCst);
-        shared.next_start.store(self.position, Ordering::SeqCst);
-        shared.pick.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Copies the active coefficient set if a new one was published (S31).
@@ -906,6 +847,7 @@ impl EqProcessor {
                 // A new design rate: stale state would click (S30).
                 self.state = [[BandState::ZERO; BAND_COUNT]; 2];
                 self.preamp_frames = next.fade_frames;
+                self.limiter.reset(&next);
             } else if self.running && next.preamp != self.current.preamp {
                 // A step in the preamp on a sustained tone is audible.
                 let (from, to) = (self.preamp_from, self.current.preamp);
@@ -920,6 +862,120 @@ impl EqProcessor {
 
     fn zero_state(&mut self) {
         self.state = [[BandState::ZERO; BAND_COUNT]; 2];
+    }
+}
+
+/// Lookahead peak limiter with a full-scale ceiling, linked across both
+/// channels (S26). Frame n plays `lookahead` frames late, times a gain that is
+/// the mean, over those frames, of a held minimum of 1/peak that releases
+/// smoothly; every frame in that mean saw frame n coming, so the gain is
+/// already low enough when it plays. Below full scale the gain is exactly 1.
+struct Limiter {
+    lookahead: usize,
+    release: f64,
+    /// Frames waiting to play, with whether the equalizer touched them.
+    delayed: Box<[[f32; 2]]>,
+    touched: Box<[bool]>,
+    slot: usize,
+    /// Ascending minimum queue of (frame count, target gain) over the newest
+    /// `lookahead + 1` frames, circular.
+    queue: Box<[(u64, f64)]>,
+    front: usize,
+    queued: usize,
+    count: u64,
+    /// The held minimum after its release.
+    held: f64,
+    /// The last `lookahead` held values, their sum, and how many are below 1.
+    recent: Box<[f64]>,
+    sum: f64,
+    below: usize,
+}
+
+impl Limiter {
+    fn new() -> Limiter {
+        Limiter {
+            lookahead: 1,
+            release: 1.0,
+            delayed: vec![[0.0; 2]; MAX_LOOKAHEAD_FRAMES].into_boxed_slice(),
+            touched: vec![false; MAX_LOOKAHEAD_FRAMES].into_boxed_slice(),
+            slot: 0,
+            queue: vec![(0, 1.0); MAX_LOOKAHEAD_FRAMES + 1].into_boxed_slice(),
+            front: 0,
+            queued: 0,
+            count: 0,
+            held: 1.0,
+            recent: vec![1.0; MAX_LOOKAHEAD_FRAMES].into_boxed_slice(),
+            sum: 0.0,
+            below: 0,
+        }
+    }
+
+    /// Silence in the delay and unity gain, sized for `snapshot`'s rate.
+    fn reset(&mut self, snapshot: &Snapshot) {
+        self.lookahead = snapshot.lookahead as usize;
+        self.release = snapshot.release;
+        self.delayed.fill([0.0; 2]);
+        self.touched.fill(false);
+        self.recent.fill(1.0);
+        (self.slot, self.front, self.queued, self.count) = (0, 0, 0, 0);
+        self.held = 1.0;
+        self.sum = self.lookahead as f64;
+        self.below = 0;
+    }
+
+    /// Delays `block` by the lookahead and limits the frames the equalizer
+    /// touched, the first `touched` of the block; returns the lowest gain.
+    fn run(&mut self, block: &mut [f32], touched: usize, floor: f64) -> f64 {
+        let (span, size) = (self.lookahead, self.queue.len());
+        let mut lowest = 1.0f64;
+        for (index, frame) in block.chunks_exact_mut(2).enumerate() {
+            let wet = index < touched;
+            let peak = f64::from(frame[0].abs().max(frame[1].abs()));
+            let target = if wet && peak > 1.0 {
+                (1.0 / peak).max(floor)
+            } else {
+                1.0
+            };
+            while self.queued > 0 && self.queue[(self.front + self.queued - 1) % size].1 >= target {
+                self.queued -= 1;
+            }
+            self.queue[(self.front + self.queued) % size] = (self.count, target);
+            self.queued += 1;
+            if self.queue[self.front].0 + (span as u64) < self.count {
+                self.front = (self.front + 1) % size;
+                self.queued -= 1;
+            }
+            self.count += 1;
+            let hold = self.queue[self.front].1;
+            self.held = if hold <= self.held || hold - self.held < 1e-6 {
+                hold
+            } else {
+                self.held + (hold - self.held) * self.release
+            };
+            let old = std::mem::replace(&mut self.recent[self.slot], self.held);
+            self.below = self.below + usize::from(self.held < 1.0) - usize::from(old < 1.0);
+            self.sum += self.held - old;
+            let gain = if self.below == 0 {
+                self.sum = span as f64;
+                1.0
+            } else {
+                self.sum / span as f64
+            };
+            lowest = lowest.min(gain);
+            let out = std::mem::replace(&mut self.delayed[self.slot], [frame[0], frame[1]]);
+            let out_wet = std::mem::replace(&mut self.touched[self.slot], wet);
+            self.slot = (self.slot + 1) % span;
+            for (sample, x) in frame.iter_mut().zip(out) {
+                *sample = if out_wet {
+                    (f64::from(x) * gain).clamp(-1.0, 1.0) as f32
+                } else if gain == 1.0 {
+                    x
+                } else {
+                    (f64::from(x) * gain) as f32
+                };
+            }
+        }
+        lowest
     }
 }
 
@@ -958,6 +1014,9 @@ mod tests {
                 a2: v,
             }; BAND_COUNT],
             fade_frames: k,
+            floor: v,
+            lookahead: k,
+            release: v,
             epoch: 0,
         }
     }

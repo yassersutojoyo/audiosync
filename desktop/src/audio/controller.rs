@@ -541,13 +541,6 @@ pub trait Driver: Send {
     }
 }
 
-/// `gain` with `equalizer`'s headroom cut given back as far as unity allows,
-/// and the dB given back (S26, S71).
-fn returned_gain(equalizer: &EqControl, gain: f32) -> (f32, f64) {
-    let (played, db) = equalizer.returned_gain(f64::from(gain));
-    (played as f32, db)
-}
-
 /// Output `id`'s gain: 0 while a calibration lets only `solo` be heard.
 fn solo_gain(solo: Option<&str>, id: &str, gain: f32) -> f32 {
     match solo {
@@ -2075,7 +2068,6 @@ impl<D: Driver> Controller<D> {
         airplay.restore_standby_marks(marks);
         airplay.restore_standby_names(names);
         airplay.set_zones(self.zone_volumes.airplay.clone());
-        airplay.set_equalizer(&self.equalizer);
         self.log.log(|| {
             format!(
                 "AirPlay: the sender runs, L = {} ms; local outputs line up with each other \
@@ -2099,7 +2091,6 @@ impl<D: Driver> Controller<D> {
     pub fn set_cast(&mut self, link: Box<dyn CastLink>) {
         let mut cast = CastSpeakers::new(link, self.log.clone());
         cast.set_master(self.policy.master());
-        cast.set_equalizer(&self.equalizer);
         cast.set_zones(self.zone_volumes.cast.clone());
         cast.set_streaming(self.session.is_some());
         self.cast = Some(cast);
@@ -2776,10 +2767,9 @@ impl<D: Driver> Controller<D> {
             reader.control().set_delay_frames(params.delay_frames);
             let control = RendererControl::new(&reader);
             control.set_bluetooth(endpoint.kind == OutputKind::Bluetooth);
-            let (played, _) = returned_gain(&session.equalizer, params.gain);
+            let played = params.gain;
             let solo = solo_gain(self.calibration_solo.as_deref(), &endpoint.id, params.gain);
             let gain = Arc::new(SharedGain::new(solo));
-            session.equalizer.give_back(f64::from(solo), &gain);
             let started =
                 self.driver
                     .start_renderer(&endpoint, reader, control.clone(), Arc::clone(&gain));
@@ -3369,6 +3359,12 @@ impl<D: Driver> Controller<D> {
             .filter(|&(_, at)| rested(at))
             .map(|(moved, _)| moved.clone())
             .collect();
+        let limited = match self.session.as_ref() {
+            Some(session) if rested.iter().any(|m| matches!(m, VolumeMove::Output(_))) => {
+                session.equalizer.take_gain_reduction_db()
+            }
+            _ => 0.0,
+        };
         for moved in rested {
             self.volume_moves.remove(&moved);
             match moved {
@@ -3376,9 +3372,9 @@ impl<D: Driver> Controller<D> {
                     .log
                     .log(|| format!("master volume: {}", logged_volume(self.policy.master()))),
                 VolumeMove::Output(id) => self.log.log(|| {
-                    let (gain, returned_db) = self.played_gain(&id);
+                    let gain = self.policy.params(&id).gain;
                     format!(
-                        "output {} volume: {} (gain {gain:.3}, EQ headroom returned {returned_db:.2} dB)",
+                        "output {} volume: {} (gain {gain:.3}, EQ limiter took up to {limited:.2} dB)",
                         label(&self.names, &id),
                         logged_volume(self.policy.settings(&id).volume),
                     )
@@ -3604,17 +3600,8 @@ impl<D: Driver> Controller<D> {
                 id,
                 self.policy.params(id).gain,
             );
-            session.equalizer.give_back(f64::from(gain), &playing.gain);
+            playing.gain.set(gain);
         }
-    }
-
-    /// Output `id`'s gain with the session equalizer's headroom cut given
-    /// back, and the dB given back (S26, S71).
-    fn played_gain(&self, id: &str) -> (f32, f64) {
-        let gain = self.policy.params(id).gain;
-        self.session.as_ref().map_or((gain, 0.0), |session| {
-            returned_gain(&session.equalizer, gain)
-        })
     }
 
     /// Starts a session capturing `source`, or, while the last session's
@@ -4736,12 +4723,9 @@ impl<D: Driver> Controller<D> {
     ) -> Result<(D::Capture, EqControl, MissingFeeds), BackendError> {
         // The capture equalizes at the session rate, after any resampling
         // (a positive rate is always accepted).
-        let (mut equalizer, mut processor) = eq::equalizer();
+        let (mut equalizer, processor) = eq::equalizer();
         equalizer.set_sample_rate(f64::from(SESSION_RATE));
         equalizer.set_settings(self.equalizer);
-        // A reopened capture goes on writing a ring that has frames in it,
-        // equalized with the same curve, so the cut above covers them too.
-        processor.start_at(writer.ring().frames_written());
         let feed = self.feed.as_ref().and_then(FeedSlot::lease);
         let feeds_airplay = feed.is_some();
         let cast = self.cast.as_ref().and_then(CastSpeakers::lease);
@@ -5717,15 +5701,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.equalizer = settings;
         if let Some(session) = self.session.as_mut() {
             session.equalizer.set_settings(settings);
-        }
-        if let Some(airplay) = self.airplay.as_mut() {
-            airplay.set_equalizer(&settings);
-        }
-        if let Some(cast) = self.cast.as_mut() {
-            cast.set_equalizer(&settings);
-        }
-        for id in self.playing_ids() {
-            self.apply_gain(&id);
         }
     }
 
@@ -8661,8 +8636,8 @@ mod tests {
             "every output reads the capture's ring"
         );
 
-        // Past the 10 ms on ramp (S28).
-        backend.feed_capture_level(480, 0.25);
+        // Past the 10 ms on ramp (S28) and the limiter's 2 ms delay (S26).
+        backend.feed_capture_level(960, 0.25);
         let before = ring.frames_written();
         let raised = 0.25 * 10f32.powf(6.0 / 20.0);
         let written = backend.feed_capture_level(4, 0.25);
@@ -8931,8 +8906,8 @@ mod tests {
             "nothing of the last session is left in the ring"
         );
         let raised = 0.25 * 10f32.powf(6.0 / 20.0);
-        // Past the 10 ms on ramp (S28).
-        backend.feed_capture_level(480, 0.25);
+        // Past the 10 ms on ramp (S28) and the limiter's 2 ms delay (S26).
+        backend.feed_capture_level(960, 0.25);
         let first = backend.feed_capture_level(4, 0.25);
         assert!(
             first.iter().all(|s| (s - raised).abs() < 1e-4),
@@ -9459,7 +9434,7 @@ mod tests {
 
     // covers: S26, S71
     #[test]
-    fn an_output_below_unity_gets_the_equalizer_cut_back() {
+    fn the_equalizer_leaves_an_outputs_gain_as_it_is() {
         let mut backend = backend();
         backend.set_output_volume(SPEAKERS, 50.0);
         backend.set_output_volume(HEADPHONES, 100.0);
@@ -9472,19 +9447,13 @@ mod tests {
         };
         backend.set_equalizer(on);
         let gain = |backend: &MockBackend, id| backend.playing_params(id).unwrap().gain;
-        let back = 10f64.powf(eq::cascade_peak_db(&gains_db, 48_000.0) / 20.0);
-        assert!((f64::from(gain(&backend, SPEAKERS)) - 0.125 * back).abs() < 1e-6);
-        assert_eq!(gain(&backend, HEADPHONES), 1.0, "unity keeps the cut");
-        backend.set_equalizer(EqSettings {
-            enabled: false,
-            ..on
-        });
         assert_eq!(gain(&backend, SPEAKERS), 0.125);
+        assert_eq!(gain(&backend, HEADPHONES), 1.0);
     }
 
     // covers: S26, S413
     #[test]
-    fn the_airplay_stream_gets_the_equalizer_cut_back_under_the_master() {
+    fn the_airplay_stream_gain_is_the_master_alone_with_the_equalizer_on() {
         let mut backend = backend();
         let gains_db = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
         let on = EqSettings {
@@ -9503,22 +9472,14 @@ mod tests {
                 _ => None,
             })
         };
-        let back = 10f64.powf(eq::cascade_peak_db(&gains_db, 48_000.0) / 20.0);
-        let returned = last_gain(&fake).expect("a new sender gets the gain");
-        assert!((returned - 0.125 * back).abs() < 1e-9, "{returned}");
-        backend.set_equalizer(EqSettings {
-            enabled: false,
-            ..on
-        });
-        assert_eq!(last_gain(&fake), Some(0.125));
-        backend.set_equalizer(on);
+        assert_eq!(last_gain(&fake), Some(0.125), "a new sender gets the gain");
         backend.set_master_volume(100.0);
-        assert_eq!(last_gain(&fake), Some(1.0), "unity keeps the cut");
+        assert_eq!(last_gain(&fake), Some(1.0));
     }
 
     // covers: S26, S415
     #[test]
-    fn the_cast_stream_gets_the_equalizer_cut_back_under_the_master() {
+    fn the_cast_stream_plays_as_loud_with_the_equalizer_on_as_off() {
         use crate::audio::cast::CastLease;
         use crate::audio::cast::tests::{FakeCast, KITCHEN};
         /// The first sample of a block read after a block of 0.5 went in.
@@ -9553,22 +9514,10 @@ mod tests {
         let fade = audiosync_core::fade::fade_frames(SESSION_RATE);
         lease.push(&vec![0.5; 2 * fade], fade);
         fake.state().readers[0].read_into(&mut Vec::new(), fade);
-        let returned = level(&fake, &mut lease);
+        let with_eq = level(&fake, &mut lease);
         backend.set_equalizer(off);
         level(&fake, &mut lease);
-        let plain = level(&fake, &mut lease);
-        let back = 10f64.powf(eq::cascade_peak_db(&gains_db, 48_000.0) / 20.0);
-        assert!(
-            (returned / plain - back).abs() < 0.01,
-            "{returned} with the cut given back, {plain} without"
-        );
-        backend.set_equalizer(on);
-        backend.set_master_volume(100.0);
-        level(&fake, &mut lease);
-        let full = level(&fake, &mut lease);
-        backend.set_equalizer(off);
-        level(&fake, &mut lease);
-        assert_eq!(level(&fake, &mut lease), full, "unity keeps the cut");
+        assert_eq!(level(&fake, &mut lease), with_eq);
     }
 
     // covers: S232
@@ -11128,34 +11077,6 @@ mod tests {
         poll_quietly(&mut backend, RESTART_DELAY_POLLS);
         assert_eq!(backend.driver().captures_started().len(), 2);
         assert!(backend.driver().capture_running());
-    }
-
-    // covers: S26, S71, S329
-    #[test]
-    fn a_reopened_capture_gives_the_cut_back_to_the_frames_already_in_the_ring() {
-        let mut backend = backend();
-        backend.set_output_volume(SPEAKERS, 50.0);
-        backend.set_equalizer(EqSettings {
-            enabled: true,
-            preamp_db: 0.5,
-            gains_db: [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0],
-        });
-        backend.start(&SourceId::WholeSystem).unwrap();
-        let ring = backend.driver().capture_ring().expect("a ring");
-        backend.fail_capture(BackendError::DeviceGone);
-        poll_quietly(&mut backend, 1);
-        // Equalized by the lost capture, with the same curve.
-        let mut writer = ring.writer().expect("the mock capture let it go");
-        writer.write(&[0.0; 960], 480);
-        drop(writer);
-        poll_quietly(&mut backend, RESTART_DELAY_POLLS);
-        assert_eq!(backend.driver().captures_started().len(), 2);
-        backend.set_output_volume(SPEAKERS, 40.0);
-        let gain = &backend.session.as_ref().unwrap().outputs[SPEAKERS].gain;
-        assert!(gain.get() > 0.4f32.powi(3), "the cut comes back");
-        for frame in [0, 479, 480] {
-            assert_eq!(gain.gain_at(frame), Some(gain.get()), "frame {frame}");
-        }
     }
 
     // covers: S329, S20, S140, S157 (another rate restarts the session on a new ring)
@@ -13272,14 +13193,14 @@ mod tests {
         });
         backend.start(&SourceId::WholeSystem).unwrap();
         let raised = 0.25 * 10f32.powf(6.0 / 20.0);
-        // Past the 10 ms on and off ramps (S27, S28).
-        backend.feed_capture_level(480, 0.25);
+        // Past the 10 ms on and off ramps (S27, S28) and the 2 ms delay (S26).
+        backend.feed_capture_level(960, 0.25);
         let out = backend.feed_capture_level(4, 0.25);
         assert_eq!(out.len(), 8);
         assert!(out.iter().all(|s| (s - raised).abs() < 1e-4), "{out:?}");
 
         backend.set_equalizer(EqSettings::default());
-        backend.feed_capture_level(480, 0.25);
+        backend.feed_capture_level(960, 0.25);
         assert_eq!(backend.feed_capture_level(4, 0.25), [0.25; 8], "off");
     }
 
@@ -13294,20 +13215,21 @@ mod tests {
         });
         backend.start(&SourceId::WholeSystem).unwrap();
         let raised = 0.25 * 10f32.powf(6.0 / 20.0);
-        backend.feed_capture_level(480, 0.25);
+        backend.feed_capture_level(960, 0.25);
         backend.set_equalizer(EqSettings {
             enabled: false,
             preamp_db: 6.0,
             ..EqSettings::default()
         });
-        // 10 ms at the session rate, in blocks of 96 frames.
-        let left: Vec<f32> = (0..5)
+        // The 2 ms delay (S26), then 10 ms at the session rate, in blocks of 96 frames.
+        let held = eq::lookahead_frames(f64::from(SESSION_RATE));
+        let left: Vec<f32> = (0..6)
             .flat_map(|_| backend.feed_capture_level(96, 0.25))
             .step_by(2)
             .collect();
         let step = (raised - 0.25) / 480.0;
         for (frame, &sample) in left.iter().enumerate() {
-            let expected = raised - step * (frame + 1) as f32;
+            let expected = raised - step * (frame + 1).saturating_sub(held) as f32;
             assert!((sample - expected).abs() < 1e-4, "frame {frame}: {sample}");
         }
         assert_eq!(backend.feed_capture_level(4, 0.25), [0.25; 8], "dry after");
@@ -13648,7 +13570,7 @@ mod tests {
             logged(&log, &dir),
             [format!(
                 "output \"Headphones\" (headphones) volume: 50 (gain {gain:.3}, \
-                 EQ headroom returned 0.00 dB)"
+                 EQ limiter took up to 0.00 dB)"
             )]
         );
         let _ = std::fs::remove_dir_all(dir);
@@ -13668,7 +13590,7 @@ mod tests {
                 let volume = backend.policy().settings(id).volume;
                 format!(
                     "output \"{name}\" ({id}) volume: {volume} (gain {gain:.3}, \
-                     EQ headroom returned 0.00 dB)"
+                     EQ limiter took up to 0.00 dB)"
                 )
             })
             .collect();
@@ -13688,7 +13610,7 @@ mod tests {
         let gain_lines = || {
             logged(&log, &dir)
                 .iter()
-                .filter(|m| m.starts_with("output ") && m.contains("EQ headroom returned"))
+                .filter(|m| m.starts_with("output ") && m.contains("EQ limiter took"))
                 .count()
         };
         let mut step = EqSettings::default();
@@ -13879,7 +13801,7 @@ mod tests {
                 "output \"Speakers\" (speakers) offset: 120 ms".to_owned(),
                 format!(
                     "output \"Headphones\" (headphones) volume: 50 (gain {gain:.3}, \
-                     EQ headroom returned 0.00 dB)"
+                     EQ limiter took up to 0.00 dB)"
                 ),
                 "master volume: 80".to_owned(),
             ]

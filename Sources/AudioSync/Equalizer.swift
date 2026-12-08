@@ -23,7 +23,7 @@ enum Equalizer {
         }
 
         /// Whether `new` switches the equalizer on or off, which the debug log
-        /// answers with each output's returned headroom; a band step doesn't.
+        /// answers with each output's gain and the limiter figure; a band step doesn't.
         func switches(to new: Settings) -> Bool { enabled != new.enabled }
     }
 
