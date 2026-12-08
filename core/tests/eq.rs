@@ -12,7 +12,7 @@ use audiosync_core::eq::{
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::Ring;
-use audiosync_core::volume::{GainStage, SharedGain};
+use audiosync_core::volume::{GainStage, SharedGain, gain_for_position};
 use proptest::prelude::*;
 
 const BLOCK: usize = 512;
@@ -832,6 +832,24 @@ fn flat_stays_bit_transparent() {
         processor.process(&mut block);
         assert_eq!(block, input, "block at frame {start}");
     }
+}
+
+// covers: S26, S71
+#[test]
+fn at_master_100_a_mid_tone_is_as_loud_with_the_eq_on_as_with_it_off() {
+    let curve = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
+    let master_db = 20.0 * gain_for_position(100.0).log10();
+    let (_on_c, mut on) = configured(48_000.0, enabled(curve, 0.5));
+    let mut off_settings = enabled(curve, 0.5);
+    off_settings.enabled = false;
+    let (_off_c, mut off) = configured(48_000.0, off_settings);
+    let on_db = measure_db(&mut on, 48_000.0, 1000.0, 0.25) + master_db;
+    let off_db = measure_db(&mut off, 48_000.0, 1000.0, 0.25) + master_db;
+    // The curve itself and the preamp add 1.2 dB at 1 kHz; only a loss counts.
+    assert!(
+        on_db >= off_db - 1.0,
+        "EQ on {on_db:.2} dB, EQ off {off_db:.2} dB"
+    );
 }
 
 // covers: S26, S33
