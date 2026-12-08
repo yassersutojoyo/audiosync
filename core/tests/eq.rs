@@ -840,6 +840,69 @@ fn bass_boost_on_a_full_scale_33_hz_sine_stays_under_full_scale_and_above_the_fi
 
 // covers: S26
 #[test]
+fn at_384_khz_a_falling_bass_peak_plays_at_the_gain_its_window_asks_for() {
+    let rate = 384_000.0;
+    let bass = preset("bassBoost").unwrap();
+    let floor = 10f64.powf(-cascade_peak_db(&bass.gains_db, rate) / 20.0);
+    let span = lookahead(rate);
+    // A falling half-cycle raises the target for more than the 768-frame
+    // window, so the minimum queue holds its most entries.
+    let run = |scale: f64| {
+        let (_c, mut processor) = configured(rate, enabled(bass.gains_db, 0.0));
+        let input: Vec<f32> = (0..2 * 384_000)
+            .flat_map(|n| {
+                let t = f64::from(n) / rate;
+                let x = (scale * (0.8 - 0.1 * t) * (2.0 * PI * 50.0 * t).sin()) as f32;
+                [x, x]
+            })
+            .collect();
+        let mut left = Vec::new();
+        for chunk in input.chunks(2 * BLOCK) {
+            let mut block = chunk.to_vec();
+            processor.process(&mut block);
+            left.extend(block.iter().step_by(2).map(|&x| f64::from(x)));
+        }
+        left
+    };
+    let limited = run(1.0);
+    // 60 dB down nothing is limited: the bands alone, delayed.
+    let bands: Vec<f64> = run(0.001).iter().map(|x| x * 1000.0).collect();
+    // The gain S26 describes, worked out the long way.
+    let release = 1.0 - (-1.0 / (0.150 * rate)).exp();
+    let targets: Vec<f64> = bands[span..]
+        .iter()
+        .map(|y| {
+            if y.abs() > 1.0 {
+                (1.0 / y.abs()).max(floor)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let (mut held, mut helds) = (1.0f64, Vec::new());
+    let mut worst = 0.0f64;
+    for frame in 0..targets.len() {
+        let hold = targets[frame.saturating_sub(span)..=frame]
+            .iter()
+            .fold(1.0f64, |low, &t| low.min(t));
+        held = if hold <= held || hold - held < 1e-6 {
+            hold
+        } else {
+            held + (hold - held) * release
+        };
+        helds.push(held);
+        if frame >= span {
+            let recent = &helds[frame + 1 - span..=frame];
+            let gain = recent.iter().sum::<f64>() / span as f64;
+            let expected = (bands[frame] * gain).clamp(-1.0, 1.0);
+            worst = worst.max((limited[frame] - expected).abs());
+        }
+    }
+    assert!(worst < 1e-4, "off the expected gain by {worst}");
+}
+
+// covers: S26
+#[test]
 fn below_full_scale_the_limiter_gain_is_exactly_one_again_after_a_peak() {
     let (_c, mut processor) = configured(48_000.0, enabled([0.0; BAND_COUNT], 6.0));
     let held = lookahead(48_000.0);

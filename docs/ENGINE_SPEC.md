@@ -3064,6 +3064,7 @@ The checks for the delay reader (S41 to S59, S158, S159), in `core/src/reader.rs
 | a_block_is_equalized_once_in_place_and_both_consumers_get_the_same_samples (`core/tests/eq.rs`) | S7, S34 |
 | output_is_always_finite_and_within_full_scale (`core/tests/eq.rs`) | S123, S125 |
 | bass_boost_on_a_full_scale_33_hz_sine_stays_under_full_scale_and_above_the_fixed_cut (`core/tests/eq.rs`) | S26 |
+| at_384_khz_a_falling_bass_peak_plays_at_the_gain_its_window_asks_for (`core/tests/eq.rs`) | S26 |
 | below_full_scale_the_limiter_gain_is_exactly_one_again_after_a_peak (`core/tests/eq.rs`) | S26 |
 | at_master_100_a_mid_tone_is_as_loud_with_the_eq_on_as_with_it_off (`core/tests/eq.rs`) | S26, S71 |
 | flat_stays_bit_transparent_and_as_late_as_with_the_eq_off (`core/tests/eq.rs`) | S25, S26 |
