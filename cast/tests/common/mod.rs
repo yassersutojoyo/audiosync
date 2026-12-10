@@ -251,6 +251,11 @@ pub enum Command {
     /// Leave the receiver's `GET_STATUS` unanswered on the current
     /// connection; PING and the media namespace still answer.
     SilenceStatus,
+    /// The position in answers to a media `GET_STATUS` stands still while
+    /// the stream is read on, as a device that stops playing (C143).
+    HoldPosition,
+    /// The position moves on from where [`Command::HoldPosition`] left it.
+    ReleasePosition,
     Disconnect,
 }
 
@@ -363,6 +368,9 @@ impl FakeDevice {
             stop_fetching: Arc::clone(&stop_fetching),
             ipv4_closed: false,
             status_silent: false,
+            loaded_at: None,
+            held: Duration::ZERO,
+            held_since: None,
         };
         let thread_log = Arc::clone(&log);
         let thread_connections = Arc::clone(&connections);
@@ -569,6 +577,10 @@ struct Device {
     stop_fetching: Arc<AtomicBool>,
     ipv4_closed: bool,
     status_silent: bool,
+    /// When the latest `LOAD` that plays arrived.
+    loaded_at: Option<Instant>,
+    held: Duration,
+    held_since: Option<Instant>,
 }
 
 impl Device {
@@ -583,6 +595,24 @@ impl Device {
                 "status": {"volume": self.behavior.volume, "applications": self.apps, "isActiveInput": true},
             }),
         )
+    }
+
+    /// The position a media `GET_STATUS` answers: time played since the
+    /// latest `LOAD`, 1 s of which went to the device's own buffer, less any
+    /// time held; 1.5 before a `LOAD` plays.
+    fn position(&self) -> f64 {
+        let Some(loaded_at) = self.loaded_at else {
+            return 1.5;
+        };
+        let held = self.held
+            + self
+                .held_since
+                .map_or(Duration::ZERO, |since| since.elapsed());
+        loaded_at
+            .elapsed()
+            .saturating_sub(held)
+            .saturating_sub(Duration::from_secs(1))
+            .as_secs_f64()
     }
 
     fn answer(&mut self, message: &CastMessage) -> Vec<CastMessage> {
@@ -684,16 +714,19 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused => vec![media_status(
+                OnMediaStatus::Playing | OnMediaStatus::Paused => vec![json_message(
                     &message.destination_id,
-                    id,
-                    self.media_session,
-                    if self.behavior.on_media_status == OnMediaStatus::Paused {
-                        "PAUSED"
-                    } else {
-                        "PLAYING"
-                    },
-                    None,
+                    "*",
+                    NS_MEDIA,
+                    json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
+                        "mediaSessionId": self.media_session,
+                        "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
+                            "PAUSED"
+                        } else {
+                            "PLAYING"
+                        },
+                        "currentTime": self.position(),
+                    }]}),
                 )],
                 OnMediaStatus::Empty => vec![json_message(
                     &message.destination_id,
@@ -761,6 +794,11 @@ impl Device {
                     .unwrap_or("")
                     .to_owned();
                 let play = on_load != OnLoad::NeverPlay;
+                if play {
+                    self.loaded_at = Some(Instant::now());
+                    self.held = Duration::ZERO;
+                    self.held_since = None;
+                }
                 self.stop_fetching.store(false, Ordering::SeqCst);
                 let stop = Arc::clone(&self.stop_fetching);
                 let fetches = Arc::clone(&self.fetches);
@@ -948,6 +986,14 @@ fn serve(
                 Ok(Command::Stall) => stalled = true,
                 Ok(Command::Pause(time)) => thread::sleep(time),
                 Ok(Command::SilenceStatus) => device.status_silent = true,
+                Ok(Command::HoldPosition) => {
+                    device.held_since.get_or_insert_with(Instant::now);
+                }
+                Ok(Command::ReleasePosition) => {
+                    if let Some(since) = device.held_since.take() {
+                        device.held += since.elapsed();
+                    }
+                }
                 Ok(Command::DropConnection) => {
                     let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);
                     return false;

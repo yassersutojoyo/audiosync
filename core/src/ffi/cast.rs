@@ -312,6 +312,9 @@ pub struct AscCastEvent {
     pub underrun_frames: u64,
     /// Diagnostics: the drift is over 250 ms; the host may offer Resync.
     pub resync_offered: bool,
+    /// Diagnostics: audio sent that the device has not played yet; -1
+    /// while unknown (C143).
+    pub receiver_lag_ms: f64,
     pub relaunched: bool,
     /// For the debug log: an error's text, a log line, a panic location.
     pub detail: *const c_char,
@@ -366,6 +369,7 @@ struct Pending {
     queued_ms: f64,
     underrun_frames: u64,
     resync_offered: bool,
+    receiver_lag_ms: f64,
     relaunched: bool,
     detail: String,
 }
@@ -391,6 +395,7 @@ impl Pending {
             queued_ms: 0.0,
             underrun_frames: 0,
             resync_offered: false,
+            receiver_lag_ms: -1.0,
             relaunched: false,
             detail: String::new(),
         }
@@ -1112,6 +1117,7 @@ impl AscCast {
             queued_ms: pending.queued_ms,
             underrun_frames: pending.underrun_frames,
             resync_offered: pending.resync_offered,
+            receiver_lag_ms: pending.receiver_lag_ms,
             relaunched: pending.relaunched,
             detail: self.event_strings[1].as_ptr(),
         }
@@ -1127,7 +1133,15 @@ fn session_event(event: SessionEvent, on_members: impl FnOnce(Vec<GroupMember>))
             pending.queued_ms = millis(diagnostics.queued);
             pending.underrun_frames = diagnostics.underrun_frames;
             pending.resync_offered = diagnostics.resync_offered;
+            pending.receiver_lag_ms = diagnostics.receiver_lag.map_or(-1.0, millis);
             pending.detail = format!("{diagnostics:?}");
+            pending
+        }
+        SessionEvent::LagReload { lag, baseline } => {
+            let mut pending = Pending::new(CAST_EVENT_LOG);
+            pending.detail = format!(
+                "Cast: the device played {lag:.1?} behind, over its usual {baseline:.1?}; loading the stream again"
+            );
             pending
         }
         SessionEvent::Rebuffering => Pending::new(CAST_EVENT_REBUFFERING),
@@ -2610,6 +2624,7 @@ mod tests {
             queued_ms: 0.0,
             underrun_frames: 0,
             resync_offered: false,
+            receiver_lag_ms: -1.0,
             relaunched: false,
             detail: ptr::null(),
         }
@@ -2691,6 +2706,7 @@ mod tests {
             drift: Duration::from_millis(40),
             resync_offered: false,
             underrun_frames: 4_800,
+            receiver_lag: Some(Duration::from_millis(1_500)),
         };
         let pending = session_event(SessionEvent::Diagnostics(diagnostics), |_| {});
         inside(handle).events.push_back(pending);
@@ -2699,6 +2715,7 @@ mod tests {
         assert!(unsafe { asc_cast_next_event(handle, &mut event) });
         assert_eq!(event.kind, CAST_EVENT_DIAGNOSTICS);
         assert_eq!(event.underrun_frames, 4_800);
+        assert_eq!(event.receiver_lag_ms, 1_500.0);
         assert_eq!((event.drift_ms, event.queued_ms), (40.0, 250.0));
         destroy(handle);
     }

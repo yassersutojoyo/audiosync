@@ -14762,6 +14762,14 @@ do {
         // covers: C78
         check(restarted.hasSuffix("silence 100 frames since the previous line"),
               "cast diagnostics: a count that went down was restarted, so all of it is new", restarted)
+        var lagged = AscCastEvent()
+        lagged.kind = ASC_CAST_EVENT_DIAGNOSTICS
+        lagged.attempt = 7
+        lagged.receiver_lag_ms = 1_500
+        let lagLine: String
+        if case .note(_, let line)? = CastEvent(lagged, members: { [] }, underruns: &underruns) { lagLine = line } else { lagLine = "" }
+        // covers: C143
+        check(lagLine.contains(", device lag 1500 ms, "), "cast diagnostics: the line shows the device's lag", lagLine)
         lifecycle(ASC_CAST_EVENT_ENDED, 8)
         let after = diagnostics(8, 480)
         // covers: C78

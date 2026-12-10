@@ -525,6 +525,12 @@ impl CastClient {
         self.flush();
     }
 
+    /// Asks the device for the position of the sender's media (C143).
+    pub fn request_media_status(&mut self) {
+        self.channel.request_media_status();
+        self.flush();
+    }
+
     /// Tries each address in turn (IPv4 first, C16), at most
     /// [`MAX_CONNECT_ADDRESSES`] of them (C109), and returns once the first
     /// `RECEIVER_STATUS` arrived (C33).

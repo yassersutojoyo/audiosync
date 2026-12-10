@@ -296,8 +296,10 @@ enum CastEvent: Equatable {
         case ASC_CAST_EVENT_FORMAT_FALLBACK: self = .formatFallback(attempt: a, format: raw.format, detail: detail)
         case ASC_CAST_EVENT_DIAGNOSTICS:
             let silence = underruns.since(attempt: a, total: raw.underrun_frames)
+            // A zero-filled event carries no lag; the core sends -1 for an unknown one.
+            let lag = raw.receiver_lag_ms > 0 ? String(format: ", device lag %.0f ms", raw.receiver_lag_ms) : ""
             self = .note(attempt: a, String(format: "drift %.0f ms, queued %.0f ms", raw.drift_ms, raw.queued_ms)
-                + ", underrun silence \(silence) frames since the previous line")
+                + lag + ", underrun silence \(silence) frames since the previous line")
         case ASC_CAST_EVENT_STREAM: self = .note(attempt: a, "stream: " + detail)
         case ASC_CAST_EVENT_MEMBERS: self = .members(attempt: a, members())
         case ASC_CAST_EVENT_GROUP_LOG: self = .groupLog(detail)

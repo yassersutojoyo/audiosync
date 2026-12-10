@@ -44,6 +44,42 @@ pub const MAX_SESSION_EVENTS: usize = 64;
 pub const FINISHED_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SLICE: Duration = Duration::from_millis(50);
 
+/// When the sender asks the device for its position and reloads a device
+/// that plays too far behind what it was sent (C143).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LagRule {
+    /// How often a media `GET_STATUS` asks for the position.
+    pub poll: Duration,
+    /// Play time after `PLAYING` before the baseline counts.
+    pub settle: Duration,
+    /// How far over the baseline the lag may rise.
+    pub margin: Duration,
+    /// How long the lag must stay over the margin before the reload.
+    pub confirm: Duration,
+    /// The least time between the first two reloads for lag; it doubles
+    /// with each reload after.
+    pub spacing: Duration,
+    /// Where the doubling spacing stops.
+    pub max_spacing: Duration,
+    /// How long the lag must stay under the margin for the spacing to go
+    /// back to `spacing`.
+    pub calm: Duration,
+}
+
+impl Default for LagRule {
+    fn default() -> LagRule {
+        LagRule {
+            poll: Duration::from_secs(5),
+            settle: Duration::from_secs(10),
+            margin: Duration::from_secs(3),
+            confirm: Duration::from_secs(5),
+            spacing: Duration::from_secs(2 * 60),
+            max_spacing: Duration::from_secs(30 * 60),
+            calm: Duration::from_secs(10 * 60),
+        }
+    }
+}
+
 /// Takes a session event at once, or hands it back when it can't.
 pub type EventSink = Box<dyn FnMut(SessionEvent) -> Result<(), SessionEvent> + Send>;
 
@@ -134,6 +170,9 @@ pub struct Diagnostics {
     /// Silent frames sent since the `LOAD` because the sender's input ran
     /// dry (C52, C78).
     pub underrun_frames: u64,
+    /// Audio sent since the `LOAD` that the device has not played yet, by
+    /// its latest position (C143).
+    pub receiver_lag: Option<Duration>,
 }
 
 /// What the session reports to the host.
@@ -147,6 +186,12 @@ pub enum SessionEvent {
     /// Someone paused the device itself; [`SessionEvent::Playing`] follows
     /// once its next `PLAYING` loaded the stream again (C113).
     Paused,
+    /// The device played more than the margin over its baseline behind
+    /// what it was sent, and the sender loads the stream again (C143).
+    LagReload {
+        lag: Duration,
+        baseline: Duration,
+    },
     /// The device's volume as its latest status reports it; the host moves
     /// its control there and sends nothing back (C69, C70). The flag says
     /// it is the first status since a mute was sent, so a level it repeats
@@ -331,6 +376,8 @@ pub struct CastSession {
     /// A mute was sent and no status has come since (C70).
     mute_asked: bool,
     last_media: Option<MediaStatus>,
+    /// When `last_media` arrived.
+    media_at: Instant,
     playing: bool,
     /// The device reported `PAUSED` since the stream last played (C113).
     paused: bool,
@@ -341,12 +388,28 @@ pub struct CastSession {
     stalled: Duration,
     stall_since: Option<Instant>,
     next_diagnostics: Instant,
+    playing_since: Instant,
+    next_position_poll: Instant,
+    lag_baseline: Option<Duration>,
+    /// The first position a status gave since `PLAYING`, and whether a
+    /// later one moved half the settle time past it: a position that never
+    /// moves says nothing of the lag (C143).
+    first_position: Option<f64>,
+    position_moved: bool,
+    /// The first status of an unbroken run over the lag margin (C143).
+    lag_over_since: Option<Instant>,
+    last_lag_reload: Option<Instant>,
+    /// Reloads for lag since the spacing was last `spacing` (C143).
+    lag_doublings: u32,
+    /// The first status of an unbroken run under the lag margin (C143).
+    lag_calm_since: Option<Instant>,
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
     /// When the latest unrequested `FINISHED` arrived, on `clock` (C86).
     last_finished: Option<Instant>,
     finished_window: Duration,
+    lag_rule: LagRule,
     clock: Clock,
     /// Set by the host once it quits: every teardown from then on keeps to
     /// [`QUIT_BUDGET`] (C88).
@@ -503,6 +566,7 @@ impl CastSession {
             last_volume: None,
             mute_asked: false,
             last_media: None,
+            media_at: Instant::now(),
             playing: false,
             paused: false,
             load_sent_frames: 0,
@@ -512,9 +576,19 @@ impl CastSession {
             stalled: Duration::ZERO,
             stall_since: None,
             next_diagnostics: Instant::now(),
+            playing_since: Instant::now(),
+            next_position_poll: Instant::now(),
+            lag_baseline: None,
+            first_position: None,
+            position_moved: false,
+            lag_over_since: None,
+            last_lag_reload: None,
+            lag_doublings: 0,
+            lag_calm_since: None,
             error_recovered: None,
             last_finished: None,
             finished_window: FINISHED_WINDOW,
+            lag_rule: LagRule::default(),
             clock: Arc::new(Instant::now),
             quitting,
             group,
@@ -672,7 +746,83 @@ impl CastSession {
             underrun_frames: stats
                 .underrun_frames
                 .saturating_sub(self.load_underrun_frames),
+            receiver_lag: self.receiver_lag(),
         }
+    }
+
+    /// Audio sent since the `LOAD` less the device's latest position, moved
+    /// on by the time since that status while it played (C143).
+    fn receiver_lag(&self) -> Option<Duration> {
+        let media = self.last_media.as_ref()?;
+        let position = media
+            .current_time
+            .filter(|time| time.is_finite() && *time >= 0.0)?;
+        let advanced = if media.player_state == PlayerState::Playing {
+            self.media_at.elapsed().as_secs_f64()
+        } else {
+            0.0
+        };
+        let sent = self
+            .server
+            .stats()
+            .frames_sent
+            .saturating_sub(self.load_sent_frames) as f64
+            / self.server.format().rate() as f64;
+        Duration::try_from_secs_f64(sent - position - advanced).ok()
+    }
+
+    /// Reloads a device that plays too far behind for long enough (C143).
+    fn check_lag(&mut self) {
+        let now = Instant::now();
+        let rule = self.lag_rule;
+        if !self.playing || self.paused {
+            return;
+        }
+        if let Some(time) = self
+            .last_media
+            .as_ref()
+            .and_then(|media| media.current_time)
+            .filter(|time| time.is_finite() && *time >= 0.0)
+        {
+            let first = *self.first_position.get_or_insert(time);
+            self.position_moved |= time >= first + rule.settle.as_secs_f64() / 2.0;
+        }
+        if !self.position_moved || now < self.playing_since + rule.settle {
+            return;
+        }
+        let Some(lag) = self.receiver_lag() else {
+            return;
+        };
+        let baseline = self.lag_baseline.map_or(lag, |baseline| baseline.min(lag));
+        self.lag_baseline = Some(baseline);
+        if lag <= baseline + rule.margin {
+            self.lag_over_since = None;
+            let calm_since = *self.lag_calm_since.get_or_insert(now);
+            if now.duration_since(calm_since) >= rule.calm {
+                self.last_lag_reload = None;
+                self.lag_doublings = 0;
+            }
+            return;
+        }
+        self.lag_calm_since = None;
+        let since = *self.lag_over_since.get_or_insert(now);
+        let spacing = rule
+            .spacing
+            .saturating_mul(2u32.saturating_pow(self.lag_doublings))
+            .min(rule.max_spacing);
+        let spaced = self
+            .last_lag_reload
+            .is_none_or(|at| now.duration_since(at) >= spacing);
+        if now.duration_since(since) < rule.confirm || !spaced {
+            return;
+        }
+        if self.last_lag_reload.is_some() {
+            self.lag_doublings = self.lag_doublings.saturating_add(1);
+        }
+        self.last_lag_reload = Some(now);
+        self.report(SessionEvent::LagReload { lag, baseline });
+        // Its own failures are recovered or end the session there.
+        let _ = self.resync();
     }
 
     /// The user's Resync (C79): a new `LOAD` on the same app, which brings
@@ -705,6 +855,12 @@ impl CastSession {
     /// default.
     pub fn set_finished_window(&mut self, window: Duration) {
         self.finished_window = window;
+    }
+
+    /// Replaces [`LagRule::default`] (C143), so a test can scale it down.
+    pub fn set_lag_rule(&mut self, rule: LagRule) {
+        self.lag_rule = rule;
+        self.next_position_poll = Instant::now() + rule.poll;
     }
 
     /// Replaces the clock the `FINISHED` window is read against (C86).
@@ -753,6 +909,10 @@ impl CastSession {
             self.collect_server_events();
             if self.server.failed() {
                 return self.end(SessionEnd::Failed(SessionError::Internal));
+            }
+            if self.playing && Instant::now() >= self.next_position_poll {
+                self.client.request_media_status();
+                self.next_position_poll = Instant::now() + self.lag_rule.poll;
             }
             if self.playing && Instant::now() >= self.next_diagnostics {
                 let diagnostics = self.diagnostics();
@@ -913,8 +1073,16 @@ impl CastSession {
         self.load_underrun_frames = stats.underrun_frames;
         self.rebuffers = 0;
         self.stalled = Duration::ZERO;
+        // A pause or a new LOAD ends a calm run: only unbroken play counts toward the reset.
+        self.lag_calm_since = None;
         self.stall_since = None;
         self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
+        self.playing_since = Instant::now();
+        self.next_position_poll = self.playing_since + self.lag_rule.poll;
+        self.lag_baseline = None;
+        self.first_position = None;
+        self.position_moved = false;
+        self.lag_over_since = None;
         self.report(SessionEvent::Playing);
     }
 
@@ -936,6 +1104,8 @@ impl CastSession {
             Event::MediaStatus(status) => {
                 let state = status.player_state.clone();
                 self.last_media = Some(status);
+                self.media_at = Instant::now();
+                self.check_lag();
                 match state {
                     PlayerState::Paused if self.playing && !self.paused => {
                         self.paused = true;

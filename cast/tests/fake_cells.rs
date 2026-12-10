@@ -21,7 +21,7 @@ use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_MEDIA, NS_RECEIVER, PLA
 use audiosync_cast::session::{
     CastSession, Diagnostics, SessionConfig, SessionError, SessionEvent,
 };
-use common::{Behavior, Command, FakeDevice, OnLoad, app, json_message};
+use common::{Behavior, Command, FakeDevice, OnLoad, OnMediaStatus, app, json_message};
 use serde_json::{Value, json};
 
 const ID: &str = "3f2a8c41d27e4b8f9a06c1d5e7f80b12";
@@ -549,7 +549,12 @@ fn current_time_changes_nothing_but_the_diagnostics_for_a_pump_that_finds_audio_
 /// Three rounds of `currentTime` variants; with `rushed`, the pump finds
 /// 1.5 s of audio at once in the second, as on a loaded PC.
 fn current_time_rounds(rushed: bool) {
-    let device = FakeDevice::start(Behavior::default());
+    // Only the statuses sent here carry a position; the poll of C143 goes
+    // unanswered.
+    let device = FakeDevice::start(Behavior {
+        on_media_status: OnMediaStatus::Ignore,
+        ..Behavior::default()
+    });
     let (mut session, feed) = start(&device);
     let variants = [
         None,

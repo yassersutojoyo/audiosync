@@ -18,7 +18,7 @@ use audiosync_cast::group::GroupRecords;
 use audiosync_cast::media::{IdleReason, MediaError, Metadata, VolumeError};
 use audiosync_cast::message::{NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{
-    CastSession, Diagnostics, SessionConfig, SessionEnd, SessionError, SessionEvent,
+    CastSession, Diagnostics, LagRule, SessionConfig, SessionEnd, SessionError, SessionEvent,
     connect_retrying,
 };
 use common::{
@@ -975,6 +975,155 @@ fn a_reconnect_while_the_device_stays_paused_reports_the_pause_again() {
         count(&device, NS_MEDIA, "LOAD"),
         1,
         "still paused, no reload"
+    );
+    session.stop();
+    device.join();
+}
+
+/// Runs `session` until the device got `loads` `LOAD` messages, up to
+/// `limit`; returns whether it did.
+fn run_until_loads(
+    session: &mut CastSession,
+    device: &FakeDevice,
+    loads: usize,
+    limit: Duration,
+) -> bool {
+    let until = Instant::now() + limit;
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        if count(device, NS_MEDIA, "LOAD") >= loads {
+            return true;
+        }
+    }
+    false
+}
+
+// covers: C143
+#[test]
+fn a_device_that_stops_playing_but_keeps_reading_is_loaded_again_once_per_spacing() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    // C143's rule scaled down: the fault's 34 s stand-still becomes 2 s.
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(1),
+        margin: Duration::from_secs(1),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    assert!(
+        !run_until_loads(&mut session, &device, 2, Duration::from_millis(2500)),
+        "a device that plays along is left alone"
+    );
+
+    device.send(Command::HoldPosition);
+    assert!(
+        run_until_loads(&mut session, &device, 2, Duration::from_secs(6)),
+        "a device whose position stands still while it reads is loaded again"
+    );
+    device.send(Command::ReleasePosition);
+    run_until(&mut session, Duration::from_secs(5), |event| {
+        matches!(event, SessionEvent::Playing)
+    });
+    assert_eq!(device.fetches().len(), 2, "from a new fetch at the newest");
+
+    device.send(Command::HoldPosition);
+    assert!(
+        !run_until_loads(&mut session, &device, 3, Duration::from_secs(3)),
+        "no second reload for lag within the spacing"
+    );
+    session.stop();
+    device.join();
+}
+
+// covers: C143
+#[test]
+fn a_device_whose_position_never_moves_is_never_loaded_again_for_lag() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(1),
+        margin: Duration::from_secs(1),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    // A device whose currentTime stays put from the start says nothing of
+    // its lag.
+    device.send(Command::HoldPosition);
+    assert!(
+        !run_until_loads(&mut session, &device, 2, Duration::from_secs(4)),
+        "no reload for a position that never moved"
+    );
+    session.stop();
+    device.join();
+}
+
+/// C143's rule at half a second per minute: spacing 1 s growing to 15 s,
+/// calm after 3 s.
+fn growing_lag_rule() -> LagRule {
+    LagRule {
+        poll: Duration::from_millis(50),
+        settle: Duration::from_millis(400),
+        margin: Duration::from_millis(300),
+        confirm: Duration::from_millis(200),
+        spacing: Duration::from_secs(1),
+        max_spacing: Duration::from_secs(15),
+        calm: Duration::from_secs(3),
+    }
+}
+
+/// Lets the device play from its latest `LOAD` long enough for a baseline
+/// (its position moves 1 s after the `LOAD`), then holds its position until the next `LOAD`; returns when it came.
+fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> Instant {
+    let loads = count(device, NS_MEDIA, "LOAD");
+    session.run_for(Duration::from_millis(1500));
+    device.send(Command::HoldPosition);
+    assert!(
+        run_until_loads(session, device, loads + 1, Duration::from_secs(25)),
+        "a device that stands still is loaded again"
+    );
+    Instant::now()
+}
+
+// covers: C143
+#[test]
+fn a_device_that_stays_stuck_is_loaded_again_at_a_doubling_spacing_up_to_its_cap() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(growing_lag_rule());
+    let mut last = stand_still_until_reload(&mut session, &device);
+    for expected in [1.0, 2.0, 4.0, 8.0, 15.0, 15.0] {
+        let at = stand_still_until_reload(&mut session, &device);
+        let gap = at.duration_since(last).as_secs_f64();
+        assert!(
+            gap >= expected * 0.95 && gap < expected + 2.0,
+            "a gap of {gap:.2} s where {expected} s was due"
+        );
+        last = at;
+    }
+    session.stop();
+    device.join();
+}
+
+// covers: C143
+#[test]
+fn a_device_that_plays_along_for_the_calm_period_after_a_reload_gets_the_first_spacing_again() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(growing_lag_rule());
+    stand_still_until_reload(&mut session, &device);
+    stand_still_until_reload(&mut session, &device);
+    stand_still_until_reload(&mut session, &device);
+    // The LOAD ended the hold: the device plays along past the calm period.
+    session.run_for(Duration::from_secs(4));
+    let first = stand_still_until_reload(&mut session, &device);
+    let gap = stand_still_until_reload(&mut session, &device).duration_since(first);
+    assert!(
+        gap < Duration::from_millis(3500),
+        "after a calm period the spacing is 1 s again, not 8 s: {gap:?}"
     );
     session.stop();
     device.join();

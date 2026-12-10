@@ -249,6 +249,28 @@ impl Channel {
         channel
     }
 
+    /// Asks the app for the position of the sender's media (C143). Nothing
+    /// waits for the answer: it arrives as any `MEDIA_STATUS` does. None
+    /// goes while the `GET_STATUS` of a resume waits for its answer.
+    pub fn request_media_status(&mut self) {
+        if self.pending_is(Request::MediaStatus) {
+            return;
+        }
+        let (Some(app), Some(id), Phase::Running) = (
+            &self.app,
+            self.media.as_ref().and_then(|media| media.media_session_id),
+            self.phase,
+        ) else {
+            return;
+        };
+        let transport = app.transport_id.clone();
+        self.send_request(
+            &transport,
+            Namespace::Media,
+            json!({"type": "GET_STATUS", "mediaSessionId": id}),
+        );
+    }
+
     /// Asks a group's platform for its members (C94). Nothing waits for the
     /// answer: without one the member list stays unknown.
     pub fn request_members(&mut self) {
