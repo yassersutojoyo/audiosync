@@ -1061,9 +1061,14 @@ fn diagnostics_carry_the_devices_raw_position_and_the_lag_baseline() {
     });
     let (first, last) = (&held[0], &held[1]);
     assert!(first.current_time.is_some_and(|time| time > 0.0));
-    assert_eq!(
-        first.current_time, last.current_time,
-        "the position as the device reported it, not moved on by the sender"
+    // The fake device derives its held position from Instant arithmetic, so two reports differ by ~1e-7 s.
+    let (a, b) = (
+        first.current_time.unwrap(),
+        last.current_time.unwrap_or(f64::NAN),
+    );
+    assert!(
+        (a - b).abs() < 0.001,
+        "the position as the device reported it, not moved on by the sender: {a} vs {b}"
     );
     assert!(last.receiver_lag > first.receiver_lag, "{held:?}");
     assert!(
