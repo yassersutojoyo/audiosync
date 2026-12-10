@@ -14770,6 +14770,14 @@ do {
         if case .note(_, let line)? = CastEvent(lagged, members: { [] }, underruns: &underruns) { lagLine = line } else { lagLine = "" }
         // covers: C143
         check(lagLine.contains(", device lag 1500 ms, "), "cast diagnostics: the line shows the device's lag", lagLine)
+        let ruleLine: String = "device position 9876 ms, Playing".withCString { text in
+            lagged.detail = text
+            guard case .note(_, let line)? = CastEvent(lagged, members: { [] }, underruns: &underruns) else { return "" }
+            return line
+        }
+        // covers: C143
+        check(ruleLine.contains(", device lag 1500 ms, device position 9876 ms, Playing, underrun silence"),
+              "cast diagnostics: the line shows what the lag rule sees", ruleLine)
         lifecycle(ASC_CAST_EVENT_ENDED, 8)
         let after = diagnostics(8, 480)
         // covers: C78

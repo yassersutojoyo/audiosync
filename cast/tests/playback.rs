@@ -1039,6 +1039,46 @@ fn a_device_that_stops_playing_but_keeps_reading_is_loaded_again_once_per_spacin
 
 // covers: C143
 #[test]
+fn diagnostics_carry_the_devices_raw_position_and_the_lag_baseline() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(1),
+        margin: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    session.run_for(Duration::from_millis(2500));
+    device.send(Command::HoldPosition);
+    session.run_for(Duration::from_millis(300));
+    while session.poll_event().is_some() {}
+    let mut held = Vec::new();
+    run_until(&mut session, Duration::from_secs(5), |event| {
+        if let SessionEvent::Diagnostics(diagnostics) = event {
+            held.push(diagnostics.clone());
+        }
+        held.len() >= 2
+    });
+    let (first, last) = (&held[0], &held[1]);
+    assert!(first.current_time.is_some_and(|time| time > 0.0));
+    assert_eq!(
+        first.current_time, last.current_time,
+        "the position as the device reported it, not moved on by the sender"
+    );
+    assert!(last.receiver_lag > first.receiver_lag, "{held:?}");
+    assert!(
+        last.status_age
+            .is_some_and(|age| age < Duration::from_millis(500)),
+        "each poll refreshes the status: {last:?}"
+    );
+    assert!(last.lag_baseline.is_some(), "{last:?}");
+    assert_eq!(last.idle_reason, None);
+    session.stop();
+    device.join();
+}
+
+// covers: C143
+#[test]
 fn a_device_whose_position_never_moves_is_never_loaded_again_for_lag() {
     let device = FakeDevice::start(Behavior::default());
     let (mut session, _feed) = start(&device);

@@ -1124,6 +1124,27 @@ impl AscCast {
     }
 }
 
+/// What the lag rule sees, for the Mac's debug line (C143).
+fn lag_view(diagnostics: &audiosync_cast::session::Diagnostics) -> String {
+    let ms = |value: Option<Duration>| {
+        value.map_or("?".to_owned(), |value| format!("{:.0}", millis(value)))
+    };
+    let position = diagnostics
+        .current_time
+        .map_or("?".to_owned(), |time| format!("{:.0}", time * 1000.0));
+    let state = match (&diagnostics.player_state, &diagnostics.idle_reason) {
+        (None, _) => "no status".to_owned(),
+        (Some(state), None) => format!("{state:?}"),
+        (Some(state), Some(reason)) => format!("{state:?} ({reason})"),
+    };
+    format!(
+        "device position {position} ms ({} ms old), {state}, sent {} ms, lag baseline {} ms",
+        ms(diagnostics.status_age),
+        ms(Some(diagnostics.sent)),
+        ms(diagnostics.lag_baseline)
+    )
+}
+
 fn session_event(event: SessionEvent, on_members: impl FnOnce(Vec<GroupMember>)) -> Pending {
     match event {
         SessionEvent::Playing => Pending::new(CAST_EVENT_PLAYING),
@@ -1134,13 +1155,17 @@ fn session_event(event: SessionEvent, on_members: impl FnOnce(Vec<GroupMember>))
             pending.underrun_frames = diagnostics.underrun_frames;
             pending.resync_offered = diagnostics.resync_offered;
             pending.receiver_lag_ms = diagnostics.receiver_lag.map_or(-1.0, millis);
-            pending.detail = format!("{diagnostics:?}");
+            pending.detail = lag_view(&diagnostics);
             pending
         }
-        SessionEvent::LagReload { lag, baseline } => {
+        SessionEvent::LagReload {
+            lag,
+            baseline,
+            spacing,
+        } => {
             let mut pending = Pending::new(CAST_EVENT_LOG);
             pending.detail = format!(
-                "Cast: the device played {lag:.1?} behind, over its usual {baseline:.1?}; loading the stream again"
+                "Cast: the device played {lag:.1?} behind, over its usual {baseline:.1?}; loading the stream again (spacing {spacing:.0?})"
             );
             pending
         }
@@ -2699,14 +2724,17 @@ mod tests {
         let diagnostics = audiosync_cast::session::Diagnostics {
             sent: Duration::from_secs(12),
             queued: Duration::from_millis(250),
-            current_time: None,
-            player_state: None,
+            current_time: Some(9.876),
+            player_state: Some(audiosync_cast::media::PlayerState::Playing),
             frames_dropped: 0,
             rebuffers: 0,
             drift: Duration::from_millis(40),
             resync_offered: false,
             underrun_frames: 4_800,
             receiver_lag: Some(Duration::from_millis(1_500)),
+            idle_reason: None,
+            status_age: Some(Duration::from_millis(800)),
+            lag_baseline: Some(Duration::from_millis(1_200)),
         };
         let pending = session_event(SessionEvent::Diagnostics(diagnostics), |_| {});
         inside(handle).events.push_back(pending);
@@ -2716,6 +2744,12 @@ mod tests {
         assert_eq!(event.kind, CAST_EVENT_DIAGNOSTICS);
         assert_eq!(event.underrun_frames, 4_800);
         assert_eq!(event.receiver_lag_ms, 1_500.0);
+        // SAFETY: the handle keeps the text until its next event.
+        let detail = unsafe { CStr::from_ptr(event.detail) }.to_string_lossy();
+        assert_eq!(
+            detail,
+            "device position 9876 ms (800 ms old), Playing, sent 12000 ms, lag baseline 1200 ms"
+        );
         assert_eq!((event.drift_ms, event.queued_ms), (40.0, 250.0));
         destroy(handle);
     }
