@@ -33,13 +33,22 @@ final class NowPlayingMonitor {
         var repeatMode: RepeatMode? = nil
         /// The player's own id of the song, for the debug log and `TrackSlide.change`.
         var songID = ""
+        /// The command numbers a player read through `NowPlayingAdapter` reports; nil for Spotify
+        /// and Music, which take every transport command.
+        var commands: Set<Int>? = nil
+
+        /// Whether the card shows `command`'s button.
+        func takes(_ command: Command) -> Bool {
+            guard commands != nil else { return true }
+            return NowPlayingAdapter.commandID(command, of: self) != nil
+        }
 
         /// Leaves `position` out: it moves on all the time, and only a jump
         /// is news (`Position.jumped`).
         static func == (a: Track, b: Track) -> Bool {
             a.bundleID == b.bundleID && a.title == b.title && a.artist == b.artist
                 && a.album == b.album && a.isPlaying == b.isPlaying && a.playerState == b.playerState
-                && a.shuffle == b.shuffle && a.repeatMode == b.repeatMode
+                && a.shuffle == b.shuffle && a.repeatMode == b.repeatMode && a.commands == b.commands
                 && (a.artwork == nil) == (b.artwork == nil)
         }
     }
@@ -232,6 +241,27 @@ final class NowPlayingMonitor {
         return paused.first { $0.bundleID == lastPlayed }
     }
 
+    /// The track shown: a playing Spotify or Music, else `other`, the adapter's player, when it
+    /// plays, else a paused one. Without `other` it is what Spotify and Music alone give.
+    static func pick(found: Track?, paused: [Track], lastPlayed: String?, other: Track?) -> Track? {
+        if let found { return found }
+        if let other, other.isPlaying { return other }
+        return pausedPick(paused + (other.map { [$0] } ?? []), lastPlayed: lastPlayed)
+    }
+
+    /// Whether the adapter's player shows for `source`, as `players(for:)` picks the scripted ones;
+    /// Spotify and Music stay with their scripts.
+    static func adapterFollows(_ bundleID: String, source: AudioSource) -> Bool {
+        guard !supported.contains(bundleID) else { return false }
+        switch source {
+        case .system: return true
+        case .app(let id): return id == bundleID
+        case .mix(.only, let ids): return ids.contains(bundleID)
+        case .mix(.allExcept, let ids): return !ids.contains(bundleID)
+        case .input: return false
+        }
+    }
+
     /// The play state a play-pause promises, shown at once (S274): a player
     /// can still read in its old state for a moment after the command returns.
     struct PendingPlayPause {
@@ -276,7 +306,8 @@ final class NowPlayingMonitor {
         private static func track(_ t: Track, playing: Bool) -> Track {
             Track(bundleID: t.bundleID, appName: t.appName, title: t.title, artist: t.artist, album: t.album,
                   isPlaying: playing, artwork: t.artwork, artPending: t.artPending, position: t.position,
-                  playerState: t.playerState, shuffle: t.shuffle, repeatMode: t.repeatMode, songID: t.songID)
+                  playerState: t.playerState, shuffle: t.shuffle, repeatMode: t.repeatMode, songID: t.songID,
+                  commands: t.commands)
         }
     }
 
@@ -359,6 +390,10 @@ final class NowPlayingMonitor {
 
     /// The players to read (main thread), from `players(for:)`.
     var players = NowPlayingMonitor.supported
+    /// The source the adapter's player is checked against (main thread, `adapterFollows`).
+    var source: AudioSource = .system
+    /// Nil without the bundled adapter: then only Spotify and Music show.
+    private let adapter = NowPlayingAdapter.bundled()
 
     /// The supported players a source follows: whichever plays for the whole
     /// system, the app itself if it is one, only those a mix captures, none for
@@ -375,6 +410,12 @@ final class NowPlayingMonitor {
 
     /// Where the players post their change notices; a test hands in its own.
     let noticeCenter: NotificationCenter
+
+    /// Called after the launch log is emptied, since this monitor is built before it.
+    func logReaders() {
+        DebugTrace.log(adapter == nil ? "Now Playing: no MediaRemote adapter in the bundle, so Spotify and Music only"
+                                      : "Now Playing: other players through the MediaRemote adapter")
+    }
 
     init(noticeCenter: NotificationCenter = DistributedNotificationCenter.default()) {
         self.noticeCenter = noticeCenter
@@ -455,6 +496,8 @@ final class NowPlayingMonitor {
 
     // Scripts queue only.
     private let scripts = DispatchQueue(label: "io.github.yassersutojoyo.audiosync.nowplaying")
+    private let adapterSends = DispatchQueue(label: "io.github.yassersutojoyo.audiosync.nowplaying.adapter")
+    private var adapterArt = NowPlayingAdapter.ArtTries()
     private var artworkCache = ArtCache<NSImage>()      // "bundleID|title|album" or cover URL → image
     private var aheadOf: String?                         // the song whose next covers were read
     private var artRead = ArtRead()
@@ -546,26 +589,40 @@ final class NowPlayingMonitor {
 
     func send(_ command: Command) {
         guard let bundleID = controlledBundleID else { return }
+        // A player read through the adapter gets only the commands it reports, never an Apple event.
+        let adapterCommand: Int?
+        if let t = track, t.bundleID == bundleID, t.commands != nil {
+            guard adapter != nil, let id = NowPlayingAdapter.commandID(command, of: t) else { return }
+            adapterCommand = id
+        } else {
+            adapterCommand = nil
+        }
         let verb = Self.verb(command, bundleID: bundleID)
         commandLock.lock()
         commandsQueued += 1
         commandLock.unlock()
-        scripts.async { [weak self] in
+        // An adapter command doesn't wait behind a reading of up to 3 s on the scripts queue.
+        (adapterCommand == nil ? scripts : adapterSends).async { [weak self] in
             guard let self else { return }
             self.commandLock.lock()
             self.commandsQueued -= 1
             self.commandLock.unlock()
-            guard self.consent.mayCommand(bundleID) else {
-                DebugTrace.log("Now Playing: dropped a command to \(bundleID), which AudioSync may not control yet")
-                return
+            let landed: Bool
+            if let adapterCommand {
+                landed = self.adapter?.run(["send", String(adapterCommand)]) != nil
+            } else {
+                guard self.consent.mayCommand(bundleID) else {
+                    DebugTrace.log("Now Playing: dropped a command to \(bundleID), which AudioSync may not control yet")
+                    return
+                }
+                landed = self.run(target: bundleID, command: true, """
+                    with timeout of 2 seconds
+                        if application id "\(bundleID)" is running then
+                            tell application id "\(bundleID)" to \(verb)
+                        end if
+                    end timeout
+                    """) != nil
             }
-            let landed = self.run(target: bundleID, command: true, """
-                with timeout of 2 seconds
-                    if application id "\(bundleID)" is running then
-                        tell application id "\(bundleID)" to \(verb)
-                    end if
-                end timeout
-                """) != nil
             DispatchQueue.main.async {
                 if command == .playPause, landed {
                     let uptime = ProcessInfo.processInfo.systemUptime
@@ -585,6 +642,7 @@ final class NowPlayingMonitor {
         let startedAt = Date()
         let mayAsk = mayRaisePrompt
         let running = runningPlayers
+        let source = self.source
         scripts.async { [weak self] in
             guard let self else { return }
             // Here, not on main: a refresh queued behind a slow command reads after it landed.
@@ -611,8 +669,9 @@ final class NowPlayingMonitor {
                 }
                 if found != nil { break }
             }
-            var next = found ?? Self.pausedPick(paused, lastPlayed: lastPlayed)
-            if var t = next {
+            let other = found == nil ? self.adapterReading(source: source) : nil
+            var next = Self.pick(found: found, paused: paused, lastPlayed: lastPlayed, other: other)
+            if var t = next, t.commands == nil {
                 (t.artwork, t.artPending) = self.artwork(for: t)
                 next = t
                 self.scripts.async { [t] in self.readAhead(after: t) }
@@ -778,6 +837,33 @@ final class NowPlayingMonitor {
                             album: parts[3], isPlaying: isPlaying, artwork: nil, position: position,
                             playerState: ExplicitPause.playerState(parts[0]),
                             shuffle: modes.shuffle, repeatMode: modes.repeatMode, songID: parts[4]))
+    }
+
+    /// The adapter's player when it shows for `source`, with its cover; nil without the adapter or
+    /// when it reads nothing (scripts queue).
+    private func adapterReading(source: AudioSource) -> Track? {
+        guard let adapter else { return nil }
+        if case .input = source { return nil }
+        let readAt = ProcessInfo.processInfo.systemUptime
+        guard let output = adapter.run(["get", "--now", "--no-artwork"]),
+              let read = NowPlayingAdapter.reading(output, readAt: readAt, appName: { id in
+                  NSRunningApplication.runningApplications(withBundleIdentifier: id).first?.localizedName ?? id
+              }),
+              Self.adapterFollows(read.track.bundleID, source: source)
+        else { return nil }
+        var t = read.track
+        let key = "\(t.bundleID)|\(t.title)|\(t.artist)|\(t.album)"
+        let cached = artworkCache.image(track: key, address: nil)
+        t.artwork = cached
+        // The cover is several hundred KB of base64, so it is read only for a new item.
+        if adapterArt.wants(key, cached: cached != nil), let withArt = adapter.run(["get"]),
+           let again = NowPlayingAdapter.reading(withArt, readAt: readAt, appName: { $0 }),
+           again.track.bundleID == t.bundleID, again.track.title == t.title,
+           let art = again.art, let image = Self.cover(art) {
+            artworkCache.store(image, track: key, address: nil)
+            t.artwork = image
+        }
+        return t
     }
 
     /// The track's cover, and whether one is still on its way.

@@ -2261,6 +2261,83 @@ do {
             && !plays(track(spotify), .system, running: false),
           "known playing: a paused reading, no reading or a stopped monitor's last reading never counts")
 }
+// Any other player, from the Now Playing center through the bundled mediaremote-adapter (measured on the
+// maintainer's Mac 2026-12-10: Safari and Chrome playing YouTube).
+do {
+    let chrome = "com.google.Chrome", safari = "com.apple.Safari", spotify = "com.spotify.client"
+    let liveOutput = "Invalid JSON value type in dictionary for key 'duration': inf (__NSCFNumber)\n"
+        + #"{"bundleIdentifier":"com.google.Chrome","title":"Live set","artist":"A channel","playing":true,"#
+        + #""elapsedTimeNow":12.5,"supportedCommands":[{"id":0,"enabled":true},{"id":1,"enabled":true},"#
+        + #"{"id":2,"enabled":true},{"id":3,"enabled":true},{"id":24,"enabled":true},{"id":4,"enabled":false}]}"# + "\n"
+    let live = NowPlayingAdapter.reading(liveOutput, readAt: 100, appName: { _ in "Google Chrome" })
+    check(live?.track.bundleID == chrome && live?.track.title == "Live set" && live?.track.artist == "A channel"
+            && live?.track.appName == "Google Chrome" && live?.track.isPlaying == true
+            && live?.track.position == nil && live?.art == nil,
+          "adapter: the JSON line after a warning is read, and a live stream's inf duration gives no position")
+    let safariOutput = #"{"bundleIdentifier":"com.apple.WebKit.GPU","parentApplicationBundleIdentifier":"com.apple.Safari","#
+        + #""title":"A video","artist":"Its channel","playing":false,"duration":300,"elapsedTimeNow":30,"#
+        + #""artworkData":"AAEC","supportedCommands":[{"id":0},{"id":1},{"id":2},{"id":12},{"id":13},{"id":24}]}"#
+    let paused = NowPlayingAdapter.reading(safariOutput, readAt: 100, appName: { $0 })
+    check(paused?.track.bundleID == safari && paused?.track.appName == safari && paused?.track.isPlaying == false
+            && paused?.track.position == NowPlayingMonitor.Position(elapsed: 30, length: 300, readAt: 100, playing: false)
+            && paused?.art == Data([0, 1, 2]),
+          "adapter: a web page's player is the browser that hosts it, with its position and cover")
+    check(NowPlayingAdapter.reading("null\n", readAt: 0, appName: { $0 }) == nil
+            && NowPlayingAdapter.reading("", readAt: 0, appName: { $0 }) == nil
+            && NowPlayingAdapter.reading(#"{"bundleIdentifier":"x","title":"","playing":true}"#, readAt: 0,
+                                         appName: { $0 }) == nil,
+          "adapter: nothing playing, no output or a nameless item reads as no player")
+    let liveTrack = live?.track, safariTrack = paused?.track
+    let scriptedSong = NowPlayingMonitor.Track(bundleID: spotify, appName: "Spotify", title: "Song", artist: "Band",
+                                               album: "Record", isPlaying: true, artwork: nil)
+    check(liveTrack?.takes(.playPause) == true && liveTrack?.takes(.next) == false
+            && liveTrack?.takes(.previous) == false && safariTrack?.takes(.next) == false
+            && scriptedSong.takes(.next) && scriptedSong.takes(.previous) && scriptedSong.takes(.playPause),
+          "adapter: the card shows only the transport buttons the player reports; Spotify and Music keep all three")
+    var pauseOnly = liveTrack
+    pauseOnly?.commands = [0, 1]
+    check(liveTrack.flatMap { NowPlayingAdapter.commandID(.playPause, of: $0) } == 2
+            && pauseOnly.flatMap { NowPlayingAdapter.commandID(.playPause, of: $0) } == 1
+            && safariTrack.flatMap { NowPlayingAdapter.commandID(.play, of: $0) } == 0
+            && liveTrack.flatMap { NowPlayingAdapter.commandID(.next, of: $0) } == nil
+            && NowPlayingAdapter.commandID(.playPause, of: scriptedSong) == nil,
+          "adapter: play-pause sends the toggle, or pause to a playing player without one; nothing it doesn't take")
+    check(NowPlayingMonitor.adapterFollows(chrome, source: .system)
+            && NowPlayingMonitor.adapterFollows(chrome, source: .app(bundleID: chrome))
+            && !NowPlayingMonitor.adapterFollows(chrome, source: .app(bundleID: safari))
+            && NowPlayingMonitor.adapterFollows(chrome, source: .mix(.only, bundleIDs: [chrome]))
+            && !NowPlayingMonitor.adapterFollows(chrome, source: .mix(.allExcept, bundleIDs: [chrome]))
+            && !NowPlayingMonitor.adapterFollows(chrome, source: .input(uid: "mic"))
+            && !NowPlayingMonitor.adapterFollows(spotify, source: .system)
+            && !NowPlayingMonitor.adapterFollows("com.apple.Music", source: .system),
+          "adapter: follows the source like the scripted players, and leaves Spotify and Music to their scripts")
+    let pausedSong = NowPlayingMonitor.Track(bundleID: spotify, appName: "Spotify", title: "Song", artist: "Band",
+                                             album: "Record", isPlaying: false, artwork: nil)
+    let scriptedCases: [(NowPlayingMonitor.Track?, [NowPlayingMonitor.Track], String?)] = [
+        (nil, [], nil), (scriptedSong, [], nil), (nil, [pausedSong], nil), (nil, [pausedSong], spotify),
+        (nil, [pausedSong], chrome), (scriptedSong, [pausedSong], spotify),
+    ]
+    check(scriptedCases.allSatisfy { found, paused, last in
+              NowPlayingMonitor.pick(found: found, paused: paused, lastPlayed: last, other: nil)
+                  == (found ?? NowPlayingMonitor.pausedPick(paused, lastPlayed: last))
+          }
+            && NowPlayingAdapter.locate(script: URL(fileURLWithPath: "/nonexistent/mediaremote-adapter.pl"),
+                                        framework: URL(fileURLWithPath: "/nonexistent/MediaRemoteAdapter.framework")) == nil
+            && NowPlayingAdapter.bundled(Bundle.main) == nil,
+          "adapter: without the helper, or when it reads nothing, the card shows what Spotify and Music give, as before")
+    check(NowPlayingMonitor.pick(found: nil, paused: [pausedSong], lastPlayed: nil, other: liveTrack) == liveTrack
+            && NowPlayingMonitor.pick(found: scriptedSong, paused: [], lastPlayed: nil, other: liveTrack) == scriptedSong
+            && NowPlayingMonitor.pick(found: nil, paused: [], lastPlayed: nil, other: safariTrack) == safariTrack
+            && NowPlayingMonitor.pick(found: nil, paused: [pausedSong], lastPlayed: nil, other: safariTrack) == pausedSong,
+          "adapter: a playing Spotify or Music comes first, then the other player playing, then a paused one")
+    var artTries = NowPlayingAdapter.ArtTries()
+    let firstItem = artTries.wants("chrome|One", cached: false)
+    let firstAgain = (1...10).map { _ in artTries.wants("chrome|One", cached: true) }
+    let secondItem = artTries.wants("chrome|Two", cached: false)
+    let lateCover = (1...10).map { _ in artTries.wants("chrome|Two", cached: false) }.filter { $0 }.count
+    check(firstItem && !firstAgain.contains(true) && secondItem && lateCover == NowPlayingAdapter.ArtTries.limit - 1,
+          "adapter: an item's cover is read once, with two more tries while the player hasn't loaded it, never every poll")
+}
 // A media key's play state shows through the player's change notice and the burst after it, so the steady poll
 // only backs that up (2026-11-21: reading Spotify every 0.25 s with two scripts a reading, playing or paused,
 // took 73% of a 10 s sample of the Mac app and 21-37% CPU).

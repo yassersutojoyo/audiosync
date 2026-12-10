@@ -452,11 +452,13 @@ struct MainView: View {
                         .focused($modeFocus, equals: .shuffle)
                         .modifier(Reveal(shown: modesShown))
                 }
-                transportButton("backward.fill", .previous, label: t.previousTrack)
-                transportButton(track.isPlaying ? "pause.fill" : "play.fill", .playPause,
-                                label: track.isPlaying ? t.pause : t.play)
-                    .font(.system(size: 22))
-                transportButton("forward.fill", .next, label: t.nextTrack)
+                if track.takes(.previous) { transportButton("backward.fill", .previous, label: t.previousTrack) }
+                if track.takes(.playPause) {
+                    transportButton(track.isPlaying ? "pause.fill" : "play.fill", .playPause,
+                                    label: track.isPlaying ? t.pause : t.play)
+                        .font(.system(size: 22))
+                }
+                if track.takes(.next) { transportButton("forward.fill", .next, label: t.nextTrack) }
                 if let mode = track.repeatMode {
                     modeButton(mode == .one ? .repeatOne : .repeatAll,
                                .repeatMode(mode.next(withOne: track.bundleID == NowPlayingMonitor.music)),

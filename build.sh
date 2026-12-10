@@ -150,6 +150,9 @@ chmod 755 "$contents/MacOS/$EXECUTABLE"
 mkdir -p "$contents/Frameworks"
 # ditto keeps the framework's Versions/Current symlinks.
 ditto "$sparkle_built" "$contents/Frameworks/Sparkle.framework"
+# Read by /usr/bin/perl for players other than Spotify and Music; the app doesn't link it.
+scripts/build_mediaremote_adapter.sh "$contents/Frameworks"
+cp vendor/mediaremote-adapter/bin/mediaremote-adapter.pl "$resources/"
 
 icon=$(plist_value CFBundleIconFile) || icon=AppIcon
 cp AppIcon.icns "$resources/${icon%.icns}.icns"
@@ -164,6 +167,8 @@ cp LICENSE "$resources/LICENSE"
 cp THIRD_PARTY_NOTICES.md "$third_party/"
 mkdir -p "$third_party/licenses/poppins"
 cp brand/fonts/OFL.txt "$third_party/licenses/poppins/OFL.txt"
+mkdir -p "$third_party/licenses/mediaremote-adapter"
+cp vendor/mediaremote-adapter/LICENSE "$third_party/licenses/mediaremote-adapter/LICENSE"
 [ -d "$CORE_OUT/licenses/rust" ] || die "$CORE_OUT/licenses/rust is missing: run scripts/build_core.sh"
 cp -R "$CORE_OUT/licenses/rust" "$third_party/licenses/rust"
 
@@ -272,6 +277,7 @@ sign_all() {
     sign --preserve-metadata=entitlements "$version/XPCServices/Downloader.xpc" || return 1
   fi
   sign "$sparkle" || return 1
+  sign "$APP/Contents/Frameworks/MediaRemoteAdapter.framework" || return 1
   sign ${app_args[@]+"${app_args[@]}"} "$APP" || return 1
 }
 

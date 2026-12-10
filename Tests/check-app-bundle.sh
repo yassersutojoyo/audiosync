@@ -110,6 +110,10 @@ expect "Poppins Medium in Resources/$fonts" cmp -s brand/fonts/Poppins-Medium.tt
 expect "AudioSync's LICENSE" cmp -s LICENSE "$resources/LICENSE"
 expect "ThirdParty/THIRD_PARTY_NOTICES.md" cmp -s THIRD_PARTY_NOTICES.md "$third_party/THIRD_PARTY_NOTICES.md"
 expect "ThirdParty/licenses/poppins/OFL.txt" cmp -s brand/fonts/OFL.txt "$third_party/licenses/poppins/OFL.txt"
+expect "ThirdParty/licenses/mediaremote-adapter/LICENSE" \
+  cmp -s vendor/mediaremote-adapter/LICENSE "$third_party/licenses/mediaremote-adapter/LICENSE"
+expect "Resources/mediaremote-adapter.pl" \
+  cmp -s vendor/mediaremote-adapter/bin/mediaremote-adapter.pl "$resources/mediaremote-adapter.pl"
 for notice in COPYRIGHT-library.html MIT.txt Apache-2.0.txt rustc-version.txt crates.txt; do
   expect "ThirdParty/licenses/rust/$notice" test -s "$third_party/licenses/rust/$notice"
 done
@@ -151,13 +155,16 @@ expect "no get-task-allow" no_entitlement com.apple.security.get-task-allow
 lv_off_needs_runtime() { no_entitlement com.apple.security.cs.disable-library-validation || runtime; }
 expect "library validation off only under the Hardened Runtime" lv_off_needs_runtime
 
-echo "▶ Nothing besides the app and the updater"
+echo "▶ Nothing besides the app, the updater and the Now Playing adapter"
 # AirPlay goes through the sender inside the app binary (the Rust core), so a
 # helper program, a loose library or an engine's version list would be a
-# leftover of an older build. The one framework is Sparkle, the updater.
+# leftover of an older build. The frameworks are Sparkle, the updater, and the
+# MediaRemote adapter that /usr/bin/perl loads for Now Playing (not linked).
 expect "no Contents/Helpers" test ! -e "$contents/Helpers"
-frameworks_only_sparkle() { [ "$(ls "$contents/Frameworks")" = Sparkle.framework ]; }
-expect "Contents/Frameworks holds Sparkle.framework and nothing else" frameworks_only_sparkle
+frameworks_listed() { local names=("$contents/Frameworks"/*); [ "${names[*]##*/}" = "MediaRemoteAdapter.framework Sparkle.framework" ]; }
+expect "Contents/Frameworks holds MediaRemoteAdapter.framework and Sparkle.framework and nothing else" frameworks_listed
+adapter_not_linked() { ! otool -L "$bin" | grep -q MediaRemoteAdapter; }
+expect "the binary doesn't link MediaRemoteAdapter.framework" adapter_not_linked
 links_sparkle() { otool -L "$bin" | grep '@rpath/Sparkle.framework/' >/dev/null; }
 expect "the binary links Sparkle.framework" links_sparkle
 frameworks_rpath() { otool -l "$bin" | grep '@executable_path/../Frameworks' >/dev/null; }

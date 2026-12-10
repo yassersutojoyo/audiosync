@@ -42,7 +42,7 @@ CORE=(-I Sources/CAudioSyncCore -L core/target/universal-apple-darwin/release -l
 ENGINE_PARTS=(EngineParts.swift CoreEngine.swift OutputRenderer.swift OutputFades.swift OutputFormatWatch.swift Equalizer.swift Diagnostics.swift
   NativeAirPlayTap.swift CastTap.swift CalibrationTap.swift)
 # The app sources the logic suite checks, which the engine test's capture checks need too.
-APP_PARTS=(TrackMetadata.swift ReceiverInfo.swift NowPlaying.swift Volume.swift AudioSource.swift SpeakerGroups.swift
+APP_PARTS=(TrackMetadata.swift ReceiverInfo.swift NowPlaying.swift NowPlayingAdapter.swift Volume.swift AudioSource.swift SpeakerGroups.swift
   AirPlayPairing.swift Notices.swift PermissionFlow.swift SpeakerState.swift CaptureCheck.swift CaptureSupport.swift
   AudioDevices.swift LocalNetworkProbe.swift DeviceIcons.swift SpeakerLayout.swift Appearance.swift PanelColors.swift
   NativeReceiver.swift NativeAirPlayModel.swift AirPlayStandby.swift NativeAirPlay.swift CastModel.swift CastSender.swift WindowRules.swift FieldEditor.swift AppSettings.swift Zones.swift Presets.swift HiddenSpeakers.swift SpeakerNames.swift AppLifecycle.swift UpdateGate.swift MicrophoneRequestGate.swift LocalDelay.swift InputLevel.swift MarkBreath.swift DeviceVolume.swift LocalVolumeMemory.swift

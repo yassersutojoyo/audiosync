@@ -18,7 +18,7 @@ An app that's using a microphone, like a call, is left out of a whole-system str
 
 ## Now Playing
 
-- **Mac:** the Now Playing card shows Spotify and Music only, and macOS asks once whether AudioSync may control each of them. macOS doesn't let other apps read its system-wide Now Playing info, so AudioSync talks to those two players directly.
+- **Mac:** macOS doesn't let apps read its system-wide Now Playing info, so AudioSync talks to Spotify and Music directly, and macOS asks once whether AudioSync may control each of them. Every other player (YouTube in Safari or Chrome, for example) comes through the bundled mediaremote-adapter, which runs under the system's own `/usr/bin/perl`; it shows only the player macOS calls now playing, and only when Spotify and Music aren't playing. The card shows the transport buttons that player reports, so a YouTube video has Play/Pause but no Next. When the adapter is missing or fails, the card shows Spotify and Music only. These rules live in the Mac app, since Windows and Linux read every player from the system already.
 - **Windows and Linux:** any player that reports what it plays shows up (Windows' media sessions, MPRIS on Linux), with no permission prompt.
 
 ## Where the app lives

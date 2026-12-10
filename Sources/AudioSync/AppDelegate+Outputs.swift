@@ -305,6 +305,7 @@ extension AppDelegate {
     /// app, if it is scriptable. Input device: nothing to control.
     func updateNowPlayingTarget() {
         nowPlaying.players = NowPlayingMonitor.players(for: audioSource)
+        nowPlaying.source = audioSource
         if nowPlaying.noteSource(audioSource) {
             DispatchQueue.main.async { [weak self] in self?.sendTrackInfo() }
         }

@@ -438,6 +438,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func applicationWillFinishLaunching(_ notification: Notification) {
         guard !defersToRunningCopy else { return }   // the running copy's debug log stays as it is
         DebugTrace.beginLaunchLog()   // each launch starts a fresh debug log (S170)
+        nowPlaying.logReaders()
         if LaunchAutoConnect.skipped {
             DebugTrace.log("[AudioSync] auto-connect: skipped in this run (\(LaunchAutoConnect.environmentKey)=1 with \(DebugTrace.environmentKey)=1); speakers saved as on stay off, and nothing is saved until the next launch")
         }

@@ -10,7 +10,10 @@ of the Rust standard library and the third-party crates they use, see
 [AudioSync's own Google Cast sender](#audiosyncs-own-google-cast-sender). Every build also
 ships the Poppins font (`Contents/Resources/Fonts/`), see [Fonts](#fonts), and
 Sparkle, the updater (`Contents/Frameworks/Sparkle.framework`), see
-[Sparkle](#sparkle).
+[Sparkle](#sparkle). The Mac app also ships mediaremote-adapter
+(`Contents/Frameworks/MediaRemoteAdapter.framework` and
+`Contents/Resources/mediaremote-adapter.pl`), see
+[mediaremote-adapter](#mediaremote-adapter).
 AudioSync bundles no separate AirPlay engine.
 
 Each component stays under its own license. The app carries, in
@@ -18,6 +21,7 @@ Each component stays under its own license. The app carries, in
 
 - this file
 - the Poppins font license (`licenses/poppins/OFL.txt`)
+- the mediaremote-adapter license (`licenses/mediaremote-adapter/LICENSE`)
 - the copyright notices and license texts of the Rust standard library and of
   the Rust crates compiled into the audio core (`licenses/rust/`, the crates in
   `crates.txt`)
@@ -37,6 +41,7 @@ providing the source.
 |---|---|
 | [Rust standard library](https://github.com/rust-lang/rust), © The Rust Project Developers (the parts the audio core uses, compiled into the app binary; its copyright notices, which also cover the crates it is built from, its license texts and the Rust version in `licenses/rust/`) | MIT OR Apache-2.0 |
 | [Sparkle](https://github.com/sparkle-project/Sparkle) 2.10.0, the update framework (`Contents/Frameworks/Sparkle.framework`, from its Swift package; license text below) | MIT, with the BSD-2-Clause, MIT and zlib licenses of the code it includes |
+| [mediaremote-adapter](https://github.com/ungive/mediaremote-adapter) at commit ca788dc, © Jonas van den Berg and contributors, which reads the Mac's Now Playing info for players other than Spotify and Music (`Contents/Frameworks/MediaRemoteAdapter.framework`, built from the copy in `vendor/mediaremote-adapter/`, and `Contents/Resources/mediaremote-adapter.pl`; license text below) | BSD-3-Clause |
 
 The audio core carries AudioSync's own AirPlay sender (`airplay/`, GPL-3.0-or-later), the
 one the Windows app uses, which brings these crates into the app binary:
@@ -201,6 +206,41 @@ HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT,
 STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING
 IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
 POSSIBILITY OF SUCH DAMAGE.
+```
+
+### mediaremote-adapter
+
+mediaremote-adapter's `LICENSE` file at commit ca788dc, in full:
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2025, Jonas van den Berg and contributors
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice, this
+   list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from
+   this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ## Fonts

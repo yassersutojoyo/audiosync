@@ -100,6 +100,16 @@ jobs:
       - name: App, release build
         run: swift build -c release
 
+      # build.sh bundles it, and the app-bundle job runs only on main and trains.
+      - name: The Now Playing adapter framework builds and /usr/bin/perl loads it
+        timeout-minutes: 5
+        run: |
+          scripts/build_mediaremote_adapter.sh "$RUNNER_TEMP/mra"
+          out=$(/usr/bin/perl vendor/mediaremote-adapter/bin/mediaremote-adapter.pl \
+            "$RUNNER_TEMP/mra/MediaRemoteAdapter.framework" get 2>&1 || true)
+          printf '%s\n' "$out" | head -n 5
+          if grep -q 'Failed to load framework\|Framework not found' <<< "$out"; then exit 1; fi
+
       - name: The app links the audio core
         run: nm -gU .build/release/AudioSync | grep -x '[0-9a-f]* T _asc_version'
 
