@@ -1,7 +1,6 @@
 //! Equalizer behavior (spec section 3).
 
 use std::f64::consts::PI;
-use std::sync::Arc;
 
 use audiosync_core::eq::{
     BAND_CENTERS_HZ, BAND_COUNT, BAND_Q, Biquad, CurveMatch, DEFAULT_SAMPLE_RATE, EqControl,
@@ -9,10 +8,7 @@ use audiosync_core::eq::{
     UserCurve, cascade_peak_db, delete_curve, design_bands, equalizer, matching_curve, preset,
     quantize_gain_db, rename_curve, sanitized_curves, save_curve,
 };
-use audiosync_core::reader::Reader;
-use audiosync_core::render::{Renderer, RendererControl};
-use audiosync_core::ring::Ring;
-use audiosync_core::volume::{GainStage, SharedGain};
+use audiosync_core::volume::gain_for_position;
 use proptest::prelude::*;
 
 const BLOCK: usize = 512;
@@ -70,9 +66,9 @@ fn configured(rate: f64, settings: EqSettings) -> (EqControl, EqProcessor) {
     (control, processor)
 }
 
-/// The automatic headroom of S26, in dB.
-fn headroom_db(settings: &EqSettings, fs: f64) -> f64 {
-    cascade_peak_db(&settings.gains_db, fs).max(0.0)
+/// The limiter's lookahead of S26, in frames: every frame plays this late.
+fn lookahead(fs: f64) -> usize {
+    (0.002 * fs).round() as usize
 }
 
 /// The spec's coefficient formulas, written out independently (S25).
@@ -113,6 +109,8 @@ struct Reference {
     state: [[(f64, f64); BAND_COUNT]; 2],
     /// The linear 10 ms preamp ramp after a retune (S31): from, frames played, length.
     ramp: (f64, u64, u64),
+    /// The frames the limiter holds back (S26).
+    delay: std::collections::VecDeque<[f32; 2]>,
 }
 
 impl Reference {
@@ -121,16 +119,19 @@ impl Reference {
             bands: std::array::from_fn(|i| {
                 spec_peaking(BAND_CENTERS_HZ[i], settings.gains_db[i], fs)
             }),
-            preamp: 10f64.powf((settings.preamp_db - headroom_db(settings, fs)) / 20.0),
+            preamp: 10f64.powf(settings.preamp_db / 20.0),
             state: [[(0.0, 0.0); BAND_COUNT]; 2],
             ramp: (0.0, u64::MAX, 1),
+            delay: vec![[0.0; 2]; lookahead(fs)].into(),
         }
     }
 
     fn retune(&mut self, settings: &EqSettings, fs: f64) {
         let (state, ramp, from, old) = (self.state, self.ramp, self.ramped(), self.preamp);
+        let delay = std::mem::take(&mut self.delay);
         *self = Reference::new(settings, fs);
         self.state = state;
+        self.delay = delay;
         self.ramp = if self.preamp == old {
             ramp
         } else {
@@ -147,11 +148,13 @@ impl Reference {
         }
     }
 
+    /// Below full scale, where the limiter's gain stays exactly 1.
     fn process(&mut self, block: &mut [f32]) {
         for frame in block.chunks_exact_mut(2) {
             self.ramp.1 = self.ramp.1.saturating_add(1);
             let preamp = self.ramped();
-            for (channel, sample) in frame.iter_mut().enumerate() {
+            let mut equalized = [0.0f32; 2];
+            for (channel, sample) in frame.iter().enumerate() {
                 let mut y = f64::from(*sample) * preamp;
                 for (c, z) in self.bands.iter().zip(self.state[channel].iter_mut()) {
                     let x = y;
@@ -159,7 +162,12 @@ impl Reference {
                     z.0 = c[1] * x - c[3] * y + z.1;
                     z.1 = c[2] * x - c[4] * y;
                 }
-                *sample = y.clamp(-1.0, 1.0) as f32;
+                equalized[channel] = y as f32;
+            }
+            self.delay.push_back(equalized);
+            let played = self.delay.pop_front().unwrap_or_default();
+            for (sample, x) in frame.iter_mut().zip(played) {
+                *sample = x.clamp(-1.0, 1.0);
             }
         }
     }
@@ -201,8 +209,7 @@ fn the_dsp_applies_any_finite_gain_it_is_given() {
     let settings = enabled(with_band(5, 18.0), 0.0);
     let (control, mut processor) = configured(48_000.0, settings);
     assert_eq!(control.settings().gains_db[5], 18.0);
-    let measured =
-        measure_db(&mut processor, 48_000.0, 1000.0, 0.02) + headroom_db(&settings, 48_000.0);
+    let measured = measure_db(&mut processor, 48_000.0, 1000.0, 0.02);
     assert!((measured - 18.0).abs() < 0.2, "measured {measured:.2} dB");
     // A non-finite value counts as 0 dB.
     let (control, mut processor) =
@@ -292,17 +299,17 @@ fn each_channel_runs_its_own_cascade_in_float64_and_is_clamped() {
     let (_control, mut fresh) = configured(44_100.0, settings);
     fresh.process(&mut block);
     assert!(block.iter().skip(1).step_by(2).all(|&r| r == 0.0));
-    // The output is clamped to ±1.
+    // The output never passes full scale.
     let (_control, mut loud) = configured(48_000.0, enabled([12.0; BAND_COUNT], 12.0));
     let mut block = sine(0, 4096, 1000.0, 48_000.0, 0.9);
     loud.process(&mut block);
     let peak = block.iter().fold(0.0f32, |peak, x| peak.max(x.abs()));
-    assert_eq!(peak, 1.0);
+    assert!(peak <= 1.0 && peak > 0.9, "peak {peak}");
 }
 
 // covers: S27, S123
 #[test]
-fn disabled_leaves_the_buffer_untouched() {
+fn disabled_only_delays_the_buffer() {
     let (mut control, mut processor) = equalizer();
     control.set_settings(EqSettings {
         enabled: false,
@@ -321,10 +328,21 @@ fn disabled_leaves_the_buffer_untouched() {
         1e-40,
     ];
     let before: Vec<u32> = block.iter().map(|x| x.to_bits()).collect();
+    let delay = 2 * lookahead(48_000.0);
+    block.resize(delay + block.len(), 0.0);
     processor.process(&mut block);
     let after: Vec<u32> = block.iter().map(|x| x.to_bits()).collect();
-    assert_eq!(after, before, "no preamp, no filtering, no clamping");
+    assert!(
+        after[..delay].iter().all(|&x| x == 0),
+        "2 ms of silence first"
+    );
+    assert_eq!(
+        after[delay..],
+        before[..],
+        "no preamp, no filtering, no clamping"
+    );
     assert_eq!(control.nan_resets(), 0);
+    assert_eq!(control.take_gain_reduction_db(), 0.0);
 }
 
 // covers: S28
@@ -348,7 +366,11 @@ fn the_first_enabled_block_after_being_disabled_starts_from_zero_state() {
     control.set_settings(settings);
     let mut silence = vec![0.0f32; BLOCK * 2];
     processor.process(&mut silence);
-    assert!(silence.iter().all(|&x| x == 0.0), "stale state was zeroed");
+    let held = 2 * lookahead(48_000.0);
+    assert!(
+        silence[held..].iter().all(|&x| x == 0.0),
+        "stale state was zeroed"
+    );
 }
 
 // covers: S29, S123, S131
@@ -372,9 +394,10 @@ fn a_non_finite_cascade_output_resets_that_channel_and_silence_stays_silent() {
         let mut expected = block.clone();
         processor.process(&mut block);
         reference.process(&mut expected);
-        assert_eq!(block[200], 0.0, "the non-finite output becomes 0");
+        let at = 2 * (100 + lookahead(48_000.0));
+        assert_eq!(block[at], 0.0, "the non-finite output becomes 0");
         assert!(
-            block[202..].iter().step_by(2).all(|&l| l == 0.0),
+            block[at + 2..].iter().step_by(2).all(|&l| l == 0.0),
             "silence after it stays exactly 0"
         );
         let right: Vec<f32> = block.iter().skip(1).step_by(2).copied().collect();
@@ -421,8 +444,7 @@ fn the_rate_defaults_to_48_khz_and_a_change_recomputes_and_zeroes_state() {
     let mut silence = vec![0.0f32; BLOCK * 2];
     processor.process(&mut silence);
     assert!(silence.iter().all(|&x| x == 0.0));
-    let measured =
-        measure_db(&mut processor, 44_100.0, 1000.0, 0.25) + headroom_db(&settings, 44_100.0);
+    let measured = measure_db(&mut processor, 44_100.0, 1000.0, 0.25);
     assert!(
         (measured - 6.0).abs() < 0.2,
         "measured {measured:.2} dB at 44.1 kHz"
@@ -508,21 +530,21 @@ fn a_change_takes_effect_at_the_next_block_and_keeps_filter_state() {
         ..first
     });
     processor.process(&mut sine(0, 4096, 200.0, 48_000.0, 0.4));
-    let mut untouched = sine(0, BLOCK, 200.0, 48_000.0, 0.4);
-    let copy = untouched.clone();
+    let mut untouched = sine(4096, BLOCK, 200.0, 48_000.0, 0.4);
     processor.process(&mut untouched);
-    assert_eq!(untouched, copy);
+    let held = lookahead(48_000.0);
+    assert_eq!(untouched, sine(4096 - held, BLOCK, 200.0, 48_000.0, 0.4));
 }
 
 // covers: S26, S31
 #[test]
 fn a_curve_change_ramps_the_preamp_instead_of_stepping_it() {
     let flat = enabled([0.0; BAND_COUNT], 0.0);
-    let bass = enabled(preset("bassBoost").unwrap().gains_db, 0.0);
+    let bass = enabled(preset("bassBoost").unwrap().gains_db, -6.0);
     let (mut control, mut processor) = configured(48_000.0, flat);
     let mut reference = Reference::new(&flat, 48_000.0);
     // A 37.5 Hz cosine peaks every 1280 frames, so the change at frame 5120
-    // lands on a peak, where Bass Boost's 6 dB headroom cut steps furthest.
+    // lands on a peak, where the 6 dB preamp change steps furthest.
     let input: Vec<f32> = (0..40 * BLOCK)
         .flat_map(|i| {
             let x = (0.5 * (2.0 * PI * 37.5 * i as f64 / 48_000.0).cos()) as f32;
@@ -548,7 +570,7 @@ fn a_curve_change_ramps_the_preamp_instead_of_stepping_it() {
         "a linear preamp ramp of 10 ms, 480 frames"
     );
     let tone = largest_step(&input);
-    let worst = largest_step(&output);
+    let worst = largest_step(&output[2 * lookahead(48_000.0)..]);
     // The new filters swell the bass in over the first frames at up to about
     // three times the tone's slope; a stepped preamp jumped by 0.28.
     assert!(
@@ -566,24 +588,24 @@ fn measured_response_matches_the_reference_measurements() {
 
     let band5 = enabled(with_band(5, 6.0), 0.0);
     let (_c, mut processor) = configured(48_000.0, band5);
-    let db = measure_db(&mut processor, 48_000.0, 1000.0, 0.25) + headroom_db(&band5, 48_000.0);
+    let db = measure_db(&mut processor, 48_000.0, 1000.0, 0.25);
     assert!((db - 6.0).abs() <= 0.2, "+6 dB band at 1 kHz: {db:.3} dB");
 
     let (_c, mut processor) = configured(44_100.0, band5);
-    let db = measure_db(&mut processor, 44_100.0, 1000.0, 0.25) + headroom_db(&band5, 44_100.0);
+    let db = measure_db(&mut processor, 44_100.0, 1000.0, 0.25);
     assert!(
         (db - 6.0).abs() <= 0.2,
         "+6 dB band at 1 kHz, 44.1 kHz: {db:.3} dB"
     );
 
     let (_c, mut processor) = configured(48_000.0, band5);
-    let db = measure_db(&mut processor, 48_000.0, 8000.0, 0.25) + headroom_db(&band5, 48_000.0);
+    let db = measure_db(&mut processor, 48_000.0, 8000.0, 0.25);
     assert!(db.abs() <= 0.5, "+6 dB band at 8 kHz: {db:.3} dB");
 
     let bass = preset("bassBoost").unwrap();
     let boost = enabled(bass.gains_db, 0.0);
     let (_c, mut processor) = configured(48_000.0, boost);
-    let db = measure_db(&mut processor, 48_000.0, 40.0, 0.25) + headroom_db(&boost, 48_000.0);
+    let db = measure_db(&mut processor, 48_000.0, 40.0, 0.25);
     assert!(db > 5.0, "Bass Boost at 40 Hz: {db:.3} dB");
 
     let (_c, mut preamp) = configured(48_000.0, enabled([0.0; BAND_COUNT], -6.0));
@@ -797,46 +819,155 @@ fn largest_step(interleaved: &[f32]) -> f32 {
 
 // covers: S26
 #[test]
-fn bass_boost_on_a_full_scale_33_hz_sine_never_reaches_the_clamp() {
-    // The cascade is linear and halving is exact in floating point, so full scale
-    // gives exactly twice the half-scale output unless the clamp cut a sample.
-    // 33 Hz is the cascade's peak; the filters' onset overshoots its steady
-    // level by under 1e-4 for the first quarter second.
+fn bass_boost_on_a_full_scale_33_hz_sine_stays_under_full_scale_and_above_the_fixed_cut() {
     let bass = preset("bassBoost").unwrap();
-    let (_c, mut full) = configured(48_000.0, enabled(bass.gains_db, 0.0));
-    let (_c, mut half) = configured(48_000.0, enabled(bass.gains_db, 0.0));
+    let peak_db = cascade_peak_db(&bass.gains_db, 48_000.0);
+    let (control, mut processor) = configured(48_000.0, enabled(bass.gains_db, 0.0));
+    let mut loudest = 0.0f32;
     for start in (0..48_000).step_by(BLOCK) {
-        let mut loud = sine(start, BLOCK, 33.0, 48_000.0, 1.0);
-        let mut quiet: Vec<f32> = loud.iter().map(|x| x / 2.0).collect();
-        full.process(&mut loud);
-        half.process(&mut quiet);
-        let doubled: Vec<f32> = quiet.iter().map(|x| x * 2.0).collect();
-        let cut = loud
+        let mut block = sine(start, BLOCK, 33.0, 48_000.0, 1.0);
+        processor.process(&mut block);
+        loudest = block.iter().fold(loudest, |peak, x| peak.max(x.abs()));
+    }
+    let reduction = control.take_gain_reduction_db();
+    assert!(loudest <= 1.0 && loudest > 0.99, "peak {loudest}");
+    assert!(
+        reduction > 5.0 && reduction <= peak_db + 1e-9,
+        "took {reduction:.3} dB, the fixed cut was {peak_db:.3} dB"
+    );
+    assert_eq!(control.take_gain_reduction_db(), 0.0, "taken once");
+}
+
+// covers: S26
+#[test]
+fn at_384_khz_a_falling_bass_peak_plays_at_the_gain_its_window_asks_for() {
+    let rate = 384_000.0;
+    let bass = preset("bassBoost").unwrap();
+    let floor = 10f64.powf(-cascade_peak_db(&bass.gains_db, rate) / 20.0);
+    let span = lookahead(rate);
+    // A falling half-cycle raises the target for more than the 768-frame
+    // window, so the minimum queue holds its most entries.
+    let run = |scale: f64| {
+        let (_c, mut processor) = configured(rate, enabled(bass.gains_db, 0.0));
+        let input: Vec<f32> = (0..2 * 384_000)
+            .flat_map(|n| {
+                let t = f64::from(n) / rate;
+                let x = (scale * (0.8 - 0.1 * t) * (2.0 * PI * 50.0 * t).sin()) as f32;
+                [x, x]
+            })
+            .collect();
+        let mut left = Vec::new();
+        for chunk in input.chunks(2 * BLOCK) {
+            let mut block = chunk.to_vec();
+            processor.process(&mut block);
+            left.extend(block.iter().step_by(2).map(|&x| f64::from(x)));
+        }
+        left
+    };
+    let limited = run(1.0);
+    // 60 dB down nothing is limited: the bands alone, delayed.
+    let bands: Vec<f64> = run(0.001).iter().map(|x| x * 1000.0).collect();
+    // The gain S26 describes, worked out the long way.
+    let release = 1.0 - (-1.0 / (0.150 * rate)).exp();
+    let targets: Vec<f64> = bands[span..]
+        .iter()
+        .map(|y| {
+            if y.abs() > 1.0 {
+                (1.0 / y.abs()).max(floor)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let (mut held, mut helds) = (1.0f64, Vec::new());
+    let mut worst = 0.0f64;
+    for frame in 0..targets.len() {
+        let hold = targets[frame.saturating_sub(span)..=frame]
             .iter()
-            .zip(&doubled)
-            .fold(0.0f32, |cut, (a, b)| cut.max((a - b).abs()));
-        assert!(cut < 1e-4, "clamp cut {cut} at frame {start}");
-        if start >= 24_000 {
-            assert_eq!(loud, doubled, "clamped once settled, at frame {start}");
+            .fold(1.0f64, |low, &t| low.min(t));
+        held = if hold <= held || hold - held < 1e-6 {
+            hold
+        } else {
+            held + (hold - held) * release
+        };
+        helds.push(held);
+        if frame >= span {
+            let recent = &helds[frame + 1 - span..=frame];
+            let gain = recent.iter().sum::<f64>() / span as f64;
+            let expected = (bands[frame] * gain).clamp(-1.0, 1.0);
+            worst = worst.max((limited[frame] - expected).abs());
         }
     }
+    assert!(worst < 1e-4, "off the expected gain by {worst}");
+}
+
+// covers: S26
+#[test]
+fn below_full_scale_the_limiter_gain_is_exactly_one_again_after_a_peak() {
+    let (_c, mut processor) = configured(48_000.0, enabled([0.0; BAND_COUNT], 6.0));
+    let held = lookahead(48_000.0);
+    let mut burst = sine(0, BLOCK, 997.0, 48_000.0, 0.9);
+    processor.process(&mut burst);
+    // At 0.4, 1.9 dB under full scale with the +6 dB preamp; the release is
+    // over within about 2 s.
+    let mut output = Vec::new();
+    for start in (0..144_000).step_by(BLOCK) {
+        let mut block = sine(start, BLOCK, 997.0, 48_000.0, 0.4);
+        processor.process(&mut block);
+        output.extend_from_slice(&block);
+    }
+    let gain = 10f64.powf(6.0 / 20.0);
+    let expected: Vec<f32> = sine(0, 144_000, 997.0, 48_000.0, 0.4)
+        .iter()
+        .map(|&x| (f64::from(x) * gain) as f32)
+        .collect();
+    let (tail, end) = (2 * 120_000, 2 * 140_000);
+    assert_eq!(output[tail..end], expected[tail - 2 * held..end - 2 * held]);
 }
 
 // covers: S25, S26
 #[test]
-fn flat_stays_bit_transparent() {
-    let (_c, mut processor) = configured(48_000.0, enabled([0.0; BAND_COUNT], 0.0));
-    for start in (0..8 * BLOCK).step_by(BLOCK) {
-        let input = sine(start, BLOCK, 997.0, 48_000.0, 0.9);
-        let mut block = input.clone();
+fn flat_stays_bit_transparent_and_as_late_as_with_the_eq_off() {
+    let (mut control, mut processor) = configured(48_000.0, enabled([0.0; BAND_COUNT], 0.0));
+    let held = lookahead(48_000.0);
+    let input = sine(0, 16 * BLOCK, 997.0, 48_000.0, 0.9);
+    let mut output = Vec::new();
+    for (index, chunk) in input.chunks(2 * BLOCK).enumerate() {
+        if index == 8 {
+            control.set_settings(EqSettings {
+                enabled: false,
+                ..control.settings()
+            });
+        }
+        let mut block = chunk.to_vec();
         processor.process(&mut block);
-        assert_eq!(block, input, "block at frame {start}");
+        output.extend_from_slice(&block);
     }
+    assert!(output[..2 * held].iter().all(|&x| x == 0.0));
+    assert_eq!(output[2 * held..], input[..input.len() - 2 * held]);
+}
+
+// covers: S26, S71
+#[test]
+fn at_master_100_a_mid_tone_is_as_loud_with_the_eq_on_as_with_it_off() {
+    let curve = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
+    let master_db = 20.0 * gain_for_position(100.0).log10();
+    let (_on_c, mut on) = configured(48_000.0, enabled(curve, 0.5));
+    let mut off_settings = enabled(curve, 0.5);
+    off_settings.enabled = false;
+    let (_off_c, mut off) = configured(48_000.0, off_settings);
+    let on_db = measure_db(&mut on, 48_000.0, 1000.0, 0.25) + master_db;
+    let off_db = measure_db(&mut off, 48_000.0, 1000.0, 0.25) + master_db;
+    // The curve itself and the preamp add 1.2 dB at 1 kHz; only a loss counts.
+    assert!(
+        on_db >= off_db - 1.0,
+        "EQ on {on_db:.2} dB, EQ off {off_db:.2} dB"
+    );
 }
 
 // covers: S26, S33
 #[test]
-fn the_engine_takes_the_cascade_peak_off_the_user_preamp() {
+fn the_user_preamp_plays_as_set_with_no_fixed_cut() {
     let bass = preset("bassBoost").unwrap();
     let peak = cascade_peak_db(&bass.gains_db, 48_000.0);
     let grid = grid_peak_db(&bass.gains_db, 48_000.0);
@@ -855,149 +986,18 @@ fn the_engine_takes_the_cascade_peak_off_the_user_preamp() {
         .map(|b| response_db(b, 1000.0, 48_000.0))
         .sum();
     let measured = measure_db(&mut processor, 48_000.0, 1000.0, 0.25);
-    let expected = -6.0 - peak + at_1k;
+    let expected = -6.0 + at_1k;
     assert!(
         (measured - expected).abs() < 0.05,
         "measured {measured:.3} dB, expected {expected:.3} dB"
     );
 }
 
-// covers: S26, S71
-#[test]
-fn a_local_output_below_unity_gets_the_headroom_cut_back() {
-    // A user's curve whose cut P is 5.8 dB at about 33 Hz; 0.7.1 played it
-    // with no cut, at its +0.5 dB preamp.
-    let gains = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
-    let settings = enabled(gains, 0.5);
-    let peak = headroom_db(&settings, 48_000.0);
-    assert!((peak - 5.8).abs() < 0.01, "P is {peak:.3} dB");
-    let at_1k: f64 = design_bands(&gains, 48_000.0)
-        .iter()
-        .map(|b| response_db(b, 1000.0, 48_000.0))
-        .sum();
-    for (gain, expected) in [(0.1675, 0.5 + at_1k), (1.0, 0.5 - peak + at_1k)] {
-        let (control, mut processor) = configured(48_000.0, settings);
-        let played = control.returned_gain(gain).0 as f32;
-        let mut stage = GainStage::new();
-        let (mut energy_in, mut energy_out) = (0.0f64, 0.0f64);
-        for start in (0..48_000).step_by(BLOCK) {
-            let input = sine(start, BLOCK, 1000.0, 48_000.0, 0.25);
-            let mut block = input.clone();
-            processor.process(&mut block);
-            stage.apply(&mut block, 2, played);
-            if start >= 24_000 {
-                energy_in += input.iter().map(|x| f64::from(*x).powi(2)).sum::<f64>();
-                energy_out += block.iter().map(|y| f64::from(*y).powi(2)).sum::<f64>();
-            }
-        }
-        let level = 10.0 * (energy_out / energy_in).log10() - 20.0 * gain.log10();
-        assert!(
-            (level - expected).abs() < 0.1,
-            "at gain {gain}: {level:.3} dB over the gain, expected {expected:.3} dB"
-        );
-    }
-}
-
-// covers: S26, S71
-#[test]
-fn the_cut_comes_back_when_the_first_equalized_frame_plays() {
-    // A local output held back 2 s, as an AirPlay speaker's delay holds it,
-    // at gain 0.1675; the curve goes on at writer frame `on_at`, and the
-    // output plays that frame 2 s later.
-    const FRAMES: usize = 480;
-    let gains = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
-    let gain = 0.1675;
-    let at_1k: f64 = design_bands(&gains, 48_000.0)
-        .iter()
-        .map(|b| response_db(b, 1000.0, 48_000.0))
-        .sum();
-    let ring = Ring::for_rate(48_000).unwrap();
-    let mut writer = ring.writer().unwrap();
-    let reader = Reader::new(Arc::clone(&ring), 48_000);
-    let control = RendererControl::new(&reader);
-    control.set_delay_frames(96_000);
-    let shared = Arc::new(SharedGain::new(gain as f32));
-    let mut renderer =
-        Renderer::new(reader, &control, Arc::clone(&shared), 48_000, 48_000, 2).unwrap();
-    let (mut eq, mut processor) = equalizer();
-    let mut off = enabled(gains, 0.5);
-    off.enabled = false;
-    eq.set_settings(off);
-    eq.give_back(gain, &shared);
-    let on_at = 192_000i64;
-    let (mut before, mut after) = (0, 0);
-    let mut out = vec![0.0f32; FRAMES * 2];
-    for start in (0..8 * 48_000).step_by(FRAMES) {
-        if start as i64 == on_at {
-            eq.set_settings(enabled(gains, 0.5));
-            eq.give_back(gain, &shared);
-        }
-        let mut block = sine(start, FRAMES, 1000.0, 48_000.0, 0.25);
-        processor.process(&mut block);
-        writer.write(&block, FRAMES);
-        renderer.render(&mut out);
-        // The output plays from about 2 s in; a second later its fade-in is long over.
-        if start < 3 * 48_000 {
-            continue;
-        }
-        let end = ring.frames_written() as i64 - control.lag_frames();
-        let energy = out.iter().map(|y| f64::from(*y).powi(2)).sum::<f64>();
-        let level = 10.0 * (energy / (FRAMES as f64 * 0.0625)).log10() - 20.0 * gain.log10();
-        let expected = if end <= on_at {
-            before += 1;
-            0.0
-        } else if end - FRAMES as i64 >= on_at + FRAMES as i64 {
-            after += 1;
-            0.5 + at_1k
-        } else {
-            continue;
-        };
-        assert!(
-            (level - expected).abs() < 0.1,
-            "frames up to {end}: {level:.3} dB over the gain, expected {expected:.3} dB"
-        );
-    }
-    assert!(
-        before > 200 && after > 150,
-        "{before} before, {after} after"
-    );
-}
-
-// covers: S26, S71
-#[test]
-fn a_curve_set_while_a_block_is_equalized_gives_its_cut_back_from_the_next_block() {
-    let gains = [5.0, 4.0, 1.0, 0.0, -2.0, 1.0, 0.0, 1.0, 4.0, 5.0];
-    let gain = 0.1675;
-    let ring = Ring::for_rate(48_000).unwrap();
-    let mut writer = ring.writer().unwrap();
-    let shared = SharedGain::new(gain as f32);
-    let (mut eq, mut processor) = equalizer();
-    eq.give_back(gain, &shared);
-    let mut block = sine(0, BLOCK, 1000.0, 48_000.0, 0.25);
-    processor.process(&mut block);
-    // The capture thread holds a block equalized with no curve, not yet written.
-    eq.set_settings(enabled(gains, 0.5));
-    eq.give_back(gain, &shared);
-    writer.write(&block, BLOCK);
-    assert_eq!(
-        shared.gain_at(0),
-        Some(gain as f32),
-        "the block with no curve"
-    );
-    assert_eq!(shared.gain_at(BLOCK as i64 - 1), Some(gain as f32));
-    let returned = eq.returned_gain(gain).0 as f32;
-    assert!(returned > gain as f32);
-    assert_eq!(
-        shared.gain_at(BLOCK as i64),
-        Some(returned),
-        "the next block"
-    );
-}
-
 // covers: S27, S28
 #[test]
 fn toggling_bass_boost_on_a_steady_tone_never_steps_further_than_the_tone() {
-    let on = enabled(preset("bassBoost").unwrap().gains_db, 0.0);
+    let gains = preset("bassBoost").unwrap().gains_db;
+    let on = enabled(gains, -cascade_peak_db(&gains, 48_000.0));
     let off = EqSettings {
         enabled: false,
         ..on
@@ -1015,15 +1015,15 @@ fn toggling_bass_boost_on_a_steady_tone_never_steps_further_than_the_tone() {
         processor.process(&mut block);
         output.extend_from_slice(&block);
     }
-    // Bass Boost is unity at 33 Hz after the headroom, so the equalized tone's
+    // Bass Boost is unity at 33 Hz under that preamp, so the equalized tone's
     // steps equal the dry tone's up to one float32 rounding.
     let tone = largest_step(&input) + f32::EPSILON;
     let worst = largest_step(&output);
     assert!(worst <= tone, "step {worst} against the tone's {tone}");
-    let last = input.len() - 2 * BLOCK;
+    let (last, held) = (input.len() - 2 * BLOCK, 2 * lookahead(48_000.0));
     assert_eq!(
         output[last..],
-        input[last..],
+        input[last - held..input.len() - held],
         "bypassed once the ramp is over"
     );
 }
@@ -1032,7 +1032,8 @@ fn toggling_bass_boost_on_a_steady_tone_never_steps_further_than_the_tone() {
 #[test]
 fn turning_off_again_within_the_on_ramp_turns_back_smoothly_and_ends_dry() {
     const SHORT: usize = 128;
-    let on = enabled(preset("bassBoost").unwrap().gains_db, 0.0);
+    let gains = preset("bassBoost").unwrap().gains_db;
+    let on = enabled(gains, -cascade_peak_db(&gains, 48_000.0));
     let off = EqSettings {
         enabled: false,
         ..on
@@ -1054,8 +1055,12 @@ fn turning_off_again_within_the_on_ramp_turns_back_smoothly_and_ends_dry() {
     let tone = largest_step(&input) + f32::EPSILON;
     let worst = largest_step(&output);
     assert!(worst <= tone, "step {worst} against the tone's {tone}");
-    let last = input.len() - 2 * SHORT;
-    assert_eq!(output[last..], input[last..], "the ramp ends dry");
+    let (last, held) = (input.len() - 2 * SHORT, 2 * lookahead(48_000.0));
+    assert_eq!(
+        output[last..],
+        input[last - held..input.len() - held],
+        "the ramp ends dry"
+    );
 }
 
 proptest! {

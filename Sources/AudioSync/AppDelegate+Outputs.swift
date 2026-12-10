@@ -45,7 +45,8 @@ extension AppDelegate {
     }
 
     func logLocalGains() {
-        for uid in engine.activeOutputUIDs { engine.logGain(uid: uid, g: effectiveGain(uid)) }
+        let limiterDb = engine.takeLimiterDb()
+        for uid in engine.activeOutputUIDs { engine.logGain(uid: uid, g: effectiveGain(uid), limiterDb: limiterDb) }
     }
 
     func setLocalEnabled(_ uid: String, _ on: Bool, origin: StartOrigin = .user) {
@@ -95,7 +96,7 @@ extension AppDelegate {
     func logLocalVolume(_ uid: String) {
         guard let v = localVolume[uid] else { return }
         DebugTrace.log("[AudioSync] volume of \(uid) set to \(String(format: "%.2f", v))")
-        engine.logGain(uid: uid, g: effectiveGain(uid))
+        engine.logGain(uid: uid, g: effectiveGain(uid), limiterDb: engine.takeLimiterDb())
     }
 
     /// The master is a gain on what AudioSync plays: a local speaker's gain and the

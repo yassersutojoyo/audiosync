@@ -68,10 +68,9 @@ func versionVolumeAndEqualizer() {
         }
         return 10 * log10(energyOut / energyIn)
     }
-    // The core takes the curve's peak off the preamp (S26), so the band reads
-    // against 16 kHz, which a 1 kHz band leaves at 0 dB.
+    // No fixed cut (S26): 16 kHz, which a 1 kHz band leaves alone, plays at 0 dB.
     let reference = levelDB(16_000)
-    check(abs(reference + 6) < 0.2, String(format: "the 6 dB headroom puts 16 kHz at %.2f dB", reference))
+    check(abs(reference) < 0.2, String(format: "16 kHz plays at %.2f dB", reference))
     let gainDB = levelDB(1000) - reference
     check(abs(gainDB - 6) < 0.2, String(format: "+6 dB at 1 kHz measures %.2f dB", gainDB))
 

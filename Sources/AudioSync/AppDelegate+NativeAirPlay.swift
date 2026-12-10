@@ -64,7 +64,6 @@ extension AppDelegate {
         nativeAirPlay = native   // reconciles meanwhile don't start a second one
         sendPlayback()
         native.setZones(nativeZoneVolumes())
-        if let settings = equalizerModel?.settings { native.setEqualizer(settings) }
         let airPlay2On = AppSettings.airPlay2On(environment: ProcessInfo.processInfo.environment)
         // Under the AirPlay 2 flag the path is on and preferred (S312).
         let airPlay2Line = asc_airplay2_auto()

@@ -90,7 +90,6 @@ use audiosync_airplay::stream::{
 use audiosync_airplay::takeover::TakeoverReport;
 use audiosync_airplay::targets::{Target, TargetChange, TargetId, TargetKind};
 use audiosync_airplay::volume::{MUTED_DB, Volume};
-use audiosync_core::eq::{self, EqSettings};
 use audiosync_core::fade::InputFade;
 use audiosync_core::ffi::airplay::{latest_panic_since, panic_mark};
 use audiosync_core::policy::airplay_groups::{
@@ -1218,8 +1217,6 @@ pub struct AirPlaySpeakers {
     session_paths: BTreeMap<String, ProtocolPath>,
     streaming: bool,
     master: f64,
-    /// The equalizer's headroom cut in dB, given back under the master (S26).
-    eq_cut_db: f64,
     /// The zone volume of each speaker ID in a zone (S249); one not here is
     /// in no zone.
     zones: BTreeMap<String, f64>,
@@ -1335,7 +1332,6 @@ impl AirPlaySpeakers {
             session_paths: BTreeMap::new(),
             streaming: false,
             master,
-            eq_cut_db: 0.0,
             zones: BTreeMap::new(),
             latency,
             reported_us: BTreeMap::new(),
@@ -1377,10 +1373,9 @@ impl AirPlaySpeakers {
         }
     }
 
-    /// The master's gain with the equalizer's headroom cut given back as far
-    /// as unity allows (S26, S413).
+    /// The master's gain (S413).
     fn master_gain(&self) -> f64 {
-        eq::returned(gain_for_position(self.master), self.eq_cut_db).0
+        gain_for_position(self.master)
     }
 
     /// Hands a sender with the hidden AirPlay 2 switch on the stored device
@@ -3012,16 +3007,6 @@ impl AirPlaySpeakers {
     pub fn set_master(&mut self, master: f64) {
         if master != self.master {
             self.master = master;
-            self.link.set_master_gain(self.master_gain());
-        }
-    }
-
-    /// Takes the headroom cut `settings` make at the session rate, which the
-    /// stream's gain gives back under the master (S26, S413).
-    pub fn set_equalizer(&mut self, settings: &EqSettings) {
-        let cut = eq::headroom_cut_db(settings, f64::from(SESSION_RATE));
-        if cut != self.eq_cut_db {
-            self.eq_cut_db = cut;
             self.link.set_master_gain(self.master_gain());
         }
     }

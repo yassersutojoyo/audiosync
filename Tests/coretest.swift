@@ -131,8 +131,7 @@ func equalizerChecks() {
         for i in (n / 2)..<n { acc += Double(signal[i * 2]) * Double(signal[i * 2]) }
         return 20 * log10(sqrt(acc / Double(n - n / 2)) / (0.25 / 2.0.squareRoot()))
     }
-    /// The gain at `hz` against 16 kHz, which these curves leave at 0 dB, so the
-    /// automatic headroom (S26) is added back.
+    /// The gain at `hz` against 16 kHz, which these curves leave at 0 dB.
     func boostDB(_ hz: Double, _ settings: Equalizer.Settings, rate: Double = 48000) -> Double {
         gainDB(hz, settings, rate: rate) - gainDB(16000, settings, rate: rate)
     }
@@ -171,10 +170,13 @@ func equalizerChecks() {
     curve.preamp = 0.5
     curve.gains = [5, 4, 1, 0, -2, 1, 0, 1, 4, 5]
     eq.update(curve)
-    let back = eq.returnedGain(0.1675)
-    check(approx(back.db, 5.8, 0.01) && approx(back.gain, 0.1675 * pow(10, back.db / 20), 1e-12),
-          "eq: a local output below unity gets the headroom cut back (S26, S71)", "\(back)")
-    check(eq.returnedGain(1) == (gain: 1, db: 0), "eq: a local output at unity keeps the cut (S26, S71)")
+    var bass = [Float](repeating: 0, count: n * 2)
+    for i in 0..<n { bass[2 * i] = Float(sin(2 * Double.pi * 40 * Double(i) / 48000)); bass[2 * i + 1] = bass[2 * i] }
+    bass.withUnsafeMutableBufferPointer { eq.process($0.baseAddress!, frames: n) }
+    let limited = eq.takeGainReductionDb()
+    check(limited > 0 && limited <= 5.81 && eq.takeGainReductionDb() == 0,
+          "eq: the limiter takes at most the curve's 5.8 dB peak off a full-scale bass tone, reported once (S26)",
+          "\(limited)")
 }
 
 /// The volume curve and a local output's gain stage (S64, S65, S70, S71, S75).

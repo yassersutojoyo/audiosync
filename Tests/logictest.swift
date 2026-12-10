@@ -1329,7 +1329,7 @@ do {
     eqEngine.updateEqualizer(eqOn)
     check(eqSwitchedOn && !eqEngine.equalizerSettings.switches(to: eqBandStep)
             && eqEngine.equalizerSettings.switches(to: Equalizer.Settings()),
-          "eq log: switching the equalizer on or off logs each output's returned headroom, a band step doesn't")
+          "eq log: switching the equalizer on or off logs each output's gain and the limiter figure, a band step doesn't")
 }
 do {
     var reset = Equalizer.Settings(enabled: true, preamp: -4, gains: Equalizer.presets[1].gains)
