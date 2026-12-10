@@ -2124,9 +2124,13 @@ impl CastSpeakers {
                 self.set_codec(to);
             }
             SessionEvent::Rebuffering => self.log.log(|| "Cast: the device ran dry".to_owned()),
-            SessionEvent::LagReload { lag, baseline } => self.log.log(|| {
+            SessionEvent::LagReload {
+                lag,
+                baseline,
+                spacing,
+            } => self.log.log(|| {
                 format!(
-                    "Cast: the device played {lag:.1?} behind, over its usual {baseline:.1?}; loading the stream again"
+                    "Cast: the device played {lag:.1?} behind, over its usual {baseline:.1?}; loading the stream again (spacing {spacing:.0?})"
                 )
             }),
             SessionEvent::Paused => {

@@ -279,7 +279,7 @@ extern "C" {
 #define ASC_CAST_EVENT_REBUFFERING 8       /* the receiver ran dry */
 #define ASC_CAST_EVENT_FORMAT_FALLBACK 9   /* the device refused WAV; .format is loaded instead */
 #define ASC_CAST_EVENT_VOLUME 10           /* the device's volume: .level, .has_level, .muted, .volume_fixed, .step */
-#define ASC_CAST_EVENT_DIAGNOSTICS 11      /* once a second while playing: .drift_ms, .queued_ms, .underrun_frames, .resync_offered, .receiver_lag_ms */
+#define ASC_CAST_EVENT_DIAGNOSTICS 11      /* once a second while playing: .drift_ms, .queued_ms, .underrun_frames, .resync_offered, .receiver_lag_ms; .detail: what the lag rule sees */
 #define ASC_CAST_EVENT_STREAM 12           /* the stream server's log line in .detail */
 #define ASC_CAST_EVENT_COMMAND_FAILED 13   /* a volume, artwork or Resync request failed: .error */
 #define ASC_CAST_EVENT_MEMORY_CHANGED 14   /* store asc_cast_memory_json */

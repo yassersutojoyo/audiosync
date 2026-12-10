@@ -173,6 +173,11 @@ pub struct Diagnostics {
     /// Audio sent since the `LOAD` that the device has not played yet, by
     /// its latest position (C143).
     pub receiver_lag: Option<Duration>,
+    pub idle_reason: Option<IdleReason>,
+    /// How long ago the device's latest media status arrived.
+    pub status_age: Option<Duration>,
+    /// The least lag seen since the stream played, once it counts (C143).
+    pub lag_baseline: Option<Duration>,
 }
 
 /// What the session reports to the host.
@@ -191,6 +196,9 @@ pub enum SessionEvent {
     LagReload {
         lag: Duration,
         baseline: Duration,
+        /// The least time since the previous reload for lag that allowed
+        /// this one.
+        spacing: Duration,
     },
     /// The device's volume as its latest status reports it; the host moves
     /// its control there and sends nothing back (C69, C70). The flag says
@@ -747,6 +755,12 @@ impl CastSession {
                 .underrun_frames
                 .saturating_sub(self.load_underrun_frames),
             receiver_lag: self.receiver_lag(),
+            idle_reason: self
+                .last_media
+                .as_ref()
+                .and_then(|media| media.idle_reason.clone()),
+            status_age: self.last_media.as_ref().map(|_| self.media_at.elapsed()),
+            lag_baseline: self.lag_baseline,
         }
     }
 
@@ -820,7 +834,11 @@ impl CastSession {
             self.lag_doublings = self.lag_doublings.saturating_add(1);
         }
         self.last_lag_reload = Some(now);
-        self.report(SessionEvent::LagReload { lag, baseline });
+        self.report(SessionEvent::LagReload {
+            lag,
+            baseline,
+            spacing,
+        });
         // Its own failures are recovered or end the session there.
         let _ = self.resync();
     }
