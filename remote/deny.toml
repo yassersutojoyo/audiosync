@@ -38,6 +38,12 @@ ignore = false
 unmaintained = "all"
 unsound = "all"
 yanked = "deny"
+ignore = [
+    # serde 1.0.229 was yanked; 1.0.230 is younger than the three-day publish age until 2026-12-12.
+    { crate = "serde@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
+    { crate = "serde_core@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
+    { crate = "serde_derive@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
+]
 
 [bans]
 wildcards = "deny"
