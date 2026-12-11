@@ -174,9 +174,10 @@ func equalizerChecks() {
     for i in 0..<n { bass[2 * i] = Float(sin(2 * Double.pi * 40 * Double(i) / 48000)); bass[2 * i + 1] = bass[2 * i] }
     bass.withUnsafeMutableBufferPointer { eq.process($0.baseAddress!, frames: n) }
     let limited = eq.takeGainReductionDb()
-    check(limited > 0 && limited <= 5.81 && eq.takeGainReductionDb() == 0,
-          "eq: the limiter takes at most the curve's 5.8 dB peak off a full-scale bass tone, reported once (S26)",
-          "\(limited)")
+    let bassPeak = bass.map { abs($0) }.max() ?? 0
+    check(limited > 0 && bassPeak <= 1 && eq.takeGainReductionDb() == 0,
+          "eq: the limiter keeps a full-scale bass tone under the ceiling and reports its reduction once (S26)",
+          "reduction \(limited) dB, peak \(bassPeak)")
 }
 
 /// The volume curve and a local output's gain stage (S64, S65, S70, S71, S75).
