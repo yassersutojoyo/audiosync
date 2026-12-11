@@ -176,6 +176,7 @@ extension AppDelegate {
             } else {
                 endNativeAttempt(member.appID)   // a pairing under way stops
                 enabledAirPlay.remove(member.appID)
+                nativeSwitchedOff(member.appID)
             }
         case .cast:
             guard let device = CastID.device(member.appID) else { return }

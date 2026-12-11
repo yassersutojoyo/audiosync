@@ -2078,6 +2078,13 @@ void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
  */
 void asc_airplay_demand_answered(AscAirPlay *airplay, const char *id);
 
+/*
+ * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
+ * policy lets it go and a take-back whose add never came ends, so its next
+ * add is the user's own (S482, P249). NULL or a NULL `id` does nothing.
+ */
+void asc_airplay_switched_off(AscAirPlay *airplay, const char *id);
+
 /* Whether the lasting-sound policy is Playing (S481); false for NULL. */
 bool asc_airplay_demand_playing(const AscAirPlay *airplay);
 

@@ -1847,6 +1847,12 @@ impl AirPlaySpeakers {
         self.settings.entry(id.to_owned()).or_default()
     }
 
+    /// A take-back whose add never came would make the next switch on one.
+    fn switch_off(&mut self, id: &str) {
+        self.entry(id).enabled = false;
+        self.take_back.remove(id);
+    }
+
     /// How the log names a speaker.
     fn label(&self, id: &str) -> String {
         match self.names.get(id) {
@@ -2421,7 +2427,7 @@ impl AirPlaySpeakers {
                     )
                 });
                 self.drop_password_ask(&member, "it plays as part of its target");
-                self.entry(&member).enabled = false;
+                self.switch_off(&member);
             }
         }
         if !enabled {
@@ -2571,7 +2577,7 @@ impl AirPlaySpeakers {
     /// joined, so a pairing ending unpaired leaves it off.
     fn off_after_pairing(&mut self, id: &str) {
         if self.settings(id).enabled {
-            self.entry(id).enabled = false;
+            self.switch_off(id);
             self.reconcile();
         }
     }
@@ -2638,7 +2644,7 @@ impl AirPlaySpeakers {
         }
         self.password_attempts.remove(id);
         if self.settings(id).enabled {
-            self.entry(id).enabled = false;
+            self.switch_off(id);
             self.reconcile();
         }
     }
@@ -2857,7 +2863,7 @@ impl AirPlaySpeakers {
         if self.drop_password_ask(&owner, "cancelled by the user") && self.settings(&owner).enabled
         {
             self.password_attempts.remove(&owner);
-            self.entry(&owner).enabled = false;
+            self.switch_off(&owner);
             self.reconcile();
         }
     }
@@ -3723,7 +3729,7 @@ impl AirPlaySpeakers {
     /// meanwhile, as on a first pairing; with no pairing it is turned off.
     fn pair_in_attempt(&mut self, id: &str, events: &mut Vec<BackendEvent>) -> bool {
         self.drop_password_ask(id, "the speaker pairs with a PIN");
-        self.entry(id).enabled = false;
+        self.switch_off(id);
         self.reconcile();
         let problem = match self.start_pairing(id) {
             Err(problem) => Some(problem),
@@ -3747,7 +3753,7 @@ impl AirPlaySpeakers {
         if !self.settings(id).enabled {
             return;
         }
-        self.entry(id).enabled = false;
+        self.switch_off(id);
         self.reconcile();
         events.push(BackendEvent::AirPlayFailed {
             id: id.to_owned(),
@@ -4614,7 +4620,7 @@ impl AirPlaySpeakers {
         }
         self.drop_password_ask(target, "its member asks for a password");
         if self.settings(target).enabled {
-            self.entry(target).enabled = false;
+            self.switch_off(target);
             self.reconcile();
             events.push(BackendEvent::AirPlayMemberNeedsPassword {
                 id: target.to_owned(),
@@ -5724,6 +5730,39 @@ pub mod tests {
         airplay.set_let_go(&id, false);
         assert_eq!(airplay.set_enabled(&id, true), Ok(()));
         assert_eq!(take_backs(fake.take_calls()), 0);
+    }
+
+    // A take-back whose add never came ends when the speaker goes off, so the
+    // user's own switch on later is no take-back (P249).
+    // covers: P249
+    #[test]
+    fn a_take_back_that_never_joined_ends_when_the_speaker_goes_off() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        airplay.set_let_go(&id, true);
+        airplay.set_let_go(&id, false);
+        // Now asking for a password it has none for, it can't join and goes off.
+        fake.appear(&device(1, "Kitchen", PASSWORD_TXT));
+        airplay.poll();
+        airplay.set_streaming(true);
+        airplay.poll();
+        assert!(airplay.enabled_ids().is_empty());
+
+        fake.appear(&kitchen);
+        airplay.poll();
+        fake.take_calls();
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        let calls = fake.take_calls();
+        assert!(calls.iter().any(|call| matches!(call, Call::Add { .. })));
+        assert!(
+            !calls.iter().any(|call| matches!(call, Call::TakeBack(_))),
+            "{calls:?}"
+        );
     }
 
     // covers: S222

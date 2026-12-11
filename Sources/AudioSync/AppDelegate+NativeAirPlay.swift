@@ -88,7 +88,8 @@ extension AppDelegate {
     /// keeps its switch; one switched off meanwhile is passed over.
     func nativeDemand(_ receiver: String, letGo: Bool, taken: Bool) {
         if let cast = CastID.device(receiver) { return castDemand(cast, letGo: letGo, taken: taken) }
-        guard let native = nativeAirPlay, enabledAirPlay.contains(NativeAirPlayID.app(receiver)) else { return }
+        guard let native = nativeAirPlay else { return }
+        guard enabledAirPlay.contains(NativeAirPlayID.app(receiver)) else { return native.switchedOff(receiver) }
         DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(receiver)) " + (letGo ? "let go" : "taken back"))
         native.model.letGo.insert(receiver)
         if taken { native.model.taken.insert(receiver) } else { native.model.taken.remove(receiver) }
@@ -485,6 +486,7 @@ extension AppDelegate {
         }
         for id in adoption.turnOff {
             enabledAirPlay.remove(id)
+            nativeSwitchedOff(id)
             everyTimeGuard.switchedOff(id)
             DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) stays off, it asks for a code every time")
         }
@@ -523,6 +525,7 @@ extension AppDelegate {
         guard !plan.isEmpty else { return }
         for id in plan.release {
             enabledAirPlay.remove(NativeAirPlayID.app(id))
+            native.switchedOff(id)
             everyTimeGuard.switchedOff(NativeAirPlayID.app(id))
             DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(id)) switched off: it plays as part of its stereo pair or home theater group")
         }
@@ -564,6 +567,7 @@ extension AppDelegate {
         if let receiver = NativeAirPlayID.receiver(id) {
             nativeAirPlay?.model.letGo.remove(receiver)
             nativeAirPlay?.model.taken.remove(receiver)
+            if !on { nativeAirPlay?.switchedOff(receiver) }
         }
         if on { enabledAirPlay.insert(id) } else { enabledAirPlay.remove(id) }
         if !on { endNativeAttempt(id) } else if let ids = origin.attemptsToBegin([id]) { beginNativeAttempts(ids) }
@@ -631,6 +635,7 @@ extension AppDelegate {
         clearNotices(Notice.forgotten(airPlay: id))
         DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(receiver)) pairing and password forgotten")
         if enabledAirPlay.remove(id) != nil {
+            nativeAirPlay?.switchedOff(receiver)
             syncNativeSpeakers()
             stopIfIdle()
         }
@@ -715,6 +720,11 @@ extension AppDelegate {
         nativeAirPlay?.captureStarted()
     }
 
+    /// A native row went off: the core lets it go and drops its take-back.
+    func nativeSwitchedOff(_ id: String) {
+        if let receiver = NativeAirPlayID.receiver(id) { nativeAirPlay?.switchedOff(receiver) }
+    }
+
     /// Switches a native speaker off and says why. Its attempt ends first,
     /// whether or not it is still switched on: a cancelled prompt leaves its
     /// stage in the model so that this stops the pairing that waited for it.
@@ -725,6 +735,7 @@ extension AppDelegate {
         guard enabledAirPlay.contains(id) else { return }
         DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) turned off (\(reason))")
         enabledAirPlay.remove(id)
+        nativeSwitchedOff(id)
         if let words = nativeTurnOffText(id, reason, onThisMac: onThisMac) {
             notify(words, origin: origin, subject: SpeakerKey.make(id: id, airplay: true),
                    shortName: text.cantPlayNoticeName(shownName(airPlay: id)))

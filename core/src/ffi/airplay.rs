@@ -3706,6 +3706,33 @@ pub unsafe extern "C" fn asc_airplay_demand_answered(airplay: *mut AscAirPlay, i
     }
 }
 
+/// The host switched speaker `id` off, or passed over its take-back: the
+/// policy lets it go and a take-back whose add never came ends, so its next
+/// add is the user's own (S482, P249). NULL or a null `id` does nothing.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract; `id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_switched_off(airplay: *mut AscAirPlay, id: *const c_char) {
+    // SAFETY: by the caller's contract null or a NUL-terminated string.
+    let Some(id) = (unsafe { host_text(id) }) else {
+        return;
+    };
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, (), |airplay| {
+            airplay.taking_back.remove(id);
+            airplay.on_demand.switched_off(&id.to_owned());
+            airplay
+                .events
+                .retain(|(_, event)| !matches!(event, Pending::Demand(at, false) if at == id));
+        })
+    }
+}
+
 /// Whether the lasting-sound policy is Playing (S481); false for NULL.
 ///
 /// # Safety
@@ -11857,6 +11884,25 @@ mod tests {
             sender_config(None, None).evidence_window,
             Some(audiosync_airplay::takeover::EVIDENCE_WINDOW)
         );
+    }
+
+    // A take-back the Mac never added for ends when its speaker goes off, so
+    // the user's own switch on later is no take-back.
+    // covers: P249
+    #[test]
+    fn a_switch_off_ends_a_take_back_that_never_joined() {
+        let id = "02005E005341";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        inside(handle).demand_switched_on(id);
+        inside(handle).let_go(id.to_owned(), false);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe { asc_airplay_switched_off(handle, c_id.as_ptr()) };
+        assert!(inside(handle).taking_back.is_empty());
+        assert_eq!(demand_events(handle), [], "no start for a speaker off");
+        assert_eq!(inside(handle).on_demand.status(&id.to_owned()), None);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
     }
 
     /// The let-go or yielded (true) and take-back (false) events waiting now.

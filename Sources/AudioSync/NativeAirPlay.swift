@@ -811,6 +811,14 @@ final class NativeAirPlay {
         }
     }
 
+    /// The receiver `id` went off, or its take-back was passed over: the
+    /// policy lets it go, and its next add is no take-back (S482, P249).
+    func switchedOff(_ id: String) {
+        queue.async { [weak self] in
+            if let handle = self?.handle { asc_airplay_switched_off(handle, id) }
+        }
+    }
+
     /// Gives `onRemote` the controls a speaker's remote asked for, none once
     /// the sender stopped (main queue).
     func handOver(_ remotes: [NowPlayingMonitor.Command]) {
