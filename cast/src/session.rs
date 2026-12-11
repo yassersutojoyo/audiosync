@@ -404,6 +404,9 @@ pub struct CastSession {
     /// moves says nothing of the lag (C143).
     first_position: Option<f64>,
     position_moved: bool,
+    /// The first position that moved past `first_position`, and the frames
+    /// sent by then: a stand-still after it stays out of the baseline.
+    moving_since: Option<(f64, u64)>,
     /// The first status of an unbroken run over the lag margin (C143).
     lag_over_since: Option<Instant>,
     last_lag_reload: Option<Instant>,
@@ -589,6 +592,7 @@ impl CastSession {
             lag_baseline: None,
             first_position: None,
             position_moved: false,
+            moving_since: None,
             lag_over_since: None,
             last_lag_reload: None,
             lag_doublings: 0,
@@ -789,17 +793,28 @@ impl CastSession {
     fn check_lag(&mut self) {
         let now = Instant::now();
         let rule = self.lag_rule;
-        if !self.playing || self.paused {
+        // A BUFFERING position is where the device ran dry, not what it holds.
+        let Some(media) = self.last_media.as_ref() else {
+            return;
+        };
+        if !self.playing || self.paused || media.player_state != PlayerState::Playing {
             return;
         }
-        if let Some(time) = self
-            .last_media
-            .as_ref()
-            .and_then(|media| media.current_time)
+        let mut stood_still = Duration::ZERO;
+        if let Some(time) = media
+            .current_time
             .filter(|time| time.is_finite() && *time >= 0.0)
         {
             let first = *self.first_position.get_or_insert(time);
             self.position_moved |= time >= first + rule.settle.as_secs_f64() / 2.0;
+            if time > first {
+                // Audio the sender dropped while the device read nothing is no stand-still.
+                let sent = self.server.stats().frames_sent;
+                let (from, sent_then) = *self.moving_since.get_or_insert((time, sent));
+                let rate = self.server.format().rate() as f64;
+                let behind = sent.saturating_sub(sent_then) as f64 / rate - (time - from);
+                stood_still = Duration::try_from_secs_f64(behind).unwrap_or_default();
+            }
         }
         if !self.position_moved || now < self.playing_since + rule.settle {
             return;
@@ -807,7 +822,11 @@ impl CastSession {
         let Some(lag) = self.receiver_lag() else {
             return;
         };
-        let baseline = self.lag_baseline.map_or(lag, |baseline| baseline.min(lag));
+        let baseline = self
+            .lag_baseline
+            .map_or(lag.saturating_sub(stood_still), |baseline| {
+                baseline.min(lag)
+            });
         self.lag_baseline = Some(baseline);
         if lag <= baseline + rule.margin {
             self.lag_over_since = None;
@@ -1100,6 +1119,7 @@ impl CastSession {
         self.lag_baseline = None;
         self.first_position = None;
         self.position_moved = false;
+        self.moving_since = None;
         self.lag_over_since = None;
         self.report(SessionEvent::Playing);
     }

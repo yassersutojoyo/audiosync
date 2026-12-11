@@ -1174,6 +1174,147 @@ fn a_device_that_plays_along_for_the_calm_period_after_a_reload_gets_the_first_s
     device.join();
 }
 
+// covers: C143
+#[test]
+fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    // C143 scaled down 5x: settle 2 s (so 1 s of position before the
+    // baseline counts), margin 1 s. The fake's usual lag is its 1 s
+    // startup buffer.
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(2),
+        margin: Duration::from_secs(1),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    // The fake's position starts 1 s after its LOAD: it plays about 0.5 s,
+    // less than the 1 s of movement the baseline waits for, then stands
+    // still for 3 s (the field's 34 s at this scale is 7 s; 3 s is enough).
+    session.run_for(Duration::from_millis(1500));
+    device.send(Command::HoldPosition);
+    session.run_for(Duration::from_secs(3));
+    device.send(Command::ReleasePosition);
+    let mut lag_reloads = 0;
+    let mut last = None;
+    let until = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < until && count(&device, NS_MEDIA, "LOAD") < 2 {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            match event {
+                SessionEvent::LagReload { .. } => lag_reloads += 1,
+                SessionEvent::Diagnostics(diagnostics) => last = Some(diagnostics),
+                _ => {}
+            }
+        }
+    }
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    assert!(
+        loaded >= 2 && lag_reloads == 1,
+        "the device plays ~3 s later than it started, yet it is never loaded again \
+         ({loaded} LOADs, {lag_reloads} lag reloads); last diagnostics: {last:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_device_that_ran_dry_and_buffered_back_to_its_usual_lag_is_not_loaded_again() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    // C143 scaled down: the fake's usual lag is its 1 s startup buffer, the
+    // margin half of it (a real device that buffers 7 s against 3 s).
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(1),
+        margin: Duration::from_millis(500),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    session.run_for(Duration::from_secs(3));
+    let usual = session.diagnostics().receiver_lag.expect("a lag");
+    assert!(
+        count(&device, NS_MEDIA, "LOAD") == 1,
+        "no reload while it plays along"
+    );
+    // The device stopped getting audio long enough to play out its buffer:
+    // its BUFFERING status names the position it ran dry at, 0.1 s short of
+    // all it was sent. Its next statuses are at its usual lag again.
+    let sent = session.diagnostics().sent.as_secs_f64();
+    device.send(Command::Send(json_message(
+        "transport-1",
+        "*",
+        NS_MEDIA,
+        json!({"type": "MEDIA_STATUS", "requestId": 0, "status": [{
+            "mediaSessionId": 1,
+            "playerState": "BUFFERING",
+            "currentTime": sent - 0.1,
+        }]}),
+    )));
+    let mut lag_reloads = Vec::new();
+    let until = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            if let SessionEvent::LagReload { lag, baseline, .. } = event {
+                lag_reloads.push((lag, baseline));
+            }
+        }
+    }
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    assert!(
+        loaded == 1 && lag_reloads.is_empty(),
+        "a device back at its usual lag of {usual:?} was loaded again: {loaded} LOADs, \
+         lag reloads (lag, baseline) {lag_reloads:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stand_still() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    // The fake's 1 s buffer is under the sender's 2 s queue, so the drop
+    // leaves it about 2 s later than before; the margin sits over that. The
+    // settle outlasts the drop, so the first baseline comes after it.
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(12),
+        margin: Duration::from_millis(2500),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    session.run_for(Duration::from_secs(2));
+    // The device reads nothing for 8 s and stands still once its 1 s
+    // buffer is played: the sender drops what its queue cannot hold.
+    device.stream_cut.store(true, Ordering::SeqCst);
+    session.run_for(Duration::from_secs(1));
+    device.send(Command::HoldPosition);
+    session.run_for(Duration::from_secs(7));
+    device.stream_cut.store(false, Ordering::SeqCst);
+    device.send(Command::ReleasePosition);
+    let mut reload = None;
+    let until = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            if matches!(event, SessionEvent::LagReload { .. }) {
+                reload = Some(event);
+            }
+        }
+    }
+    session.stop();
+    device.join();
+    assert!(reload.is_none(), "a second gap after the drop: {reload:?}");
+}
+
 // covers: C83
 #[test]
 fn a_failed_resync_reloads_once_then_ends_with_its_reason() {

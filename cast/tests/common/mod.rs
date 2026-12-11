@@ -286,6 +286,9 @@ pub struct FakeDevice {
     pub certificates: Arc<Mutex<Vec<Vec<u8>>>>,
     commands: mpsc::Sender<Command>,
     stop_fetching: Arc<AtomicBool>,
+    /// While set, the device reads nothing of the stream, as one whose
+    /// Wi-Fi dropped.
+    pub stream_cut: Arc<AtomicBool>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -355,6 +358,7 @@ impl FakeDevice {
         let connections = Arc::new(Mutex::new(0));
         let hangups = Arc::new(Mutex::new(0));
         let stop_fetching = Arc::new(AtomicBool::new(false));
+        let stream_cut = Arc::new(AtomicBool::new(false));
         let suites = Arc::new(Mutex::new(Vec::new()));
         let (commands, receiver) = mpsc::channel();
         let mut device = Device {
@@ -366,6 +370,7 @@ impl FakeDevice {
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             stop_fetching: Arc::clone(&stop_fetching),
+            stream_cut: Arc::clone(&stream_cut),
             ipv4_closed: false,
             status_silent: false,
             loaded_at: None,
@@ -436,6 +441,7 @@ impl FakeDevice {
             suites,
             commands,
             stop_fetching,
+            stream_cut,
             thread: Some(thread),
         }
     }
@@ -575,6 +581,7 @@ struct Device {
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     stop_fetching: Arc<AtomicBool>,
+    stream_cut: Arc<AtomicBool>,
     ipv4_closed: bool,
     status_silent: bool,
     /// When the latest `LOAD` that plays arrived.
@@ -801,11 +808,12 @@ impl Device {
                 }
                 self.stop_fetching.store(false, Ordering::SeqCst);
                 let stop = Arc::clone(&self.stop_fetching);
+                let cut = Arc::clone(&self.stream_cut);
                 let fetches = Arc::clone(&self.fetches);
                 let commands = self.commands.clone();
                 let pace = self.behavior.read_pace;
                 thread::spawn(move || {
-                    fetch(&url, &fetches, &stop, pace, || {
+                    fetch(&url, &fetches, &stop, &cut, pace, || {
                         if play {
                             let playing = media_status(&transport, 0, session, "PLAYING", None);
                             let _ = commands.send(Command::Send(playing));
@@ -826,6 +834,7 @@ fn fetch(
     url: &str,
     fetches: &Mutex<Vec<Fetch>>,
     stop: &AtomicBool,
+    cut: &AtomicBool,
     pace: Option<f64>,
     on_first_audio: impl FnOnce(),
 ) {
@@ -852,6 +861,10 @@ fn fetch(
     let started = Instant::now();
     let mut taken = 0usize;
     while !stop.load(Ordering::SeqCst) {
+        if cut.load(Ordering::SeqCst) {
+            thread::sleep(Duration::from_millis(5));
+            continue;
+        }
         let mut room = buffer.len();
         if let Some(pace) = pace {
             let allowed = (started.elapsed().as_secs_f64() * pace * WAV_BYTES_PER_SECOND) as usize;
