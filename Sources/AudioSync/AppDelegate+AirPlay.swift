@@ -194,6 +194,7 @@ extension AppDelegate {
             self.noteSleepPlayback()
             self.macAsleep = true
             self.nativeAirPlay?.model.asleep = true
+            self.nativeAirPlay?.setAsleep(true)
             self.castModel.asleep = true
             self.engine.macWillSleep()
             self.refreshStreamingViews()   // a start still opening ended (S461)
@@ -216,6 +217,7 @@ extension AppDelegate {
         DebugTrace.log("[AudioSync] woke from sleep")
         macAsleep = false
         nativeAirPlay?.model.asleep = false
+        nativeAirPlay?.setAsleep(false)
         castModel.asleep = false
         engine.macWoke()
         let now = Date()

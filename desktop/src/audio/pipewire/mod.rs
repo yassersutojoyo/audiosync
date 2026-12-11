@@ -115,6 +115,13 @@ mod driver {
             self.own_pid
         }
 
+        // Std's `Instant` is CLOCK_MONOTONIC here, which stands still while
+        // the machine is suspended (S332).
+        fn awake_clock(&self) -> std::time::Duration {
+            static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+            START.get_or_init(std::time::Instant::now).elapsed()
+        }
+
         fn processes(&mut self) -> Result<ProcessTable, BackendError> {
             self.snapshot()
         }

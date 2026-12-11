@@ -117,6 +117,12 @@ pub(crate) mod device_volume;
 
 #[cfg(test)]
 mod log_lines_tests;
+#[cfg(test)]
+mod pair_no_evidence_tests;
+#[cfg(test)]
+mod sleep_idle_tests;
+#[cfg(test)]
+mod wake_close_tests;
 
 /// How often the debug log gets a status line while a session runs.
 const STATUS_INTERVAL: Duration = Duration::from_secs(5);
@@ -1144,6 +1150,14 @@ impl<D: Driver> Controller<D> {
             .as_mut()
             .map(AirPlaySpeakers::take_takeovers)
             .unwrap_or_default();
+        let answered = self
+            .airplay
+            .as_mut()
+            .map(AirPlaySpeakers::take_answered)
+            .unwrap_or_default();
+        for id in &answered {
+            self.on_demand.answered(id);
+        }
         for (id, report) in takeovers {
             match report {
                 TakeoverReport::ClosedByReceiver => self.on_demand.closed_by_receiver(&id),
@@ -1151,10 +1165,7 @@ impl<D: Driver> Controller<D> {
                     self.on_demand.taken(&id, now);
                     self.let_go(&id, true);
                 }
-                TakeoverReport::NoEvidence => match self.on_demand.no_evidence(&id, now) {
-                    Some(action) => actions.push(action),
-                    None => self.let_go(&id, true),
-                },
+                TakeoverReport::NoEvidence => actions.extend(self.on_demand.no_evidence(&id, now)),
             }
         }
         let fed = *self.on_demand_fed.get_or_insert(at);
@@ -3908,6 +3919,8 @@ impl<D: Driver> Controller<D> {
             match notice {
                 PowerNotice::Suspend if self.power.suspended.is_none() => {
                     self.power.suspended = Some(now);
+                    let at = self.on_demand_now(Instant::now());
+                    self.on_demand.set_asleep(true, at);
                     self.note_sleep_playback();
                     self.cancel_fresh_restarts_for_sleep();
                     if let Some(airplay) = self.airplay.as_mut() {
@@ -3979,6 +3992,8 @@ impl<D: Driver> Controller<D> {
             .or(gap)
             .unwrap_or_default();
         self.power.window = RESUME_WINDOW_POLLS;
+        let at = self.on_demand_now(Instant::now());
+        self.on_demand.set_asleep(false, at);
         if let Some(session) = self.session.as_mut() {
             if let Some(reopen) = session.reopen.as_mut() {
                 reopen.wait = reopen.wait.min(RESTART_DELAY_POLLS);

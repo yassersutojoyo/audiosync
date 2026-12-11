@@ -7,7 +7,7 @@
 //! it carries out the [`Action`]s and shows [`Status`]. Local outputs never
 //! go through here.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::Seconds;
 
@@ -46,7 +46,8 @@ pub enum Status {
     /// Its sender runs it, or retries it as usual.
     Active,
     /// The receiver closed it; the sender's evidence window runs (P249,
-    /// C141). `playing` is the policy's state at the close.
+    /// C141). `playing`: the policy was Playing at the close, or the close
+    /// was a sleep's loss; either way it is retried.
     Closed { playing: bool },
     /// Yielded to another sender since `since`: back on fresh lasting sound
     /// or the user's switch.
@@ -84,6 +85,11 @@ pub struct OnDemand<K> {
     release_minutes: Option<u32>,
     released: bool,
     speakers: BTreeMap<K, Status>,
+    asleep_since: Option<Seconds>,
+    /// Speakers on at a noticed wake that no receiver answer has proven
+    /// since: a close of one is the sleep's loss (S482).
+    unproven: BTreeSet<K>,
+    last_window: Seconds,
 }
 
 impl<K: Ord + Clone> OnDemand<K> {
@@ -98,6 +104,9 @@ impl<K: Ord + Clone> OnDemand<K> {
             release_minutes: None,
             released: false,
             speakers: BTreeMap::new(),
+            asleep_since: None,
+            unproven: BTreeSet::new(),
+            last_window: now,
         }
     }
 
@@ -118,6 +127,7 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// The user switched the speaker on or picked it again: the host starts
     /// it itself (S482, S483).
     pub fn switched_on(&mut self, key: K) {
+        self.unproven.remove(&key);
         self.speakers.insert(key, Status::Active);
     }
 
@@ -127,12 +137,42 @@ impl<K: Ord + Clone> OnDemand<K> {
     }
 
     pub fn switched_off(&mut self, key: &K) {
+        self.unproven.remove(key);
         self.speakers.remove(key);
+    }
+
+    /// The host's sleep notice (`true`) or a wake (S412). A close while
+    /// asleep, or after a noticed wake before the receiver answered, is the
+    /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
+    /// is no idle time, on a clock that counts it too (S483).
+    pub fn set_asleep(&mut self, asleep: bool, now: Seconds) {
+        if asleep {
+            self.asleep_since.get_or_insert(now);
+            return;
+        }
+        let noticed = self.asleep_since.take();
+        // Unnoticed, it slept at most since the last window.
+        let slept = now - noticed.unwrap_or(self.last_window);
+        self.idle_from = (self.idle_from + slept.max(0.0)).min(now);
+        if noticed.is_some() {
+            self.unproven = self.speakers.keys().cloned().collect();
+        }
+    }
+
+    /// The receiver of `key` answered the sender (S482).
+    pub fn answered(&mut self, key: &K) {
+        self.unproven.remove(key);
     }
 
     /// The sender reports the receiver closed the connection (P249, C141).
     pub fn closed_by_receiver(&mut self, key: &K) {
-        let playing = self.playing;
+        let sleep_loss = self.asleep_since.is_some() || self.unproven.remove(key);
+        // A pair's later member close never lowers what an earlier one found.
+        let retried = matches!(
+            self.speakers.get(key),
+            Some(Status::Closed { playing: true })
+        );
+        let playing = self.playing || sleep_loss || retried;
         if let Some(status) = self.speakers.get_mut(key) {
             *status = Status::Closed { playing };
         }
@@ -146,13 +186,15 @@ impl<K: Ord + Clone> OnDemand<K> {
     }
 
     /// The evidence window ended with no evidence: closed while Quiet it
-    /// waits, while Playing the host lets the sender retry (S482).
+    /// waits, while Playing the host lets the sender retry (S482). A report
+    /// for a speaker no longer Closed, such as a pair's second member,
+    /// changes nothing.
     pub fn no_evidence(&mut self, key: &K, now: Seconds) -> Option<Action<K>> {
         let status = self.speakers.get_mut(key)?;
         match *status {
             Status::Closed { playing: false } => {
                 *status = Status::Waiting { since: now };
-                None
+                Some(Action::Release(key.clone()))
             }
             Status::Closed { playing: true } => {
                 *status = Status::Active;
@@ -181,6 +223,7 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// at `now` (S481).
     pub fn window(&mut self, peak: f32, now: Seconds) -> Vec<Action<K>> {
         let audible = peak > AUDIBLE_PEAK;
+        self.last_window = now;
         self.windows = (self.windows << 1) | u64::from(audible);
         if audible {
             if let Some(quiet) = self.quiet_since.take()
@@ -244,7 +287,10 @@ impl<K: Ord + Clone> OnDemand<K> {
         let Some(minutes) = self.release_minutes else {
             return Vec::new();
         };
-        if self.playing || self.released || now - self.idle_from < f64::from(minutes) * 60.0 - SLACK
+        if self.playing
+            || self.released
+            || self.asleep_since.is_some()
+            || now - self.idle_from < f64::from(minutes) * 60.0 - SLACK
         {
             return Vec::new();
         }
@@ -384,7 +430,7 @@ mod tests {
         policy.switched_on("tv");
         policy.closed_by_receiver(&"tv");
         feed(&mut policy, &mut now, 10.0, 0.0);
-        assert_eq!(policy.no_evidence(&"tv", now), None);
+        assert_eq!(policy.no_evidence(&"tv", now), Some(Action::Release("tv")));
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         feed(&mut policy, &mut now, 2.0, 0.0);
         feed(&mut policy, &mut now, 6.0, LOUD);

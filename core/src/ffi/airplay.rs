@@ -1311,6 +1311,13 @@ impl AscAirPlay {
                 {
                     added.playing = *state == SpeakerState::Playing;
                 }
+                if matches!(
+                    event,
+                    SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
+                ) && let Some(owner) = self.reporting_for(&id)
+                {
+                    self.on_demand.answered(&owner);
+                }
                 // P184 stops reads for one session only: the next one is
                 // asked again.
                 if let SpeakerEvent::State(state) = &event
@@ -1942,10 +1949,10 @@ impl AscAirPlay {
                 self.on_demand.taken(&owner, now);
                 self.let_go(owner, true);
             }
-            TakeoverReport::NoEvidence => match self.on_demand.no_evidence(&owner, now) {
-                Some(action) => self.carry_out(vec![action]),
-                None => self.let_go(owner, true),
-            },
+            TakeoverReport::NoEvidence => {
+                let action = self.on_demand.no_evidence(&owner, now);
+                self.carry_out(action.into_iter().collect());
+            }
         }
     }
 
@@ -3571,6 +3578,26 @@ pub unsafe extern "C" fn asc_airplay_feed_demand(airplay: *mut AscAirPlay, peak:
         live(airplay, (), |airplay| {
             airplay.pump();
             airplay.feed_demand(peak, Instant::now());
+        });
+    }
+}
+
+/// Tells the speaker policy the Mac goes to sleep (true) or woke (false):
+/// a receiver's close around the wake is the sleep's loss and retried
+/// (S412, S482). NULL does nothing.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_set_asleep(airplay: *mut AscAirPlay, asleep: bool) {
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, (), |airplay| {
+            let now = airplay.demand_now(Instant::now());
+            airplay.on_demand.set_asleep(asleep, now);
         });
     }
 }
@@ -11858,6 +11885,61 @@ mod tests {
             inside(handle).on_demand.status(&id.to_owned()),
             Some(on_demand::Status::Active)
         );
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // A pair or group reports "no evidence" once per member: the first
+    // starts the speaker again, and a later one must not let it go.
+    // covers: S482
+    #[test]
+    fn a_second_no_evidence_report_leaves_a_restarted_speaker_playing() {
+        let id = "02005E005344";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        assert!(unsafe { asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0) });
+        let key = inside(handle).listed[id].device.key.clone();
+        let mut at = inside(handle).created_at;
+        feed_for(handle, &mut at, 8.0, 0.1);
+        for report in [
+            TakeoverReport::ClosedByReceiver,
+            TakeoverReport::NoEvidence,
+            TakeoverReport::NoEvidence,
+        ] {
+            inside(handle).take_in(SenderEvent::Speaker {
+                key: key.clone(),
+                event: SpeakerEvent::Takeover(report),
+            });
+        }
+        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // A receiver that gave up on the sleeping Mac closes at the first packet
+    // after the wake: with the music paused that is the sleep's loss and
+    // retried, not a takeover.
+    // covers: S482
+    #[test]
+    fn a_close_at_the_wake_is_retried_with_the_music_paused() {
+        let id = "02005E005345";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0));
+            asc_airplay_set_asleep(handle, true);
+            asc_airplay_set_asleep(handle, false);
+        }
+        let key = inside(handle).listed[id].device.key.clone();
+        for report in [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence] {
+            inside(handle).take_in(SenderEvent::Speaker {
+                key: key.clone(),
+                event: SpeakerEvent::Takeover(report),
+            });
+        }
+        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }

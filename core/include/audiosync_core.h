@@ -2043,6 +2043,13 @@ bool asc_airplay_sounding(const AscAirPlay *airplay);
 void asc_airplay_feed_demand(AscAirPlay *airplay, float peak);
 
 /*
+ * Tells the speaker policy the Mac goes to sleep (true) or woke (false): a
+ * receiver's close around the wake is the sleep's loss and retried (S412,
+ * S482). NULL does nothing.
+ */
+void asc_airplay_set_asleep(AscAirPlay *airplay, bool asleep);
+
+/*
  * Releases the speakers after `minutes` with nothing playing, or never with 0
  * (S483); turned off, released speakers come back as TAKE_BACK events. NULL
  * does nothing.

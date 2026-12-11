@@ -1,0 +1,90 @@
+// S482, P249: a receiver that closes while music plays, with no evidence of
+// another sender, is retried once its evidence window ends. A stereo pair or
+// a group has one window per member, so the sender reports "no evidence"
+// once per member. The first report starts the row again; the host reads the
+// second, which finds the row Active, as "let it go". The row then stays
+// switched on, Active and silent, and nothing brings it back, since only
+// Waiting and Released rows come back on sound. Windows and Linux take both
+// reports in one poll and end right; they fail when a poll falls between the
+// two. The Mac's `takeover` in core/src/ffi/airplay.rs has the same rule and
+// queues each report's answer on its own, so there the second always wins.
+
+use std::time::Instant;
+
+use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
+use audiosync_airplay::takeover::TakeoverReport;
+
+use super::*;
+use crate::audio::airplay::tests::{Call, FakeAirPlay, stereo_pair};
+use crate::audio::mock::MockBackend;
+
+/// Whether the pair is in the sender after both members' windows ended with
+/// no evidence, the reports taken in one poll or in two.
+fn pair_plays_again(one_poll: bool) -> bool {
+    let mut backend = MockBackend::empty();
+    let fake = FakeAirPlay::new();
+    fake.set_airplay2(true);
+    backend.set_airplay(fake.link(), None);
+    let (pair, left, right) = stereo_pair();
+    let id = pair.id.to_string();
+    fake.appear_in(&left, &pair);
+    fake.appear_in(&right, &pair);
+    fake.target(&pair);
+    backend.poll();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    fake.state(&left, SpeakerState::Playing);
+    fake.state(&right, SpeakerState::Playing);
+    backend.poll();
+
+    // Six seconds of music up to now: the policy is Playing (S481).
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..60).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    assert!(backend.on_demand.playing());
+
+    let report = |device: &audiosync_airplay::discovery::Device, report| {
+        fake.push(SenderEvent::Speaker {
+            key: device.key.clone(),
+            event: SpeakerEvent::Takeover(report),
+        });
+    };
+    report(&left, TakeoverReport::ClosedByReceiver);
+    report(&right, TakeoverReport::ClosedByReceiver);
+    backend.poll();
+    assert_eq!(
+        backend.on_demand.status(&id),
+        Some(Status::Closed { playing: true })
+    );
+    fake.take_calls();
+
+    report(&left, TakeoverReport::NoEvidence);
+    if !one_poll {
+        backend.poll();
+    }
+    report(&right, TakeoverReport::NoEvidence);
+    backend.poll();
+    backend.poll();
+    assert_eq!(backend.on_demand.status(&id), Some(Status::Active));
+
+    let mut in_sender = false;
+    for call in fake.take_calls() {
+        match call {
+            Call::AddTarget { id: added, .. } if added == id => in_sender = true,
+            Call::RemoveTarget(removed) if removed == id => in_sender = false,
+            _ => {}
+        }
+    }
+    in_sender
+}
+
+#[test]
+fn a_pair_closed_while_playing_is_retried_after_both_members_report_no_evidence() {
+    assert!(pair_plays_again(true), "control: both reports in one poll");
+    assert!(
+        pair_plays_again(false),
+        "a poll between the two reports: the pair is let go for good while Active"
+    );
+}

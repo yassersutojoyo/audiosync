@@ -769,6 +769,13 @@ final class NativeAirPlay {
         }
     }
 
+    /// Tells the speaker policy the Mac sleeps or woke (S412, S482).
+    func setAsleep(_ asleep: Bool) {
+        queue.async { [weak self] in
+            if let handle = self?.handle { asc_airplay_set_asleep(handle, asleep) }
+        }
+    }
+
     /// Releases the speakers after `minutes` with nothing playing, or never
     /// with 0 (S483).
     func setReleaseMinutes(_ minutes: Int) {

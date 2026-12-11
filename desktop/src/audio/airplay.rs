@@ -1210,6 +1210,8 @@ pub struct AirPlaySpeakers {
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, TakeoverReport)>,
+    /// Rows whose receiver answered since the last call (S482).
+    answered: Vec<String>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
     /// to AirPlay 2, until the sender forgets it (P218).
     airplay1_outcome: BTreeMap<String, ErrorKind>,
@@ -1329,6 +1331,7 @@ impl AirPlaySpeakers {
             changed_asleep: BTreeSet::new(),
             let_go: BTreeSet::new(),
             takeovers: Vec::new(),
+            answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
             session_paths: BTreeMap::new(),
             streaming: false,
@@ -3498,6 +3501,11 @@ impl AirPlaySpeakers {
         std::mem::take(&mut self.takeovers)
     }
 
+    /// The rows whose receiver answered since the last call (S482).
+    pub fn take_answered(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.answered)
+    }
+
     /// The PC is going to sleep, which ends the stream as stopping it does
     /// (S223).
     pub fn sleeping(&mut self) {
@@ -4665,6 +4673,13 @@ impl AirPlaySpeakers {
         event: SpeakerEvent,
         events: &mut Vec<BackendEvent>,
     ) -> bool {
+        if matches!(
+            event,
+            SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
+        ) {
+            self.answered
+                .push(self.row_of(id).unwrap_or_else(|| id.to_owned()));
+        }
         // P184 stops reads for one session only: the next one is asked again.
         if let SpeakerEvent::State(state) = &event
             && *state != SpeakerState::Playing

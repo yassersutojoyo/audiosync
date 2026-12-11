@@ -5841,6 +5841,8 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
     - If the policy was Playing, the host lets the sender retry as P142 says, and the first attempt comes no earlier than the end of P249's window.
     - A later Busy answer to one of those retries is Taken.
   - **Any other loss** (timeout, unreachable, P141's UDP and timing rules, an unannounced speaker P215, a sleep S412) keeps today's behavior.
+    - A sleep's loss is a speaker's connection ending between the host's sleep notice and its wake, or after that wake before the receiver's first answer to the sender (a playing session, a volume read); it is retried (P142, C141's exception for Cast), never Waiting for sound. A wake found only by the clock (S332) holds nothing, so a close after it is judged as above.
+    - Each end of a window with no evidence is acted on once. A pair or group reports one per member (P177), and a report that finds the speaker no longer Closed changes nothing.
   - **Leaving Waiting for sound.** Only two things bring the speaker back, and a new session then starts:
     - the user switches the speaker off and on again, or picks it again;
     - fresh lasting sound arrives: lasting sound (S481) whose first audible window follows at least 2 s with no audible window, and that silence must begin after the speaker entered Waiting for sound.
@@ -5851,7 +5853,7 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
   - *Systems:* same on Mac, Windows and Linux. The rule lives once in `core/src/policy`. The hosts feed it the sender's reports and the captured frames, and display its state.
 
 - **S483** *Added 2026-11-23.* *Release speakers when nothing plays.* *Required* (AudioSync design 2026-11-23, advisor verdict; GH issue #3).
-  - **Setting.** A switch in Settings, off by default. When it is on, a minutes field (default 15, whole minutes) sets the idle time. The idle clock runs from the last audible window of the last Playing stretch (S481) and is reset only by lasting sound. Audible windows that never add up to lasting sound (a notification) neither reset it nor end it.
+  - **Setting.** A switch in Settings, off by default. When it is on, a minutes field (default 15, whole minutes) sets the idle time. The idle clock runs from the last audible window of the last Playing stretch (S481) and is reset only by lasting sound. Audible windows that never add up to lasting sound (a notification) neither reset it nor end it. The time the host slept (S412) is not idle time, on a clock that counts the sleep (Windows) or not, and with or without its sleep notice; nothing is released while it sleeps.
   - **Release.** When the idle time passes with the switch on, every AirPlay and Cast session ends the way a deselect ends it (P250, C142), and each of those speakers goes to Released.
   - **Return.** Released speakers stay switched on in the list and come back together on the next lasting sound, or when the user switches one off and on. Any lasting sound after a release counts as fresh, since the release itself followed the idle time of silence.
   - **Switch turned off.** Released speakers start again at once, as if newly switched on.
