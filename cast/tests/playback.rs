@@ -1108,17 +1108,17 @@ fn a_device_whose_position_never_moves_is_never_loaded_again_for_lag() {
     device.join();
 }
 
-/// C143's rule at half a second per minute: spacing 1 s growing to 15 s,
-/// calm after 3 s.
+/// C143's rule scaled down: spacing 3 s growing to 8 s. The fake stands
+/// still 1.5 s after a `LOAD`, inside the first spacing, so such a reload
+/// did not hold.
 fn growing_lag_rule() -> LagRule {
     LagRule {
         poll: Duration::from_millis(50),
         settle: Duration::from_millis(400),
         margin: Duration::from_millis(300),
         confirm: Duration::from_millis(200),
-        spacing: Duration::from_secs(1),
-        max_spacing: Duration::from_secs(15),
-        calm: Duration::from_secs(3),
+        spacing: Duration::from_secs(3),
+        max_spacing: Duration::from_secs(8),
     }
 }
 
@@ -1142,7 +1142,7 @@ fn a_device_that_stays_stuck_is_loaded_again_at_a_doubling_spacing_up_to_its_cap
     let (mut session, _feed) = start(&device);
     session.set_lag_rule(growing_lag_rule());
     let mut last = stand_still_until_reload(&mut session, &device);
-    for expected in [1.0, 2.0, 4.0, 8.0, 15.0, 15.0] {
+    for expected in [6.0, 8.0, 8.0] {
         let at = stand_still_until_reload(&mut session, &device);
         let gap = at.duration_since(last).as_secs_f64();
         assert!(
@@ -1157,20 +1157,39 @@ fn a_device_that_stays_stuck_is_loaded_again_at_a_doubling_spacing_up_to_its_cap
 
 // covers: C143
 #[test]
-fn a_device_that_plays_along_for_the_calm_period_after_a_reload_gets_the_first_spacing_again() {
+fn a_device_whose_reload_held_gets_the_first_spacing_again() {
     let device = FakeDevice::start(Behavior::default());
     let (mut session, _feed) = start(&device);
     session.set_lag_rule(growing_lag_rule());
     stand_still_until_reload(&mut session, &device);
     stand_still_until_reload(&mut session, &device);
-    stand_still_until_reload(&mut session, &device);
-    // The LOAD ended the hold: the device plays along past the calm period.
-    session.run_for(Duration::from_secs(4));
-    let first = stand_still_until_reload(&mut session, &device);
-    let gap = stand_still_until_reload(&mut session, &device).duration_since(first);
+    let held = stand_still_until_reload(&mut session, &device);
+    // The LOAD ended the hold: the device plays along past the first
+    // spacing, so that reload held.
+    session.run_for(Duration::from_millis(3500));
+    let gap = stand_still_until_reload(&mut session, &device).duration_since(held);
     assert!(
-        gap < Duration::from_millis(3500),
-        "after a calm period the spacing is 1 s again, not 8 s: {gap:?}"
+        gap < Duration::from_millis(7500),
+        "after a reload that held the wait is the first 3 s again, not 8 s: {gap:?}"
+    );
+    session.stop();
+    device.join();
+}
+
+// covers: C143
+#[test]
+fn a_resync_by_the_user_starts_the_wait_and_clears_the_doublings() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(growing_lag_rule());
+    stand_still_until_reload(&mut session, &device);
+    stand_still_until_reload(&mut session, &device);
+    session.resync().expect("resync");
+    let resynced = Instant::now();
+    let gap = stand_still_until_reload(&mut session, &device).duration_since(resynced);
+    assert!(
+        gap >= Duration::from_millis(2850) && gap < Duration::from_millis(4500),
+        "the first 3 s after the user's Resync, not the 6 s the doubling had reached: {gap:?}"
     );
     session.stop();
     device.join();
@@ -1874,4 +1893,105 @@ fn a_start_that_fails_after_the_warning_warns_again_next_time() {
     ));
     session.stop();
     device.join();
+}
+
+/// C143's rule with the default margin and the spacing scaled down 6x.
+fn slow_drain_rule() -> LagRule {
+    LagRule {
+        poll: Duration::from_millis(250),
+        settle: Duration::from_secs(2),
+        confirm: Duration::from_secs(1),
+        spacing: Duration::from_secs(10),
+        max_spacing: Duration::from_secs(40),
+        ..LagRule::default()
+    }
+}
+
+// covers: C143
+#[test]
+fn a_device_that_reads_slowly_for_a_while_ends_within_the_margin() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    let rule = slow_drain_rule();
+    session.set_lag_rule(rule);
+    let mut seen = Vec::new();
+    let watch = |session: &mut CastSession, seen: &mut Vec<SessionEvent>, time: Duration| {
+        let until = Instant::now() + time;
+        while Instant::now() < until {
+            session.run_for(Duration::from_millis(50));
+            while let Some(event) = session.poll_event() {
+                seen.push(event);
+            }
+        }
+    };
+    watch(&mut session, &mut seen, Duration::from_secs(5));
+    let usual = diagnostics(&seen)
+        .and_then(|d| d.receiver_lag)
+        .expect("a lag");
+    // The field's 60 s at 75-87% of real time, scaled to 20 s at 80%.
+    device.send(Command::PlayAt(0.8));
+    watch(&mut session, &mut seen, Duration::from_secs(20));
+    device.send(Command::PlayAt(1.0));
+    watch(&mut session, &mut seen, Duration::from_secs(25));
+    let after = diagnostics(&seen).expect("diagnostics");
+    let reloads = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::LagReload { .. }))
+        .count();
+    let most = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Diagnostics(diagnostics) => diagnostics.receiver_lag,
+            _ => None,
+        })
+        .max();
+    session.stop();
+    device.join();
+    eprintln!(
+        "usual {usual:?}, most {most:?}, after {:?} (queued {:?}), {reloads} reloads",
+        after.receiver_lag, after.queued,
+    );
+    // One while it still reads slowly, which does not hold, and one a
+    // doubled spacing later, whose fresh fetch clears the queue left standing.
+    assert_eq!(reloads, 2);
+    assert!(
+        after
+            .receiver_lag
+            .is_some_and(|lag| lag <= usual + rule.margin),
+        "the device ends within the margin of its usual lag {usual:?}: {after:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_network_drop_shorter_than_the_devices_buffer_brings_no_reload() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(1),
+        confirm: Duration::from_millis(300),
+        ..LagRule::default()
+    });
+    session.run_for(Duration::from_secs(3));
+    // The fake plays from a 1 s buffer, so a 0.8 s drop is never heard.
+    device.stream_cut.store(true, Ordering::SeqCst);
+    session.run_for(Duration::from_millis(800));
+    device.stream_cut.store(false, Ordering::SeqCst);
+    let mut lag_reloads = 0;
+    let until = Instant::now() + Duration::from_secs(6);
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            lag_reloads += usize::from(matches!(event, SessionEvent::LagReload { .. }));
+        }
+    }
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    assert_eq!(
+        (loaded, lag_reloads),
+        (1, 0),
+        "no reload for a drop never heard"
+    );
 }

@@ -256,6 +256,10 @@ pub enum Command {
     HoldPosition,
     /// The position moves on from where [`Command::HoldPosition`] left it.
     ReleasePosition,
+    /// The device plays, and so reads the stream, at this fraction of real
+    /// time from now on, its position telling the truth; 1.0 plays on at
+    /// real time from where it got to, reading no faster than it plays.
+    PlayAt(f64),
     Disconnect,
 }
 
@@ -379,6 +383,8 @@ impl FakeDevice {
             loaded_at: None,
             held: Duration::ZERO,
             held_since: None,
+            held_share: 1.0,
+            play_rate: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
         };
         let thread_log = Arc::clone(&log);
         let thread_connections = Arc::clone(&connections);
@@ -591,6 +597,10 @@ struct Device {
     loaded_at: Option<Instant>,
     held: Duration,
     held_since: Option<Instant>,
+    /// The part of the time since `held_since` that the device did not play.
+    held_share: f64,
+    /// The rate of [`Command::PlayAt`] as f64 bits; NaN before any.
+    play_rate: Arc<AtomicU64>,
 }
 
 impl Device {
@@ -615,9 +625,9 @@ impl Device {
             return 1.5;
         };
         let held = self.held
-            + self
-                .held_since
-                .map_or(Duration::ZERO, |since| since.elapsed());
+            + self.held_since.map_or(Duration::ZERO, |since| {
+                since.elapsed().mul_f64(self.held_share)
+            });
         loaded_at
             .elapsed()
             .saturating_sub(held)
@@ -807,7 +817,7 @@ impl Device {
                 if play {
                     self.loaded_at = Some(Instant::now());
                     self.held = Duration::ZERO;
-                    self.held_since = None;
+                    self.held_since = (self.held_share < 1.0).then(Instant::now);
                 }
                 self.stop_fetching.store(false, Ordering::SeqCst);
                 let stop = Arc::clone(&self.stop_fetching);
@@ -815,8 +825,9 @@ impl Device {
                 let fetches = Arc::clone(&self.fetches);
                 let commands = self.commands.clone();
                 let pace = self.behavior.read_pace;
+                let rate = Arc::clone(&self.play_rate);
                 thread::spawn(move || {
-                    fetch(&url, &fetches, &stop, &cut, pace, || {
+                    fetch(&url, &fetches, &stop, &cut, pace, &rate, || {
                         if play {
                             let playing = media_status(&transport, 0, session, "PLAYING", None);
                             let _ = commands.send(Command::Send(playing));
@@ -839,6 +850,7 @@ fn fetch(
     stop: &AtomicBool,
     cut: &AtomicBool,
     pace: Option<f64>,
+    play_rate: &AtomicU64,
     on_first_audio: impl FnOnce(),
 ) {
     const WAV_BYTES_PER_SECOND: f64 = 192_000.0;
@@ -864,6 +876,7 @@ fn fetch(
     let started = Instant::now();
     let mut taken = 0usize;
     let mut was_cut = false;
+    let mut played: Option<(Instant, f64)> = None;
     while !stop.load(Ordering::SeqCst) {
         if cut.load(Ordering::SeqCst) {
             was_cut = true;
@@ -880,6 +893,18 @@ fn fetch(
         if let Some(pace) = pace {
             let allowed = (started.elapsed().as_secs_f64() * pace * WAV_BYTES_PER_SECOND) as usize;
             room = room.min(allowed.saturating_sub(taken));
+            if room == 0 {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+        }
+        let rate = f64::from_bits(play_rate.load(Ordering::SeqCst));
+        if !rate.is_nan() {
+            let now = Instant::now();
+            let (since, budget) = played.get_or_insert((now, taken as f64));
+            *budget += now.duration_since(*since).as_secs_f64() * rate * WAV_BYTES_PER_SECOND;
+            *since = now;
+            room = room.min((*budget as usize).saturating_sub(taken));
             if room == 0 {
                 thread::sleep(Duration::from_millis(5));
                 continue;
@@ -1012,11 +1037,22 @@ fn serve(
                 Ok(Command::SilenceStatus) => device.status_silent = true,
                 Ok(Command::HoldPosition) => {
                     device.held_since.get_or_insert_with(Instant::now);
+                    device.held_share = 1.0;
                 }
                 Ok(Command::ReleasePosition) => {
                     if let Some(since) = device.held_since.take() {
-                        device.held += since.elapsed();
+                        device.held += since.elapsed().mul_f64(device.held_share);
                     }
+                }
+                Ok(Command::PlayAt(rate)) => {
+                    if let Some(since) = device.held_since.take() {
+                        device.held += since.elapsed().mul_f64(device.held_share);
+                    }
+                    device.held_share = 1.0 - rate;
+                    if rate < 1.0 {
+                        device.held_since = Some(Instant::now());
+                    }
+                    device.play_rate.store(rate.to_bits(), Ordering::SeqCst);
                 }
                 Ok(Command::DropConnection) => {
                     let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);

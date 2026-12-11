@@ -56,14 +56,12 @@ pub struct LagRule {
     pub margin: Duration,
     /// How long the lag must stay over the margin before the reload.
     pub confirm: Duration,
-    /// The least time between the first two reloads for lag; it doubles
-    /// with each reload after.
+    /// The least time after a reload, for lag or the user's, before a
+    /// reload for lag; it doubles after each reload for lag that did not
+    /// hold through this long.
     pub spacing: Duration,
     /// Where the doubling spacing stops.
     pub max_spacing: Duration,
-    /// How long the lag must stay under the margin for the spacing to go
-    /// back to `spacing`.
-    pub calm: Duration,
 }
 
 impl Default for LagRule {
@@ -71,11 +69,10 @@ impl Default for LagRule {
         LagRule {
             poll: Duration::from_secs(5),
             settle: Duration::from_secs(10),
-            margin: Duration::from_secs(3),
+            margin: Duration::from_millis(1500),
             confirm: Duration::from_secs(5),
-            spacing: Duration::from_secs(2 * 60),
+            spacing: Duration::from_secs(60),
             max_spacing: Duration::from_secs(30 * 60),
-            calm: Duration::from_secs(10 * 60),
         }
     }
 }
@@ -170,8 +167,8 @@ pub struct Diagnostics {
     /// Silent frames sent since the `LOAD` because the sender's input ran
     /// dry (C52, C78).
     pub underrun_frames: u64,
-    /// Audio sent since the `LOAD` that the device has not played yet, by
-    /// its latest position (C143).
+    /// Audio sent since the `LOAD`, or waiting in the queue, that the
+    /// device has not played yet, by its latest position (C143).
     pub receiver_lag: Option<Duration>,
     pub idle_reason: Option<IdleReason>,
     /// How long ago the device's latest media status arrived.
@@ -416,8 +413,9 @@ pub struct CastSession {
     last_lag_reload: Option<Instant>,
     /// Reloads for lag since the spacing was last `spacing` (C143).
     lag_doublings: u32,
-    /// The first status of an unbroken run under the lag margin (C143).
-    lag_calm_since: Option<Instant>,
+    /// Whether the latest reload for lag still holds: every status within
+    /// the first spacing after its `PLAYING` under the margin (C143).
+    lag_reload_held: Option<bool>,
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
@@ -600,7 +598,7 @@ impl CastSession {
             lag_over_since: None,
             last_lag_reload: None,
             lag_doublings: 0,
-            lag_calm_since: None,
+            lag_reload_held: None,
             error_recovered: None,
             last_finished: None,
             finished_window: FINISHED_WINDOW,
@@ -772,8 +770,9 @@ impl CastSession {
         }
     }
 
-    /// Audio sent since the `LOAD` less the device's latest position, moved
-    /// on by the time since that status while it played (C143).
+    /// Audio sent since the `LOAD`, and what waits in the queue for the
+    /// device, less its latest position, moved on by the time since that
+    /// status while it played (C143).
     fn receiver_lag(&self) -> Option<Duration> {
         let media = self.last_media.as_ref()?;
         let position = media
@@ -784,12 +783,9 @@ impl CastSession {
         } else {
             0.0
         };
-        let sent = self
-            .server
-            .stats()
-            .frames_sent
-            .saturating_sub(self.load_sent_frames) as f64
-            / self.server.format().rate() as f64;
+        let stats = self.server.stats();
+        let taken = stats.frames_sent.saturating_sub(self.load_sent_frames) + stats.frames_queued;
+        let sent = taken as f64 / self.server.format().rate() as f64;
         Duration::try_from_secs_f64(sent - position - advanced).ok()
     }
 
@@ -813,7 +809,8 @@ impl CastSession {
             self.position_moved |= time >= first + rule.settle.as_secs_f64() / 2.0;
             if time > first {
                 // Audio the sender dropped while the device read nothing is no stand-still.
-                let sent = self.server.stats().frames_sent;
+                let stats = self.server.stats();
+                let sent = stats.frames_sent + stats.frames_queued;
                 let (from, sent_then) = *self.moving_since.get_or_insert((time, sent));
                 let rate = self.server.format().rate() as f64;
                 let behind = sent.saturating_sub(sent_then) as f64 / rate - (time - from);
@@ -832,16 +829,20 @@ impl CastSession {
                 baseline.min(lag)
             });
         self.lag_baseline = Some(baseline);
-        if lag <= baseline + rule.margin {
-            self.lag_over_since = None;
-            let calm_since = *self.lag_calm_since.get_or_insert(now);
-            if now.duration_since(calm_since) >= rule.calm {
-                self.last_lag_reload = None;
+        let over = lag > baseline + rule.margin;
+        if self.lag_reload_held == Some(true) {
+            if now >= self.playing_since + rule.spacing {
+                self.lag_reload_held = None;
                 self.lag_doublings = 0;
+            } else if over {
+                self.lag_reload_held = Some(false);
+                self.lag_doublings = self.lag_doublings.saturating_add(1);
             }
+        }
+        if !over {
+            self.lag_over_since = None;
             return;
         }
-        self.lag_calm_since = None;
         let since = *self.lag_over_since.get_or_insert(now);
         let spacing = rule
             .spacing
@@ -853,9 +854,7 @@ impl CastSession {
         if now.duration_since(since) < rule.confirm || !spaced {
             return;
         }
-        if self.last_lag_reload.is_some() {
-            self.lag_doublings = self.lag_doublings.saturating_add(1);
-        }
+        self.lag_reload_held = Some(true);
         self.last_lag_reload = Some(now);
         self.report(SessionEvent::LagReload {
             lag,
@@ -863,16 +862,25 @@ impl CastSession {
             spacing,
         });
         // Its own failures are recovered or end the session there.
-        let _ = self.resync();
+        let _ = self.load_again();
     }
 
     /// The user's Resync (C79): a new `LOAD` on the same app, which brings
-    /// the latency back to a fresh start at the cost of a short gap. The
-    /// sender calls it itself only after a pause on the device (C113). A
-    /// failed Resync is recovered once with a reload (C81); if that fails
-    /// too, the session ends with its reason (C83). The Resync's own error
-    /// is returned either way.
+    /// the latency back to a fresh start at the cost of a short gap. It
+    /// starts the wait before a reload for lag and ends its doubling
+    /// (C143).
     pub fn resync(&mut self) -> Result<(), MediaError> {
+        self.last_lag_reload = Some(Instant::now());
+        self.lag_doublings = 0;
+        self.lag_reload_held = None;
+        self.load_again()
+    }
+
+    /// The new `LOAD` of a Resync, also after a pause on the device (C113)
+    /// and for lag (C143). A failed one is recovered once with a reload
+    /// (C81); if that fails too, the session ends with its reason (C83).
+    /// Its own error is returned either way.
+    fn load_again(&mut self) -> Result<(), MediaError> {
         if self.ended {
             return Err(MediaError::NotRunning);
         }
@@ -1114,8 +1122,6 @@ impl CastSession {
         self.load_underrun_frames = stats.underrun_frames;
         self.rebuffers = 0;
         self.stalled = Duration::ZERO;
-        // A pause or a new LOAD ends a calm run: only unbroken play counts toward the reset.
-        self.lag_calm_since = None;
         self.stall_since = None;
         self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
         self.playing_since = Instant::now();
@@ -1155,7 +1161,7 @@ impl CastSession {
                     }
                     // Its own failures are recovered or end the session there.
                     PlayerState::Playing if self.playing && self.paused => {
-                        let _ = self.resync();
+                        let _ = self.load_again();
                     }
                     _ => {}
                 }
