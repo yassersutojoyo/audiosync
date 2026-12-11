@@ -118,6 +118,8 @@ pub(crate) mod device_volume;
 #[cfg(test)]
 mod log_lines_tests;
 #[cfg(test)]
+mod on_demand_feed_tests;
+#[cfg(test)]
 mod pair_no_evidence_tests;
 #[cfg(test)]
 mod sleep_idle_tests;
@@ -1120,8 +1122,7 @@ impl<D: Driver> Controller<D> {
     /// Feeds the policy the speakers switched on, the AirPlay sender's
     /// takeover reports and the capture's peak in windows of
     /// [`on_demand::WINDOW`] since the last feed, and carries out what it
-    /// decides (S481 to S483). The poll is slower than a window, so each
-    /// window of a poll gets that poll's peak.
+    /// decides (S481 to S483).
     fn feed_on_demand(&mut self, at: Instant) {
         let now = self.on_demand_now(at);
         let mut on: BTreeSet<String> = self
@@ -1188,10 +1189,7 @@ impl<D: Driver> Controller<D> {
             } else {
                 fed + Duration::from_secs_f64(f64::from(windows) * on_demand::WINDOW)
             });
-            for n in (0..windows.min(100)).rev() {
-                let window_at = now - f64::from(n) * on_demand::WINDOW;
-                actions.extend(self.on_demand.window(peak, window_at));
-            }
+            actions.extend(self.on_demand.windows(peak, windows, now));
         }
         if let Some(cast) = self.cast.as_mut() {
             cast.set_quiet(!self.on_demand.playing());
@@ -5784,6 +5782,11 @@ impl<D: Driver> AudioBackend for Controller<D> {
             };
         };
         let result = airplay.set_enabled(id, enabled);
+        // An off and on inside one poll still reaches the policy (S482).
+        if !enabled {
+            self.on_demand.switched_off(&id.to_owned());
+            airplay.set_let_go(id, false);
+        }
         self.sync_airplay_rule();
         result
     }
@@ -5989,6 +5992,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
             };
         };
         let result = cast.set_enabled(id, enabled);
+        // An off and on inside one poll still reaches the policy (S482).
+        if !enabled {
+            self.on_demand.switched_off(&id.to_owned());
+        }
         self.sync_cast_rule();
         result
     }

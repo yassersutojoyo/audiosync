@@ -1,0 +1,130 @@
+// S481 and S482 on Windows and Linux: the controller feeds the policy once
+// per 500 ms poll and learns of switches by comparing polls.
+
+use std::collections::BTreeSet;
+use std::time::{Duration, Instant};
+
+use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
+use audiosync_airplay::takeover::TakeoverReport;
+
+use super::*;
+use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::mock::MockBackend;
+
+// Windows' 4.36 s sign-in sound starting just before a poll ends covers 10
+// polls, 5.0 s of windows if each takes that poll's peak; it stays Quiet.
+// covers: S481
+#[test]
+fn a_four_and_a_third_second_sound_is_not_lasting_sound() {
+    let mut backend = MockBackend::empty();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    let base = Instant::now();
+    let poll = Duration::from_millis(500);
+    backend.feed_on_demand(base);
+    let (start, end) = (0.45, 4.81);
+    for k in 1..=24u32 {
+        let (from, to) = (f64::from(k - 1) * 0.5, f64::from(k) * 0.5);
+        if from < end && to > start {
+            backend.feed_capture_level(480, 0.1);
+        }
+        backend.feed_on_demand(base + poll * k);
+        assert!(
+            !backend.on_demand.playing(),
+            "a 4.36 s sound counts as lasting sound at poll {k}"
+        );
+    }
+}
+
+fn taken(events: &[BackendEvent]) -> Option<BTreeSet<String>> {
+    events.iter().rev().find_map(|event| match event {
+        BackendEvent::SpeakersTaken { ids } => Some(ids.clone()),
+        _ => None,
+    })
+}
+
+// The user's off and on inside one poll brings a taken AirPlay speaker back.
+// covers: S482
+#[test]
+fn an_off_and_on_between_two_polls_brings_a_taken_airplay_speaker_back() {
+    let mut backend = MockBackend::empty();
+    let fake = FakeAirPlay::new();
+    backend.set_airplay(fake.link(), None);
+    let kitchen = device(1, "Kitchen", OPEN_TXT);
+    let id = id_of(&kitchen);
+    fake.appear(&kitchen);
+    backend.poll();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    fake.state(&kitchen, SpeakerState::Playing);
+    backend.poll();
+
+    fake.push(SenderEvent::Speaker {
+        key: kitchen.key.clone(),
+        event: SpeakerEvent::Takeover(TakeoverReport::Taken { group: None }),
+    });
+    let mut events = backend.poll();
+    events.extend(backend.poll());
+    assert_eq!(taken(&events), Some(BTreeSet::from([id.clone()])));
+    fake.take_calls();
+
+    backend.set_airplay_enabled(&id, false).unwrap();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    let mut events = backend.poll();
+    events.extend(backend.poll());
+
+    let added = fake
+        .take_calls()
+        .iter()
+        .any(|call| matches!(call, Call::Add { id: added, .. } if *added == id));
+    assert!(added, "the user's off and on starts a new session");
+    assert_eq!(
+        taken(&events),
+        Some(BTreeSet::new()),
+        "and the row no longer reads as in use by another device"
+    );
+}
+
+// The Cast twin: an off and on inside one poll brings a Cast speaker left
+// waiting for sound back.
+// covers: S482
+#[test]
+fn an_off_and_on_between_two_polls_brings_a_waiting_cast_speaker_back() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+    });
+    let mut events = backend.poll();
+    events.extend(backend.poll());
+    assert_eq!(taken(&events), Some(BTreeSet::from([KITCHEN.to_owned()])));
+
+    backend.set_cast_enabled(KITCHEN, false).unwrap();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    let mut events = backend.poll();
+    events.extend(backend.poll());
+
+    assert_eq!(
+        backend.on_demand.status(&KITCHEN.to_owned()),
+        Some(Status::Active),
+        "the user's off and on starts a new session"
+    );
+    assert_eq!(
+        taken(&events),
+        Some(BTreeSet::new()),
+        "and the row no longer reads as in use by another device"
+    );
+}

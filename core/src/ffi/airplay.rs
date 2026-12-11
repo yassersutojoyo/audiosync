@@ -1965,7 +1965,7 @@ impl AscAirPlay {
     /// Hands the policy `peak`, the source's largest sample magnitude since
     /// the last call, in whole windows of [`on_demand::WINDOW`] up to `at`
     /// (S481). A call inside one window keeps the peak and the window's
-    /// start for the next call; each window of a longer gap gets its peak.
+    /// start for the next call; a longer gap goes to [`OnDemand::windows`].
     fn feed_demand(&mut self, peak: f32, at: Instant) {
         self.demand_peak = self.demand_peak.max(peak);
         let fed = *self.demand_fed.get_or_insert(at);
@@ -1980,13 +1980,7 @@ impl AscAirPlay {
             fed + Duration::from_secs_f64(f64::from(windows) * on_demand::WINDOW)
         });
         let now = self.demand_now(at);
-        let mut actions = Vec::new();
-        for n in (0..windows.min(100)).rev() {
-            actions.extend(
-                self.on_demand
-                    .window(peak, now - f64::from(n) * on_demand::WINDOW),
-            );
-        }
+        let actions = self.on_demand.windows(peak, windows, now);
         self.carry_out(actions);
     }
 
@@ -12238,6 +12232,21 @@ mod tests {
             inside(handle).demand_fed,
             Some(start + Duration::from_millis(200))
         );
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // A feed 6 s late after silence, the main queue busy, whose peak is one
+    // short blip is not lasting sound.
+    // covers: S481
+    #[test]
+    fn one_blip_after_a_late_demand_feed_is_not_lasting_sound() {
+        let mut handle = create_with(quiet);
+        let start = inside(handle).created_at;
+        inside(handle).feed_demand(0.0, start);
+        inside(handle).feed_demand(0.0, start + Duration::from_millis(100));
+        inside(handle).feed_demand(0.5, start + Duration::from_millis(6_100));
+        assert!(!inside(handle).on_demand.playing());
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }

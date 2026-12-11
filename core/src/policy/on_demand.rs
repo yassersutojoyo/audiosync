@@ -89,6 +89,8 @@ pub struct OnDemand<K> {
     /// Speakers on at a noticed wake that no receiver answer has proven
     /// since: a close of one is the sleep's loss (S482).
     unproven: BTreeSet<K>,
+    /// When each Closed speaker's receiver closed it.
+    closed_at: BTreeMap<K, Seconds>,
     last_window: Seconds,
 }
 
@@ -106,6 +108,7 @@ impl<K: Ord + Clone> OnDemand<K> {
             speakers: BTreeMap::new(),
             asleep_since: None,
             unproven: BTreeSet::new(),
+            closed_at: BTreeMap::new(),
             last_window: now,
         }
     }
@@ -128,6 +131,11 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// it itself (S482, S483).
     pub fn switched_on(&mut self, key: K) {
         self.unproven.remove(&key);
+        // It gets its own idle time after a release (S483).
+        if self.released {
+            self.released = false;
+            self.idle_from = self.last_window;
+        }
         self.speakers.insert(key, Status::Active);
     }
 
@@ -138,6 +146,7 @@ impl<K: Ord + Clone> OnDemand<K> {
 
     pub fn switched_off(&mut self, key: &K) {
         self.unproven.remove(key);
+        self.closed_at.remove(key);
         self.speakers.remove(key);
     }
 
@@ -173,6 +182,7 @@ impl<K: Ord + Clone> OnDemand<K> {
             Some(Status::Closed { playing: true })
         );
         let playing = self.playing || sleep_loss || retried;
+        self.closed_at.insert(key.clone(), self.last_window);
         if let Some(status) = self.speakers.get_mut(key) {
             *status = Status::Closed { playing };
         }
@@ -206,7 +216,8 @@ impl<K: Ord + Clone> OnDemand<K> {
         let status = self.speakers.get_mut(key)?;
         match *status {
             Status::Closed { playing: false } => {
-                *status = Status::Waiting { since: now };
+                let since = self.closed_at.remove(key).unwrap_or(now);
+                *status = Status::Waiting { since };
                 Some(Action::Release(key.clone()))
             }
             Status::Closed { playing: true } => {
@@ -226,10 +237,23 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// Off brings released speakers back at once.
     pub fn set_release(&mut self, minutes: Option<u32>, now: Seconds) -> Vec<Action<K>> {
         self.release_minutes = minutes;
-        if minutes.is_none() && self.released {
+        if minutes.is_none() {
             return self.come_back(|status| matches!(status, Status::Released));
         }
         self.check_idle(now)
+    }
+
+    /// `count` windows up to `now` sharing one `peak`, for a host that
+    /// measures less often than once a window (S481).
+    pub fn windows(&mut self, peak: f32, count: u32, now: Seconds) -> Vec<Action<K>> {
+        // After silence the sound may have begun at the span's very end.
+        let onset = self.windows & 1 == 0;
+        let mut actions = Vec::new();
+        for n in (0..count.min(100)).rev() {
+            let peak = if onset && n > 0 { 0.0 } else { peak };
+            actions.extend(self.window(peak, now - f64::from(n) * WINDOW));
+        }
+        actions
     }
 
     /// One window of the source: its largest sample magnitude, measured
@@ -303,6 +327,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         if self.playing
             || self.released
             || self.asleep_since.is_some()
+            || self.windows & 1 == 1
             || now - self.idle_from < f64::from(minutes) * 60.0 - SLACK
         {
             return Vec::new();
@@ -310,7 +335,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         self.released = true;
         let mut actions = Vec::new();
         for (key, status) in &mut self.speakers {
-            if !matches!(status, Status::Released) {
+            if !matches!(status, Status::Released | Status::Waiting { .. }) {
                 *status = Status::Released;
                 actions.push(Action::Release(key.clone()));
             }
@@ -478,8 +503,9 @@ mod tests {
             released,
             [Action::Release("kitchen"), Action::Release("tv")]
         );
+        // A blip at the idle time's end holds the release to its last window.
         assert!(
-            now - last_sound >= 900.0 && now - last_sound < 960.0,
+            now - last_sound >= 900.0 && now - last_sound < 961.0,
             "{}",
             now - last_sound
         );
