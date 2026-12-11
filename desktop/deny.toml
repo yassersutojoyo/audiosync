@@ -82,6 +82,7 @@ ignore = [
     { id = "RUSTSEC-2026-0433", reason = "Slint never sets ENABLE_WIKILINKS; pulldown-cmark 0.13.6 fixes it, a lockfile bump left to its own change" },
     { id = "RUSTSEC-2026-0543", reason = "chrono: unmaintained, a non-optional dependency of Slint's i-slint-core; we never call it" },
     { id = "RUSTSEC-2026-0441", reason = "pin-utils: unmaintained, no safe upgrade, build-time only under Slint through spin_on" },
+    { crate = "owned_ttf_parser@0.25.1", reason = "yanked on 2026-12-11; under Slint through winit; 0.25.3 replaces it once it passes the three-day publish age on 2026-12-14" },
     { crate = "clipboard-win@5.4.1", reason = "yanked; under Slint through arboard; cargo update -p clipboard-win clears it in its own change" },
     # Linux-only, under Slint through winit's window decorations.
     { id = "RUSTSEC-2026-0192", reason = "ttf-parser: unmaintained, Linux-only, under Slint" },
