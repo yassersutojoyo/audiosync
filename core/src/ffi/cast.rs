@@ -213,6 +213,9 @@ pub const CAST_ERROR_REFUSED: i32 = 13;
 /// The device's TLS certificate is outside its dates by this host's clock;
 /// retried as any connect failure (C124).
 pub const CAST_ERROR_CLOCK: i32 = 14;
+/// A connect failure on this host's own network (down, no route, no local
+/// address): retried without counting toward the give-up (C80).
+pub const CAST_ERROR_OWN_NETWORK: i32 = 15;
 
 /// A stream's format ([`AscCastEvent::format`]): live WAV.
 pub const CAST_FORMAT_WAV: i32 = 1;
@@ -685,6 +688,7 @@ fn connect_code(error: &ConnectError) -> i32 {
         ConnectError::NoAddress => CAST_ERROR_NO_ADDRESS,
         ConnectError::Refused(_) => CAST_ERROR_REFUSED,
         ConnectError::Clock(_) => CAST_ERROR_CLOCK,
+        error if error.own_network() => CAST_ERROR_OWN_NETWORK,
         _ => CAST_ERROR_CONNECT,
     }
 }
@@ -2920,6 +2924,11 @@ mod tests {
         };
         assert_eq!(code(ConnectError::NoAddress), CAST_ERROR_NO_ADDRESS);
         assert_eq!(code(ConnectError::NoStatus), CAST_ERROR_CONNECT);
+        let own_network = ConnectError::Tcp {
+            address: "192.0.2.1:8009".parse().unwrap(),
+            error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
+        };
+        assert_eq!(code(own_network), CAST_ERROR_OWN_NETWORK);
     }
 
     // CAST_SPEC: C124

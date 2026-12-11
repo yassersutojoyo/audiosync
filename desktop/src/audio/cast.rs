@@ -2106,7 +2106,11 @@ impl CastSpeakers {
                     return;
                 }
                 // A group with no address yet waits for its records (C81).
-                if (group && matches!(error, ConnectError::NoAddress)) || self.asleep {
+                // Nor does a failure of our own network (C80).
+                if (group && matches!(error, ConnectError::NoAddress))
+                    || error.own_network()
+                    || self.asleep
+                {
                     return;
                 }
                 attempt.connect_failures += 1;
@@ -2882,6 +2886,29 @@ pub mod tests {
         fake.report(playing(ATTIC));
         cast.poll();
         assert_eq!(status(&cast, ATTIC), CastStatus::Playing);
+    }
+
+    // covers: C80
+    #[test]
+    fn a_start_while_our_own_network_is_down_keeps_retrying_while_on() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        for _ in 0..5 {
+            let error = ConnectError::Tcp {
+                address: "192.0.2.1:8009".parse().unwrap(),
+                error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
+            };
+            fake.report(connect_failed(1, KITCHEN, error));
+        }
+        let events = cast.poll();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::CastFailed { .. }))
+        );
+        assert!(cast.speakers()[1].enabled);
+        assert_eq!(status(&cast, KITCHEN), CastStatus::Connecting);
     }
 
     // covers: C80

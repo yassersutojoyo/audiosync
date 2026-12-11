@@ -351,7 +351,11 @@ pub fn connect_retrying_with(
             // A refusal is not a connect failure (C130).
             Err(error @ ConnectError::Refused(_)) => return Err(error),
             Err(error) => {
-                let wait = backoff.next_wait();
+                let wait = if error.own_network() {
+                    backoff.own_network_wait()
+                } else {
+                    backoff.next_wait()
+                };
                 on_failure(error, wait);
                 let until = Instant::now() + wait;
                 while Instant::now() < until {

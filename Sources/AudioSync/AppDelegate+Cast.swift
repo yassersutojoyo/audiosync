@@ -161,6 +161,7 @@ extension AppDelegate {
             nativeAirPlay?.demandAnswered(CastID.app(id))
         case .turnedOff(let id, let problem):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) is off")
+            nativeAirPlay?.switchedOff(CastID.app(id))
             if let problem {
                 postNotice(text.castProblem(problem, name: named(id)), subject: Notice.cast(id),
                            shortName: text.cantPlayNoticeName(named(id)))
@@ -171,6 +172,7 @@ extension AppDelegate {
         case .senderFailed(let wasOn):
             DebugTrace.log("[AudioSync] Cast: the sender stopped after an internal error")
             let name = wasOn.map(named)
+            if let wasOn { nativeAirPlay?.switchedOff(CastID.app(wasOn)) }
             castSender?.discard()
             castSender = nil
             // Its speakers left the list, so what was said about them no longer holds.
@@ -190,7 +192,10 @@ extension AppDelegate {
     /// off and on does (S482, S483, C142). One switched off meanwhile is
     /// passed over.
     func castDemand(_ id: String, letGo: Bool, taken: Bool) {
-        guard castModel.enabled == id else { return }
+        guard castModel.enabled == id else {
+            nativeAirPlay?.switchedOff(CastID.app(id))
+            return
+        }
         castModel.taken = taken
         DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) " + (letGo ? "let go" : "taken back"))
         castModel.letGo = true
@@ -263,6 +268,7 @@ extension AppDelegate {
             }
         } else if castModel.turnOff(id) {
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) switched off")
+            nativeAirPlay?.switchedOff(CastID.app(id))
         }
         castFollow()
     }

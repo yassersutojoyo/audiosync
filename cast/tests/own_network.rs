@@ -4,7 +4,7 @@
 use std::io;
 use std::time::{Duration, Instant};
 
-use audiosync_cast::error::{ConnectError, ReconnectPacer};
+use audiosync_cast::error::{Backoff, ConnectError, ReconnectPacer};
 
 const SECOND: Duration = Duration::from_secs(1);
 
@@ -48,4 +48,20 @@ fn a_down_or_unrouted_network_and_a_lost_address_are_our_own_side() {
         assert!(!tcp(kind).own_network(), "{kind:?}");
     }
     assert!(!ConnectError::NoStatus.own_network());
+}
+
+// covers: C80
+#[test]
+fn start_retries_on_our_own_network_keep_the_spacing_and_the_next_failure_starts_over() {
+    let mut backoff = Backoff::new();
+    let waits: Vec<Duration> = (0..4).map(|_| backoff.next_wait()).collect();
+    assert_eq!(waits, [1, 2, 4, 8].map(|s| s * SECOND).to_vec());
+    for _ in 0..20 {
+        assert_eq!(backoff.own_network_wait(), 5 * SECOND);
+    }
+    assert_eq!(backoff.next_wait(), SECOND);
+    assert_eq!(backoff.next_wait(), 2 * SECOND);
+
+    let mut fresh = Backoff::new();
+    assert_eq!(fresh.own_network_wait(), SECOND);
 }
