@@ -2274,6 +2274,8 @@ impl Driver {
         speaker.device = device;
         speaker.options = options;
         speaker.counters = counters;
+        // A switch-on during teardown forgets the close, as after Stopped.
+        speaker.after_close &= !speaker.removing || speaker.options.take_back;
         speaker.removing = false;
         speaker.airplay1_fallback = false;
         speaker.evidence = None;

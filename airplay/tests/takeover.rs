@@ -476,3 +476,85 @@ fn a_released_speaker_gets_a_teardown_and_no_retry() {
     );
     sender.shutdown();
 }
+
+/// After a close with no evidence the host takes the speaker back; while
+/// that session still tears down after a switch-off, the speaker is added
+/// again with `take_back`, and the receiver answers 453. Returns the events
+/// after the second add.
+fn readd_during_teardown(take_back: bool) -> Vec<SpeakerEvent> {
+    let window = Duration::from_millis(1500);
+    let Rig {
+        receiver: a,
+        sender,
+        _host,
+        mut events,
+        key,
+        device,
+        ..
+    } = playing(window);
+    a.kill();
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + window + Duration::from_secs(1),
+    );
+    let announces = a.log().count("ANNOUNCE");
+    a.behavior().status.insert("ANNOUNCE".to_owned(), 453);
+    a.behavior()
+        .answer_delay
+        .insert("ANNOUNCE".to_owned(), Duration::from_millis(600));
+    let mut back = SpeakerOptions::new(Volume::Db(-20.0));
+    back.take_back = true;
+    sender.add_speaker(device.clone(), back);
+    assert!(common::net::wait_until(LONG, || a.log().count("ANNOUNCE") > announces));
+    sender.remove_speaker(&key);
+    let seen = events.of(&key).len();
+    let mut options = SpeakerOptions::new(Volume::Db(-20.0));
+    options.take_back = take_back;
+    sender.add_speaker(device, options);
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + Duration::from_secs(4),
+    );
+    let after = events.of(&key)[seen..].to_vec();
+    sender.shutdown();
+    after
+}
+
+// The user switches the speaker off and on while its taken-back session
+// still tears down: the close is forgotten, so a Busy answer is plain Busy
+// (P249).
+// covers: P249
+#[test]
+fn a_switch_on_during_teardown_reads_busy() {
+    let _serial = serial();
+    let after = readd_during_teardown(false);
+    assert!(
+        !after
+            .iter()
+            .any(|event| matches!(event, SpeakerEvent::Takeover(TakeoverReport::Taken { .. }))),
+        "{after:?}"
+    );
+    assert!(
+        after.iter().any(|event| matches!(event,
+            SpeakerEvent::Error(e) if e.reason == UserReason::Busy)),
+        "{after:?}"
+    );
+}
+
+// The same re-add as a take-back still follows the receiver's close: Taken
+// (P249).
+// covers: P249
+#[test]
+fn a_take_back_during_teardown_reads_taken() {
+    let _serial = serial();
+    let after = readd_during_teardown(true);
+    assert!(
+        after.iter().any(|event| matches!(
+            event,
+            SpeakerEvent::Takeover(TakeoverReport::Taken { group: None })
+        )),
+        "{after:?}"
+    );
+}
