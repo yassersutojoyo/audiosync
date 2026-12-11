@@ -7,8 +7,11 @@
 
 mod common;
 
+use std::collections::BTreeSet;
+use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::io::{FromRawSocket, IntoRawSocket, RawSocket};
+use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -32,11 +35,30 @@ const PCM_TXT: &[&str] = &[
     "md=0,1,2",
 ];
 
-/// Closes every socket handle of this process connected to `peer`;
-/// returns how many it found (the reader and the writer hold one each).
-fn close_handles_to(peer: SocketAddr) -> usize {
+unsafe extern "system" {
+    fn GetHandleInformation(handle: *mut std::ffi::c_void, flags: *mut u32) -> i32;
+}
+
+/// The handle values this process has open. Asks the handle table only,
+/// so a handle in the middle of a read answers at once.
+fn open_handles() -> BTreeSet<u64> {
+    (4..0x1_0000u64)
+        .step_by(4)
+        .filter(|&handle| {
+            let mut flags = 0;
+            // SAFETY: a value that is no handle only fails the call.
+            unsafe { GetHandleInformation(handle as *mut _, &mut flags) != 0 }
+        })
+        .collect()
+}
+
+/// Closes every socket handle opened since `before` and connected to
+/// `peer`; returns how many it found (the reader and the writer hold one
+/// each). Asking an older pipe handle for a peer while another thread
+/// reads it waits for that read, which held CI for an hour.
+fn close_handles_to(peer: SocketAddr, before: &BTreeSet<u64>) -> usize {
     let mut found = 0;
-    for handle in (4..0x1_0000u64).step_by(4) {
+    for &handle in open_handles().difference(before) {
         // SAFETY: the handle is only asked for its peer; a value that is no
         // socket answers with an error and is handed back unclosed.
         let stream = unsafe { TcpStream::from_raw_socket(handle as RawSocket) };
@@ -64,6 +86,7 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
     let mut events = Events::default();
     let key = DeviceKey::Id(DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, 1]));
     let device: Device = receiver.device(1, PCM_TXT);
+    let before = open_handles();
     sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
     assert!(
         events
@@ -75,7 +98,7 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
     let seen = events.of(&key).len();
 
     assert!(
-        close_handles_to(receiver.address) > 0,
+        close_handles_to(receiver.address, &before) > 0,
         "the sender's RTSP socket is found"
     );
     // P142's first retry comes 1 s after the loss; the window would hold it
@@ -108,17 +131,50 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
 
 /// The control: a receive on a handle closed behind its owner fails with
 /// an error of our own side, not an end of stream or a reset.
-// Serial: run beside the test above, a closed handle value goes to one of
-// its new sockets, and the peek waited on that socket for two hours on CI.
+// Serial: a socket the test above opens meanwhile could take the closed
+// handle value, and the peek would wait on it; the thread bounds that wait.
 #[test]
 fn a_receive_on_a_handle_closed_behind_it_fails_with_a_local_error() {
     let _serial = serial();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+    let before = open_handles();
     let ours = TcpStream::connect(listener.local_addr().expect("address")).expect("connects");
     let (_theirs, _) = listener.accept().expect("accepts");
-    assert_eq!(close_handles_to(ours.peer_addr().expect("peer")), 1);
-    let error = ours.peek(&mut [0u8; 16]).expect_err("no end of stream");
+    assert_eq!(
+        close_handles_to(ours.peer_addr().expect("peer"), &before),
+        1
+    );
+    let (tx, rx) = mpsc::channel();
+    thread::spawn(move || {
+        let _ = tx.send(ours.peek(&mut [0u8; 16]).map_err(|e| e.raw_os_error()));
+        std::mem::forget(ours);
+    });
+    let peeked = rx
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the peek returns");
     const WSAENOTSOCK: i32 = 10038;
-    assert_eq!(error.raw_os_error(), Some(WSAENOTSOCK), "{error:?}");
-    std::mem::forget(ours);
+    assert_eq!(peeked, Err(Some(WSAENOTSOCK)));
+}
+
+/// Asking a pipe handle for its peer while another thread reads it waits
+/// for that read, as a handle of the CI runner kept the walk waiting for
+/// an hour: the walk leaves handles older than its snapshot alone.
+#[test]
+fn the_handle_walk_never_waits_on_a_handle_held_in_a_read() {
+    let _serial = serial();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
+    let (mut reader, writer) = std::io::pipe().expect("a pipe");
+    thread::spawn(move || {
+        let _ = reader.read(&mut [0u8; 1]);
+    });
+    thread::sleep(Duration::from_millis(200));
+    let before = open_handles();
+    let (done, walked) = mpsc::channel();
+    let address = listener.local_addr().expect("address");
+    thread::spawn(move || {
+        let _ = done.send(close_handles_to(address, &before));
+    });
+    let found = walked.recv_timeout(Duration::from_secs(10));
+    drop(writer);
+    assert_eq!(found, Ok(0), "the walk waited on the pipe's read");
 }
