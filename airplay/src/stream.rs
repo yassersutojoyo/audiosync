@@ -1120,7 +1120,8 @@ pub struct Stream {
     /// Every receiver whose gap or resend rate asked for the step on its way.
     askers: Vec<IpAddr>,
     /// The first packet cut at full gain again after a forced step's
-    /// fade-out and silence; only the test-only `step_up` sets it (P200).
+    /// fade-out and silence, set by `fade_step`; a timeline restart clears
+    /// it (P200).
     silence_until: u64,
     input: InputReader,
     model: RateModel,
@@ -2060,6 +2061,10 @@ impl Stream {
         self.origin = self.input.rebase() as i64;
         self.packet_base += self.next_cut + 1;
         self.next_cut = 0;
+        // Both refer to the old timeline: a stale quiet run would name a
+        // step packet before packet 0.
+        self.silence_until = 0;
+        self.quiet_packets = 0;
         self.model.reset(t);
         self.margin.clear();
         self.model.ensure(last_frame(0));
