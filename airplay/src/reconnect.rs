@@ -24,6 +24,9 @@ pub const RETRY_DELAYS: [Duration; 5] = [
 /// The wait between retries once [`RETRY_DELAYS`] are used up (P142).
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 
+/// The longest wait after a failure of our own network (P142).
+pub const OWN_NETWORK_RETRY: Duration = Duration::from_secs(5);
+
 /// The longest back-off a receiver's pair-verify answer can impose before
 /// a retry (P154).
 pub const MAX_BACK_OFF: Duration = Duration::from_secs(600);
@@ -44,6 +47,9 @@ pub struct Backoff {
     failures: u32,
     /// What one second of [`RETRY_DELAYS`] and [`RETRY_INTERVAL`] lasts.
     unit: Duration,
+    /// The last failure was our own network's: the next other outcome
+    /// starts the schedule over.
+    own_network: bool,
 }
 
 impl Default for Backoff {
@@ -60,7 +66,11 @@ impl Backoff {
     /// The schedule with each of its seconds lasting `unit`; a test picks a
     /// short one to see several retries quickly.
     pub fn with_unit(unit: Duration) -> Backoff {
-        Backoff { failures: 0, unit }
+        Backoff {
+            failures: 0,
+            unit,
+            own_network: false,
+        }
     }
 
     fn delay(&self) -> Duration {
@@ -74,6 +84,7 @@ impl Backoff {
         if kind.needs_user() {
             return None;
         }
+        self.after_own_network();
         let wait = self.delay();
         self.failures = self.failures.saturating_add(1);
         Some(now + wait)
@@ -83,15 +94,32 @@ impl Backoff {
     /// next session starts on the usual schedule, but no sooner than
     /// `wait`, which is capped at [`MAX_BACK_OFF`].
     pub fn on_receiver_state(&mut self, wait: Duration, now: Instant) -> Instant {
+        self.after_own_network();
         let at = now + self.delay().max(wait.min(MAX_BACK_OFF));
         self.failures = self.failures.saturating_add(1);
         at
+    }
+
+    /// A session failed because our own network is down or has no route
+    /// or address (P142): the schedule doesn't advance and the wait is at
+    /// most [`OWN_NETWORK_RETRY`].
+    pub fn on_own_network(&mut self, now: Instant) -> Instant {
+        self.own_network = true;
+        let most = OWN_NETWORK_RETRY.mul_f64(self.unit.as_secs_f64());
+        now + self.delay().min(most)
+    }
+
+    fn after_own_network(&mut self) {
+        if std::mem::take(&mut self.own_network) {
+            self.failures = 0;
+        }
     }
 
     /// A session reached playing: the next loss starts the schedule again
     /// at 1 s.
     pub fn on_playing(&mut self) {
         self.failures = 0;
+        self.own_network = false;
     }
 
     /// Failed sessions since the speaker last played.

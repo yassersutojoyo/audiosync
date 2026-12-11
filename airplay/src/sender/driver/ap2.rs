@@ -1139,8 +1139,15 @@ impl Driver {
                     Err(_) => active.session.handle_connect_failed(now),
                 }
             }
-            IoEvent::ConnectFailed { attempt, cause, .. } => {
-                if attempt == active.attempt {
+            IoEvent::ConnectFailed {
+                attempt,
+                cause,
+                own_network,
+                ..
+            } => {
+                if attempt == active.attempt && own_network {
+                    active.session.handle_own_network_error(now, cause);
+                } else if attempt == active.attempt {
                     active.session.handle_connect_error(now, cause);
                 }
             }

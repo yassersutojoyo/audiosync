@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use crate::digest::{self, Challenge};
 use crate::discovery::Features;
 use crate::error::{
-    ConnectFailures, ErrorKind, SessionError, UnreachableCause, UnsupportedReason, Warning,
+    ConnectFailures, ErrorKind, OWN_NETWORK, SessionError, UnreachableCause, UnsupportedReason,
+    Warning,
 };
 use crate::homekit::{
     self, HomeKitCredentials, Identity, Mode, PairSetup, PairVerify, SetupStep, SharedSecret,
@@ -881,6 +882,15 @@ impl Ap2Session {
         }
     }
 
+    /// [`Ap2Session::handle_connect_error`] for a connect that failed on our
+    /// own side; when every address did, the Unreachable says so (P142).
+    pub fn handle_own_network_error(&mut self, now: Instant, cause: Option<UnreachableCause>) {
+        if self.state == Ap2State::Connecting {
+            self.connect_failures.add_own_network();
+            self.next_attempt(now, cause, None);
+        }
+    }
+
     fn next_attempt(
         &mut self,
         now: Instant,
@@ -895,7 +905,7 @@ impl Ap2Session {
                 self.outputs.push_back(Output::Connect(address));
             }
             None => self.fail_with(SessionError {
-                detail,
+                detail: detail.or(self.connect_failures.own_network().then_some(OWN_NETWORK)),
                 unreachable: self.connect_failures.cause(),
                 ..SessionError::new(ErrorKind::Unreachable)
             }),

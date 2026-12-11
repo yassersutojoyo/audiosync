@@ -233,10 +233,13 @@ pub(crate) struct ConnectFailures {
     refused: bool,
     no_answer: bool,
     unexplained: bool,
+    failed: u32,
+    own_network: u32,
 }
 
 impl ConnectFailures {
     pub(crate) fn add(&mut self, cause: Option<UnreachableCause>) {
+        self.failed += 1;
         match cause {
             Some(UnreachableCause::Refused) => self.refused = true,
             Some(UnreachableCause::NoAnswer) => self.no_answer = true,
@@ -255,9 +258,30 @@ impl ConnectFailures {
             None
         }
     }
+
+    /// Counts the next [`ConnectFailures::add`] as a failure of our own
+    /// network (P142).
+    pub(crate) fn add_own_network(&mut self) {
+        self.own_network += 1;
+    }
+
+    /// Every connect failed on our own side.
+    pub(crate) fn own_network(self) -> bool {
+        self.failed > 0 && self.own_network == self.failed
+    }
 }
 
+/// The detail of an Unreachable whose connects all failed on our own side:
+/// the network down, no route to it, or no local address (P142).
+pub(crate) const OWN_NETWORK: &str = "our network is down";
+
 impl SessionError {
+    /// The session never reached the receiver because our own network is
+    /// down (P142).
+    pub fn own_network(&self) -> bool {
+        self.kind == ErrorKind::Unreachable && self.detail == Some(OWN_NETWORK)
+    }
+
     /// The receiver closed or reset the session's RTSP or event connection,
     /// and neither side sent a TEARDOWN (P249).
     pub fn closed_by_receiver(&self) -> bool {

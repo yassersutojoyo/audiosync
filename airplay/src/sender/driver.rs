@@ -1611,6 +1611,8 @@ impl Driver {
         } else if let Some(wait) = error.retry_after {
             speaker.receiver_wait = true;
             Some(speaker.backoff.on_receiver_state(wait, now))
+        } else if error.own_network() {
+            Some(speaker.backoff.on_own_network(now))
         } else {
             speaker.backoff.on_failure(error.kind, now)
         };
@@ -2103,8 +2105,15 @@ impl Driver {
                     Err(_) => active.session.handle_connect_failed(now),
                 }
             }
-            IoEvent::ConnectFailed { attempt, cause, .. } => {
-                if attempt == active.attempt {
+            IoEvent::ConnectFailed {
+                attempt,
+                cause,
+                own_network,
+                ..
+            } => {
+                if attempt == active.attempt && own_network {
+                    active.session.handle_own_network_error(now, cause);
+                } else if attempt == active.attempt {
                     active.session.handle_connect_error(now, cause);
                 }
             }

@@ -59,6 +59,22 @@ impl fmt::Display for ConnectError {
 
 impl std::error::Error for ConnectError {}
 
+impl ConnectError {
+    /// No TCP connection because our own network is down, has no route or
+    /// lost the local address (C81).
+    pub fn own_network(&self) -> bool {
+        matches!(
+            self,
+            ConnectError::Tcp { error, .. } if matches!(
+                error.kind(),
+                io::ErrorKind::NetworkDown
+                    | io::ErrorKind::NetworkUnreachable
+                    | io::ErrorKind::AddrNotAvailable
+            )
+        )
+    }
+}
+
 /// Why a launch of the Default Media Receiver failed (C41, C83).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LaunchError {
@@ -167,10 +183,15 @@ impl Default for Backoff {
 pub struct ReconnectPacer {
     attempts: u32,
     connected_at: Option<Instant>,
+    /// The last attempt failed on our own network: the next other outcome
+    /// starts the spacing over at 1 s.
+    own_network: bool,
 }
 
 impl ReconnectPacer {
     pub const MAX: Duration = Duration::from_secs(10);
+    /// The longest wait after a failure of our own network.
+    pub const OWN_NETWORK: Duration = Duration::from_secs(5);
     /// How long a reconnected channel must live to start the spacing over.
     pub const HEALTHY: Duration = Duration::from_secs(60);
 
@@ -183,12 +204,23 @@ impl ReconnectPacer {
         {
             self.attempts = 0;
         }
+        if std::mem::take(&mut self.own_network) {
+            self.attempts = self.attempts.min(1);
+        }
         let wait = match self.attempts {
             0 => Duration::ZERO,
             n => Duration::from_secs(1 << (n - 1).min(4)).min(Self::MAX),
         };
         self.attempts = self.attempts.saturating_add(1);
         wait
+    }
+
+    /// The wait after an attempt that failed on our own network (C81): the
+    /// spacing doesn't advance, and the wait is at most 5 s.
+    pub fn own_network_wait(&mut self) -> Duration {
+        self.own_network = true;
+        let n = self.attempts.max(1);
+        Duration::from_secs(1 << (n - 1).min(4)).min(Self::OWN_NETWORK)
     }
 
     /// A reconnect at `now` got the session going again.

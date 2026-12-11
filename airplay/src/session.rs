@@ -28,7 +28,8 @@ use std::time::{Duration, Instant};
 
 use crate::digest::{self, Challenge};
 use crate::error::{
-    ConnectFailures, ErrorKind, SessionError, UnreachableCause, UnsupportedReason, Warning,
+    ConnectFailures, ErrorKind, OWN_NETWORK, SessionError, UnreachableCause, UnsupportedReason,
+    Warning,
 };
 use crate::ids::SessionIds;
 use crate::metadata::{
@@ -617,6 +618,15 @@ impl Session {
         }
     }
 
+    /// [`Session::handle_connect_error`] for a connect that failed on our
+    /// own side; when every address did, the Unreachable says so (P142).
+    pub fn handle_own_network_error(&mut self, now: Instant, cause: Option<UnreachableCause>) {
+        if self.state == State::Connecting {
+            self.connect_failures.add_own_network();
+            self.next_attempt(now, cause, None);
+        }
+    }
+
     /// Moves to the next address, or fails as Unreachable after the last.
     fn next_attempt(
         &mut self,
@@ -632,7 +642,7 @@ impl Session {
                 self.outputs.push_back(Output::Connect(address));
             }
             None => self.fail_with(SessionError {
-                detail,
+                detail: detail.or(self.connect_failures.own_network().then_some(OWN_NETWORK)),
                 unreachable: self.connect_failures.cause(),
                 ..SessionError::new(ErrorKind::Unreachable)
             }),

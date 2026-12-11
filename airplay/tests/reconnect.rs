@@ -108,6 +108,36 @@ fn a_receiver_state_refusal_waits_for_its_back_off() {
     assert_eq!(backoff.on_receiver_state(huge, now), now + MAX_BACK_OFF);
 }
 
+// Our own network being down says nothing of the receiver: those attempts
+// keep the wait they had, at most 5 s, and the first answer from the
+// network starts the schedule over.
+// covers: P142
+#[test]
+fn own_network_failures_keep_the_wait_and_the_next_outcome_starts_over() {
+    let now = Instant::now();
+    let mut backoff = Backoff::new();
+    for _ in 0..4 {
+        backoff.on_failure(ErrorKind::Lost, now);
+    }
+    for _ in 0..20 {
+        assert_eq!(backoff.on_own_network(now), now + 5 * SECOND);
+    }
+    assert_eq!(backoff.failures(), 4);
+    assert_eq!(
+        backoff.on_failure(ErrorKind::Timeout, now),
+        Some(now + SECOND)
+    );
+    assert_eq!(
+        backoff.on_failure(ErrorKind::Timeout, now),
+        Some(now + 2 * SECOND)
+    );
+
+    let mut fresh = Backoff::new();
+    fresh.on_failure(ErrorKind::Lost, now);
+    assert_eq!(fresh.on_own_network(now), now + 2 * SECOND);
+    assert_eq!(fresh.on_receiver_state(Duration::ZERO, now), now + SECOND);
+}
+
 const LONG: Duration = Duration::from_secs(15);
 
 const PCM_TXT: &[&str] = &[

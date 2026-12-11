@@ -119,6 +119,8 @@ pub(crate) enum IoEvent {
         attempt: u32,
         /// What the error showed (P262).
         cause: Option<UnreachableCause>,
+        /// The error was our own network's (P142).
+        own_network: bool,
     },
     /// Bytes the receiver wrote on the RTSP connection of connect attempt
     /// `attempt`.
@@ -222,6 +224,7 @@ pub(crate) fn connect(
                     session,
                     attempt,
                     cause: UnreachableCause::of(&error),
+                    own_network: own_network(&error),
                 },
             };
             notify(event);
@@ -231,6 +234,7 @@ pub(crate) fn connect(
                 session,
                 attempt,
                 cause: None,
+                own_network: false,
             });
         },
     )
@@ -290,6 +294,17 @@ fn unreachable(error: &io::Error) -> bool {
         io::ErrorKind::ConnectionRefused
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkUnreachable
+            | io::ErrorKind::AddrNotAvailable
+    )
+}
+
+/// Whether a connect error is our own network's: down, without a route, or
+/// without the local address (P142).
+fn own_network(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::NetworkDown
             | io::ErrorKind::NetworkUnreachable
             | io::ErrorKind::AddrNotAvailable
     )
@@ -1039,14 +1054,7 @@ fn read_loop(
                         break;
                     }
                 }
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::WouldBlock
-                            | io::ErrorKind::TimedOut
-                            | io::ErrorKind::Interrupted
-                    ) =>
-                {
+                Err(error) if read_tick(&error) => {
                     if stop.load(Ordering::Acquire) {
                         break;
                     }
@@ -1064,6 +1072,15 @@ fn read_loop(
             }
         }
     }
+}
+
+/// A read that ended at its timeout. Unix reports that as WouldBlock, and
+/// its TimedOut is the connection timing out, which ends it (P249).
+fn read_tick(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted
+    ) || (cfg!(windows) && error.kind() == io::ErrorKind::TimedOut)
 }
 
 /// A connection error the receiver caused, a reset; any other is our own
@@ -1234,6 +1251,39 @@ mod tests {
             io::ErrorKind::Other,
         ] {
             assert!(!by_peer(kind), "{kind:?}");
+        }
+    }
+
+    // Only Windows reports a read timeout as TimedOut; on Unix it is
+    // WouldBlock, and TimedOut is the connection timing out, which a later
+    // end of stream would otherwise report as the receiver's close.
+    // covers: P249
+    #[test]
+    fn a_timed_out_connection_is_no_read_tick_outside_windows() {
+        let tick = |kind| read_tick(&io::Error::from(kind));
+        assert!(tick(io::ErrorKind::WouldBlock));
+        assert!(tick(io::ErrorKind::Interrupted));
+        assert_eq!(tick(io::ErrorKind::TimedOut), cfg!(windows));
+        assert!(!closed_by_peer(&io::Error::from(io::ErrorKind::TimedOut)));
+    }
+
+    // covers: P142
+    #[test]
+    fn a_down_or_unrouted_network_and_a_lost_address_are_our_own_side() {
+        for kind in [
+            io::ErrorKind::NetworkDown,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::AddrNotAvailable,
+        ] {
+            assert!(own_network(&io::Error::from(kind)), "{kind:?}");
+        }
+        for kind in [
+            io::ErrorKind::TimedOut,
+            io::ErrorKind::HostUnreachable,
+            io::ErrorKind::ConnectionRefused,
+            io::ErrorKind::ConnectionReset,
+        ] {
+            assert!(!own_network(&io::Error::from(kind)), "{kind:?}");
         }
     }
 

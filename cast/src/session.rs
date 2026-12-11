@@ -1388,7 +1388,11 @@ impl CastSession {
                     return Err(SessionEnd::Failed(error.into()));
                 }
                 Err(error) => {
-                    wait = self.pacer.next_wait(Instant::now());
+                    wait = if error.own_network() {
+                        self.pacer.own_network_wait()
+                    } else {
+                        self.pacer.next_wait(Instant::now())
+                    };
                     self.report(SessionEvent::ConnectFailed {
                         error,
                         retry_in: wait,
