@@ -14489,7 +14489,7 @@ do {
           "cast: a speaker in a session stays listed and playing after its records expire (C17)")
     var reloaded = m
     // covers: C86
-    check(reloaded.apply(.reloaded(attempt: 3)) == nil && reloaded.status(of: kitchen) == .playing
+    check(reloaded.apply(.reloaded(attempt: 3)) == .answered(kitchen) && reloaded.status(of: kitchen) == .playing
             && reloaded.enabled == kitchen && reloaded.plan(streaming: true) == .none,
           "cast: a reloaded stream keeps playing with no new session (C86)")
 

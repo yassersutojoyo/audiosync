@@ -664,6 +664,9 @@ pub struct CastSpeakers {
     /// Its session ended on an outage while Quiet, not yet handed to the
     /// policy as waiting for sound (C141).
     waiting: bool,
+    /// Its device played, recovered or loaded again, not yet handed to the
+    /// policy (S482).
+    answered: bool,
 }
 
 impl CastSpeakers {
@@ -692,6 +695,7 @@ impl CastSpeakers {
             asleep: false,
             let_go: false,
             waiting: false,
+            answered: false,
             track: Some(CastTrack::default()),
             sent: None,
             log,
@@ -1399,6 +1403,14 @@ impl CastSpeakers {
             .flatten()
     }
 
+    /// The device that is on, once after it played, recovered or loaded
+    /// again: it answered since the wake (S482).
+    pub fn take_answered(&mut self) -> Option<String> {
+        std::mem::take(&mut self.answered)
+            .then(|| self.enabled_id())
+            .flatten()
+    }
+
     /// The PC is going to sleep, or it woke (S412).
     pub fn set_asleep(&mut self, asleep: bool) {
         self.asleep = asleep;
@@ -2071,6 +2083,7 @@ impl CastSpeakers {
                     }
                     .to_owned()
                 });
+                self.answered = true;
                 self.set_status(CastStatus::Playing);
             }
             SessionEvent::Recovering(reason) => {

@@ -1145,8 +1145,11 @@ impl<D: Driver> Controller<D> {
             }
         }
         let mut actions = Vec::new();
+        if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_answered) {
+            self.on_demand.answered(&id);
+        }
         if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
-            self.on_demand.taken(&id, now);
+            actions.extend(self.on_demand.quiet_end(&id, now));
         }
         let takeovers = self
             .airplay

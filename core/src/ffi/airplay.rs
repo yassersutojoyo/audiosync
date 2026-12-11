@@ -3658,8 +3658,9 @@ pub unsafe extern "C" fn asc_airplay_demand_switched_on(
 }
 
 /// The host's own speaker `id` ended on an outage while Quiet (C141): it
-/// waits for fresh lasting sound or the user's switch (S482). NULL or a
-/// null `id` does nothing.
+/// waits for fresh lasting sound or the user's switch, or comes back as a
+/// take-back event when the sleep cut it (S482). NULL or a null `id` does
+/// nothing.
 ///
 /// # Safety
 ///
@@ -3676,7 +3677,31 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
     unsafe {
         live(airplay, (), |airplay| {
             let now = airplay.demand_now(Instant::now());
-            airplay.on_demand.taken(&id.to_owned(), now);
+            let action = airplay.on_demand.quiet_end(&id.to_owned(), now);
+            airplay.carry_out(action.into_iter().collect());
+        })
+    }
+}
+
+/// The host's own speaker `id` plays, recovered or loaded again: its
+/// device answered since the wake (S482). NULL or a null `id` does
+/// nothing.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract; `id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_demand_answered(airplay: *mut AscAirPlay, id: *const c_char) {
+    // SAFETY: by the caller's contract null or a NUL-terminated string.
+    let Some(id) = (unsafe { host_text(id) }) else {
+        return;
+    };
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, (), |airplay| {
+            airplay.on_demand.answered(&id.to_owned())
         })
     }
 }
@@ -12061,6 +12086,47 @@ mod tests {
             assert!(!asc_airplay_demand_playing(ptr::null()));
             asc_airplay_destroy(&mut handle);
         }
+    }
+
+    // The Mac's Cast speaker whose device went idle over a sleep with the
+    // music paused ends Quiet at the wake: the sleep's loss is started
+    // again, not left in use by another device (S482, C141).
+    // covers: S482
+    #[test]
+    fn a_host_run_speaker_that_ends_quiet_after_a_noticed_wake_is_started_again() {
+        let id = "cast:0123456789abcdef0123456789abcdef";
+        let mut handle = create_with(quiet);
+        let c_id = c_string(id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            asc_airplay_demand_switched_on(handle, c_id.as_ptr());
+            asc_airplay_set_asleep(handle, true);
+            asc_airplay_set_asleep(handle, false);
+            asc_airplay_demand_taken(handle, c_id.as_ptr());
+        }
+        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
+        assert_eq!(
+            inside(handle).on_demand.status(&id.to_owned()),
+            Some(on_demand::Status::Active)
+        );
+        // Once its device answered after the wake, an idle device is no
+        // longer the sleep's doing.
+        // SAFETY: as above.
+        unsafe {
+            asc_airplay_set_asleep(handle, true);
+            asc_airplay_set_asleep(handle, false);
+            asc_airplay_demand_answered(handle, c_id.as_ptr());
+            asc_airplay_demand_taken(handle, c_id.as_ptr());
+            asc_airplay_demand_answered(ptr::null_mut(), c_id.as_ptr());
+            asc_airplay_demand_answered(handle, ptr::null());
+        }
+        assert_eq!(demand_events(handle), []);
+        assert!(matches!(
+            inside(handle).on_demand.status(&id.to_owned()),
+            Some(on_demand::Status::Waiting { .. })
+        ));
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
     }
 
     // A poll shorter than a window keeps its peak for the window it ends in.

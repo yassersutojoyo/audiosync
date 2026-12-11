@@ -158,6 +158,7 @@ extension AppDelegate {
             sendCastVolume(level)
         case .playing(let id):
             clearNotices([Notice.cast(id)])
+            nativeAirPlay?.demandAnswered(CastID.app(id))
         case .turnedOff(let id, let problem):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) is off")
             if let problem {
@@ -176,8 +177,11 @@ extension AppDelegate {
             clearNotices(Notice.castSubjects(in: appModel.notices))
             if let name { postNotice(text.castSenderStopped(speaker: name), subject: Notice.castSender) }
         case .waiting(let id):
-            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
+            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
+                           + "started again after a sleep, else waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id))
+        case .answered(let id):
+            nativeAirPlay?.demandAnswered(CastID.app(id))
         }
     }
 

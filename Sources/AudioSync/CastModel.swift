@@ -440,8 +440,12 @@ enum CastOutcome: Equatable {
     case memoryChanged
     /// The sender stopped working; `wasOn`: the speaker that was on, now off.
     case senderFailed(wasOn: String?)
-    /// The device stays on and let go, waiting for sound (C141).
+    /// The device stays on and let go after an outage while Quiet; the
+    /// policy restarts it after a sleep, else it waits for sound (C141, S482).
     case waiting(String)
+    /// The device played, recovered or loaded again with no change to show:
+    /// it answered since the wake (S482).
+    case answered(String)
 }
 
 struct CastModel {
@@ -1001,7 +1005,7 @@ struct CastModel {
             attempt?.format = format
             return nil
         case .playing, .recovered, .reloaded:
-            return setStatus(.playing)
+            return setStatus(.playing) ?? .answered(id)
         case .recovering:
             return setStatus(.reconnecting)
         case .paused:

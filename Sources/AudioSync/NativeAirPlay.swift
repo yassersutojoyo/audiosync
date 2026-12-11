@@ -794,11 +794,20 @@ final class NativeAirPlay {
         }
     }
 
-    /// The app's own speaker `id` ended on an outage while Quiet: it waits
-    /// for fresh lasting sound or the user's switch (C141, S482).
+    /// The app's own speaker `id` ended on an outage while Quiet: after a
+    /// sleep the core takes it back at once, else it waits for fresh lasting
+    /// sound or the user's switch (C141, S482).
     func demandTaken(_ id: String) {
         queue.async { [weak self] in
             if let handle = self?.handle { asc_airplay_demand_taken(handle, id) }
+        }
+    }
+
+    /// The app's own speaker `id` played, recovered or loaded again: its
+    /// device answered since the wake (S482).
+    func demandAnswered(_ id: String) {
+        queue.async { [weak self] in
+            if let handle = self?.handle { asc_airplay_demand_answered(handle, id) }
         }
     }
 

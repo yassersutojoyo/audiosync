@@ -185,6 +185,19 @@ impl<K: Ord + Clone> OnDemand<K> {
         }
     }
 
+    /// The Cast sender found the device idle after an outage while Quiet
+    /// and launched nothing (C141): a sleep's loss starts again, anything
+    /// else waits for sound (S482).
+    pub fn quiet_end(&mut self, key: &K, now: Seconds) -> Option<Action<K>> {
+        if self.asleep_since.is_none() && !self.unproven.remove(key) {
+            self.taken(key, now);
+            return None;
+        }
+        let status = self.speakers.get_mut(key)?;
+        *status = Status::Active;
+        Some(Action::Start(key.clone()))
+    }
+
     /// The evidence window ended with no evidence: closed while Quiet it
     /// waits, while Playing the host lets the sender retry (S482). A report
     /// for a speaker no longer Closed, such as a pair's second member,
