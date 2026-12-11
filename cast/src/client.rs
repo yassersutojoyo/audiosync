@@ -831,10 +831,15 @@ impl CastClient {
         app: &AppSession,
         media_session_id: Option<i64>,
         content_id: &str,
+        rebuffering: bool,
     ) -> bool {
-        let resumed = self
-            .channel
-            .resume(Instant::now(), app, media_session_id, content_id);
+        let resumed = self.channel.resume(
+            Instant::now(),
+            app,
+            media_session_id,
+            content_id,
+            rebuffering,
+        );
         self.flush();
         resumed
     }

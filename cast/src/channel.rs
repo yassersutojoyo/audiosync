@@ -374,13 +374,15 @@ impl Channel {
     /// Media Receiver with `app`'s `sessionId`, opens its virtual connection
     /// again, asks for the media status and carries on with
     /// `media_session_id`. False when the app is gone and has to be
-    /// launched and loaded again.
+    /// launched and loaded again. `rebuffering` carries a stall the old
+    /// channel saw begin, so the next `PLAYING` ends it (C79).
     pub fn resume(
         &mut self,
         now: Instant,
         app: &AppSession,
         media_session_id: Option<i64>,
         content_id: &str,
+        rebuffering: bool,
     ) -> bool {
         if self.phase != Phase::Ready {
             return false;
@@ -401,7 +403,7 @@ impl Channel {
                 replaces: None,
                 content_id: content_id.to_owned(),
                 played: true,
-                rebuffering: false,
+                rebuffering,
             });
             self.request(
                 now,

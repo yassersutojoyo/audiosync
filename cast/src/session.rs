@@ -1291,10 +1291,14 @@ impl CastSession {
             }
             let reload = reload || rebound;
             let resumed = if reload {
-                self.client.resume(&self.app, None, &self.load.url)
+                self.client.resume(&self.app, None, &self.load.url, false)
             } else {
-                self.client
-                    .resume(&self.app, self.media_session_id, &self.load.url)
+                self.client.resume(
+                    &self.app,
+                    self.media_session_id,
+                    &self.load.url,
+                    self.stall_since.is_some(),
+                )
             };
             let result = if resumed && !reload {
                 self.playing = true;
