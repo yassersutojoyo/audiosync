@@ -30,6 +30,9 @@ prost = { version = "0.14.1", default-features = false, features = ["derive", "s
 # RSASSA-PKCS1-v1_5 checks of the device authentication reply and its
 # certificate chain (C123, C125, C128), with SHA-1 still accepted.
 ring = { version = "0.17.14", default-features = false, features = ["alloc"] }
+# Bounds the stream socket's send buffer (C64). Already in the tree through
+# mdns-sd.
+socket2 = "0.6.5"
 # The JSON payloads of the four namespaces (C28), read and built as values.
 serde_json = { version = "1.0.140", default-features = false, features = ["std"] }
 # The device certificate's SHA-256 fingerprint (C21).

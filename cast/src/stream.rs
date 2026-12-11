@@ -46,6 +46,11 @@ const MAX_REFUSED: usize = 16;
 /// How long a stop waits for the connection threads (C87).
 const STOP_GRACE: Duration = Duration::from_millis(500);
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Audio the stream socket's send buffer holds at most (C64), so a device
+/// that stops reading fills the queue the sender sees and drops from, not a
+/// kernel buffer that would play seconds late. Linux doubles the value set;
+/// on macOS and Windows a set value turns the buffer's autotuning off.
+const SEND_BUFFER: Duration = Duration::from_millis(200);
 const MAX_REQUEST: usize = 8 * 1024;
 /// Server events kept for a host that doesn't poll.
 pub const MAX_SERVER_EVENTS: usize = 64;
@@ -1136,6 +1141,8 @@ fn serve_stream(
         "HTTP/1.1 200 OK\r\nContent-Type: {}\r\nCache-Control: no-store\r\nAccess-Control-Allow-Origin: *\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n",
         format.content_type()
     );
+    let bytes = format.rate() as usize * FRAME_BYTES * SEND_BUFFER.as_millis() as usize / 1000;
+    let _ = socket2::SockRef::from(&stream).set_send_buffer_size(bytes);
     if stream.write_all(headers.as_bytes()).is_err() || head {
         let _ = stream.flush();
         return;

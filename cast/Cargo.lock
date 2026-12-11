@@ -65,6 +65,7 @@ dependencies = [
  "rustls",
  "serde_json",
  "sha2",
+ "socket2",
  "windows-sys 0.61.2",
  "x509-parser",
 ]
