@@ -643,12 +643,16 @@ struct Sent {
     timestamp: u32,
     marker: bool,
     resends: u8,
+    /// d_s when it was sent, which a resend request is judged by (P200).
+    delay: f64,
 }
 
 /// A speaker's own encoding (P121).
 #[derive(Debug)]
 struct OwnEncoding {
     gain: f64,
+    /// The gain the last packet cut ended at, which the next one fades from.
+    cut_gain: f64,
     /// `sm=true` without `sv`: the gain is 0 when muted and 1 otherwise.
     mute_only: bool,
     store: PayloadStore,
@@ -888,6 +892,7 @@ fn send(
         timestamp: rtptime,
         marker,
         resends: 0,
+        delay: speaker.delay,
     };
     let counters = &speaker.counters;
     counters.packets_sent.fetch_add(1, Ordering::Relaxed);
@@ -1759,11 +1764,13 @@ impl Stream {
         let own = match (config.software_volume, config.software_mute) {
             (Some(volume), _) => Some(OwnEncoding {
                 gain: audio::software_gain(volume),
+                cut_gain: audio::software_gain(volume),
                 mute_only: false,
                 store: PayloadStore::new(STORE_PACKETS, payload_bytes(codec)),
             }),
             (None, true) => Some(OwnEncoding {
                 gain: if config.muted { 0.0 } else { 1.0 },
+                cut_gain: if config.muted { 0.0 } else { 1.0 },
                 mute_only: true,
                 store: PayloadStore::new(STORE_PACKETS, payload_bytes(codec)),
             }),
@@ -2266,11 +2273,11 @@ impl Stream {
             let play = entry
                 .number
                 .checked_sub(context.packet_base)
-                .map(|j| context.heard((j * PACKET_FRAMES) as i64, speaker.delay));
+                .map(|j| context.heard((j * PACKET_FRAMES) as i64, entry.delay));
             if in_history && let Some(play) = play {
                 gap |= t >= play;
                 let j = entry.number - context.packet_base;
-                let sent = context.cut_due(j) + speaker.delay;
+                let sent = context.cut_due(j) + entry.delay;
                 tight.get_or_insert(t < play && t >= (sent + play) / 2.0);
             }
             let bytes = match &speaker.sealed {
@@ -2648,7 +2655,12 @@ impl Stream {
         for speaker in &mut self.speakers {
             if let Some(own) = &mut speaker.own {
                 let mut frames = self.frames;
-                audio::apply_gain(&mut frames, own.gain);
+                if own.cut_gain == own.gain {
+                    audio::apply_gain(&mut frames, own.gain);
+                } else {
+                    audio::ramp_gain(&mut frames, own.cut_gain, own.gain);
+                    own.cut_gain = own.gain;
+                }
                 encode(speaker.codec, &frames, &mut own.store, number, silent);
             }
         }
