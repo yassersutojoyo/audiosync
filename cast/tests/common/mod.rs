@@ -842,12 +842,15 @@ fn fetch(
     let Some((address, path)) = http::split_url(url) else {
         return;
     };
-    let Ok(mut stream) = http::request(
-        address,
-        &format!("GET {path} HTTP/1.1\r\nHost: device\r\n\r\n"),
-    ) else {
+    let Ok(mut stream) = fetch_socket(address) else {
         return;
     };
+    if stream
+        .write_all(format!("GET {path} HTTP/1.1\r\nHost: device\r\n\r\n").as_bytes())
+        .is_err()
+    {
+        return;
+    }
     let index = {
         let mut fetches = fetches.lock().expect("fetches");
         fetches.push(Fetch::default());
@@ -913,6 +916,20 @@ fn fetch(
         }
     }
     fetches.lock().expect("fetches")[index].ended = true;
+}
+
+/// A fixed receive buffer, so a device that stops reading holds what a real
+/// one would: macOS loopback autotunes it toward megabytes, seconds of audio.
+fn fetch_socket(address: SocketAddr) -> io::Result<TcpStream> {
+    let socket = socket2::Socket::new(
+        socket2::Domain::for_address(address),
+        socket2::Type::STREAM,
+        None,
+    )?;
+    // Linux's default tcp_rmem[1] (Documentation/networking/ip-sysctl.rst).
+    socket.set_recv_buffer_size(131_072)?;
+    socket.connect_timeout(&address.into(), Duration::from_secs(5))?;
+    Ok(socket.into())
 }
 
 /// The fake's TCP side under TLS, reading through [`http::read_timed`]: a
