@@ -1284,9 +1284,9 @@ fn a_device_that_ran_dry_and_buffered_back_to_its_usual_lag_is_not_loaded_again(
 fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stand_still() {
     let device = FakeDevice::start(Behavior::default());
     let (mut session, _feed) = start(&device);
-    // The fake's 1 s buffer is under the sender's 2 s queue, so the drop
-    // leaves it about 2 s later than before; the margin sits over that. The
-    // settle outlasts the drop, so the first baseline comes after it.
+    // The margin holds the sender's 2 s queue the drop loses plus 0.5 s; the
+    // audio the fake's socket held is added after the cut. The settle
+    // outlasts the drop, so the first baseline comes after it.
     let rule = LagRule {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(12),
