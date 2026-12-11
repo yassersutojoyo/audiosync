@@ -659,6 +659,16 @@ impl Session {
         }
     }
 
+    /// Our own side's socket failed: the session is lost, with no close by
+    /// the receiver (P249), so P142 retries it.
+    pub fn handle_connection_failed(&mut self) {
+        match self.state {
+            State::Closed => {}
+            State::TearingDown => self.finish(),
+            _ => self.fail(ErrorKind::Lost, None, None, Some("connection failed")),
+        }
+    }
+
     /// One new connection to the same address, with a fresh pair-verify
     /// (P58). The connection starts like any other: CSeq from 0 (P21), no
     /// `Authorization` until a challenge (P38), new UDP sockets from the

@@ -11,6 +11,7 @@ use audiosync_airplay::ap2::bodies;
 use audiosync_airplay::discovery::{
     BrowseEvent, Browser, Device, DeviceId, DeviceKey, ScopedAddr, ServiceKind, ServiceRecord,
 };
+use audiosync_airplay::error::UserReason;
 use audiosync_airplay::rtsp::Method;
 use audiosync_airplay::sender::{
     Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
@@ -323,11 +324,12 @@ fn a_close_with_no_evidence_waits_for_the_host_and_a_busy_retry_is_taken() {
     sender.shutdown();
 }
 
-// The host restarts a speaker by removing and adding it: a Busy answer
-// after that still follows the receiver's close, so it is Taken (P249).
+// The host takes a speaker back for fresh sound by removing and adding it:
+// a Busy answer after that still follows the receiver's close, so it is
+// Taken (P249).
 // covers: P249
 #[test]
-fn a_busy_answer_after_a_remove_and_add_is_still_taken() {
+fn a_busy_answer_after_a_take_back_is_still_taken() {
     let _serial = serial();
     let window = Duration::from_millis(1500);
     let Rig {
@@ -359,7 +361,9 @@ fn a_busy_answer_after_a_remove_and_add_is_still_taken() {
     );
     let seen = events.of(&key).len();
     a.behavior().status.insert("ANNOUNCE".to_owned(), 453);
-    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    let mut options = SpeakerOptions::new(Volume::Db(-20.0));
+    options.take_back = true;
+    sender.add_speaker(device, options);
     watch(
         &mut events,
         &sender,
@@ -376,6 +380,58 @@ fn a_busy_answer_after_a_remove_and_add_is_still_taken() {
         .filter(|event| matches!(event, SpeakerEvent::State(SpeakerState::Retrying { .. })))
         .count();
     assert_eq!(retries, 0);
+    sender.shutdown();
+}
+
+// The user switches the speaker off and on after a close with no
+// evidence: the close is forgotten, so a Busy answer is the ordinary one,
+// retried (P249, P142).
+// covers: P249
+#[test]
+fn a_busy_answer_after_the_users_switch_on_is_plain_busy() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let Rig {
+        receiver: a,
+        sender,
+        _host,
+        mut events,
+        key,
+        device,
+        ..
+    } = playing(window);
+    a.kill();
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + window + Duration::from_secs(1),
+    );
+    sender.remove_speaker(&key);
+    assert!(
+        events
+            .wait_state(&sender, &key, 1, LONG, |s| *s == SpeakerState::Stopped)
+            .is_some()
+    );
+    let seen = events.of(&key).len();
+    a.behavior().status.insert("ANNOUNCE".to_owned(), 453);
+    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + Duration::from_secs(4),
+    );
+    let after = &events.of(&key)[seen..];
+    assert!(
+        !after
+            .iter()
+            .any(|event| matches!(event, SpeakerEvent::Takeover(_))),
+        "{after:?}"
+    );
+    assert!(
+        after.iter().any(|event| matches!(event,
+            SpeakerEvent::Error(e) if e.reason == UserReason::Busy && e.retry_at.is_some())),
+        "{after:?}"
+    );
     sender.shutdown();
 }
 

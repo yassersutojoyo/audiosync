@@ -320,6 +320,10 @@ pub struct SpeakerOptions {
     /// packet and, on the AirPlay 1 path, what each sync packet states, about
     /// one a second, too many for a debug log.
     pub trace_timing: bool,
+    /// The host starts it again for fresh sound (S482), not on the user's
+    /// switch or pick: a receiver's close before keeps a Busy answer Taken
+    /// (P249).
+    pub take_back: bool,
 }
 
 impl SpeakerOptions {
@@ -335,6 +339,7 @@ impl SpeakerOptions {
             timing: None,
             trace: false,
             trace_timing: false,
+            take_back: false,
         }
     }
 }

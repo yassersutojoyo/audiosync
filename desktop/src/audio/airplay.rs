@@ -1207,6 +1207,9 @@ pub struct AirPlaySpeakers {
     /// Rows the host let go while they stay on: yielded to another sender
     /// or released when nothing plays (S482, S483).
     let_go: BTreeSet<String>,
+    /// Rows taken back for fresh sound, until their add: only such an add
+    /// keeps a receiver's close in memory (P249).
+    take_back: BTreeSet<String>,
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, TakeoverReport)>,
@@ -1330,6 +1333,7 @@ impl AirPlaySpeakers {
             asleep: false,
             changed_asleep: BTreeSet::new(),
             let_go: BTreeSet::new(),
+            take_back: BTreeSet::new(),
             takeovers: Vec::new(),
             answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
@@ -2421,6 +2425,7 @@ impl AirPlaySpeakers {
             }
         }
         if !enabled {
+            self.take_back.remove(id);
             // A member pairs again only for its target's attempt (P235); a
             // pair already off leaves a pairing its member started on its own.
             let members: Vec<String> = self
@@ -3487,6 +3492,9 @@ impl AirPlaySpeakers {
         } else {
             self.let_go.remove(id)
         };
+        if changed && !let_go && self.settings(id).enabled {
+            self.take_back.insert(id.to_owned());
+        }
         if changed {
             self.log.log(|| {
                 let what = if let_go { "let go" } else { "taken back" };
@@ -3564,6 +3572,7 @@ impl AirPlaySpeakers {
         options.password = self.password(id);
         options.pcm = self.pcm_devices.contains(id);
         options.trace = self.log.enabled();
+        options.take_back = self.take_back.remove(id);
         options
     }
 
@@ -5220,6 +5229,9 @@ pub mod tests {
         Password(String, String),
         /// The speaker added just before may use PCM.
         Pcm(String),
+        /// The speaker added just before is a take-back for fresh sound
+        /// (P249).
+        TakeBack(String),
         /// The speaker added just before came with this stored timing entry
         /// (P217).
         Timing(String, audiosync_airplay::ap2::Timing),
@@ -5481,6 +5493,9 @@ pub mod tests {
             if options.pcm {
                 state.calls.push(Call::Pcm(id_of(device)));
             }
+            if options.take_back {
+                state.calls.push(Call::TakeBack(id_of(device)));
+            }
             if let Some(memory) = &options.timing {
                 state.calls.push(Call::Timing(id_of(device), memory.timing));
             }
@@ -5677,6 +5692,39 @@ pub mod tests {
         "tp=UDP",
         "pw=true",
     ];
+
+    // A take-back for fresh sound keeps a receiver's close in memory; the
+    // user's own switch off and on forgets it (P249).
+    // covers: P249
+    #[test]
+    fn only_a_take_back_adds_a_speaker_as_one() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        airplay.set_streaming(true);
+        let take_backs = |calls: Vec<Call>| {
+            calls
+                .into_iter()
+                .filter(|call| matches!(call, Call::TakeBack(_)))
+                .count()
+        };
+        assert_eq!(take_backs(fake.take_calls()), 0);
+
+        airplay.set_let_go(&id, true);
+        airplay.set_let_go(&id, false);
+        assert_eq!(take_backs(fake.take_calls()), 1);
+
+        // The controller takes a speaker switched off back from its let-go.
+        airplay.set_let_go(&id, true);
+        assert_eq!(airplay.set_enabled(&id, false), Ok(()));
+        airplay.set_let_go(&id, false);
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        assert_eq!(take_backs(fake.take_calls()), 0);
+    }
 
     // covers: S222
     #[test]

@@ -129,8 +129,13 @@ pub(crate) enum IoEvent {
     },
     /// The RTSP connection of connect attempt `attempt` closed or failed
     /// (P141). A session that connected again since (P58) drops a late one
-    /// from the earlier connection.
-    RtspClosed { session: SessionKey, attempt: u32 },
+    /// from the earlier connection. `by_peer` when the receiver closed or
+    /// reset it, false for an error of our own side (P249).
+    RtspClosed {
+        session: SessionKey,
+        attempt: u32,
+        by_peer: bool,
+    },
     /// A retransmission request on the control socket (P86).
     Control { session: SessionKey, bytes: Vec<u8> },
     /// A timing request arrived at `at` and was answered (P91, P131).
@@ -184,7 +189,11 @@ fn report_closed(
     notify: impl Notify,
 ) -> impl FnOnce() + Send + 'static {
     move || {
-        notify(IoEvent::RtspClosed { session, attempt });
+        notify(IoEvent::RtspClosed {
+            session,
+            attempt,
+            by_peer: false,
+        });
     }
 }
 
@@ -1012,7 +1021,11 @@ fn read_loop(
                 // not the receiver's and reaches the driver as nothing.
                 Ok(0) => {
                     if !stop.load(Ordering::Acquire) {
-                        notify(IoEvent::RtspClosed { session, attempt });
+                        notify(IoEvent::RtspClosed {
+                            session,
+                            attempt,
+                            by_peer: true,
+                        });
                     }
                     break;
                 }
@@ -1038,15 +1051,28 @@ fn read_loop(
                         break;
                     }
                 }
-                Err(_) => {
+                Err(error) => {
                     if !stop.load(Ordering::Acquire) {
-                        notify(IoEvent::RtspClosed { session, attempt });
+                        notify(IoEvent::RtspClosed {
+                            session,
+                            attempt,
+                            by_peer: closed_by_peer(&error),
+                        });
                     }
                     break;
                 }
             }
         }
     }
+}
+
+/// A connection error the receiver caused, a reset; any other is our own
+/// side's, such as our network going down (P249).
+fn closed_by_peer(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::ConnectionReset | io::ErrorKind::BrokenPipe
+    )
 }
 
 /// Reads from `stream` only once a peek within its read timeout shows data
@@ -1102,8 +1128,12 @@ fn write_loop(
                 if stop.load(Ordering::Acquire) {
                     return;
                 }
-                if stream.write_all(piece).is_err() {
-                    notify(IoEvent::RtspClosed { session, attempt });
+                if let Err(error) = stream.write_all(piece) {
+                    notify(IoEvent::RtspClosed {
+                        session,
+                        attempt,
+                        by_peer: closed_by_peer(&error),
+                    });
                     return;
                 }
             }
@@ -1190,6 +1220,23 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::ConnectionReset);
     }
 
+    // covers: P249
+    #[test]
+    fn only_a_reset_is_the_receivers_close_and_local_errors_are_ours() {
+        let by_peer = |kind| closed_by_peer(&io::Error::from(kind));
+        assert!(by_peer(io::ErrorKind::ConnectionReset));
+        assert!(by_peer(io::ErrorKind::BrokenPipe));
+        for kind in [
+            io::ErrorKind::NetworkDown,
+            io::ErrorKind::NetworkUnreachable,
+            io::ErrorKind::ConnectionAborted,
+            io::ErrorKind::NotConnected,
+            io::ErrorKind::Other,
+        ] {
+            assert!(!by_peer(kind), "{kind:?}");
+        }
+    }
+
     // A send from a local address the host no longer has, as after a DHCP
     // renew moved it to a new one, can't reach the receiver (P141).
     // covers: P141
@@ -1253,7 +1300,9 @@ mod tests {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match received.recv_timeout(left) {
-                Ok(IoEvent::RtspClosed { session, attempt }) => {
+                Ok(IoEvent::RtspClosed {
+                    session, attempt, ..
+                }) => {
                     assert_eq!((session, attempt), (SessionKey(5), 2));
                     break;
                 }
@@ -1377,7 +1426,9 @@ mod tests {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
             match received.recv_timeout(left) {
-                Ok(IoEvent::RtspClosed { session, attempt }) => {
+                Ok(IoEvent::RtspClosed {
+                    session, attempt, ..
+                }) => {
                     assert_eq!((session, attempt), (SessionKey(9), 1));
                     break;
                 }

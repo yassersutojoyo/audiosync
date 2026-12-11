@@ -1031,6 +1031,16 @@ impl Ap2Session {
         }
     }
 
+    /// Our own side's socket of the RTSP or event connection failed: the
+    /// session is lost, with no close by the receiver (P249).
+    pub fn handle_connection_failed(&mut self) {
+        match self.state {
+            Ap2State::Closed => {}
+            Ap2State::TearingDown => self.finish(),
+            _ => self.fail(ErrorKind::Lost, None, None, Some("connection failed")),
+        }
+    }
+
     /// The event connection closed: the session can't go on.
     pub fn handle_events_closed(&mut self, _now: Instant) {
         match self.state {

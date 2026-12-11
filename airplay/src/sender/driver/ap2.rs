@@ -1149,9 +1149,13 @@ impl Driver {
                     active.session.handle_input(&bytes, now);
                 }
             }
-            IoEvent::RtspClosed { attempt, .. } => {
-                if attempt == active.attempt {
+            IoEvent::RtspClosed {
+                attempt, by_peer, ..
+            } => {
+                if attempt == active.attempt && by_peer {
                     active.session.handle_connection_closed(now);
+                } else if attempt == active.attempt {
+                    active.session.handle_connection_failed();
                 }
             }
             IoEvent::Control { bytes, .. } => {
@@ -1196,9 +1200,13 @@ fn events_io_event(
                 active.session.handle_events_input(&bytes, now);
             }
         }
-        IoEvent::RtspClosed { attempt, .. } => {
-            if attempt == active.events_attempt {
+        IoEvent::RtspClosed {
+            attempt, by_peer, ..
+        } => {
+            if attempt == active.events_attempt && by_peer {
                 active.session.handle_events_closed(now);
+            } else if attempt == active.events_attempt {
+                active.session.handle_connection_failed();
             }
         }
         IoEvent::Control { .. }

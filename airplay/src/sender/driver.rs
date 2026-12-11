@@ -447,7 +447,7 @@ pub(crate) struct Driver {
     /// Every `groupUUID` this sender used, lowercased (P249).
     own_groups: BTreeSet<String>,
     /// Speakers removed after the receiver closed them, so a Busy answer
-    /// once the host adds them again is still Taken (P249).
+    /// once the host takes them back is still Taken (P249).
     closed_removed: BTreeSet<DeviceKey>,
     /// The `GET /info` probes waiting for an answer (P249 (b)).
     info_probes: HashMap<SessionKey, DeviceKey>,
@@ -2116,9 +2116,13 @@ impl Driver {
                     active.session.handle_input(&bytes, now);
                 }
             }
-            IoEvent::RtspClosed { attempt, .. } => {
-                if attempt == active.attempt {
+            IoEvent::RtspClosed {
+                attempt, by_peer, ..
+            } => {
+                if attempt == active.attempt && by_peer {
                     active.session.handle_connection_closed(now);
+                } else if attempt == active.attempt {
+                    active.session.handle_connection_failed();
                 }
             }
             IoEvent::Control { bytes, .. } => {
@@ -2246,8 +2250,9 @@ impl Driver {
         }
         let key = device.key.clone();
         let Some(speaker) = self.speakers.get_mut(&key) else {
+            let take_back = options.take_back;
             let mut speaker = Speaker::new(device, options, counters, None, self.retry_unit);
-            speaker.after_close = self.closed_removed.remove(&key);
+            speaker.after_close = self.closed_removed.remove(&key) && take_back;
             self.speakers.insert(key.clone(), speaker);
             if self.controls_driven_target(&key) {
                 let reason = crate::error::UnsupportedReason::PlaysThroughSpeakers;
@@ -3956,6 +3961,7 @@ mod tests {
         let closed = |attempt| IoEvent::RtspClosed {
             session: session_key,
             attempt,
+            by_peer: true,
         };
         driver.io_event(closed(1), now);
         driver.flush(now);
@@ -4170,6 +4176,7 @@ mod tests {
                 .send(Input::Io(IoEvent::RtspClosed {
                     session: SessionKey(99),
                     attempt: 1,
+                    by_peer: true,
                 }))
                 .expect("the driver's queue");
         }

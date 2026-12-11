@@ -848,6 +848,9 @@ pub struct AscAirPlay {
     /// Lasting sound, yielded and released speakers by added ID (S481 to
     /// S483), on seconds since `created_at`.
     on_demand: OnDemand<String>,
+    /// Speakers the policy asked the host to take back, until the host adds
+    /// them: only such an add keeps a receiver's close in memory (P249).
+    taking_back: HashSet<String>,
     /// The start of the window the policy takes next, and the largest
     /// peak handed over since.
     demand_fed: Option<Instant>,
@@ -1924,6 +1927,9 @@ impl AscAirPlay {
 
     /// Asks the host to let `id` go, or to start it again (S482, S483).
     fn let_go(&mut self, id: String, let_go: bool) {
+        if !let_go {
+            self.taking_back.insert(id.clone());
+        }
         self.queue_event(Pending::Demand(id, let_go));
     }
 
@@ -2835,6 +2841,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 playback: None,
                 created_at: Instant::now(),
                 on_demand: OnDemand::new(0.0),
+                taking_back: HashSet::new(),
                 demand_fed: None,
                 demand_peak: 0.0,
             })),
@@ -3058,6 +3065,7 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
     // call uses now.
     unsafe {
         live(airplay, false, |airplay| {
+            let take_back = airplay.taking_back.remove(id);
             airplay.pump();
             // The host sends an offset only when it changes, so a re-add keeps
             // it; a calibration still running keeps it muted (S276).
@@ -3125,6 +3133,7 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
             let zone = zone_in(&airplay.zones, id);
             let initial = muted(speaker_volume(position, zone));
             let mut options = SpeakerOptions::new(initial);
+            options.take_back = take_back;
             options.delay = (airplay.hold_back + offset).min(MAX_DELAY);
             options.password = airplay.passwords.get(id).cloned();
             options.credentials = airplay.store.get(id).cloned();
