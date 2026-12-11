@@ -354,7 +354,7 @@ impl Biquad {
     }
 }
 
-/// P of S26: the largest gain of the ten bands in series, in dB, between 20 Hz and
+/// The largest gain of the ten bands in series, in dB, between 20 Hz and
 /// 20 kHz: the best point of a 1/12-octave grid and 20 kHz itself, refined to
 /// 1/12 000 octave around it, since a peak between grid points reads up to a few
 /// hundredths of a dB low and a full-scale tone there would still touch the clamp.
@@ -404,9 +404,6 @@ struct Snapshot {
     bands: [Biquad; BAND_COUNT],
     /// Output frames of the on/off ramp at the design rate (S27, S28).
     fade_frames: u64,
-    /// The limiter's lowest gain, 10^(-P/20), so it never plays quieter than
-    /// a fixed cut of the cascade peak P would (S26).
-    floor: f64,
     /// Limiter lookahead in frames and release coefficient per frame (S26).
     lookahead: u64,
     release: f64,
@@ -417,13 +414,11 @@ struct Snapshot {
 
 impl Snapshot {
     fn design(settings: &EqSettings, sample_rate: f64, epoch: u64) -> Snapshot {
-        let peak_db = cascade_peak_db(&settings.gains_db, sample_rate).max(0.0);
         Snapshot {
             enabled: settings.enabled,
             preamp: 10f64.powf(settings.preamp_db / 20.0),
             bands: design_bands(&settings.gains_db, sample_rate),
             fade_frames: (TOGGLE_RAMP_SECONDS * sample_rate).round().max(1.0) as u64,
-            floor: 10f64.powf(-peak_db / 20.0),
             lookahead: lookahead_frames(sample_rate) as u64,
             release: 1.0 - (-1.0 / (RELEASE_SECONDS * sample_rate)).exp(),
             epoch,
@@ -438,7 +433,6 @@ struct SharedSet {
     preamp: AtomicU64,
     bands: [[AtomicU64; 5]; BAND_COUNT],
     fade_frames: AtomicU64,
-    floor: AtomicU64,
     lookahead: AtomicU64,
     release: AtomicU64,
     epoch: AtomicU64,
@@ -451,7 +445,6 @@ impl SharedSet {
             preamp: AtomicU64::new(0),
             bands: std::array::from_fn(|_| std::array::from_fn(|_| AtomicU64::new(0))),
             fade_frames: AtomicU64::new(0),
-            floor: AtomicU64::new(0),
             lookahead: AtomicU64::new(0),
             release: AtomicU64::new(0),
             epoch: AtomicU64::new(0),
@@ -473,8 +466,6 @@ impl SharedSet {
         }
         self.fade_frames
             .store(snapshot.fade_frames, Ordering::Relaxed);
-        self.floor
-            .store(snapshot.floor.to_bits(), Ordering::Relaxed);
         self.lookahead.store(snapshot.lookahead, Ordering::Relaxed);
         self.release
             .store(snapshot.release.to_bits(), Ordering::Relaxed);
@@ -498,7 +489,6 @@ impl SharedSet {
                 }
             }),
             fade_frames: self.fade_frames.load(Ordering::Relaxed),
-            floor: value(&self.floor),
             lookahead: self.lookahead.load(Ordering::Relaxed),
             release: value(&self.release),
             epoch: self.epoch.load(Ordering::Relaxed),
@@ -728,7 +718,7 @@ impl EqProcessor {
         let samples = interleaved.len() / 2 * 2;
         let block = &mut interleaved[..samples];
         let wet = self.filter(block);
-        let lowest = self.limiter.run(block, wet, self.current.floor);
+        let lowest = self.limiter.run(block, wet);
         if lowest < 1.0 {
             let db = -20.0 * lowest.log10();
             self.shared
@@ -926,17 +916,13 @@ impl Limiter {
 
     /// Delays `block` by the lookahead and limits the frames the equalizer
     /// touched, the first `touched` of the block; returns the lowest gain.
-    fn run(&mut self, block: &mut [f32], touched: usize, floor: f64) -> f64 {
+    fn run(&mut self, block: &mut [f32], touched: usize) -> f64 {
         let (span, size) = (self.lookahead, self.queue.len());
         let mut lowest = 1.0f64;
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let wet = index < touched;
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
-            let target = if wet && peak > 1.0 {
-                (1.0 / peak).max(floor)
-            } else {
-                1.0
-            };
+            let target = if wet && peak > 1.0 { 1.0 / peak } else { 1.0 };
             while self.queued > 0 && self.queue[(self.front + self.queued - 1) % size].1 >= target {
                 self.queued -= 1;
             }
@@ -960,7 +946,8 @@ impl Limiter {
                 self.sum = span as f64;
                 1.0
             } else {
-                self.sum / span as f64
+                // Above 0 even after a run of infinite peaks: infinity × 0 is NaN.
+                (self.sum / span as f64).max(f64::MIN_POSITIVE)
             };
             lowest = lowest.min(gain);
             let out = std::mem::replace(&mut self.delayed[self.slot], [frame[0], frame[1]]);
@@ -1028,7 +1015,6 @@ mod tests {
                 a2: v,
             }; BAND_COUNT],
             fade_frames: k,
-            floor: v,
             lookahead: k,
             release: v,
             epoch: 0,
