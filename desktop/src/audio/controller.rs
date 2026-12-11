@@ -359,11 +359,14 @@ pub trait RendererHandle {
     }
 }
 
-/// What Windows said of its sleep (S332).
+/// What Windows or logind said of the sleep (S332).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows driver tells of a sleep")
+    all(not(windows), not(target_os = "linux"), not(test)),
+    expect(
+        dead_code,
+        reason = "only the Windows and Linux drivers tell of a sleep"
+    )
 )]
 pub enum PowerNotice {
     /// The PC is about to sleep.
@@ -416,8 +419,8 @@ pub trait Driver: Send {
         Vec::new()
     }
 
-    /// Windows' suspend and resume notices since the last call, in the order
-    /// they came (S332).
+    /// The system's suspend and resume notices since the last call, in the
+    /// order they came (S332).
     fn power_notices(&mut self) -> Vec<PowerNotice> {
         Vec::new()
     }
@@ -3902,7 +3905,7 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// Takes Windows' suspend and resume notices, and a poll more than
+    /// Takes the system's suspend and resume notices, and a poll more than
     /// [`RESUME_GAP`] of wall time after the last as a resume whose notice
     /// was missed (S332). A resume opens the resume window: a lost capture's
     /// tries start then, and the spans counted in wall time start over. The

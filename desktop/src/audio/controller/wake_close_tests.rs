@@ -9,6 +9,7 @@
 // feeds the same reports to the same rule (core/src/ffi/airplay.rs,
 // `takeover`), with no word of the sleep either.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
@@ -17,9 +18,33 @@ use audiosync_airplay::takeover::TakeoverReport;
 use super::*;
 use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, id_of};
 use crate::audio::mock::MockBackend;
+use crate::audio::pipewire::sleep::tests::FakeBus;
+use crate::audio::pipewire::sleep::{SleepCounts, SleepWatch, follow};
 
 #[test]
 fn a_receiver_that_dropped_the_session_over_a_sleep_is_retried_not_yielded() {
+    dropped_over_a_sleep_is_retried(|backend, notice| backend.notify_power(notice));
+}
+
+// The same close on Linux, where the notices come from logind's
+// PrepareForSleep through the PipeWire driver's watch.
+#[test]
+fn a_linux_receiver_that_dropped_the_session_over_a_sleep_is_retried() {
+    let counts = Arc::new(SleepCounts::default());
+    let mut watch = SleepWatch::new(Arc::clone(&counts));
+    dropped_over_a_sleep_is_retried(|backend, notice| {
+        let mut bus = FakeBus {
+            signals: vec![notice == PowerNotice::Suspend],
+            calls: Vec::new(),
+        };
+        follow(&mut bus, &counts, Duration::ZERO);
+        for notice in watch.take() {
+            backend.notify_power(notice);
+        }
+    });
+}
+
+fn dropped_over_a_sleep_is_retried(mut notify: impl FnMut(&mut MockBackend, PowerNotice)) {
     let mut backend = MockBackend::empty();
     backend.connect_output("speakers", "Speakers");
     backend.set_output_enabled("speakers", true).unwrap();
@@ -37,10 +62,10 @@ fn a_receiver_that_dropped_the_session_over_a_sleep_is_retried_not_yielded() {
     backend.poll();
     assert!(!backend.on_demand.playing(), "the music is paused");
 
-    backend.notify_power(PowerNotice::Suspend);
+    notify(&mut backend, PowerNotice::Suspend);
     backend.poll();
     backend.pass_wall_time(Duration::from_secs(3600));
-    backend.notify_power(PowerNotice::Resume);
+    notify(&mut backend, PowerNotice::Resume);
     let mut events = backend.poll();
     fake.take_calls();
 

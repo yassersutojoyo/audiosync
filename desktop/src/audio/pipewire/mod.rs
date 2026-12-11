@@ -30,6 +30,7 @@ pub mod procfs;
 mod registry;
 #[cfg(all(test, target_os = "linux"))]
 mod restart_tests;
+pub mod sleep;
 #[cfg(target_os = "linux")]
 mod stream;
 pub mod timing;
@@ -80,11 +81,11 @@ mod driver {
     use audiosync_core::volume::SharedGain;
 
     use super::registry::Registry;
-    use super::{format, microphone, playback, procfs, stream};
+    use super::{format, microphone, playback, procfs, sleep, stream};
     use crate::audio::backend::BackendError;
     use crate::audio::calibration::{Microphone, MicrophoneError};
     use crate::audio::capture::{CaptureTarget, Feeds};
-    use crate::audio::controller::{Controller, Driver};
+    use crate::audio::controller::{Controller, Driver, PowerNotice};
     use crate::audio::default_output::DefaultEndpoints;
     use crate::audio::outputs::{Endpoint, EndpointReading, Listing};
     use crate::audio::process::ProcessTable;
@@ -96,6 +97,7 @@ mod driver {
         registry: Registry,
         /// The streams pointed at the recorded sink for a call (S487).
         targeted: std::collections::BTreeSet<String>,
+        power: sleep::SleepWatch,
     }
 
     impl PipeWireDriver {
@@ -120,6 +122,10 @@ mod driver {
         fn awake_clock(&self) -> std::time::Duration {
             static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
             START.get_or_init(std::time::Instant::now).elapsed()
+        }
+
+        fn power_notices(&mut self) -> Vec<PowerNotice> {
+            self.power.take()
         }
 
         fn processes(&mut self) -> Result<ProcessTable, BackendError> {
@@ -271,6 +277,7 @@ mod driver {
             own_pid: std::process::id(),
             registry: Registry::start()?,
             targeted: std::collections::BTreeSet::new(),
+            power: sleep::start(),
         }))
     }
 }

@@ -53,6 +53,12 @@ AudioSync's animations follow the system's own switch, which has a different nam
 
 The app's text uses the system font on the Mac and Segoe UI Variable on Windows. Linux has no font every distribution ships, so AudioSync brings Inter along and looks the same everywhere.
 
+## Sleep and wake
+
+A speaker that drops out while the computer sleeps is tried again by itself after the wake. AudioSync learns of the sleep from macOS, from Windows, and on Linux from systemd-logind.
+
+- **Linux without logind** (another init system, or a sandbox with no system bus): AudioSync can't tell a sleep happened, so a speaker that drops out across it counts as taken over by another device and comes back once music has played for a few seconds.
+
 ## A graphics driver reset
 
 - **Mac:** not applicable. The Mac app's windows are AppKit's and don't draw through the renderer the other two use.
