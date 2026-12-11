@@ -118,8 +118,8 @@ use crate::resample::Resampler;
 use crate::ring::{RingMove, is_supported_rate};
 use crate::volume::{
     NO_ZONE_POSITION, ReadBack, RowMove, device_level, device_level_for_db, device_volume,
-    gain_for_position, is_echo_of, level_on_speaker, level_set_on_speaker, row_move, sanitize_own,
-    set_grid_db,
+    gain_for_position, is_echo_of, level_move, level_on_speaker, level_set_on_speaker,
+    sanitize_own, set_grid_db,
 };
 
 /// What a receiver event reports ([`AscAirPlayReceiver::event`]): discovery
@@ -1619,7 +1619,7 @@ impl AscAirPlay {
         let moved = if on_speaker {
             level_on_speaker(to, added.position, zone)
         } else {
-            let Some(moved) = row_move(to, zone) else {
+            let Some(moved) = level_move(to, zone) else {
                 return;
             };
             moved
@@ -8884,6 +8884,21 @@ mod tests {
             RemoteCommand::DeviceVolume(Volume::Db(-30.0)),
         );
         assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // covers: S277
+    #[test]
+    fn a_second_mute_toggle_brings_back_a_level_below_one_exactly() {
+        let mut handle = create_with(quiet);
+        let id = "02005E00540C";
+        let key = speaker_key(0x0C);
+        add_for_volume(handle, id, key.clone(), 0.5);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.5)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }

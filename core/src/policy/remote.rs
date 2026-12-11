@@ -172,7 +172,7 @@ pub struct Remote {
     /// Per target row, the latest counted VolumeUp, VolumeDown or
     /// MuteToggle from one of its members.
     member_presses: HashMap<String, (u8, Seconds)>,
-    /// Per row, the row MuteToggle muted from.
+    /// Per row, the device level MuteToggle muted from, unrounded.
     muted_from: HashMap<String, f64>,
 }
 
@@ -309,7 +309,7 @@ impl Remote {
 
     fn mute_toggle(&mut self, row: &str, level: f64) -> (Action, String) {
         if level > 0.0 {
-            self.muted_from.insert(row.to_owned(), row_level(level));
+            self.muted_from.insert(row.to_owned(), level);
             return moved(level, 0.0);
         }
         match self.muted_from.remove(row) {

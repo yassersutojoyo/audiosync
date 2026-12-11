@@ -117,8 +117,9 @@ use audiosync_core::resample::Resampler;
 use audiosync_core::ring::RingMove;
 use audiosync_core::volume::{
     DEFAULT_LOCAL_POSITION, NO_ZONE_POSITION, ReadBack, device_level, device_level_for_db,
-    device_volume, gain_for_position, is_echo_of, level_on_speaker, level_set_on_speaker,
-    own_for_device_level, row_move, sanitize_own, sanitize_position, set_grid_db,
+    device_volume, gain_for_position, is_echo_of, level_move, level_on_speaker,
+    level_set_on_speaker, own_for_device_level, row_move, sanitize_own, sanitize_position,
+    set_grid_db,
 };
 
 use super::SESSION_RATE;
@@ -3280,7 +3281,7 @@ impl AirPlaySpeakers {
         let moved = if on_speaker {
             level_on_speaker(to, own, zone)
         } else {
-            let Some(moved) = row_move(to, zone) else {
+            let Some(moved) = level_move(to, zone) else {
                 return false;
             };
             moved
@@ -10238,6 +10239,21 @@ pub mod tests {
         airplay.poll();
         assert_eq!(airplay.speakers()[0].volume, 0.0);
         assert_eq!(sent_levels(&fake), [(id.clone(), None)]);
+    }
+
+    // covers: S277
+    #[test]
+    fn a_second_mute_toggle_brings_back_a_level_below_one_exactly() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        airplay.set_volume(&id, 0.5);
+        settle(&mut airplay, &id);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(airplay.speakers()[0].volume, 0.0);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(airplay.speakers()[0].volume, 0.5, "restored");
     }
 
     // covers: S271, P184

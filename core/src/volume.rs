@@ -158,10 +158,16 @@ pub struct RowMove {
 /// row ÷ k, unrounded, past 100 when the zone is below 100. None when k is
 /// 0, where the move sends nothing, or `row` isn't finite.
 pub fn row_move(row: f64, zone_position: f64) -> Option<RowMove> {
-    let row = row.round().clamp(MIN_POSITION, MAX_POSITION);
+    level_move(row.round(), zone_position)
+}
+
+/// [`row_move`] to device level `level` as it is, unrounded: a MuteToggle
+/// bringing back the level it muted (S277).
+pub fn level_move(level: f64, zone_position: f64) -> Option<RowMove> {
+    let level = level.clamp(MIN_POSITION, MAX_POSITION);
     Some(RowMove {
-        own_position: own_for_device_level(row, zone_position)?,
-        device_level: row,
+        own_position: own_for_device_level(level, zone_position)?,
+        device_level: level,
     })
 }
 
