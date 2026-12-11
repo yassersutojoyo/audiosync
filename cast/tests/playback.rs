@@ -1285,14 +1285,15 @@ fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stan
     // The fake's 1 s buffer is under the sender's 2 s queue, so the drop
     // leaves it about 2 s later than before; the margin sits over that. The
     // settle outlasts the drop, so the first baseline comes after it.
-    session.set_lag_rule(LagRule {
+    let rule = LagRule {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(12),
         margin: Duration::from_millis(2500),
         confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
-    });
+    };
+    session.set_lag_rule(rule);
     session.run_for(Duration::from_secs(2));
     // The device reads nothing for 8 s and stands still once its 1 s
     // buffer is played: the sender drops what its queue cannot hold.
@@ -1302,6 +1303,18 @@ fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stan
     session.run_for(Duration::from_secs(7));
     device.stream_cut.store(false, Ordering::SeqCst);
     device.send(Command::ReleasePosition);
+    session.run_for(Duration::from_millis(200));
+    // The fake's own socket kept reading-side audio a Wi-Fi drop never
+    // delivers (seconds on macOS loopback); only the sender's side counts.
+    let held = device
+        .fetches()
+        .last()
+        .and_then(|fetch| fetch.held_after_cut)
+        .expect("the cut ended on a live fetch");
+    session.set_lag_rule(LagRule {
+        margin: rule.margin + Duration::from_secs_f64(held as f64 / 192_000.0),
+        ..rule
+    });
     let mut reload = None;
     let until = Instant::now() + Duration::from_secs(8);
     while Instant::now() < until {

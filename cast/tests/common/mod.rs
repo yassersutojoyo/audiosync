@@ -267,6 +267,9 @@ pub struct Fetch {
     pub body: Vec<u8>,
     /// Every body byte read, chunk framing included, past the cap too.
     pub received: usize,
+    /// Bytes waiting in the device's own socket when the latest cut ended:
+    /// audio a device cut off by Wi-Fi would never have received.
+    pub held_after_cut: Option<usize>,
     pub ended: bool,
 }
 
@@ -860,10 +863,18 @@ fn fetch(
     let mut buffer = [0u8; 8192];
     let started = Instant::now();
     let mut taken = 0usize;
+    let mut was_cut = false;
     while !stop.load(Ordering::SeqCst) {
         if cut.load(Ordering::SeqCst) {
+            was_cut = true;
             thread::sleep(Duration::from_millis(5));
             continue;
+        }
+        if was_cut {
+            was_cut = false;
+            let mut all = vec![0u8; 16 << 20];
+            let held = stream.peek(&mut all).unwrap_or(0);
+            fetches.lock().expect("fetches")[index].held_after_cut = Some(held);
         }
         let mut room = buffer.len();
         if let Some(pace) = pace {
