@@ -66,9 +66,21 @@ pub struct Previous {
     pub exe: String,
     pub console: String,
     pub multimedia: String,
+    /// The endpoint this app was moved to, so a later stream with another
+    /// endpoint still restores it; empty in a record written before it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub target: String,
 }
 
 impl Previous {
+    fn moved_to<'a>(&'a self, shared: &'a str) -> &'a str {
+        if self.target.is_empty() {
+            shared
+        } else {
+            &self.target
+        }
+    }
+
     fn get(&self, role: Role) -> &str {
         match role {
             Role::Console => &self.console,
@@ -178,6 +190,56 @@ impl AppRedirect {
             .is_some_and(|record| record.calls.iter().any(|app| app.exe == exe))
     }
 
+    /// Whether `exe` is pinned to `original` itself, not to an earlier
+    /// stream's default.
+    pub fn pinned_to(&self, exe: &str, original: &str) -> bool {
+        let target = render_interface(original);
+        self.record.as_ref().is_some_and(|record| {
+            record
+                .calls
+                .iter()
+                .any(|app| app.exe == exe && app.moved_to(&record.original) == target)
+        })
+    }
+
+    /// The first endpoint an app was moved to that isn't `silent` (S471).
+    pub fn stale_silent(&self, silent: Option<&str>) -> Option<String> {
+        let record = self.record.as_ref()?;
+        let current = silent.map(render_interface);
+        record
+            .apps
+            .iter()
+            .map(|app| app.moved_to(&record.silent))
+            .find(|was| current.as_deref() != Some(*was))
+            .map(str::to_owned)
+    }
+
+    /// Puts back each app moved to another endpoint than `silent`.
+    pub fn put_back_stale(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        store: &mut dyn AppRecordStore,
+        silent: &str,
+        running: &[Process],
+    ) -> Vec<String> {
+        let Some(mut record) = self.record.clone() else {
+            return Vec::new();
+        };
+        let current = render_interface(silent);
+        let shared = record.silent.clone();
+        let mut lines = Vec::new();
+        record.apps.retain(|app| {
+            let was = app.moved_to(&shared);
+            was == current || put_back(endpoints, app, was, running, &mut lines)
+        });
+        if let Err(error) = self.save(store, &record) {
+            lines.push(format!(
+                "app output: the restore record couldn't be written: {error}"
+            ));
+        }
+        lines
+    }
+
     fn move_to(
         &mut self,
         endpoints: &mut dyn AppEndpoints,
@@ -187,15 +249,24 @@ impl AppRedirect {
         processes: &[Process],
     ) -> Vec<String> {
         let mut record = self.record.clone().unwrap_or_default();
-        let (target, apps) = record.list(list);
+        let target = render_interface(endpoint);
+        let (shared, apps) = record.list(list);
         if apps.is_empty() {
-            *target = render_interface(endpoint);
+            *shared = target.clone();
         }
-        let target = target.clone();
+        let shared = shared.clone();
         let mut lines = Vec::new();
         for process in processes {
-            if record.list(list).1.iter().any(|app| app.exe == process.exe) {
-                continue;
+            let apps = &record.list(list).1;
+            if let Some(at) = apps.iter().position(|app| app.exe == process.exe) {
+                // Recorded by an earlier stream with another endpoint: put
+                // back from there, then moved to this stream's endpoint.
+                let app = apps[at].clone();
+                let was = app.moved_to(&shared);
+                if was == target || put_back(endpoints, &app, was, processes, &mut lines) {
+                    continue;
+                }
+                record.list(list).1.remove(at);
             }
             let exe = &process.exe;
             let read =
@@ -208,6 +279,7 @@ impl AppRedirect {
                     exe: exe.clone(),
                     console,
                     multimedia,
+                    target: target.clone(),
                 },
                 (Err(error), _) | (_, Err(error)) => {
                     lines.push(format!(
@@ -278,11 +350,11 @@ impl AppRedirect {
         let silent = record.silent.clone();
         record
             .apps
-            .retain(|app| put_back(endpoints, app, &silent, running, &mut lines));
+            .retain(|app| put_back(endpoints, app, app.moved_to(&silent), running, &mut lines));
         let original = record.original.clone();
         record
             .calls
-            .retain(|app| put_back(endpoints, app, &original, running, &mut lines));
+            .retain(|app| put_back(endpoints, app, app.moved_to(&original), running, &mut lines));
         if let Err(error) = self.save(store, &record) {
             lines.push(format!(
                 "app output: the restore record couldn't be written: {error}"
@@ -305,7 +377,7 @@ impl AppRedirect {
         let mut lines = Vec::new();
         let original = record.original.clone();
         record.calls.retain(|app| {
-            app.exe != exe || put_back(endpoints, app, &original, running, &mut lines)
+            app.exe != exe || put_back(endpoints, app, app.moved_to(&original), running, &mut lines)
         });
         if let Err(error) = self.save(store, &record) {
             lines.push(format!(
@@ -565,6 +637,7 @@ pub(crate) mod tests {
                 exe: "C:/Apps/Spotify.exe".into(),
                 console: String::new(),
                 multimedia: String::new(),
+                target: silent.clone(),
             }]
         );
     }

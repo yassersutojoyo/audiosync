@@ -2236,6 +2236,7 @@ mod tests {
                     exe: "C:/Apps/Player.exe".to_owned(),
                     console: String::new(),
                     multimedia: String::new(),
+                    target: String::new(),
                 }],
                 ..AppRecord::default()
             }),

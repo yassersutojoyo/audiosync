@@ -77,6 +77,8 @@ pub mod render;
 pub mod routing;
 pub mod silent_output;
 #[cfg(test)]
+mod stale_redirect_tests;
+#[cfg(test)]
 pub mod test_cells;
 #[cfg(windows)]
 pub mod wasapi;

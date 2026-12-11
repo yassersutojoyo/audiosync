@@ -77,9 +77,7 @@ use audiosync_core::volume::SharedGain;
 
 use super::SESSION_RATE;
 use super::airplay::{AirPlayLink, AirPlaySpeakers, FeedSlot, SenderStarter, StartedSender};
-use super::app_output::{
-    AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Process, render_interface,
-};
+use super::app_output::{AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Process};
 use super::backend::{
     AirPlayInfo, AirPlayPasswordPrompt, AirPlayPinPrompt, AirPlayProblem, AudioBackend,
     BackendError, BackendEvent, CastDiscovery, CastInfo, CastProblem, InTarget, OutputInfo,
@@ -1633,6 +1631,22 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    fn put_back_stale(&mut self, silent: &str) {
+        let Some(record) = self.app_redirect.record().cloned() else {
+            return;
+        };
+        let running = self.recorded_running(&record);
+        let Some((endpoints, store)) = self.app_output.as_mut() else {
+            return;
+        };
+        let lines =
+            self.app_redirect
+                .put_back_stale(endpoints.as_mut(), store.as_mut(), silent, &running);
+        for line in lines {
+            self.log.log(|| line);
+        }
+    }
+
     fn redirect_app(&mut self, root: u32) {
         let chosen = self.policy.enabled_ids();
         let silent = self
@@ -1640,22 +1654,21 @@ impl<D: Driver> Controller<D> {
             .as_mut()
             .and_then(|(endpoints, _)| endpoints.endpoints().ok())
             .and_then(|listed| self.default_switch.silent(&listed, &chosen));
-        let recorded = self
-            .app_redirect
-            .record()
-            .map(|record| record.silent.clone());
-        if let Some(recorded) = recorded
-            && silent.as_deref().map(render_interface).as_ref() != Some(&recorded)
-        {
+        if let Some(recorded) = self.app_redirect.stale_silent(silent.as_deref()) {
             self.say_once("changed", || {
                 format!(
                     "app output: the silent endpoint {recorded} is gone or no longer the one \
                      picked, so the apps moved there are put back"
                 )
             });
-            self.restore_apps("");
-            if self.app_redirect.record().is_some() {
-                return;
+            match silent.as_deref() {
+                Some(current) => self.put_back_stale(current),
+                None => {
+                    self.restore_apps("");
+                    if self.app_redirect.record().is_some() {
+                        return;
+                    }
+                }
             }
         }
         let Some(silent) = silent else {
@@ -1935,7 +1948,7 @@ impl<D: Driver> Controller<D> {
                 .into_iter()
                 .find(|process| sessions.contains(&process.pid));
             if let Some(process) = process
-                && !self.app_redirect.pinned(exe)
+                && !self.app_redirect.pinned_to(exe, &original)
             {
                 lines.extend(self.app_redirect.pin(
                     endpoints.as_mut(),
@@ -7951,6 +7964,7 @@ mod tests {
                 exe: "call.exe".into(),
                 console: String::new(),
                 multimedia: String::new(),
+                target: String::new(),
             }],
             ..AppRecord::default()
         };
@@ -8322,6 +8336,7 @@ mod tests {
                 exe: "player.exe".into(),
                 console: String::new(),
                 multimedia: String::new(),
+                target: String::new(),
             }],
             ..AppRecord::default()
         };
@@ -8339,6 +8354,82 @@ mod tests {
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
         assert_eq!(player_output(&fake), "");
         assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S486
+    #[test]
+    fn a_call_pin_an_earlier_stream_left_moves_to_this_streams_default() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        with_switch(&mut backend);
+        let headset = render_interface("{0.0.0.00000000}.headset");
+        let calls = app_fakes::Calls::default();
+        let mut fake = app_fakes::Fake::new(&calls, &[app_fakes::process(CALL_PID, "call.exe")]);
+        for role in [Role::Console, Role::Multimedia] {
+            fake.put("call.exe", role, &headset);
+        }
+        let fake = app_fakes::Shared(Arc::new(SyncRefCell::new(fake)));
+        let record = AppRecord {
+            original: headset.clone(),
+            calls: vec![Previous {
+                exe: "call.exe".into(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: headset.clone(),
+            }],
+            ..AppRecord::default()
+        };
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: Some(record),
+            failing: false,
+        })));
+        backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.add_app(CALL_PID, "call.exe");
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(
+            call_output(&fake),
+            render_interface(switch_fakes::SPEAKERS),
+            "the call stays on the default of the stream that pinned it first"
+        );
+        backend.stop();
+        assert_eq!(call_output(&fake), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_left_on_an_earlier_silent_endpoint_doesnt_stop_this_streams_redirect() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let gone = render_interface("{0.0.0.00000000}.gone-cable");
+        let ghost = Previous {
+            exe: "ghost.exe".into(),
+            console: String::new(),
+            multimedia: String::new(),
+            target: gone.clone(),
+        };
+        let record = AppRecord {
+            silent: gone,
+            apps: vec![ghost.clone()],
+            ..AppRecord::default()
+        };
+        let (apps, store) = with_app_outputs(&mut backend, Some(record));
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.poll();
+        assert_eq!(player_output(&apps), render_interface(switch_fakes::CABLE));
+        backend.stop();
+        assert_eq!(player_output(&apps), "");
+        let kept = store.0.borrow().record.clone().map(|record| record.apps);
+        assert_eq!(kept, Some(vec![ghost]));
     }
 
     // covers: S471
