@@ -1847,10 +1847,12 @@ impl AirPlaySpeakers {
         self.settings.entry(id.to_owned()).or_default()
     }
 
-    /// A take-back whose add never came would make the next switch on one.
+    /// A take-back whose add never came would make the next switch on one,
+    /// and a remote's muted level would come back after it (S277).
     fn switch_off(&mut self, id: &str) {
         self.entry(id).enabled = false;
         self.take_back.remove(id);
+        self.remote.forget(id);
     }
 
     /// How the log names a speaker.
@@ -2450,6 +2452,7 @@ impl AirPlaySpeakers {
             self.stop_pairing(id, "the speaker was switched off");
             self.drop_password_ask(id, "the speaker was switched off");
             self.paired_in_attempt.remove(id);
+            self.remote.forget(id);
         }
         self.entry(id).enabled = enabled;
         self.reconcile();
@@ -3683,7 +3686,6 @@ impl AirPlaySpeakers {
                 }
             };
             added.read.echo.sent(initial.wire_db());
-            self.remote.forget(&id);
             self.added.insert(id, added);
         }
     }
@@ -10356,6 +10358,65 @@ pub mod tests {
         remote(&fake, &kitchen, RemoteCommand::MuteToggle);
         airplay.poll();
         assert_eq!(airplay.speakers()[0].volume, 0.5, "restored");
+    }
+
+    /// Kitchen muted from its remote, then re-added the way `again` does
+    /// and playing; returns its volume after a second MuteToggle.
+    fn volume_after_mute_and(again: impl FnOnce(&mut AirPlaySpeakers, &str)) -> f64 {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(airplay.speakers()[0].volume, 0.0);
+        again(&mut airplay, &id);
+        assert!(airplay.added.contains_key(&id), "added again");
+        fake.state(&kitchen, SpeakerState::Playing);
+        airplay.poll();
+        settle(&mut airplay, &id);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        airplay.speakers()[0].volume
+    }
+
+    // covers: S277
+    #[test]
+    fn a_restart_the_app_makes_keeps_the_muted_position() {
+        let take_back = volume_after_mute_and(|airplay, id| {
+            airplay.set_let_go(id, true);
+            airplay.set_let_go(id, false);
+        });
+        assert_eq!(take_back, 50.0, "a take-back");
+        let stream = volume_after_mute_and(|airplay, _| {
+            airplay.set_streaming(false);
+            airplay.set_streaming(true);
+        });
+        assert_eq!(stream, 50.0, "a stream that stopped and started");
+        let sleep = volume_after_mute_and(|airplay, _| {
+            airplay.sleeping();
+            airplay.set_streaming(false);
+            airplay.set_streaming(true);
+            airplay.woke();
+        });
+        assert_eq!(sleep, 50.0, "a sleep");
+    }
+
+    // covers: S277
+    #[test]
+    fn switching_a_speaker_off_forgets_the_muted_position() {
+        let volume = volume_after_mute_and(|airplay, id| {
+            airplay.set_enabled(id, false).unwrap();
+            airplay.set_enabled(id, true).unwrap();
+        });
+        assert_eq!(volume, 0.0);
+        let forgotten = volume_after_mute_and(|airplay, id| {
+            airplay
+                .passwords
+                .insert(id.to_owned(), Secret::from("hunter2"));
+            airplay.forget_pairing(id);
+            assert!(!airplay.settings(id).enabled, "Forget Pairing turns it off");
+            airplay.set_enabled(id, true).unwrap();
+        });
+        assert_eq!(forgotten, 0.0, "Forget Pairing");
     }
 
     // covers: S271, P184

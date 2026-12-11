@@ -3120,7 +3120,6 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                 added.silenced = silenced;
                 airplay.added.insert(id.to_owned(), added);
                 airplay.trace_capped_delay(id, airplay.hold_back + offset);
-                airplay.remote.forget(id);
                 airplay.demand_switched_on(id);
                 return true;
             }
@@ -3159,7 +3158,6 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
             added.silenced = silenced;
             airplay.added.insert(id.to_owned(), added);
             airplay.trace_capped_delay(id, airplay.hold_back + offset);
-            airplay.remote.forget(id);
             airplay.demand_switched_on(id);
             true
         })
@@ -3726,6 +3724,7 @@ pub unsafe extern "C" fn asc_airplay_switched_off(airplay: *mut AscAirPlay, id: 
         live(airplay, (), |airplay| {
             airplay.taking_back.remove(id);
             airplay.on_demand.switched_off(&id.to_owned());
+            airplay.remote.forget(id);
             airplay
                 .events
                 .retain(|(_, event)| !matches!(event, Pending::Demand(at, false) if at == id));
@@ -9003,6 +9002,55 @@ mod tests {
         assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
         // SAFETY: a live handle, used by this thread only; a C string.
         unsafe { assert!(asc_airplay_set_volume(handle, c_id.as_ptr(), 0.0)) };
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert!(volume_events(handle).is_empty());
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// Adds the listed receiver `id` through the host's call at `own` and
+    /// lets its remote's commands count; returns its key.
+    fn add_playing(handle: *mut AscAirPlay, id: &str, own: f64) -> DeviceKey {
+        let c_id = c_string(id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe { assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), own)) };
+        let added = inside(handle).added.get_mut(id).expect("added");
+        added.volume_set_at = None;
+        added.playing = true;
+        added.key.clone()
+    }
+
+    // covers: S277
+    #[test]
+    fn a_restart_the_app_makes_keeps_the_muted_position() {
+        let id = "02005E00540D";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let key = add_playing(handle, id, 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // A sleep, a take-back or a reconnect adds it again at its row's 0.
+        add_playing(handle, id, 0.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 50.0)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // covers: S277
+    #[test]
+    fn switching_a_speaker_off_forgets_the_muted_position() {
+        let id = "02005E00540E";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        let key = add_playing(handle, id, 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            asc_airplay_switched_off(handle, c_id.as_ptr());
+            assert!(asc_airplay_remove_speaker(handle, c_id.as_ptr()));
+        }
+        add_playing(handle, id, 0.0);
         remote(handle, &key, None, RemoteCommand::MuteToggle);
         assert!(volume_events(handle).is_empty());
         // SAFETY: destroyed once, by this thread.

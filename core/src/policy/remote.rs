@@ -188,7 +188,7 @@ impl Remote {
         Decision { action, line }
     }
 
-    /// The row's own volume was moved by the user, or its session is new:
+    /// The user moved the row's own volume or switched its speaker off:
     /// a MuteToggle has nothing to restore there (S277).
     pub fn forget(&mut self, row: &str) {
         self.muted_from.remove(row);
