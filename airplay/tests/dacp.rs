@@ -1292,22 +1292,23 @@ fn dacp_never_ends_a_session() {
     let mut events = Events::default();
     let (a_key, a_remote) = play(&sender, &mut events, &a, 1);
     let (b_key, _) = play(&sender, &mut events, &b, 2);
-    // Latency follows the first sound, after Playing: count only once it is in.
-    for key in [&a_key, &b_key] {
-        let latency = events.wait_for(&sender, LONG, |event| {
-            matches!(
-                event,
-                SenderEvent::Speaker {
-                    key: seen,
-                    event: SpeakerEvent::Latency(_),
-                } if seen == key
-            )
-        });
-        assert!(latency.is_some(), "{:?}", events.of(key));
-    }
+    // A slow host may restart the timeline or tell a latency shortfall
+    // meanwhile; only a state, an error or a takeover ends a session.
+    let ends = |events: &Events, key: &DeviceKey| {
+        events
+            .of(key)
+            .into_iter()
+            .filter(|event| {
+                matches!(
+                    event,
+                    SpeakerEvent::State(_) | SpeakerEvent::Error(_) | SpeakerEvent::Takeover(_)
+                )
+            })
+            .count()
+    };
     let port = sender.dacp_counters().port();
-    let a_events = events.of(&a_key).len();
-    let b_events = events.of(&b_key).len();
+    let a_events = ends(&events, &a_key);
+    let b_events = ends(&events, &b_key);
 
     let mut threads = Vec::new();
     for n in 0..48 {
@@ -1331,8 +1332,8 @@ fn dacp_never_ends_a_session() {
     let audio_before = (a.log().audio.len(), b.log().audio.len());
     thread::sleep(Duration::from_secs(1));
     events.drain(&sender);
-    assert_eq!(events.of(&a_key).len(), a_events, "{:?}", events.of(&a_key));
-    assert_eq!(events.of(&b_key).len(), b_events, "{:?}", events.of(&b_key));
+    assert_eq!(ends(&events, &a_key), a_events, "{:?}", events.of(&a_key));
+    assert_eq!(ends(&events, &b_key), b_events, "{:?}", events.of(&b_key));
     assert!(a.log().audio.len() > audio_before.0, "a plays on");
     assert!(b.log().audio.len() > audio_before.1, "b plays on");
     assert!(wait_until(LONG, || {

@@ -108,8 +108,11 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
 
 /// The control: a receive on a handle closed behind its owner fails with
 /// an error of our own side, not an end of stream or a reset.
+// Serial: run beside the test above, a closed handle value goes to one of
+// its new sockets, and the peek waited on that socket for two hours on CI.
 #[test]
 fn a_receive_on_a_handle_closed_behind_it_fails_with_a_local_error() {
+    let _serial = serial();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
     let ours = TcpStream::connect(listener.local_addr().expect("address")).expect("connects");
     let (_theirs, _) = listener.accept().expect("accepts");
