@@ -44,6 +44,16 @@ struct LocalVolumeMemory: Equatable {
         return abs(level - current) < 0.001 ? nil : level
     }
 
+    /// Output `old` is listed under the new UID `new`, whose level reads
+    /// `current` (S384): its remembered level follows; a found level owed to
+    /// `old` stays stored under it.
+    mutating func moved(_ old: String, to new: String, current: Double?) {
+        left[old] = nil
+        guard let level = remembered.removeValue(forKey: old) else { return }
+        remembered[new] = level
+        left[new] = current
+    }
+
     /// The device refused the level `switchedOn` returned: it keeps its own,
     /// so there is nothing to put back.
     mutating func refused(_ uid: String) {

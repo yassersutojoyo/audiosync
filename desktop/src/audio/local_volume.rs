@@ -98,6 +98,19 @@ impl LocalVolumeMemory {
         }
     }
 
+    /// Output `from` is listed under the new ID `to` (S384), whose level
+    /// reads `current`: its remembered level follows; a found level owed to
+    /// `from` stays stored under it.
+    pub fn moved(&mut self, from: &str, to: &str, current: Option<f64>) {
+        self.stored.left.remove(from);
+        if let Some(level) = self.stored.remembered.remove(from) {
+            self.stored.remembered.insert(to.to_owned(), level);
+            if let Some(current) = current {
+                self.stored.left.insert(to.to_owned(), current);
+            }
+        }
+    }
+
     /// The device refused the level `switched_on` returned: it keeps its
     /// own, so there is nothing to put back.
     pub fn refused(&mut self, id: &str) {

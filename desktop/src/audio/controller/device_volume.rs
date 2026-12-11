@@ -535,6 +535,50 @@ mod tests {
         assert_eq!(hint(&backend, HEADPHONES), None);
     }
 
+    /// A DAC plugged into another port comes back under a new endpoint ID
+    /// (S384): the level it last played at follows it.
+    // covers: S472
+    #[test]
+    fn a_moved_output_gets_back_the_level_it_last_played_at() {
+        const MOVED: &str = "headphones-port-2";
+        let mut backend = backend();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.disconnect_output(HEADPHONES);
+        backend.poll();
+        backend.connect_output(MOVED, "Headphones");
+        backend.set_output_level(MOVED, 0.3);
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        backend.move_output_settings(HEADPHONES, MOVED).unwrap();
+        // A quit before its first start keeps the level for it.
+        let mut relaunched = MockBackend::empty();
+        relaunched.set_local_volumes(backend.local_volumes());
+        relaunched.connect_output(MOVED, "Headphones");
+        relaunched.set_output_level(MOVED, 0.3);
+        relaunched.set_output_enabled(MOVED, true).unwrap();
+        relaunched.list_outputs().unwrap();
+        relaunched.poll();
+        relaunched.start(&SourceId::WholeSystem).unwrap();
+        relaunched.poll();
+        let percent = device_volume(&relaunched, MOVED).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(60), "after a relaunch too");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let percent = device_volume(&backend, MOVED).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(60), "the level it last played at follows it");
+        let owed = backend.local_volumes().found.get(HEADPHONES).copied();
+        assert!(
+            owed.is_some_and(|level| (level - 0.18).abs() < 0.001),
+            "the level owed to the old ID stays owed: {owed:?}"
+        );
+    }
+
     // covers: S475
     #[test]
     fn a_test_copy_writes_no_remembered_level() {

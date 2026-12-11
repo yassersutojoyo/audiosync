@@ -129,7 +129,7 @@ extension AppDelegate {
         return DeviceVolumes.wanted(enabled: attachableLocal(nowS: ProcessInfo.processInfo.systemUptime), listed: listing)
     }
 
-    private func saveLocalVolumes() {
+    func saveLocalVolumes() {
         store.save(levels: localVolumeMemory.remembered, forKey: AppSettings.Keys.systemVolumesRemembered)
         store.save(levels: localVolumeMemory.found, forKey: AppSettings.Keys.systemVolumesFound)
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)

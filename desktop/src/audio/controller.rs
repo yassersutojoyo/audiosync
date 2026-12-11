@@ -5649,6 +5649,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn move_output_settings(&mut self, from: &str, to: &str) -> Result<(), BackendError> {
         let settings = self.policy.take_settings(from);
+        let current = self.driver.endpoint_volume(to).ok();
+        let current = current.map(|volume| f64::from(volume.level));
+        self.local_volumes.moved(from, to, current);
         self.log.log(|| {
             format!(
                 "output {} takes over the settings of {}, which is forgotten",
