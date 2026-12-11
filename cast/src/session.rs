@@ -947,7 +947,7 @@ impl CastSession {
             if self.server.failed() {
                 return self.end(SessionEnd::Failed(SessionError::Internal));
             }
-            if self.playing && Instant::now() >= self.next_position_poll {
+            if self.playing && !self.paused && Instant::now() >= self.next_position_poll {
                 self.client.request_media_status();
                 self.next_position_poll = Instant::now() + self.lag_rule.poll;
             }

@@ -327,7 +327,8 @@ enum Command {
     SetMuted(bool),
     StepVolume(bool),
     SetMetadata(Metadata),
-    SetArtwork(Vec<u8>),
+    /// The number of the artwork in [`Shared`]; an older one is skipped.
+    SetArtwork(u64),
     Resync,
     Quit,
 }
@@ -349,6 +350,12 @@ struct Shared {
     device_keys: Arc<Mutex<DeviceKeyBook>>,
     /// The host policy is Quiet (C141).
     quiet: Arc<AtomicBool>,
+    /// A Resync waits in the queue: one `LOAD` answers every press until
+    /// the worker takes it, as during an outage.
+    resync_queued: AtomicBool,
+    /// The newest artwork and its number; the queue carries only numbers,
+    /// so covers sent during an outage are not all held.
+    artwork: Mutex<(u64, Option<Vec<u8>>)>,
     /// How many of the next starts make the worker panic.
     #[cfg(test)]
     panic_in_start: std::sync::atomic::AtomicU32,
@@ -450,6 +457,8 @@ impl CastHost {
             quitting: Arc::new(AtomicBool::new(false)),
             device_keys: Arc::new(Mutex::new(device_keys)),
             quiet: Arc::new(AtomicBool::new(false)),
+            resync_queued: AtomicBool::new(false),
+            artwork: Mutex::new((0, None)),
             #[cfg(test)]
             panic_in_start: std::sync::atomic::AtomicU32::new(0),
         });
@@ -633,12 +642,19 @@ impl CastHost {
     /// `LOAD`; send it after the [`CastHost::set_metadata`] it belongs to,
     /// which drops the artwork of the track before.
     pub fn set_artwork(&self, bytes: Vec<u8>) {
-        let _ = self.commands.send(Command::SetArtwork(bytes));
+        let number = {
+            let mut artwork = lock(&self.shared.artwork);
+            *artwork = (artwork.0 + 1, Some(bytes));
+            artwork.0
+        };
+        let _ = self.commands.send(Command::SetArtwork(number));
     }
 
     /// The user's Resync (C79).
     pub fn resync(&self) {
-        let _ = self.commands.send(Command::Resync);
+        if !self.shared.resync_queued.swap(true, Ordering::SeqCst) {
+            let _ = self.commands.send(Command::Resync);
+        }
     }
 
     /// Clears `device`'s pin or mark when the user removes it (C133); the
@@ -912,13 +928,26 @@ impl Worker {
                 session.set_metadata(metadata);
                 Ok(())
             }),
-            Command::SetArtwork(bytes) => self.with_session(|session| {
-                session
-                    .set_artwork(bytes)
-                    .map(|_| ())
-                    .map_err(CommandError::Stream)
-            }),
+            Command::SetArtwork(number) => {
+                let bytes = {
+                    let mut artwork = lock(&self.shared.artwork);
+                    if artwork.0 != number {
+                        return;
+                    }
+                    artwork.1.take()
+                };
+                let Some(bytes) = bytes else {
+                    return;
+                };
+                self.with_session(|session| {
+                    session
+                        .set_artwork(bytes)
+                        .map(|_| ())
+                        .map_err(CommandError::Stream)
+                })
+            }
             Command::Resync => {
+                self.shared.resync_queued.store(false, Ordering::SeqCst);
                 self.with_session(|session| session.resync().map_err(CommandError::Media))
             }
             Command::Quit => {}
@@ -1178,6 +1207,8 @@ mod tests {
             quitting: Arc::new(AtomicBool::new(false)),
             device_keys: Arc::new(Mutex::new(DeviceKeyBook::new())),
             quiet: Arc::new(AtomicBool::new(false)),
+            resync_queued: AtomicBool::new(false),
+            artwork: Mutex::new((0, None)),
             panic_in_start: std::sync::atomic::AtomicU32::new(0),
         });
         let mut worker = Worker::new(inbox, outbox, shared, FingerprintBook::new());

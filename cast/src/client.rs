@@ -326,25 +326,58 @@ pub fn tls_connector() -> Result<TlsConnector, native_tls::Error> {
 /// The TCP connection under the TLS stream: a read first peeks within the
 /// socket's read timeout, so a timeout only ever ends a peek.
 #[derive(Debug)]
-struct PeekedTcp {
+pub(crate) struct PeekedTcp {
     tcp: TcpStream,
     /// When the write in progress gives up. The socket's timeout counts per
     /// send, and Linux ends a blocked send with the part it got out, so one
     /// TLS record could otherwise wait several timeouts in a row.
     write_until: Option<Instant>,
+    /// When the read in progress gives up. The TLS stack reads until a
+    /// record is whole, so a device sending it a byte at a time would hold
+    /// one read for as long as it keeps sending.
+    read_until: Option<Instant>,
 }
 
 impl PeekedTcp {
-    fn new(tcp: TcpStream) -> PeekedTcp {
+    pub(crate) fn new(tcp: TcpStream) -> PeekedTcp {
         PeekedTcp {
             tcp,
             write_until: None,
+            read_until: None,
         }
     }
+
+    /// Bounds every read and write from now on by `until`.
+    pub(crate) fn until(mut self, until: Instant) -> PeekedTcp {
+        self.write_until = Some(until);
+        self.read_until = Some(until);
+        self
+    }
+}
+
+/// One read of the stream, given `wait` in all.
+fn read_within(
+    stream: &mut TlsStream<PeekedTcp>,
+    buf: &mut [u8],
+    wait: Duration,
+) -> io::Result<usize> {
+    stream.get_mut().read_until = Some(Instant::now() + wait.max(Duration::from_millis(1)));
+    let result = stream.read(buf);
+    stream.get_mut().read_until = None;
+    result
 }
 
 impl Read for PeekedTcp {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if let Some(until) = self.read_until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // WouldBlock, not TimedOut: every TLS backend keeps a
+                // partial record and reads on from it after WouldBlock.
+                return Err(io::Error::from(io::ErrorKind::WouldBlock));
+            }
+            self.tcp.set_read_timeout(Some(left))?;
+        }
         if self.tcp.peek(buf).map_err(peek_error)? == 0 {
             return Ok(0);
         }
@@ -457,9 +490,7 @@ fn authenticate(
         if now >= deadline {
             return Ok(Outcome::NoAnswer(wait));
         }
-        let slice = READ_SLICE.min(deadline - now).max(Duration::from_millis(1));
-        let _ = stream.get_ref().tcp.set_read_timeout(Some(slice));
-        match stream.read(&mut buffer) {
+        match read_within(stream, &mut buffer, READ_SLICE.min(deadline - now)) {
             Ok(0) => return Err(ConnectError::Ended(EndReason::ClosedByDevice)),
             Ok(count) => reader.push(&buffer[..count]),
             Err(error)
@@ -898,12 +929,7 @@ impl CastClient {
 
     fn step(&mut self, wait: Duration) {
         self.flush();
-        let _ = self
-            .stream
-            .get_ref()
-            .tcp
-            .set_read_timeout(Some(wait.max(Duration::from_millis(1))));
-        match self.stream.read(&mut self.buffer) {
+        match read_within(&mut self.stream, &mut self.buffer, wait) {
             Ok(0) => self.channel.end(EndReason::ClosedByDevice),
             Ok(count) => {
                 self.reader.push(&self.buffer[..count]);

@@ -294,7 +294,7 @@ pub struct FakeDevice {
 
 /// A TLS server configuration with a fresh self-signed certificate, and
 /// that certificate.
-fn server_config(behavior: &Behavior) -> (Arc<ServerConfig>, Vec<u8>) {
+pub fn server_config(behavior: &Behavior) -> (Arc<ServerConfig>, Vec<u8>) {
     // The RSA key is fixed, so only a distinct serial keeps each certificate new.
     static SERIAL: AtomicU64 = AtomicU64::new(1);
     let key_pair = match behavior.key {

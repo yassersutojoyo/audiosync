@@ -161,6 +161,14 @@ impl Request {
             Request::FirstStatus | Request::AppCheck | Request::MediaStatus => "GET_STATUS",
         }
     }
+
+    /// Sent on the media namespace, so only the app's answer settles it.
+    fn is_media(self) -> bool {
+        matches!(
+            self,
+            Request::Load | Request::Playing | Request::MediaStop | Request::MediaStatus
+        )
+    }
 }
 
 /// The sender's media on the app (C50).
@@ -942,7 +950,11 @@ impl Channel {
         kind: &str,
         payload: &serde_json::Map<String, serde_json::Value>,
     ) {
-        let Some(request) = self.take_pending(id) else {
+        let media = self
+            .pending
+            .iter()
+            .any(|pending| id != 0 && pending.id == id && pending.request.is_media());
+        let Some(request) = media.then(|| self.take_pending(id)).flatten() else {
             return;
         };
         let error = match kind {
@@ -989,7 +1001,9 @@ impl Channel {
             .iter()
             .find(|pending| id != 0 && pending.id == id)
         {
-            Some(pending) if pending.request == Request::Launch => None,
+            Some(pending) if pending.request == Request::Launch || pending.request.is_media() => {
+                None
+            }
             Some(_) => self.take_pending(id),
             None => None,
         };

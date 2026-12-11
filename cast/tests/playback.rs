@@ -1231,7 +1231,9 @@ fn a_device_that_ran_dry_and_buffered_back_to_its_usual_lag_is_not_loaded_again(
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
         margin: Duration::from_millis(500),
-        confirm: Duration::from_millis(300),
+        // The dry baseline sits a steady 0.9 s under the usual lag; a pump
+        // catch-up burst under load lasts well under this.
+        confirm: Duration::from_millis(1000),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });

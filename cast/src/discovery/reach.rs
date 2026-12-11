@@ -8,14 +8,15 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use super::{DeviceKey, DeviceList, ListEvent};
-use crate::client::tls_connector;
+use crate::client::{PeekedTcp, tls_connector};
 use crate::worker;
 
 /// How long a finished check waits for the next one.
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(15);
-/// How long a check waits for the device to accept the connection, and
-/// then for each step of the handshake.
+/// How long a check waits for the device to accept the connection.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
+/// How long a check gives the whole handshake after the connection.
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(4);
 
 /// Tries to reach `address`; it may block up to its own timeout.
 pub type Probe = fn(SocketAddr) -> bool;
@@ -30,9 +31,8 @@ pub fn connects(address: SocketAddr) -> bool {
     let Ok(connector) = tls_connector() else {
         return false;
     };
-    tcp.set_read_timeout(Some(CONNECT_TIMEOUT)).is_ok()
-        && tcp.set_write_timeout(Some(CONNECT_TIMEOUT)).is_ok()
-        && connector.connect(&address.ip().to_string(), tcp).is_ok()
+    let tcp = PeekedTcp::new(tcp).until(Instant::now() + HANDSHAKE_TIMEOUT);
+    connector.connect(&address.ip().to_string(), tcp).is_ok()
 }
 
 /// A finished check: the address, whether it was reached, and the
