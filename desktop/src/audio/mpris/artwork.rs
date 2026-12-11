@@ -10,7 +10,7 @@ use image::{DynamicImage, ExtendedColorType, ImageReader, Limits, RgbaImage};
 
 use crate::audio::now_playing::{FittedArtwork, fit_artwork};
 use crate::debug_log::DebugLog;
-use crate::now_playing_card::{CardArtwork, cover_size};
+use crate::now_playing_card::{CardArtwork, cover_region, cover_size};
 
 /// AudioSync's icon, which receivers show while no track's artwork does.
 pub const ICON_PNG: &[u8] = include_bytes!("../../../res/audiosync-256.png");
@@ -75,8 +75,10 @@ pub fn card_decoded(decoded: &RgbaImage, side: u32) -> Option<CardArtwork> {
     if width == 0 || height == 0 {
         return None;
     }
+    let (x, y, kept_width, kept_height) = cover_region(width, height);
+    let kept = imageops::crop_imm(decoded, x, y, kept_width, kept_height);
     let (scaled_width, scaled_height) = cover_size(width, height, side);
-    let scaled = imageops::resize(decoded, scaled_width, scaled_height, FilterType::CatmullRom);
+    let scaled = imageops::resize(&*kept, scaled_width, scaled_height, FilterType::CatmullRom);
     let tile = imageops::crop_imm(
         &scaled,
         (scaled_width - side) / 2,

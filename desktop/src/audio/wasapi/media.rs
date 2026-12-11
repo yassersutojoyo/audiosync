@@ -31,7 +31,7 @@ use super::com::take_com_string;
 
 use crate::audio::now_playing::{FittedArtwork, MediaSession, fit_artwork};
 use crate::debug_log::DebugLog;
-use crate::now_playing_card::{CardArtwork, cover_size};
+use crate::now_playing_card::{CardArtwork, cover_region, cover_size};
 
 /// AudioSync's icon, which receivers show while no track's artwork does.
 pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../res/audiosync-256.png");
@@ -120,6 +120,13 @@ pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Opt
     if width == 0 || height == 0 {
         return Ok(None);
     }
+    if let Some(region) = thin_cut(width, height) {
+        if region.2 == 0 {
+            return Ok(None);
+        }
+        // WIC scales the whole image before it crops, so a thin image is cut down to its region first.
+        return card_artwork(&region_png(&decoder, region)?, side);
+    }
     let (scaled_width, scaled_height) = cover_size(width, height, side);
     let transform = BitmapTransform::new()?;
     transform.SetScaledWidth(scaled_width)?;
@@ -145,6 +152,62 @@ pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Opt
         return Ok(None);
     }
     Ok(Some(CardArtwork::new(side, &pixels[..])))
+}
+
+/// The most pixels a side of a thin image the card takes, as Linux decodes:
+/// its cut then stays under 4096 × 1024.
+const THIN_SIDE_LIMIT: u32 = 4096;
+
+/// The part of a thin image decoded unscaled before it covers the tile;
+/// `None` for an image scaled whole, an empty part for a thin image over
+/// [`THIN_SIDE_LIMIT`], which gets no tile.
+fn thin_cut(width: u32, height: u32) -> Option<(u32, u32, u32, u32)> {
+    let region = cover_region(width, height);
+    if (region.2, region.3) == (width, height) {
+        return None;
+    }
+    Some(if width.max(height) > THIN_SIDE_LIMIT {
+        (0, 0, 0, 0)
+    } else {
+        region
+    })
+}
+
+/// The decoded image's `(x, y, width, height)` part, unscaled, as a PNG.
+fn region_png(
+    decoder: &BitmapDecoder,
+    (x, y, width, height): (u32, u32, u32, u32),
+) -> windows::core::Result<Vec<u8>> {
+    let transform = BitmapTransform::new()?;
+    transform.SetBounds(BitmapBounds {
+        X: x,
+        Y: y,
+        Width: width,
+        Height: height,
+    })?;
+    let pixels = decoder
+        .GetPixelDataTransformedAsync(
+            BitmapPixelFormat::Bgra8,
+            BitmapAlphaMode::Straight,
+            &transform,
+            ExifOrientationMode::IgnoreExifOrientation,
+            ColorManagementMode::ColorManageToSRgb,
+        )?
+        .join()?
+        .DetachPixelData()?;
+    let output = InMemoryRandomAccessStream::new()?;
+    let encoder = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId()?, &output)?.join()?;
+    encoder.SetPixelData(
+        BitmapPixelFormat::Bgra8,
+        BitmapAlphaMode::Straight,
+        width,
+        height,
+        96.0,
+        96.0,
+        &pixels,
+    )?;
+    encoder.FlushAsync()?.join()?;
+    read_all(&output)
 }
 
 /// `bytes` as a stream the imaging codecs can read.
@@ -238,5 +301,41 @@ mod tests {
             "the bands are measured where the tile is decoded"
         );
         assert_eq!(tile.rgba().len(), (tile.side * tile.side * 4) as usize);
+    }
+
+    #[test]
+    fn a_large_thin_image_is_never_cut_out_at_full_size() {
+        let pixels =
+            |(_, _, width, height): (u32, u32, u32, u32)| u64::from(width) * u64::from(height);
+        assert!(thin_cut(80000, 16000).map_or(0, pixels) <= 4096 * 1024);
+        assert!(thin_cut(16000, 80000).map_or(0, pixels) <= 4096 * 1024);
+    }
+
+    #[test]
+    fn a_thin_image_is_cut_to_its_region_before_it_covers_the_tile() {
+        let _apartment = super::super::com::Apartment::enter().unwrap();
+        let output = InMemoryRandomAccessStream::new().unwrap();
+        let encoder = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId().unwrap(), &output)
+            .unwrap()
+            .join()
+            .unwrap();
+        let row = [50u8, 100, 200, 255].repeat(4096);
+        encoder
+            .SetPixelData(
+                BitmapPixelFormat::Bgra8,
+                BitmapAlphaMode::Straight,
+                4096,
+                1,
+                96.0,
+                96.0,
+                &row,
+            )
+            .unwrap();
+        encoder.FlushAsync().unwrap().join().unwrap();
+        let tile = card_artwork(&read_all(&output).unwrap(), 640)
+            .unwrap()
+            .expect("a thin image still fills the tile");
+        assert_eq!(tile.side, 640);
+        assert_eq!(&tile.rgba()[..4], &[200, 100, 50, 255]);
     }
 }

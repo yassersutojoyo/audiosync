@@ -204,10 +204,37 @@ fn side_at(percent: u32) -> u32 {
     (WIDEST_TILE * percent).div_ceil(100).clamp(1, ARTWORK_SIDE)
 }
 
+/// The most a cover's longer side keeps before scaling, in multiples of its
+/// shorter side: the tile shows only the centre square, and scaling all of a
+/// 4096 × 1 image to cover it would take gigabytes.
+#[cfg(any(windows, target_os = "linux", test))]
+const COVER_TRIM: u32 = 4;
+
+/// The centred part of a `width` × `height` image that is scaled to cover
+/// the tile, as (x, y, width, height): its longer side at most
+/// [`COVER_TRIM`] times its shorter, trimmed evenly so its centre stays put.
+#[cfg(any(windows, target_os = "linux", test))]
+pub fn cover_region(width: u32, height: u32) -> (u32, u32, u32, u32) {
+    let longest = width.min(height).max(1).saturating_mul(COVER_TRIM);
+    let trimmed = |length: u32| match length.checked_sub(longest) {
+        Some(over) if over > 0 => longest + over % 2,
+        _ => length,
+    };
+    let (kept_width, kept_height) = (trimmed(width), trimmed(height));
+    (
+        (width - kept_width) / 2,
+        (height - kept_height) / 2,
+        kept_width,
+        kept_height,
+    )
+}
+
 /// The size an image of `width` × `height` is scaled to so that it covers a
-/// `side` × `side` square, the rest cropped evenly, as the Mac's tile fills.
+/// `side` × `side` square, the rest cropped evenly, as the Mac's tile fills;
+/// only its [`cover_region`] is scaled.
 #[cfg(any(windows, target_os = "linux", test))]
 pub fn cover_size(width: u32, height: u32, side: u32) -> (u32, u32) {
+    let (_, _, width, height) = cover_region(width, height);
     let shorter = width.min(height).max(1);
     let scaled = |length: u32| {
         let length = (u64::from(length) * u64::from(side)).div_ceil(u64::from(shorter));
@@ -999,7 +1026,14 @@ mod tests {
         assert_eq!(cover_size(300, 150, 96), (192, 96));
         assert_eq!(cover_size(100, 333, 96), (96, 320));
         assert_eq!(cover_size(56, 56, 96), (96, 96), "scaled up");
-        assert_eq!(cover_size(0, 10, 96), (96, 960));
+        assert_eq!(cover_size(0, 10, 96), (96, 384));
+        assert_eq!(cover_region(4096, 1), (2046, 0, 4, 1));
+        assert_eq!(
+            cover_region(4095, 1),
+            (2045, 0, 5, 1),
+            "the centre stays put"
+        );
+        assert_eq!(cover_region(300, 150), (0, 0, 300, 150));
     }
 
     /// Every cover is made at the widest tile's pixels, so an 83 px
@@ -1045,3 +1079,6 @@ mod tests {
         assert_eq!(named(""), "");
     }
 }
+
+#[cfg(test)]
+mod cover_size_bound;
