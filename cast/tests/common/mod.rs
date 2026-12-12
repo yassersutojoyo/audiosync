@@ -149,6 +149,9 @@ pub struct Behavior {
     /// `None` reads as fast as the audio arrives.
     pub read_pace: Option<f64>,
     pub on_auth: OnAuth,
+    /// The position of the first `LOAD` that plays stands still at `.0` s
+    /// for `.1` and then moves on, timed by the device's own clock (C143).
+    pub hold_position: Option<(f64, Duration)>,
 }
 
 impl Default for Behavior {
@@ -175,6 +178,7 @@ impl Default for Behavior {
             new_certificate_each_connection: false,
             read_pace: None,
             on_auth: OnAuth::Decline,
+            hold_position: None,
         }
     }
 }
@@ -283,6 +287,8 @@ pub struct FakeDevice {
     pub address_v6: SocketAddr,
     pub log: Arc<Mutex<Vec<CastMessage>>>,
     pub fetches: Arc<Mutex<Vec<Fetch>>>,
+    /// When each `LOAD` that plays arrived, on the device's clock.
+    loads: Arc<Mutex<Vec<Instant>>>,
     pub connections: Arc<Mutex<u32>>,
     /// Accepted connections whose serving ended.
     hangups: Arc<Mutex<u32>>,
@@ -362,6 +368,7 @@ impl FakeDevice {
         let address_v6 = listener_v6.local_addr().expect("address");
         let log = Arc::new(Mutex::new(Vec::new()));
         let fetches = Arc::new(Mutex::new(Vec::new()));
+        let loads = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(Mutex::new(0));
         let hangups = Arc::new(Mutex::new(0));
         let stop_fetching = Arc::new(AtomicBool::new(false));
@@ -376,6 +383,7 @@ impl FakeDevice {
             media_session: 0,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
+            loads: Arc::clone(&loads),
             stop_fetching: Arc::clone(&stop_fetching),
             stream_cut: Arc::clone(&stream_cut),
             ipv4_closed: false,
@@ -384,6 +392,7 @@ impl FakeDevice {
             held: Duration::ZERO,
             held_since: None,
             held_share: 1.0,
+            scripted_hold: None,
             play_rate: Arc::new(AtomicU64::new(f64::NAN.to_bits())),
         };
         let thread_log = Arc::clone(&log);
@@ -443,6 +452,7 @@ impl FakeDevice {
             address_v6,
             log,
             fetches,
+            loads,
             connections,
             hangups,
             certificate_der: certificate,
@@ -536,6 +546,10 @@ impl FakeDevice {
         false
     }
 
+    pub fn load_times(&self) -> Vec<Instant> {
+        self.loads.lock().expect("loads").clone()
+    }
+
     pub fn fetches(&self) -> Vec<Fetch> {
         self.fetches.lock().expect("fetches").clone()
     }
@@ -589,6 +603,7 @@ struct Device {
     media_session: i64,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
+    loads: Arc<Mutex<Vec<Instant>>>,
     stop_fetching: Arc<AtomicBool>,
     stream_cut: Arc<AtomicBool>,
     ipv4_closed: bool,
@@ -599,6 +614,7 @@ struct Device {
     held_since: Option<Instant>,
     /// The part of the time since `held_since` that the device did not play.
     held_share: f64,
+    scripted_hold: Option<(f64, Duration)>,
     /// The rate of [`Command::PlayAt`] as f64 bits; NaN before any.
     play_rate: Arc<AtomicU64>,
 }
@@ -628,11 +644,15 @@ impl Device {
             + self.held_since.map_or(Duration::ZERO, |since| {
                 since.elapsed().mul_f64(self.held_share)
             });
-        loaded_at
+        let position = loaded_at
             .elapsed()
             .saturating_sub(held)
             .saturating_sub(Duration::from_secs(1))
-            .as_secs_f64()
+            .as_secs_f64();
+        match self.scripted_hold {
+            Some((at, hold)) if position > at => (position - hold.as_secs_f64()).max(at),
+            _ => position,
+        }
     }
 
     fn answer(&mut self, message: &CastMessage) -> Vec<CastMessage> {
@@ -816,8 +836,10 @@ impl Device {
                 let play = on_load != OnLoad::NeverPlay;
                 if play {
                     self.loaded_at = Some(Instant::now());
+                    self.loads.lock().expect("loads").extend(self.loaded_at);
                     self.held = Duration::ZERO;
                     self.held_since = (self.held_share < 1.0).then(Instant::now);
+                    self.scripted_hold = self.behavior.hold_position.take();
                 }
                 self.stop_fetching.store(false, Ordering::SeqCst);
                 let stop = Arc::clone(&self.stop_fetching);

@@ -1198,7 +1198,14 @@ fn a_resync_by_the_user_starts_the_wait_and_clears_the_doublings() {
 // covers: C143
 #[test]
 fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
-    let device = FakeDevice::start(Behavior::default());
+    // The fake's position starts 1 s after its LOAD: it plays 0.5 s, less
+    // than the 1 s of movement the baseline waits for, then stands still
+    // for 3 s (the field's 34 s at this scale is 7 s; 3 s is enough). The
+    // device times it, so a late host cannot let the baseline in first.
+    let device = FakeDevice::start(Behavior {
+        hold_position: Some((0.5, Duration::from_secs(3))),
+        ..Behavior::default()
+    });
     let (mut session, _feed) = start(&device);
     // C143 scaled down 5x: settle 2 s (so 1 s of position before the
     // baseline counts), margin 1 s. The fake's usual lag is its 1 s
@@ -1211,16 +1218,11 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
-    // The fake's position starts 1 s after its LOAD: it plays about 0.5 s,
-    // less than the 1 s of movement the baseline waits for, then stands
-    // still for 3 s (the field's 34 s at this scale is 7 s; 3 s is enough).
-    session.run_for(Duration::from_millis(1500));
-    device.send(Command::HoldPosition);
-    session.run_for(Duration::from_secs(3));
-    device.send(Command::ReleasePosition);
+    // A host that runs the session late, as a busy macOS runner did.
+    thread::sleep(Duration::from_secs(1));
     let mut lag_reloads = 0;
     let mut last = None;
-    let until = Instant::now() + Duration::from_secs(8);
+    let until = Instant::now() + Duration::from_secs(12);
     while Instant::now() < until && count(&device, NS_MEDIA, "LOAD") < 2 {
         session.run_for(Duration::from_millis(50));
         while let Some(event) = session.poll_event() {
@@ -1232,12 +1234,19 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         }
     }
     let loaded = count(&device, NS_MEDIA, "LOAD");
+    let loads = device.load_times();
     session.stop();
     device.join();
     assert!(
         loaded >= 2 && lag_reloads == 1,
         "the device plays ~3 s later than it started, yet it is never loaded again \
          ({loaded} LOADs, {lag_reloads} lag reloads); last diagnostics: {last:?}"
+    );
+    // Its position stood still until 4.5 s after the first LOAD.
+    assert!(
+        loads[1].duration_since(loads[0]) >= Duration::from_millis(4500),
+        "loaded again during the stand-still, {:?} after the first LOAD",
+        loads[1].duration_since(loads[0])
     );
 }
 
