@@ -19669,7 +19669,8 @@ do {
     func frameRed(_ width: Int, _ height: Int) -> CGImage? {
         let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                 space: frameSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
-        context?.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        // In the context's own sRGB: CGColor(red:green:blue:alpha:) is generic RGB, which lands as 255, 38, 0.
+        context?.setFillColor(CGColor(colorSpace: frameSpace, components: [1, 0, 0, 1])!)
         context?.fill(CGRect(x: 0, y: 0, width: width, height: height))
         return context?.makeImage()
     }
@@ -19685,7 +19686,7 @@ do {
     }
     let video = frameRed(160, 90).flatMap { CoverFrame.framed($0, side: 252) }
     let thumbnail = frameRed(150, 83).flatMap { CoverFrame.framed($0, side: 252) }
-    let line = frameRed(400, 2).flatMap { CoverFrame.framed($0, side: 252) }
+    let line = frameRed(400, 20).flatMap { CoverFrame.framed($0, side: 252) }
     check(video?.light.width == 252 && video?.dark.height == 252 && thumbnail?.dark.width == 252
             && line?.light.width == 252,
           "cover frame: a 16:9 video, a 150 x 83 thumbnail and a thin line are each framed at the tile's pixels")
@@ -19697,8 +19698,12 @@ do {
     check(darkEdge[3] == 255 && darkEdge[0] > 150 && darkEdge[0] < 220 && darkEdge[1] < 20,
           "cover frame: in dark mode the fill's red is 0.75 over black, got \(darkEdge)")
     let lineEdge = framePixel(line?.light, 126, 2), lineMiddle = framePixel(line?.light, 126, 126)
-    check(lineMiddle == [255, 0, 0, 255] && lineEdge[1] > 40,
-          "cover frame: a thin line is cut to 4:1, so it stands 63 px tall with the fill above, got \(lineEdge)")
+    // 400 x 20 cut to 80 x 20 stands 252 x 63 at y 94-156, its edges blended by resampling.
+    let lineTop = framePixel(line?.light, 126, 140), lineAbove = framePixel(line?.light, 126, 90)
+    let red = { (pixel: [UInt8]) in pixel[0] > 247 && pixel[1] < 8 && pixel[2] < 8 && pixel[3] == 255 }
+    check(red(lineMiddle) && red(lineTop) && !red(lineAbove) && lineEdge[1] > 40,
+          "cover frame: a thin line is cut to 4:1, so it stands 63 px tall with the fill above, got \(lineMiddle), "
+            + "\(lineTop) inside, \(lineAbove) and \(lineEdge) above")
     let framePNG = frameRed(160, 90).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
     let decoded = framePNG.flatMap { NowPlayingMonitor.cover($0) }
     check(decoded.flatMap { CoverFrame.frame(of: $0, dark: true) }?.width == CoverFrame.side
