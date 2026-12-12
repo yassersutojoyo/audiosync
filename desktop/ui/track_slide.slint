@@ -152,13 +152,18 @@ export component IncomingCover inherits Rectangle {
         opacity: root.has-artwork ? root.look.cover-fade : 1;
     }
 
-    if root.has-artwork: Image {
-        width: parent.width;
-        height: parent.height;
-        source: root.artwork;
-        image-fit: cover;
+    // The backing a cover's fill lets a quarter through (now_playing_card.rs FILL_OPACITY).
+    if root.has-artwork: Rectangle {
+        background: Tokens.dark ? #000000 : #ffffff;
         opacity: 1 - root.look.cover-fade;
-        accessible-role: none;
+
+        Image {
+            width: parent.width;
+            height: parent.height;
+            source: root.artwork;
+            image-fit: cover;
+            accessible-role: none;
+        }
     }
 
     if root.edge: Rectangle {

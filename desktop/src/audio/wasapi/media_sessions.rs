@@ -256,6 +256,10 @@ impl SessionList for WindowsSessions {
             .map_err(|error| error.to_string())
     }
 
+    fn image_size(&self, image: &[u8]) -> Result<(u32, u32), String> {
+        media::image_size(image).map_err(|error| error.to_string())
+    }
+
     fn icon(&self, log: &DebugLog) -> Option<FittedArtwork> {
         media::fitted_icon(log)
     }

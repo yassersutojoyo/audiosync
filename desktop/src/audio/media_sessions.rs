@@ -113,6 +113,9 @@ pub trait SessionList {
     /// An encoded image as the card's tile; `None` for an empty image.
     fn card_artwork(&self, image: &[u8]) -> Result<Option<CardArtwork>, String>;
 
+    /// An encoded image's own pixel size, before any scaling of ours.
+    fn image_size(&self, image: &[u8]) -> Result<(u32, u32), String>;
+
     /// AudioSync's icon fitted as receiver artwork; `None`, logged, when it
     /// can't be.
     fn icon(&self, log: &DebugLog) -> Option<FittedArtwork>;
@@ -745,7 +748,7 @@ impl<L: SessionList> Reader<L> {
         let image = match read {
             Ok(image) => {
                 self.misses.remove(key);
-                self.own_cover(session, key, image)
+                self.own_cover(session, key, image, log)
             }
             Err(error) => {
                 if self.misses.len() >= ARTWORK_CACHE && !self.misses.contains_key(key) {
@@ -774,6 +777,7 @@ impl<L: SessionList> Reader<L> {
         session: &MediaSession,
         key: &str,
         image: Option<Vec<u8>>,
+        log: &DebugLog,
     ) -> Option<Vec<u8>> {
         let image = image?;
         let mut hasher = std::hash::DefaultHasher::new();
@@ -796,7 +800,18 @@ impl<L: SessionList> Reader<L> {
         if self.covers.len() >= ARTWORK_CACHE {
             self.covers.clear();
         }
-        self.covers.insert(key.to_owned(), hash);
+        if self.covers.insert(key.to_owned(), hash) != Some(hash) {
+            log.log(|| {
+                let size = match self.sessions.image_size(&image) {
+                    Ok((width, height)) => format!("{width}x{height}"),
+                    Err(_) => "unknown size".to_owned(),
+                };
+                format!(
+                    "Now Playing art source: {size} from {}, \"{}\"",
+                    session.app_id, session.title
+                )
+            });
+        }
         Some(image)
     }
 
@@ -989,6 +1004,10 @@ mod tests {
             }
             assert_eq!(image, IMAGE);
             Ok(Some(CardArtwork::new(1, [0u8, 0, 0, 255])))
+        }
+
+        fn image_size(&self, _: &[u8]) -> Result<(u32, u32), String> {
+            Ok((1, 1))
         }
 
         fn icon(&self, _: &DebugLog) -> Option<FittedArtwork> {

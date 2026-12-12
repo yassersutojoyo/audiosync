@@ -205,13 +205,12 @@ fn side_at(percent: u32) -> u32 {
 }
 
 /// The most a cover's longer side keeps before scaling, in multiples of its
-/// shorter side: the tile shows only the centre square, and scaling all of a
-/// 4096 × 1 image to cover it would take gigabytes.
+/// shorter side, so a thin image still shows as more than a line.
 #[cfg(any(windows, target_os = "linux", test))]
 const COVER_TRIM: u32 = 4;
 
-/// The centred part of a `width` × `height` image that is scaled to cover
-/// the tile, as (x, y, width, height): its longer side at most
+/// The centred part of a `width` × `height` image that is scaled into the
+/// tile, as (x, y, width, height): its longer side at most
 /// [`COVER_TRIM`] times its shorter, trimmed evenly so its centre stays put.
 #[cfg(any(windows, target_os = "linux", test))]
 pub fn cover_region(width: u32, height: u32) -> (u32, u32, u32, u32) {
@@ -229,18 +228,168 @@ pub fn cover_region(width: u32, height: u32) -> (u32, u32, u32, u32) {
     )
 }
 
-/// The size an image of `width` × `height` is scaled to so that it covers a
-/// `side` × `side` square, the rest cropped evenly, as the Mac's tile fills;
-/// only its [`cover_region`] is scaled.
+/// The size an image of `width` × `height` is scaled to so that all of it
+/// fits a `side` × `side` square, its longer side `side`, as the Mac's tile
+/// shows it ([`framed_cover`]); only its [`cover_region`] is scaled.
 #[cfg(any(windows, target_os = "linux", test))]
 pub fn cover_size(width: u32, height: u32, side: u32) -> (u32, u32) {
     let (_, _, width, height) = cover_region(width, height);
-    let shorter = width.min(height).max(1);
+    let longer = u64::from(width.max(height).max(1));
     let scaled = |length: u32| {
-        let length = (u64::from(length) * u64::from(side)).div_ceil(u64::from(shorter));
-        u32::try_from(length).unwrap_or(u32::MAX).max(side)
+        let length = (u64::from(length) * u64::from(side) + longer / 2) / longer;
+        u32::try_from(length)
+            .unwrap_or(u32::MAX)
+            .clamp(1, side.max(1))
     };
     (scaled(width), scaled(height))
+}
+
+/// The fill behind a cover, as the Mac's `CoverFrame` draws it: the
+/// picture enlarged [`FILL_SCALE`] times past covering the tile, blurred by
+/// [`FILL_BLUR`] of the tile's side, saturated [`FILL_SATURATION`] times
+/// and [`FILL_OPACITY`] opaque over the tile's white or black backing.
+#[cfg(any(windows, target_os = "linux", test))]
+const FILL_SCALE: f32 = 1.2;
+#[cfg(any(windows, target_os = "linux", test))]
+const FILL_BLUR: f32 = 0.08;
+#[cfg(any(windows, target_os = "linux", test))]
+const FILL_SATURATION: f32 = 1.15;
+#[cfg(any(windows, target_os = "linux", test))]
+const FILL_OPACITY: f32 = 0.75;
+
+/// Cells a side the fill is averaged into before its blur, which then
+/// leaves nothing finer than a cell to keep.
+#[cfg(any(windows, target_os = "linux", test))]
+const FILL_CELLS: usize = 32;
+
+/// `picture`, premultiplied RGBA `width` × `height` and at most `side` a
+/// side ([`cover_size`]), whole and centred on a `side` × `side` tile over
+/// a blurred, enlarged copy of itself.
+#[cfg(any(windows, target_os = "linux", test))]
+pub fn framed_cover(picture: &[u8], width: u32, height: u32, side: u32) -> Vec<u8> {
+    let (width, height, side) = (width as usize, height as usize, side as usize);
+    let cells = FILL_CELLS.min(side).max(1);
+    let span = side as f32 / cells as f32;
+    let scale = side as f32 / width.min(height).max(1) as f32 * FILL_SCALE;
+    let pixel = |x: usize, y: usize| -> [f32; 4] {
+        let at = (y * width + x) * 4;
+        std::array::from_fn(|i| f32::from(picture[at + i]))
+    };
+    // The picture's pixels under cell `cell`, along a side `length` long.
+    let under = |cell: usize, length: usize| {
+        let offset = (side as f32 - length as f32 * scale) / 2.0;
+        let from = ((cell as f32 * span - offset) / scale).floor().max(0.0) as usize;
+        let from = from.min(length - 1);
+        let to = (((cell + 1) as f32 * span - offset) / scale).ceil() as usize;
+        from..to.clamp(from + 1, length)
+    };
+    let mut grid = vec![[0.0f32; 4]; cells * cells];
+    for row in 0..cells {
+        let ys = under(row, height);
+        for column in 0..cells {
+            let xs = under(column, width);
+            let mut sum = [0.0; 4];
+            for y in ys.clone() {
+                for x in xs.clone() {
+                    for (total, value) in sum.iter_mut().zip(pixel(x, y)) {
+                        *total += value;
+                    }
+                }
+            }
+            let count = (ys.len() * xs.len()) as f32;
+            grid[row * cells + column] = sum.map(|total| total / count);
+        }
+    }
+    let grid = blurred(&grid, cells, FILL_BLUR * cells as f32);
+    let saturated: Vec<[f32; 4]> = grid.iter().map(|cell| saturate(*cell)).collect();
+    let fill = |x: usize, y: usize| -> [f32; 4] {
+        let at = |position: usize| {
+            let cell = ((position as f32 + 0.5) / span - 0.5).clamp(0.0, (cells - 1) as f32);
+            let low = cell.floor() as usize;
+            (low, (low + 1).min(cells - 1), cell - low as f32)
+        };
+        let ((left, right, across), (top, bottom, down)) = (at(x), at(y));
+        let mix =
+            |a: [f32; 4], b: [f32; 4], t: f32| std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t);
+        let upper = mix(
+            saturated[top * cells + left],
+            saturated[top * cells + right],
+            across,
+        );
+        let lower = mix(
+            saturated[bottom * cells + left],
+            saturated[bottom * cells + right],
+            across,
+        );
+        mix(upper, lower, down).map(|value| value * FILL_OPACITY)
+    };
+    let (left, top) = (
+        side.saturating_sub(width) / 2,
+        side.saturating_sub(height) / 2,
+    );
+    let mut tile = vec![0u8; side * side * 4];
+    for (index, out) in tile.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (index % side, index / side);
+        let back = fill(x, y);
+        let front = if (left..left + width).contains(&x) && (top..top + height).contains(&y) {
+            pixel(x - left, y - top)
+        } else {
+            [0.0; 4]
+        };
+        let through = 1.0 - front[3] / 255.0;
+        *out =
+            std::array::from_fn(|i| (front[i] + back[i] * through).round().clamp(0.0, 255.0) as u8);
+    }
+    tile
+}
+
+/// `grid`, `cells` a side, through a Gaussian blur of `sigma` cells, its
+/// edge cells repeated outward.
+#[cfg(any(windows, target_os = "linux", test))]
+fn blurred(grid: &[[f32; 4]], cells: usize, sigma: f32) -> Vec<[f32; 4]> {
+    let reach = (sigma * 3.0).ceil() as isize;
+    let weights: Vec<f32> = (-reach..=reach)
+        .map(|step| (-(step * step) as f32 / (2.0 * sigma * sigma)).exp())
+        .collect();
+    let total: f32 = weights.iter().sum();
+    let pass = |source: &[[f32; 4]], across: bool| -> Vec<[f32; 4]> {
+        let mut out = vec![[0.0; 4]; cells * cells];
+        for row in 0..cells {
+            for column in 0..cells {
+                let mut sum = [0.0; 4];
+                for (step, weight) in (-reach..=reach).zip(&weights) {
+                    let along =
+                        |at: usize| (at as isize + step).clamp(0, cells as isize - 1) as usize;
+                    let cell = if across {
+                        source[row * cells + along(column)]
+                    } else {
+                        source[along(row) * cells + column]
+                    };
+                    for (total, value) in sum.iter_mut().zip(cell) {
+                        *total += value * weight;
+                    }
+                }
+                out[row * cells + column] = sum.map(|value| value / total);
+            }
+        }
+        out
+    };
+    pass(&pass(grid, true), false)
+}
+
+/// A premultiplied colour saturated [`FILL_SATURATION`] times, by the
+/// matrix CSS's `saturate()` uses.
+#[cfg(any(windows, target_os = "linux", test))]
+fn saturate([red, green, blue, alpha]: [f32; 4]) -> [f32; 4] {
+    let s = FILL_SATURATION;
+    let mixed = |[r, g, b]: [f32; 3]| (r * red + g * green + b * blue).clamp(0.0, alpha);
+    let (r, g, b) = (0.213, 0.715, 0.072);
+    [
+        mixed([r + (1.0 - r) * s, g - g * s, b - b * s]),
+        mixed([r - r * s, g + (1.0 - g) * s, b - b * s]),
+        mixed([r - r * s, g - g * s, b + (1.0 - b) * s]),
+        alpha,
+    ]
 }
 
 /// Artwork kept for at most this many tracks: 8 covers of 640 px a side
@@ -1021,12 +1170,22 @@ mod tests {
     }
 
     #[test]
-    fn artwork_is_scaled_to_cover_the_square_tile() {
+    fn artwork_is_scaled_whole_into_the_square_tile() {
         assert_eq!(cover_size(600, 600, 96), (96, 96));
-        assert_eq!(cover_size(300, 150, 96), (192, 96));
-        assert_eq!(cover_size(100, 333, 96), (96, 320));
+        assert_eq!(cover_size(300, 150, 96), (96, 48));
+        assert_eq!(cover_size(100, 333, 96), (29, 96));
         assert_eq!(cover_size(56, 56, 96), (96, 96), "scaled up");
-        assert_eq!(cover_size(0, 10, 96), (96, 384));
+        assert_eq!(cover_size(0, 10, 96), (1, 96));
+        assert_eq!(
+            cover_size(1920, 1080, 252),
+            (252, 142),
+            "a 16:9 video, whole"
+        );
+        assert_eq!(
+            cover_size(150, 83, 252),
+            (252, 139),
+            "a browser's thumbnail, whole"
+        );
         assert_eq!(cover_region(4096, 1), (2046, 0, 4, 1));
         assert_eq!(
             cover_region(4095, 1),
@@ -1034,6 +1193,38 @@ mod tests {
             "the centre stays put"
         );
         assert_eq!(cover_region(300, 150), (0, 0, 300, 150));
+    }
+
+    /// A 16:9 video and a browser's 150 × 83 thumbnail keep all four
+    /// corners in the tile, with the fill above and below them.
+    #[test]
+    fn a_framed_cover_shows_the_whole_picture_on_its_fill() {
+        for (source_width, source_height) in [(1920, 1080), (150, 83)] {
+            let (width, height) = cover_size(source_width, source_height, 252);
+            let mut picture = [0u8, 0, 255, 255].repeat((width * height) as usize);
+            picture[..4].copy_from_slice(&[255, 0, 0, 255]);
+            let last = picture.len() - 4;
+            picture[last..].copy_from_slice(&[0, 255, 0, 255]);
+            let tile = framed_cover(&picture, width, height, 252);
+            assert_eq!(tile.len(), 252 * 252 * 4);
+            let at = |x: u32, y: u32| {
+                let index = ((y * 252 + x) * 4) as usize;
+                &tile[index..index + 4]
+            };
+            let (left, top) = ((252 - width) / 2, (252 - height) / 2);
+            assert_eq!(
+                at(left, top),
+                [255, 0, 0, 255],
+                "{source_width} x {source_height}"
+            );
+            assert_eq!(at(left + width - 1, top + height - 1), [0, 255, 0, 255]);
+            let fill = at(126, 0);
+            assert_eq!(fill[3], 191, "the fill is 0.75 opaque");
+            assert!(
+                fill[2] > 150 && fill[0] < 40,
+                "the fill is the picture's blue: {fill:?}"
+            );
+        }
     }
 
     /// Every cover is made at the widest tile's pixels, so an 83 px

@@ -2889,12 +2889,17 @@ component NowPlayingCard inherits VerticalLayout {
                 transform-scale: 1 - root.slide.old-shrink;
                 opacity: 1 - root.slide.old-fade;
 
-                if tile.has-artwork: Image {
-                    width: parent.width;
-                    height: parent.height;
-                    source: root.slide.sliding ? root.outgoing.artwork : root.artwork;
-                    image-fit: cover;
-                    accessible-role: none;
+                // The backing a cover's fill lets a quarter through (now_playing_card.rs FILL_OPACITY).
+                if tile.has-artwork: Rectangle {
+                    background: Tokens.dark ? #000000 : #ffffff;
+
+                    Image {
+                        width: parent.width;
+                        height: parent.height;
+                        source: root.slide.sliding ? root.outgoing.artwork : root.artwork;
+                        image-fit: cover;
+                        accessible-role: none;
+                    }
                 }
 
                 if !tile.has-artwork: Glyph {

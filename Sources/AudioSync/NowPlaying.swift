@@ -1,4 +1,5 @@
 import AppKit
+import CoreImage
 import ImageIO
 
 /// Track info and transport control for scriptable players (Spotify, Music).
@@ -907,6 +908,7 @@ final class NowPlayingMonitor {
                         }
                         return
                     }
+                    DebugTrace.log("Now Playing art source: \(Self.sourcePixels(data)) from \(t.bundleID), \(song)")
                     DebugTrace.log("Now Playing art: \(song) fetched, \(Self.pixels(image)), \(data.count) bytes")
                     self.scripts.async {
                         self.artworkCache.store(image, track: key, address: s)
@@ -954,6 +956,7 @@ final class NowPlayingMonitor {
                       : "of another song, held"))
             return (nil, true)
         }
+        artLog("Now Playing art source: \(Self.sourcePixels(data)) from \(t.bundleID), \(song)")
         artLog("Now Playing art: \(song) read from the player, \(Self.pixels(image)), \(data.count) bytes")
         artworkCache.store(image, track: key, address: nil)
         return (image, false)
@@ -972,6 +975,16 @@ final class NowPlayingMonitor {
         image.representations.first.map { "\($0.pixelsWide)x\($0.pixelsHigh) px" } ?? "no pixels"
     }
 
+    /// `data`'s pixel size as the player handed it over, before `cover` scales it.
+    static func sourcePixels(_ data: Data) -> String {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int,
+              let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return "unknown size" }
+        return "\(width)x\(height)"
+    }
+
     /// `data`'s picture, decoded now: an image made from data decodes on its first draw, which on a
     /// song change lands on the main thread in the frame the sweep starts.
     static func cover(_ data: Data) -> NSImage? {
@@ -988,6 +1001,7 @@ final class NowPlayingMonitor {
         let cover = NSImage(size: NSSize(width: image.width, height: image.height))
         cover.addRepresentation(NSBitmapImageRep(cgImage: image))
         if let bands = CoverBands.measure(image) { CoverBands.record(bands, for: cover) }
+        CoverFrame.record(image, for: cover)
         return cover
     }
 
@@ -1045,6 +1059,8 @@ final class NowPlayingMonitor {
             } else {
                 ArtAhead.warm(&artworkCache, bundleID: t.bundleID, songs: [(title, album, image)])
                 artRead.kept(print: ArtRead.fingerprint(data), title: title, album: album)
+                artLog("Now Playing art source: \(Self.sourcePixels(data)) from \(t.bundleID), "
+                       + "\(t.appName) song \(song.atIndex(4)?.stringValue ?? "")")
                 artLog("Now Playing art: \(t.appName) song \(song.atIndex(4)?.stringValue ?? "") read ahead, "
                        + "\(Self.pixels(image)), \(data.count) bytes")
             }
@@ -1100,6 +1116,86 @@ final class NowPlayingMonitor {
 private final class ChangeNotices: NSObject {
     var posted: (Notification) -> Void = { _ in }
     @objc func post(_ notice: Notification) { posted(notice) }
+}
+
+/// A cover as the Now Playing card shows it, the rule of `framed_cover` in desktop/src/now_playing_card.rs:
+/// the whole picture (its longer side cut evenly to at most 4 times its shorter) scaled to fit a square,
+/// centred over a copy enlarged 1.2 times past covering the square, blurred by 0.08 of its side,
+/// saturated 1.15 times and 0.75 opaque on white, or black in dark mode. Made where the cover is decoded,
+/// off the main thread, for both looks, so a song change only looks the frames up.
+enum CoverFrame {
+    /// The main window's widest cover, its 280 pt column less 14 pt each side, at 2x.
+    static let side = Int(MainColumns.wide - 28) * 2
+    static let limit = 40
+
+    private struct Entry {
+        weak var image: AnyObject?
+        let light: CGImage
+        let dark: CGImage
+    }
+    private static let lock = NSLock()
+    private static var entries: [Entry] = []
+
+    static func record(_ picture: CGImage, for image: AnyObject) {
+        guard let frames = framed(picture, side: side) else { return }
+        lock.lock()
+        defer { lock.unlock() }
+        entries.removeAll { $0.image == nil || $0.image === image }
+        entries.append(Entry(image: image, light: frames.light, dark: frames.dark))
+        if entries.count > limit { entries.removeFirst(entries.count - limit) }
+    }
+
+    static func frame(of image: AnyObject, dark: Bool) -> CGImage? {
+        lock.lock()
+        defer { lock.unlock() }
+        return entries.last { $0.image === image }.map { dark ? $0.dark : $0.light }
+    }
+
+    static func framed(_ image: CGImage, side: Int) -> (light: CGImage, dark: CGImage)? {
+        let longest = max(min(image.width, image.height), 1) * 4
+        let width = min(image.width, longest), height = min(image.height, longest)
+        guard side > 0,
+              let picture = image.cropping(to: CGRect(x: (image.width - width) / 2, y: (image.height - height) / 2,
+                                                      width: width, height: height))
+        else { return nil }
+        // The fill is made 32 px a side: its blur leaves nothing finer.
+        let cells: CGFloat = 32
+        let enlarged = CIImage(cgImage: picture).applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: cells / CGFloat(min(width, height)) * 1.2, kCIInputAspectRatioKey: 1,
+        ])
+        let fill = enlarged
+            .transformed(by: CGAffineTransform(translationX: (cells - enlarged.extent.width) / 2 - enlarged.extent.minX,
+                                               y: (cells - enlarged.extent.height) / 2 - enlarged.extent.minY))
+            .clampedToExtent()
+            .applyingGaussianBlur(sigma: Double(cells) * 0.08)
+            .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.15])
+        guard let blur = renderer.createCGImage(fill, from: CGRect(x: 0, y: 0, width: cells, height: cells))
+        else { return nil }
+        let length = CGFloat(side), longer = CGFloat(max(width, height))
+        let fit = CGSize(width: max(1, (CGFloat(width) * length / longer).rounded()),
+                         height: max(1, (CGFloat(height) * length / longer).rounded()))
+        let place = CGRect(x: ((length - fit.width) / 2).rounded(.down), y: ((length - fit.height) / 2).rounded(.down),
+                           width: fit.width, height: fit.height)
+        func drawn(dark: Bool) -> CGImage? {
+            guard let space = CGColorSpace(name: CGColorSpace.sRGB),
+                  let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                          space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            else { return nil }
+            let square = CGRect(x: 0, y: 0, width: length, height: length)
+            context.setFillColor(CGColor(gray: dark ? 0 : 1, alpha: 1))
+            context.fill(square)
+            context.interpolationQuality = .high
+            context.setAlpha(0.75)
+            context.draw(blur, in: square)
+            context.setAlpha(1)
+            context.draw(picture, in: place)
+            return context.makeImage()
+        }
+        guard let light = drawn(dark: false), let dark = drawn(dark: true) else { return nil }
+        return (light, dark)
+    }
+
+    private static let renderer = CIContext()
 }
 
 /// A cover's top, middle and bottom colours, measured where it is decoded, off the main thread:

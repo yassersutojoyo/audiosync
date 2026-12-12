@@ -221,7 +221,7 @@ fn a_rows_device_volume_glyph_sits_at_the_right_edge() {
 fn the_source_tile_is_the_macs_unfilled_square() {
     let source = flyout();
     let at = source.find("cover-tile := Rectangle {").expect("the tile");
-    let tile = &source[at..at + 2000];
+    let tile = &source[at..at + 2600];
     assert!(
         !tile.contains("background: Tokens.text.with-alpha(0.06);"),
         "{tile}"

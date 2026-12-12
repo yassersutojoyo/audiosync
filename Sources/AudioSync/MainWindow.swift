@@ -1514,21 +1514,17 @@ final class CoverLayerView: NSView {
         CATransaction.commit()
     }
 
-    /// Each cover's CGImage, shared by the slot and the incoming cover, so a slide asks NSImage for none.
-    private static let pictures = NSMapTable<NSImage, CGImage>.weakToStrongObjects()
-
-    private static func picture(_ image: NSImage) -> CGImage? {
-        if let known = pictures.object(forKey: image) { return known }
-        let made = image.representations.lazy.compactMap { ($0 as? NSBitmapImageRep)?.cgImage }.first
+    /// The cover as `CoverFrame` framed it where it was decoded; only looked up here, on the main thread.
+    private static func picture(_ image: NSImage, dark: Bool) -> CGImage? {
+        CoverFrame.frame(of: image, dark: dark)
+            ?? image.representations.lazy.compactMap { ($0 as? NSBitmapImageRep)?.cgImage }.first
             ?? image.cgImage(forProposedRect: nil, context: nil, hints: nil)
-        if let made { pictures.setObject(made, forKey: image) }
-        return made
     }
 
     /// Puts `track`'s picture on the layer; true when it is another song than the one shown.
     func show(_ track: NowPlayingMonitor.Track, size: CGSize, look: String, cornerRadius: CGFloat,
               standIn: () -> CGImage?) -> Bool {
-        let key: AnyHashable = track.artwork.map { AnyHashable(ObjectIdentifier($0)) }
+        let key: AnyHashable = track.artwork.map { AnyHashable("\(ObjectIdentifier($0))|\(look)") }
             ?? AnyHashable("\(track.bundleID)|\(track.title)|\(track.artist)|\(track.album)|\(size)|\(look)")
         let another = shown.map { TrackSlide.isSkip($0, track) } ?? false
         defer { shown = track }
@@ -1539,7 +1535,7 @@ final class CoverLayerView: NSView {
         let arrived = TrackSlide.coverArrived(shown, track)
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        card.contents = track.artwork.flatMap(Self.picture) ?? standIn()
+        card.contents = track.artwork.flatMap { Self.picture($0, dark: look == "dark") } ?? standIn()
         if arrived {
             let fade = CABasicAnimation(keyPath: "contents")
             fade.fromValue = before

@@ -307,6 +307,10 @@ impl SessionList for Players {
         self.with_decoded(image, artwork::fit_decoded)?
     }
 
+    fn image_size(&self, image: &[u8]) -> Result<(u32, u32), String> {
+        artwork::image_size(image)
+    }
+
     fn card_artwork(&self, image: &[u8]) -> Result<Option<CardArtwork>, String> {
         self.with_decoded(image, |decoded| {
             artwork::card_decoded(decoded, crate::now_playing_card::card_side())

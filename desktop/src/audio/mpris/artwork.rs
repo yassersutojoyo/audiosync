@@ -10,7 +10,7 @@ use image::{DynamicImage, ExtendedColorType, ImageReader, Limits, RgbaImage};
 
 use crate::audio::now_playing::{FittedArtwork, fit_artwork};
 use crate::debug_log::DebugLog;
-use crate::now_playing_card::{CardArtwork, cover_region, cover_size};
+use crate::now_playing_card::{CardArtwork, cover_region, cover_size, framed_cover};
 
 /// AudioSync's icon, which receivers show while no track's artwork does.
 pub const ICON_PNG: &[u8] = include_bytes!("../../../res/audiosync-256.png");
@@ -61,7 +61,7 @@ pub fn fit_decoded(decoded: &RgbaImage) -> Result<Option<FittedArtwork>, String>
     }
 }
 
-/// An encoded image scaled to cover the card's tile and cropped to it;
+/// An encoded image scaled whole into the card's tile and framed there;
 /// `None` for an empty image.
 #[cfg(test)]
 pub fn card_artwork(image: &[u8], side: u32) -> Result<Option<CardArtwork>, String> {
@@ -79,22 +79,24 @@ pub fn card_decoded(decoded: &RgbaImage, side: u32) -> Option<CardArtwork> {
     let kept = imageops::crop_imm(decoded, x, y, kept_width, kept_height);
     let (scaled_width, scaled_height) = cover_size(width, height, side);
     let scaled = imageops::resize(&*kept, scaled_width, scaled_height, FilterType::CatmullRom);
-    let tile = imageops::crop_imm(
-        &scaled,
-        (scaled_width - side) / 2,
-        (scaled_height - side) / 2,
-        side,
-        side,
-    )
-    .to_image();
-    let mut rgba = tile.into_raw();
+    let mut rgba = scaled.into_raw();
     for pixel in rgba.as_chunks_mut::<4>().0 {
         let alpha = pixel[3];
         for channel in &mut pixel[..3] {
             *channel = over_black(*channel, alpha);
         }
     }
-    Some(CardArtwork::new(side, rgba))
+    let tile = framed_cover(&rgba, scaled_width, scaled_height, side);
+    Some(CardArtwork::new(side, tile))
+}
+
+/// An encoded image's own pixel size, read from its header.
+pub fn image_size(image: &[u8]) -> Result<(u32, u32), String> {
+    ImageReader::new(Cursor::new(image))
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .into_dimensions()
+        .map_err(|error| error.to_string())
 }
 
 /// An encoded image decoded as RGBA, within the side and memory limits.
@@ -165,7 +167,7 @@ mod tests {
     }
 
     #[test]
-    fn a_wide_image_is_cropped_to_a_square_tile() {
+    fn a_wide_image_shows_whole_on_its_fill_in_the_square_tile() {
         let mut wide = RgbaImage::new(300, 100);
         for pixel in wide.pixels_mut() {
             pixel.0 = [200, 100, 50, 255];
@@ -176,7 +178,14 @@ mod tests {
         let tile = card_artwork(&png, 100).unwrap().unwrap();
         assert_eq!(tile.side, 100);
         assert_eq!(tile.rgba().len(), (100 * 100 * 4) as usize);
-        assert_eq!(&tile.rgba()[..4], &[200, 100, 50, 255]);
+        let centre = (50 * 100 + 50) * 4;
+        assert_eq!(&tile.rgba()[centre..centre + 4], &[200, 100, 50, 255]);
+        assert_eq!(
+            tile.rgba()[3],
+            191,
+            "the fill above the picture, 0.75 opaque"
+        );
+        assert_eq!(image_size(&png), Ok((300, 100)), "the size as handed over");
     }
 
     #[test]
@@ -190,5 +199,6 @@ mod tests {
     fn bytes_that_are_no_image_fail_to_decode() {
         assert!(fit_image(b"not an image").is_err());
         assert!(card_artwork(b"not an image", 100).is_err());
+        assert!(image_size(b"not an image").is_err());
     }
 }

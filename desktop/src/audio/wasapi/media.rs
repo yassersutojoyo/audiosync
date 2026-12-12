@@ -31,7 +31,7 @@ use super::com::take_com_string;
 
 use crate::audio::now_playing::{FittedArtwork, MediaSession, fit_artwork};
 use crate::debug_log::DebugLog;
-use crate::now_playing_card::{CardArtwork, cover_region, cover_size};
+use crate::now_playing_card::{CardArtwork, cover_region, cover_size, framed_cover};
 
 /// AudioSync's icon, which receivers show while no track's artwork does.
 pub(super) const ICON_PNG: &[u8] = include_bytes!("../../../res/audiosync-256.png");
@@ -112,8 +112,14 @@ pub(super) fn fit_image(image: &[u8]) -> windows::core::Result<Option<FittedArtw
     }
 }
 
-/// An encoded image scaled to cover the card's tile, `side` pixels a
-/// side, and cropped to it; `None` for an empty image.
+/// An encoded image's own pixel size.
+pub(super) fn image_size(image: &[u8]) -> windows::core::Result<(u32, u32)> {
+    let decoder = BitmapDecoder::CreateAsync(&memory_stream(image)?)?.join()?;
+    Ok((decoder.PixelWidth()?, decoder.PixelHeight()?))
+}
+
+/// An encoded image scaled whole into the card's tile, `side` pixels a
+/// side, and framed there ([`framed_cover`]); `None` for an empty image.
 pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Option<CardArtwork>> {
     let decoder = BitmapDecoder::CreateAsync(&memory_stream(image)?)?.join()?;
     let (width, height) = (decoder.PixelWidth()?, decoder.PixelHeight()?);
@@ -124,7 +130,7 @@ pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Opt
         if region.2 == 0 {
             return Ok(None);
         }
-        // WIC scales the whole image before it crops, so a thin image is cut down to its region first.
+        // WIC scales the whole image, so a thin image is cut down to its region first.
         return card_artwork(&region_png(&decoder, region)?, side);
     }
     let (scaled_width, scaled_height) = cover_size(width, height, side);
@@ -132,12 +138,6 @@ pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Opt
     transform.SetScaledWidth(scaled_width)?;
     transform.SetScaledHeight(scaled_height)?;
     transform.SetInterpolationMode(BitmapInterpolationMode::Fant)?;
-    transform.SetBounds(BitmapBounds {
-        X: (scaled_width - side) / 2,
-        Y: (scaled_height - side) / 2,
-        Width: side,
-        Height: side,
-    })?;
     let pixels = decoder
         .GetPixelDataTransformedAsync(
             BitmapPixelFormat::Rgba8,
@@ -148,10 +148,11 @@ pub(super) fn card_artwork(image: &[u8], side: u32) -> windows::core::Result<Opt
         )?
         .join()?
         .DetachPixelData()?;
-    if pixels.len() != (side * side * 4) as usize {
+    if pixels.len() != (scaled_width * scaled_height * 4) as usize {
         return Ok(None);
     }
-    Ok(Some(CardArtwork::new(side, &pixels[..])))
+    let tile = framed_cover(&pixels[..], scaled_width, scaled_height, side);
+    Ok(Some(CardArtwork::new(side, tile)))
 }
 
 /// The most pixels a side of a thin image the card takes, as Linux decodes:
@@ -295,6 +296,7 @@ mod tests {
         );
         let tile = card_artwork(ICON_PNG, 256).unwrap().expect("the icon fits");
         assert_eq!(tile.side, 256, "the tile keeps the icon's pixels");
+        assert_eq!(image_size(ICON_PNG).unwrap(), (256, 256));
         assert_eq!(
             tile.bands,
             crate::ambient::cover_bands(tile.rgba(), tile.side),
@@ -312,7 +314,7 @@ mod tests {
     }
 
     #[test]
-    fn a_thin_image_is_cut_to_its_region_before_it_covers_the_tile() {
+    fn a_thin_image_is_cut_to_its_region_before_it_is_scaled_into_the_tile() {
         let _apartment = super::super::com::Apartment::enter().unwrap();
         let output = InMemoryRandomAccessStream::new().unwrap();
         let encoder = BitmapEncoder::CreateAsync(BitmapEncoder::PngEncoderId().unwrap(), &output)
@@ -336,6 +338,12 @@ mod tests {
             .unwrap()
             .expect("a thin image still fills the tile");
         assert_eq!(tile.side, 640);
-        assert_eq!(&tile.rgba()[..4], &[200, 100, 50, 255]);
+        let centre = (320 * 640 + 320) * 4;
+        assert_eq!(&tile.rgba()[centre..centre + 4], &[200, 100, 50, 255]);
+        assert_eq!(
+            tile.rgba()[3],
+            191,
+            "the fill above the 4:1 cut, 0.75 opaque"
+        );
     }
 }

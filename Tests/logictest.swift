@@ -19644,6 +19644,55 @@ do {
     check(NowPlayingMonitor.cover(coverPNG)?.size == NSSize(width: 2, height: 3)
             && NowPlayingMonitor.cover(Data("not a picture".utf8)) == nil,
           "art cache: a cover's bytes give a picture of their own size, and bytes that are no picture give none")
+    check(NowPlayingMonitor.sourcePixels(coverPNG) == "2x3"
+            && NowPlayingMonitor.sourcePixels(Data("not a picture".utf8)) == "unknown size",
+          "art cache: the debug log gives a cover's size as the player handed it over")
+}
+
+// MARK: The card shows every cover whole on a blurred fill of its own colours (CoverFrame in NowPlaying.swift)
+do {
+    let frameSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+    func frameRed(_ width: Int, _ height: Int) -> CGImage? {
+        let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: frameSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        context?.setFillColor(CGColor(red: 1, green: 0, blue: 0, alpha: 1))
+        context?.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        return context?.makeImage()
+    }
+    func framePixel(_ image: CGImage?, _ x: Int, _ y: Int) -> [UInt8] {
+        var bytes = [UInt8](repeating: 0, count: 4)
+        guard let image else { return bytes }
+        bytes.withUnsafeMutableBytes { raw in
+            let context = CGContext(data: raw.baseAddress, width: 1, height: 1, bitsPerComponent: 8, bytesPerRow: 4,
+                                    space: frameSpace, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            context?.draw(image, in: CGRect(x: -x, y: -y, width: image.width, height: image.height))
+        }
+        return bytes
+    }
+    let video = frameRed(160, 90).flatMap { CoverFrame.framed($0, side: 252) }
+    let thumbnail = frameRed(150, 83).flatMap { CoverFrame.framed($0, side: 252) }
+    let line = frameRed(400, 2).flatMap { CoverFrame.framed($0, side: 252) }
+    check(video?.light.width == 252 && video?.dark.height == 252 && thumbnail?.dark.width == 252
+            && line?.light.width == 252,
+          "cover frame: a 16:9 video, a 150 x 83 thumbnail and a thin line are each framed at the tile's pixels")
+    let centre = framePixel(video?.light, 126, 126), edge = framePixel(video?.light, 126, 2)
+    check(centre == [255, 0, 0, 255], "cover frame: the picture itself is drawn whole, got \(centre)")
+    check(edge[3] == 255 && edge[0] > 200 && edge[1] > 40 && edge[1] < 90,
+          "cover frame: above a wide picture, its blurred red at 0.75 over white, got \(edge)")
+    let darkEdge = framePixel(thumbnail?.dark, 126, 2)
+    check(darkEdge[3] == 255 && darkEdge[0] > 150 && darkEdge[0] < 220 && darkEdge[1] < 20,
+          "cover frame: in dark mode the fill's red is 0.75 over black, got \(darkEdge)")
+    let lineEdge = framePixel(line?.light, 126, 2), lineMiddle = framePixel(line?.light, 126, 126)
+    check(lineMiddle == [255, 0, 0, 255] && lineEdge[1] > 40,
+          "cover frame: a thin line is cut to 4:1, so it stands 63 px tall with the fill above, got \(lineEdge)")
+    let framePNG = frameRed(160, 90).flatMap { NSBitmapImageRep(cgImage: $0).representation(using: .png, properties: [:]) }
+    let decoded = framePNG.flatMap { NowPlayingMonitor.cover($0) }
+    check(decoded.flatMap { CoverFrame.frame(of: $0, dark: true) }?.width == CoverFrame.side
+            && decoded.flatMap { CoverFrame.frame(of: $0, dark: false) } != nil,
+          "cover frame: a cover is framed for both looks where it is decoded, at the widest tile's pixels")
+    let layerSource = (try? String(contentsOfFile: "Sources/AudioSync/MainWindow.swift", encoding: .utf8)) ?? ""
+    check(!layerSource.contains("CoverFrame.framed(") && layerSource.contains("CoverFrame.frame(of:"),
+          "cover frame: the view only looks a cover's frame up; framing never runs on the main thread")
 }
 
 // MARK: A cover's colours are measured where it is decoded (CoverBands in NowPlaying.swift)
