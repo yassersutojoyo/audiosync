@@ -58,7 +58,7 @@ slint = { version = "=1.18.1", default-features = false, features = [
 ] }
 # The settings file in the app's data folder, as JSON (both MIT OR
 # Apache-2.0); Slint's crates already bring serde into the app.
-serde = { version = "1.0.229", features = ["derive"] }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.154"
 # Splits accented letters (NFD) so the several-apps list sorts "É" with "E" as
 # the Mac does (Unicode-3.0); Slint already brings it into the app.

@@ -42,10 +42,6 @@ unmaintained = "all"
 unsound = "all"
 yanked = "deny"
 ignore = [
-    # serde 1.0.229 was yanked; 1.0.230 is younger than the three-day publish age until 2026-12-12.
-    { crate = "serde@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
-    { crate = "serde_core@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
-    { crate = "serde_derive@1.0.229", reason = "yanked; 1.0.230 replaces it once it passes the three-day publish age on 2026-12-12" },
     # heapless 0.8 comes only through flacenc 0.5.1, the latest release, which pins ^0.8;
     # flacenc uses heapless::Vec of i32, f64 and u8 alone. Remove once it moves to >=0.9.4.
     { id = "RUSTSEC-2026-0574", reason = "heapless 0.8 via flacenc, no patched version reachable (2026-11-19); FindMutView::pop is never called" },
