@@ -1012,6 +1012,12 @@ fn timeline_restart_waits_for_flush() {
     let server = Ap2Server::start(fake);
     let mut tv = play(&server);
     assert!(wait_until(LONG, || audio.lock().map_or(0, |a| a.len()) >= 100));
+    // A loaded host's stall restarts the timeline before the read (P143).
+    tv.sender.restart_timeline();
+    assert!(wait_until(LONG, || count(&server, "FLUSH") >= 2));
+    let flushed = audio.lock().map_or(0, |a| a.len());
+    assert!(wait_until(LONG, || audio.lock().map_or(0, |a| a.len())
+        >= flushed + 100));
     let reads = {
         let mut fake = server.fake();
         fake.pause.insert("GET_PARAMETER".to_owned(), HELD_READ);
@@ -1028,7 +1034,24 @@ fn timeline_restart_waits_for_flush() {
     tv.sender.restart_timeline();
     tv.run(Duration::from_secs(3), false);
 
-    let (seq, rtptime) = flush_point(&server, 1);
+    // The first FLUSH after the held read, as a loaded host's stall may
+    // have restarted the timeline before it.
+    let earlier = {
+        let fake = server.fake();
+        let held = fake
+            .requests
+            .iter()
+            .enumerate()
+            .filter(|(_, (request, _))| request.method == Method::GetParameter)
+            .nth(seen)
+            .expect("the held read")
+            .0;
+        fake.requests[..held]
+            .iter()
+            .filter(|(request, _)| request.method == Method::Flush)
+            .count()
+    };
+    let (seq, rtptime) = flush_point(&server, earlier);
     let audio = audio.lock().expect("audio").clone();
     let first = audio
         .iter()
