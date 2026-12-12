@@ -24,6 +24,7 @@ use audiosync_core::channels::InputPair;
 use audiosync_core::eq::{self, CurveMatch, EqSettings};
 use audiosync_core::meter;
 use audiosync_core::policy::device_volume::Hint;
+use audiosync_core::policy::master_mute::MasterUnmute;
 use audiosync_core::policy::presets::new_preset_name;
 use audiosync_core::policy::speakers::MAX_NOTICES;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
@@ -273,10 +274,6 @@ fn volume_waves(volume: f64) -> i32 {
         _ => 3,
     }
 }
-
-/// The lowest master level Unmute brings back: stepping down to 0 passes
-/// every level, and one of 1 would sound muted still.
-const UNMUTE_FLOOR: f64 = 5.0;
 
 /// Whether a delay field holds a draft: `typed`, the text it shows instead of
 /// the applied value, isn't `applied` as the field shows it. A draft applies
@@ -960,9 +957,8 @@ pub struct App {
     now_playing_source: RefCell<Option<CardSource>>,
     /// The networks' profiles while a note says no speaker was found.
     network_watch: RefCell<Option<Watch>>,
-    /// The last master level of at least `UNMUTE_FLOOR`, which Unmute
-    /// brings back; 50 until one is seen.
-    unmute_to: Cell<f64>,
+    /// The level the master's mute brings back (spec S429).
+    master_unmute: RefCell<MasterUnmute>,
     /// The keyboard hook while the volume keys move the master (spec S429).
     #[cfg(all(windows, not(test)))]
     volume_key_hook: RefCell<Option<crate::volume_keys::KeyHook>>,
@@ -1483,7 +1479,7 @@ impl App {
             now_playing: RefCell::default(),
             now_playing_source: RefCell::default(),
             network_watch: RefCell::default(),
-            unmute_to: Cell::new(50.0),
+            master_unmute: RefCell::default(),
             #[cfg(all(windows, not(test)))]
             volume_key_hook: RefCell::default(),
         });
@@ -2347,11 +2343,17 @@ impl App {
             });
     }
 
-    /// The master volume's speaker: mutes to 0, or brings back the last
-    /// level heard.
+    /// The master volume's speaker: mutes to 0, or brings back the exact
+    /// level a mute press left.
     fn toggle_master_mute(&self) {
-        let muted = volume_waves(self.snapshot().master_volume) == 0;
-        let target = if muted { self.unmute_to.get() } else { 0.0 };
+        let master = self.snapshot().master_volume;
+        self.master_unmute.borrow_mut().muting(master);
+        let muted = volume_waves(master) == 0;
+        let target = if muted {
+            self.master_unmute.borrow().unmute_to()
+        } else {
+            0.0
+        };
         self.update(|b| b.set_master_volume_by(target, MasterSource::Mute));
     }
 
@@ -3449,9 +3451,7 @@ impl App {
             Some(AirPlayWait::Unknown) => strings.get_live_input_airplay_unknown(),
             None => SharedString::new(),
         };
-        if state.master_volume >= UNMUTE_FLOOR {
-            self.unmute_to.set(state.master_volume);
-        }
+        self.master_unmute.borrow_mut().moved(state.master_volume);
         let windows: [(&dyn WindowState, &SharedString); 2] =
             [(&self.main, &status), (&self.flyout, &status)];
         for (window, status) in windows {
@@ -5022,7 +5022,10 @@ impl App {
     )]
     fn volume_key(&self, key: VolumeKey) {
         let master = self.snapshot().master_volume;
-        let level = volume_keys::master_after(key, master, self.unmute_to.get());
+        if key == VolumeKey::Mute {
+            self.master_unmute.borrow_mut().muting(master);
+        }
+        let level = volume_keys::master_after(key, master, self.master_unmute.borrow().unmute_to());
         self.update(|b| b.set_master_volume_by(level, MasterSource::Key));
         #[cfg(all(windows, not(test)))]
         crate::volume_keys::show_level(
@@ -21463,9 +21466,27 @@ pub(crate) mod tests {
         app.main.invoke_master_mute_toggled();
         assert_eq!(
             app.snapshot().master_volume,
-            UNMUTE_FLOOR,
+            audiosync_core::policy::master_mute::UNMUTE_FLOOR,
             "the last level of at least 5, not 1"
         );
+    }
+
+    // covers: S429
+    #[test]
+    fn a_mute_press_at_3_brings_back_3() {
+        let app = app_over(MockBackend::new());
+        app.update(|b| b.set_master_volume(40.0));
+        app.update(|b| b.set_master_volume(3.0));
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 0.0);
+        app.flyout.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 3.0, "the speaker button");
+        app.volume_key(VolumeKey::Mute);
+        app.volume_key(VolumeKey::Mute);
+        assert_eq!(app.snapshot().master_volume, 3.0, "the mute key");
+        app.volume_key(VolumeKey::Mute);
+        app.volume_key(VolumeKey::Up);
+        assert_eq!(app.snapshot().master_volume, 3.0, "volume up after a mute");
     }
 
     /// A backend with the playing Cast speaker "cc:attic", which steps by 5.

@@ -26,6 +26,7 @@
 //! - [`presets`]: speaker presets, their recall plan, the current-preset check and the migration from groups (S251 to S254).
 //! - [`remote`]: remote commands from AirPlay speakers (S273 to S279).
 //! - [`wake_resume`]: resuming the player after a sleep (S465).
+//! - [`master_mute`]: the level the master's mute brings back (S429).
 
 #![forbid(unsafe_code)]
 
@@ -43,6 +44,7 @@ pub mod call_listeners;
 pub mod capture;
 pub mod delay;
 pub mod device_volume;
+pub mod master_mute;
 pub mod on_demand;
 pub mod presets;
 pub mod remote;

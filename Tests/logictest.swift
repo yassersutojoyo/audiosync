@@ -19243,10 +19243,24 @@ do {
     check(bodies[0] != nil && Set(bodies).count == 1,
           "master mute: the one-, two- and three-wave speakers start their body at the same x in a leading slot",
           "\(bodies)")
-    func unmuteLevel(after levels: [Double]) -> Double {
-        let kept = levels.reduce(MasterMute.fallback) { MasterMute.remembered(level: $1, previous: $0) }
-        return MasterMute.toggled(level: levels.last ?? 0, remembered: kept)
+    func unmuteLevel(after levels: [Double], mutedAt: Double? = nil) -> Double {
+        var kept = MasterUnmute()
+        levels.forEach { kept.moved($0) }
+        if let level = mutedAt {
+            kept.muting(level)
+            kept.moved(0)
+        }
+        return MasterMute.toggled(level: 0, remembered: kept.unmuteTo)
     }
+    let mutedAt3 = unmuteLevel(after: [40, 3], mutedAt: 3)
+    var afterMute = MasterUnmute()
+    afterMute.muting(3)
+    afterMute.moved(0)
+    [12, 2, 0].forEach { afterMute.moved($0) }
+    let draggedAfterMute = MasterMute.toggled(level: 0, remembered: afterMute.unmuteTo)
+    check(mutedAt3 == 3 && unmuteLevel(after: [], mutedAt: 72.5) == 72.5 && draggedAfterMute == 12,
+          "master mute: a mute press brings back the exact level, a drag down to 0 after it the last level at 5 or above",
+          "muted at 3 \(mutedAt3), dragged \(draggedAfterMute)")
     check(MasterMute.toggled(level: 72, remembered: 50) == 0 && unmuteLevel(after: [72, 0]) == 72,
           "master mute: a click from 72 sets 0 and unmute returns to 72",
           "\(unmuteLevel(after: [72, 0]))")

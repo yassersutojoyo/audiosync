@@ -286,19 +286,19 @@ final class AppModel: ObservableObject {
     @Published var mixMode: AppMixMode = .only
     @Published var mixChecked: [String] = []
     @Published var master: Double = 100 {
-        didSet { masterBeforeMute = MasterMute.remembered(level: master, previous: masterBeforeMute) }
+        didSet { masterUnmute.moved(master) }
     }
     /// Shared by the main window and the panel, so either one unmutes what the other muted.
-    private var masterBeforeMute = MasterMute.fallback
+    private var masterUnmute = MasterUnmute()
     /// A volume key moved the master (S429), with the unmute level the speaker button uses.
     func volumeKey(_ key: VolumeKeys.Key) {
-        masterBeforeMute = MasterMute.remembered(level: master, previous: masterBeforeMute)
-        actions.setMaster(VolumeKeys.master(after: key, level: master, remembered: masterBeforeMute), .key)
+        if key == .mute { masterUnmute.muting(master) } else { masterUnmute.moved(master) }
+        actions.setMaster(VolumeKeys.master(after: key, level: master, remembered: masterUnmute.unmuteTo), .key)
     }
     func toggleMasterMute() {
         // The level the app started at never passed through didSet.
-        masterBeforeMute = MasterMute.remembered(level: master, previous: masterBeforeMute)
-        actions.setMaster(MasterMute.toggled(level: master, remembered: masterBeforeMute), .mute)
+        masterUnmute.muting(master)
+        actions.setMaster(MasterMute.toggled(level: master, remembered: masterUnmute.unmuteTo), .mute)
     }
     @Published var airplay: [Speaker] = []
     @Published var local: [Speaker] = []

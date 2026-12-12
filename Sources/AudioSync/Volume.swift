@@ -48,15 +48,6 @@ enum MasterMute {
         return (box - width) / 2
     }
 
-    /// What unmuting returns to before the master was ever at 5 or above this run.
-    static let fallback: Double = 50
-
-    /// The level to unmute to after the master moves to `level`. A drag or
-    /// key steps down to 0 pass through near-silent levels, so those don't count.
-    static func remembered(level: Double, previous: Double) -> Double {
-        level >= 5 ? level : previous
-    }
-
     /// The master a setter keeps: under what reads as 0, exactly 0, so the
     /// struck-through speaker never shows over a trace of sound.
     static func snapped(_ level: Double) -> Double {
@@ -67,6 +58,29 @@ enum MasterMute {
     static func toggled(level: Double, remembered: Double) -> Double {
         isMuted(level) ? remembered : 0
     }
+}
+
+/// The level the master's mute brings back (S429), the twin of the core's
+/// `policy::master_mute::MasterUnmute`.
+struct MasterUnmute {
+    /// The level a drag or volume down to 0 unmutes to: those pass through
+    /// near-silent levels, so only 5 or above counts; 50 before one is seen.
+    private var heard: Double = 50
+    private var mutedFrom: Double?
+
+    /// The master moved to `level`, by anything.
+    mutating func moved(_ level: Double) {
+        if !MasterMute.isMuted(level) { mutedFrom = nil }
+        if level >= 5 { heard = level }
+    }
+
+    /// A mute press while the master is at `level`, before it moves.
+    mutating func muting(_ level: Double) {
+        moved(level)
+        if !MasterMute.isMuted(level) { mutedFrom = level }
+    }
+
+    var unmuteTo: Double { mutedFrom ?? heard }
 }
 
 /// What moved the master volume, named in the debug log with the same words
