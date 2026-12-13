@@ -85,7 +85,7 @@ const HANDOFF: usize = 8;
 const MAX_HOLD_BACK_FRAMES: usize = MAX_HOLD_BACK_MS as usize * SESSION_RATE as usize / 1000;
 
 /// The volume step of a device that reports none, 0 to 100.
-const DEFAULT_VOLUME_STEP: f64 = 1.0;
+const DEFAULT_VOLUME_STEP: f64 = 5.0;
 
 /// The levels kept waiting for an answer, so a device or group that never
 /// answers can't grow the list without end; room for every level of a fast
@@ -5085,21 +5085,21 @@ pub mod tests {
 
     // covers: C69
     #[test]
-    fn the_volume_keys_move_by_the_device_step_or_1_without_one() {
-        assert_eq!(volume_step(None), 1.0);
+    fn the_volume_keys_move_by_the_device_step_or_5_without_one() {
+        assert_eq!(volume_step(None), 5.0);
         let reported = |step| DeviceVolume {
             step_interval: step,
             has_level: true,
             ..DeviceVolume::default()
         };
-        assert_eq!(volume_step(Some(&reported(None))), 1.0);
+        assert_eq!(volume_step(Some(&reported(None))), 5.0);
         assert_eq!(volume_step(Some(&reported(Some(0.05)))), 5.0);
         assert_eq!(volume_step(Some(&reported(Some(0.07)))), 7.0);
         assert_eq!(volume_step(Some(&reported(Some(0.125)))), 13.0);
         assert_eq!(volume_step(Some(&reported(Some(0.004)))), 1.0);
         assert_eq!(volume_step(Some(&reported(Some(1.0)))), 100.0);
         for bad in [0.0, -0.1, 1.5, f64::NAN] {
-            assert_eq!(volume_step(Some(&reported(Some(bad)))), 1.0, "{bad}");
+            assert_eq!(volume_step(Some(&reported(Some(bad)))), 5.0, "{bad}");
         }
 
         let (fake, mut cast) = listed();
@@ -5111,7 +5111,7 @@ pub mod tests {
                 .find(|info| info.id == KITCHEN)
                 .map(|info| info.volume_step)
         };
-        assert_eq!(step_of(&cast), Some(1.0));
+        assert_eq!(step_of(&cast), Some(5.0));
         fake.report(HostEvent::Session {
             attempt: AttemptId(1),
             device: id(KITCHEN),
