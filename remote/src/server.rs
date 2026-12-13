@@ -409,6 +409,8 @@ struct Connection {
 struct Slot {
     peer: IpAddr,
     reserved: bool,
+    /// Let in past a full server; see [`Admission::Overflow`].
+    overflow: bool,
     paired: bool,
 }
 
@@ -419,6 +421,11 @@ enum Admission {
     Reserved,
     /// Let in as [`Admission::Reserved`] once the held connection at this index is closed.
     Replace(usize),
+    /// Let in as [`Admission::Reserved`] past a full server, one at a time (a
+    /// newer one replaces it while it waits), while paired connections hold
+    /// every reserved slot; only a paired
+    /// device's token then closes the oldest unpaired shared connection.
+    Overflow,
     Busy,
     PeerBusy,
 }
@@ -451,9 +458,14 @@ fn admission(held: &[Slot], peer: IpAddr, capacity: Capacity) -> Admission {
     }
     // A host with many addresses is many peers; the oldest waiter makes room
     // so such a host can't keep every reserved slot.
-    held.iter()
-        .position(|slot| slot.reserved && !slot.paired)
-        .map_or(Admission::Busy, Admission::Replace)
+    if let Some(oldest) = held.iter().position(|slot| slot.reserved && !slot.paired) {
+        return Admission::Replace(oldest);
+    }
+    if held.iter().any(|slot| !slot.reserved && !slot.paired) {
+        Admission::Overflow
+    } else {
+        Admission::Busy
+    }
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -528,17 +540,30 @@ impl Shared {
     }
 
     /// Marks the connection that owns `paired` as paired; false when it was
-    /// already closed to make room, so its request is not acted on.
-    fn mark_paired(&self, paired: &Arc<AtomicBool>) -> bool {
+    /// already closed to make room, so its request is not acted on. An
+    /// overflow connection first closes the oldest unpaired one in a shared
+    /// slot, and is false when there is none.
+    fn mark_paired(&self, paired: &Arc<AtomicBool>, overflow: bool) -> bool {
         // Under the lock admit decides and closes under, so it never closes a connection marked here.
-        let connections = lock(&self.connections);
+        let mut connections = lock(&self.connections);
         let listed = connections
             .iter()
             .any(|connection| Arc::ptr_eq(&connection.paired, paired));
-        if listed {
-            paired.store(true, Ordering::SeqCst);
+        if !listed {
+            return false;
         }
-        listed
+        if overflow {
+            let Some(oldest) = connections.iter().position(|connection| {
+                !connection.slot.reserved
+                    && !connection.paired.load(Ordering::SeqCst)
+                    && !connection.thread.is_finished()
+            }) else {
+                return false;
+            };
+            let _ = connections.remove(oldest).stream.shutdown(Shutdown::Both);
+        }
+        paired.store(true, Ordering::SeqCst);
+        true
     }
 
     /// The last published snapshot says a microphone run is in progress.
@@ -999,7 +1024,7 @@ fn admit(
         let _ = connections.remove(oldest).stream.shutdown(Shutdown::Both);
     }
     let refused = match admitted {
-        Admission::Open | Admission::Reserved | Admission::Replace(_) => None,
+        Admission::Open | Admission::Reserved | Admission::Replace(_) | Admission::Overflow => None,
         Admission::Busy => Some(ServerEvent::Busy { from }),
         Admission::PeerBusy => Some(ServerEvent::PeerBusy { from }),
     };
@@ -1021,7 +1046,15 @@ fn admit(
     };
     let slot = Slot {
         peer,
-        reserved: matches!(admitted, Admission::Reserved | Admission::Replace(_)),
+        reserved: matches!(
+            admitted,
+            Admission::Reserved | Admission::Replace(_) | Admission::Overflow
+        ),
+        overflow: match admitted {
+            Admission::Overflow => true,
+            Admission::Replace(oldest) => held[oldest].overflow,
+            _ => false,
+        },
         paired: false,
     };
     let paired = Arc::new(AtomicBool::new(false));
@@ -1032,7 +1065,7 @@ fn admit(
         .spawn(move || {
             let closer = stream.try_clone();
             let served = panic::catch_unwind(AssertUnwindSafe(|| {
-                serve(stream, from, slot.reserved, &marks, &connection);
+                serve(stream, from, slot, &marks, &connection);
             }));
             if served.is_err() {
                 connection.report(ServerEvent::ConnectionPanicked);
@@ -1074,7 +1107,7 @@ fn error(error: ApiError) -> Answer {
 fn serve(
     mut stream: TcpStream,
     from: IpAddr,
-    reserved: bool,
+    slot: Slot,
     paired: &Arc<AtomicBool>,
     shared: &Shared,
 ) {
@@ -1084,7 +1117,7 @@ fn serve(
         return;
     };
     let csp = shared.content_security_policy.as_str();
-    let timeout = if reserved {
+    let timeout = if slot.reserved {
         shared.request_timeout.min(RESERVED_REQUEST)
     } else {
         shared.request_timeout
@@ -1112,10 +1145,14 @@ fn serve(
         return;
     };
     if shared.paired(&request, from, local.port()).is_some() {
-        if !shared.mark_paired(paired) {
+        if !shared.mark_paired(paired, slot.overflow) {
+            if slot.overflow {
+                shared.report(ServerEvent::Busy { from });
+                let _ = http::write_response(&mut stream, &Response::error(&text::busy()), csp);
+            }
             return;
         }
-    } else if reserved {
+    } else if slot.reserved {
         shared.report(ServerEvent::Busy { from });
         let _ = http::write_response(&mut stream, &Response::error(&text::busy()), csp);
         return;
@@ -1675,6 +1712,7 @@ mod tests {
             Slot {
                 peer,
                 reserved,
+                overflow: false,
                 paired
             };
             count
@@ -1835,6 +1873,7 @@ mod tests {
             .map(|index| Slot {
                 peer: home(1, index as u8),
                 reserved: false,
+                overflow: false,
                 paired: true,
             })
             .collect();
@@ -1866,6 +1905,33 @@ mod tests {
         // A peer already waiting in its share of reserved slots gets no more.
         let last = slots[MAX_CONNECTIONS - 1].peer;
         assert_eq!(admission(&slots, last, capacity), Admission::Busy);
+    }
+
+    // covers: S378
+    #[test]
+    fn paired_streams_in_every_reserved_slot_leave_one_overflow_slot() {
+        let capacity = Capacity::default();
+        let mut slots: Vec<Slot> = (1..=3)
+            .flat_map(|host| held(home(0, host), MAX_CONNECTIONS_PER_PEER, false, false))
+            .collect();
+        for host in 1..=RESERVED_FOR_PAIRED / MAX_STREAMS_PER_DEVICE {
+            slots.extend(held(
+                home(2, host as u8),
+                MAX_STREAMS_PER_DEVICE,
+                true,
+                true,
+            ));
+        }
+        assert_eq!(slots.len(), MAX_CONNECTIONS);
+        assert_eq!(admission(&slots, home(0, 9), capacity), Admission::Overflow);
+        slots.push(Slot {
+            overflow: true,
+            ..held(home(0, 9), 1, true, false)[0]
+        });
+        assert_eq!(
+            admission(&slots, home(0, 10), capacity),
+            Admission::Replace(MAX_CONNECTIONS)
+        );
     }
 
     // covers: S378
@@ -2045,6 +2111,7 @@ mod tests {
             slot: Slot {
                 peer: from.ip(),
                 reserved: false,
+                overflow: false,
                 paired: false,
             },
             paired: Arc::clone(&paired),
@@ -2057,7 +2124,13 @@ mod tests {
         );
         client.write_all(raw.as_bytes()).unwrap();
         let closer = stream.try_clone().unwrap();
-        serve(stream, from.ip(), false, &paired, shared);
+        let slot = Slot {
+            peer: from.ip(),
+            reserved: false,
+            overflow: false,
+            paired: false,
+        };
+        serve(stream, from.ip(), slot, &paired, shared);
         let _ = closer.shutdown(Shutdown::Both);
         let mut answer = String::new();
         let _ = client.read_to_string(&mut answer);

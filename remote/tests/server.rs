@@ -1498,6 +1498,117 @@ fn a_full_server_makes_room_by_closing_the_oldest_reserved_waiter() {
     }
 }
 
+/// A server whose shared slot holds an unpaired connection that sends
+/// nothing and whose reserved slot holds a paired event stream.
+fn full_of_streams(name: &str) -> (Remote, String, Events, TcpStream) {
+    let timing = Timing {
+        // The unpaired connection must outlast every check.
+        request: Duration::from_secs(60),
+        ..Timing::default()
+    };
+    let config = config(name, timing);
+    // Paired on a first server, so no pairing connection is still held by the second.
+    let first = start_with(config.clone());
+    let token = pair(&first);
+    first.server.stop();
+    let remote = start_with(Config {
+        capacity: Capacity {
+            connections: 2,
+            per_peer: 8,
+            reserved: 1,
+            reserved_per_peer: 2,
+        },
+        ..config
+    });
+    remote.server.publish(sample());
+    let unpaired = idle_connection(&remote);
+    let mut stream = Events::open(&remote, &token);
+    stream.read_until(|events| !events.revisions().is_empty());
+    (remote, token, stream, unpaired)
+}
+
+fn still_open(stream: &mut TcpStream) -> bool {
+    stream
+        .set_read_timeout(Some(Duration::from_millis(300)))
+        .unwrap();
+    match stream.read(&mut [0u8; 1]) {
+        Ok(0) => false,
+        Ok(_) => true,
+        Err(error) => {
+            matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ) || (cfg!(windows) && error.raw_os_error() == Some(997))
+        }
+    }
+}
+
+// covers: S378
+#[test]
+fn an_unpaired_newcomer_to_a_full_server_closes_nothing() {
+    let (remote, _token, mut stream, mut unpaired) = full_of_streams("full-unpaired");
+    let reply = get(&remote, "/", None);
+    assert_eq!(reply.status, 503, "{}", reply.body);
+    assert!(still_open(&mut unpaired), "an unpaired newcomer closed it");
+    assert!(stream.read_for(Duration::from_millis(300)));
+}
+
+// covers: S378
+#[test]
+fn a_paired_newcomer_to_a_full_server_closes_the_oldest_unpaired_connection() {
+    let (remote, token, mut stream, mut unpaired) = full_of_streams("full-paired");
+    let reply = get(&remote, "/api/state", Some(&token));
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(read_all(&mut unpaired), "");
+    assert!(stream.read_for(Duration::from_millis(300)));
+}
+
+// covers: S378
+#[test]
+fn a_silent_newcomer_to_a_full_server_is_closed_after_its_second() {
+    let (remote, _token, _stream, mut unpaired) = full_of_streams("full-silent");
+    let mut silent = idle_connection(&remote);
+    let opened = Instant::now();
+    assert_eq!(read_all(&mut silent), "");
+    assert!(
+        opened.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        opened.elapsed()
+    );
+    assert!(still_open(&mut unpaired), "a silent newcomer closed it");
+}
+
+// covers: S378
+#[test]
+fn a_paired_newcomer_replaces_a_silent_one_waiting_past_a_full_server() {
+    let (remote, token, _stream, mut unpaired) = full_of_streams("full-replace");
+    let mut silent = idle_connection(&remote);
+    let reply = get(&remote, "/api/state", Some(&token));
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(read_all(&mut silent), "");
+    assert_eq!(read_all(&mut unpaired), "");
+}
+
+// covers: S378
+#[test]
+fn a_paired_newcomer_past_a_full_server_with_nothing_left_to_close_gets_503() {
+    let (remote, token, _stream, unpaired) = full_of_streams("full-nothing-left");
+    let mut newcomer = idle_connection(&remote);
+    // Admitted while the server is still full; the accept loop polls every 20 ms.
+    thread::sleep(Duration::from_millis(100));
+    drop(unpaired);
+    // The closed connection's own thread ends on its own; it must not count as room.
+    thread::sleep(Duration::from_millis(300));
+    let raw = format!(
+        "GET /api/state HTTP/1.1\r\nHost: {}\r\nCookie: {}={token}\r\n\r\n",
+        host(&remote),
+        remote.server.token_cookie()
+    );
+    newcomer.write_all(raw.as_bytes()).unwrap();
+    let answer = read_all(&mut newcomer);
+    assert!(answer.starts_with("HTTP/1.1 503 "), "{answer:?}");
+}
+
 // covers: S378
 #[test]
 fn a_busy_answer_arrives_after_a_request_the_server_never_read() {
