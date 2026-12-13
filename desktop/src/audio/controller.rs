@@ -2823,6 +2823,9 @@ impl<D: Driver> Controller<D> {
                     id: endpoint.id.clone(),
                 });
             }
+            if started.is_err() {
+                self.local_volumes.start_refused(&endpoint.id);
+            }
             let failed = match started {
                 Ok(handle) => {
                     if let Some(trial) = self.stall_trials.get_mut(&endpoint.id) {

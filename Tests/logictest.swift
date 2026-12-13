@@ -20242,6 +20242,13 @@ do {
     check(lvmUnread.switchedOn("c", current: nil) == nil && lvmUnread.switchedOff("c") == nil && lvmUnread.remembered.isEmpty,
           "macOS volume: an output without a readable, settable volume is never written")
 
+    var lvmRetry = LocalVolumeMemory(remembered: ["r": 0.6], found: [:], left: ["r": 0.18])
+    let lvmRetryUnread = lvmRetry.switchedOn("r", current: nil)
+    let lvmRetryRead = lvmRetry.switchedOn("r", current: 0.18)
+    check(lvmRetryUnread == nil && lvmRetryRead == nil && lvmRetry.switchedOff("r") == nil,
+          "macOS volume: an output that started without a level read keeps its level until it is switched off",
+          "\(String(describing: lvmRetryUnread)) \(String(describing: lvmRetryRead)) \(lvmRetry)")
+
     var lvmChosen = LocalVolumeMemory()
     lvmChosen.chosen("e", level: 0.5)
     check(lvmChosen.switchedOn("e", current: 0.5) == nil && lvmChosen.remembered["e"] == 0.5,

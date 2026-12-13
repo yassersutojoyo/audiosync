@@ -53,6 +53,8 @@ impl LocalVolumes {
 pub struct LocalVolumeMemory {
     pub stored: LocalVolumes,
     playing: BTreeSet<String>,
+    /// Playing outputs whose level couldn't be read at their start.
+    unread: BTreeSet<String>,
 }
 
 impl LocalVolumeMemory {
@@ -81,7 +83,10 @@ impl LocalVolumeMemory {
         if !self.playing.insert(id.to_owned()) {
             return None;
         }
-        let current = current?;
+        let Some(current) = current else {
+            self.unread.insert(id.to_owned());
+            return None;
+        };
         let stored = &mut self.stored;
         // One a crash left set keeps the level it had before AudioSync.
         stored.found.entry(id.to_owned()).or_insert(current);
@@ -111,6 +116,14 @@ impl LocalVolumeMemory {
         }
     }
 
+    /// Output `id`'s start failed: one whose level couldn't be read leaves
+    /// the decision to the next start try, which may read it.
+    pub fn start_refused(&mut self, id: &str) {
+        if self.unread.remove(id) {
+            self.playing.remove(id);
+        }
+    }
+
     /// The device refused the level `switched_on` returned: it keeps its
     /// own, so there is nothing to put back.
     pub fn refused(&mut self, id: &str) {
@@ -128,6 +141,7 @@ impl LocalVolumeMemory {
     /// Output `id` stopped playing: returns the level to put back, `None`
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {
+        self.unread.remove(id);
         if !self.playing.remove(id) {
             return None;
         }
@@ -230,6 +244,34 @@ mod tests {
             unread.switched_off(ID),
             None,
             "never played, so not stopped"
+        );
+    }
+
+    // covers: S472
+    #[test]
+    fn a_start_try_whose_level_cant_be_read_leaves_the_decision_to_the_next_try() {
+        let mut memory = LocalVolumeMemory::default();
+        memory.switched_on(ID, Some(0.18));
+        memory.reported(ID, 0.6);
+        memory.switched_off(ID);
+        assert_eq!(memory.switched_on(ID, None), None);
+        memory.start_refused(ID);
+        assert_eq!(memory.switched_on(ID, Some(0.18)), Some(0.6));
+    }
+
+    // covers: S472
+    #[test]
+    fn an_output_started_without_a_level_read_keeps_its_level_until_switched_off() {
+        let mut memory = LocalVolumeMemory::default();
+        memory.switched_on(ID, Some(0.18));
+        memory.reported(ID, 0.6);
+        memory.switched_off(ID);
+        assert_eq!(memory.switched_on(ID, None), None);
+        assert_eq!(memory.switched_on(ID, Some(0.18)), None, "already playing");
+        assert_eq!(
+            memory.switched_off(ID),
+            None,
+            "nothing found, nothing put back"
         );
     }
 
