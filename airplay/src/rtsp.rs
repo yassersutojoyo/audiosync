@@ -363,10 +363,11 @@ impl Parser {
         let headers = parse_headers(lines)?;
         let body_len = match headers.get("Content-Length") {
             None => 0,
-            Some(value) => value
-                .trim()
-                .parse::<usize>()
-                .map_err(|_| ParseError::ContentLength)?,
+            // usize parsing takes a leading `+`; P146 wants digits only.
+            Some(value) => Some(value.trim())
+                .filter(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+                .and_then(|digits| digits.parse::<usize>().ok())
+                .ok_or(ParseError::ContentLength)?,
         };
         if body_len > MAX_BODY_BYTES {
             return Err(ParseError::TooLarge);
