@@ -2287,6 +2287,14 @@ do {
             && NowPlayingAdapter.reading(#"{"bundleIdentifier":"x","title":"","playing":true}"#, readAt: 0,
                                          appName: { $0 }) == nil,
           "adapter: nothing playing, no output or a nameless item reads as no player")
+    // NSJSONSerialization leaves U+2028, U+2029 and U+0085 raw, and Character.isNewline is true for all three.
+    for separatorTitle in ["Verse\u{2028}Chorus", "Part one\u{2029}Part two", "Wait\u{0085}"] {
+        let separatorOutput = #"{"bundleIdentifier":"com.google.Chrome","processIdentifier":42,"title":""#
+            + separatorTitle + #"","artist":"A channel","playing":true}"# + "\n"
+        let separatorRead = NowPlayingAdapter.reading(separatorOutput, readAt: 0, appName: { $0 })
+        check(separatorRead?.track.title == separatorTitle && separatorRead?.track.artist == "A channel",
+              "adapter: a title with a Unicode line or paragraph separator still shows on the card")
+    }
     let liveTrack = live?.track, safariTrack = paused?.track
     let scriptedSong = NowPlayingMonitor.Track(bundleID: spotify, appName: "Spotify", title: "Song", artist: "Band",
                                                album: "Record", isPlaying: true, artwork: nil)

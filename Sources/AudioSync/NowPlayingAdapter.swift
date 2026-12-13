@@ -28,10 +28,10 @@ struct NowPlayingAdapter {
 
     /// The player in a `get` run's output, and its cover's bytes. Only the line starting with "{" is
     /// the reading: the adapter writes warnings too, such as one for a live stream's inf duration,
-    /// which it then leaves out.
+    /// which it then leaves out. Lines end at "\n" only: the JSON leaves U+2028, U+2029 and U+0085 in a title raw.
     static func reading(_ output: String, readAt: TimeInterval,
                         appName: (String) -> String) -> (track: NowPlayingMonitor.Track, art: Data?)? {
-        guard let line = output.split(whereSeparator: \.isNewline).last(where: { $0.hasPrefix("{") }),
+        guard let line = output.split(separator: "\n").last(where: { $0.hasPrefix("{") }),
               let info = (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: Any],
               let reported = info["bundleIdentifier"] as? String,
               let title = info["title"] as? String, !title.isEmpty,
