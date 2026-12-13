@@ -1555,6 +1555,8 @@ impl Settings {
     /// The settings in `text`, clamped, with what reading them found; or why
     /// they were ignored.
     pub fn from_json(text: &str) -> Result<(Settings, Loaded), String> {
+        // Old Notepad and PowerShell 5 write UTF-8 with a byte order mark.
+        let text = text.strip_prefix('\u{feff}').unwrap_or(text);
         /// Only the version, read first so a newer file is turned down
         /// before its fields are looked at.
         #[derive(Deserialize)]
@@ -2045,6 +2047,7 @@ fn written_by_a_newer_build(bytes: &[u8]) -> bool {
         #[serde(default, deserialize_with = "version_or_current")]
         version: u32,
     }
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     serde_json::from_slice::<Header>(bytes).is_ok_and(|header| header.version > VERSION)
 }
 
@@ -4188,6 +4191,20 @@ mod tests {
         store.save(None).expect("deleted");
         assert_eq!(file.load().0.default_output, None);
         assert!(DefaultRecordFile(None).save(None).is_err());
+    }
+
+    /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.
+    #[test]
+    fn a_settings_file_that_starts_with_a_byte_order_mark_reads() {
+        let path = test_dir("settings-bom").join(FILE_NAME);
+        let json = every_field().to_json();
+        fs::write(&path, format!("\u{feff}{json}")).expect("written");
+        let (read, loaded) = SettingsFile::at(path).load();
+        assert!(!matches!(loaded, Loaded::Ignored(_)), "{loaded:?}");
+        assert_eq!(read, Settings::from_json(&json).expect("reads").0);
+        assert!(written_by_a_newer_build(
+            format!("\u{feff}{{\"version\": {}}}", VERSION + 1).as_bytes()
+        ));
     }
 
     // covers: S469

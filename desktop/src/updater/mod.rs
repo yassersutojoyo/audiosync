@@ -364,7 +364,15 @@ impl Updater {
                             self.set_notice(Some(UpdaterNotice::UpToDate {
                                 running: self.env.running.to_string(),
                             }));
-                        } else if matches!(self.notice, Some(UpdaterNotice::Available { .. })) {
+                        } else if matches!(
+                            self.notice,
+                            Some(
+                                UpdaterNotice::Available { .. }
+                                    | UpdaterNotice::DownloadFailed
+                                    | UpdaterNotice::DiskFull
+                                    | UpdaterNotice::InUse
+                            )
+                        ) {
                             self.set_notice(None);
                         }
                     }
@@ -1522,6 +1530,14 @@ pub mod tests {
         assert_eq!(updater.notice(), None);
         updater.press(UpdaterButton::Download);
         assert_eq!(updater.work, Work::Idle);
+        updater.set_notice(Some(UpdaterNotice::DownloadFailed));
+        updater.periodic_check(true, Some(now), now + 48 * 3600);
+        updater.wait();
+        assert_eq!(
+            updater.notice(),
+            None,
+            "its Try Again has nothing to install"
+        );
     }
 
     #[test]
