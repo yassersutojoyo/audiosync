@@ -358,10 +358,14 @@ impl Updater {
                     }
                     Checked::UpToDate => {
                         polled.checked = true;
+                        // A version pulled from the feed after it was offered.
+                        self.offered = None;
                         if manual {
                             self.set_notice(Some(UpdaterNotice::UpToDate {
                                 running: self.env.running.to_string(),
                             }));
+                        } else if matches!(self.notice, Some(UpdaterNotice::Available { .. })) {
+                            self.set_notice(None);
                         }
                     }
                     Checked::Unreachable if manual => {
@@ -1499,6 +1503,27 @@ pub mod tests {
     }
 
     // covers: S305
+    /// A version pulled from the feed after it was offered is no longer
+    /// offered, nor installed by a Download still on screen.
+    #[test]
+    fn a_later_check_that_finds_no_update_withdraws_the_offered_one() {
+        let (mut updater, fetch) = updater("withdrawn");
+        let now = 1_800_000_000;
+        updater.launch_check(true, None, now);
+        updater.wait();
+        assert!(matches!(
+            updater.notice(),
+            Some(UpdaterNotice::Available { .. })
+        ));
+        Arc::get_mut(&mut updater.env).unwrap().running = Version::parse("0.9.0").unwrap();
+        updater.periodic_check(true, Some(now), now + 24 * 3600);
+        updater.wait();
+        assert_eq!(fetch.asked.lock().unwrap().len(), 2);
+        assert_eq!(updater.notice(), None);
+        updater.press(UpdaterButton::Download);
+        assert_eq!(updater.work, Work::Idle);
+    }
+
     #[test]
     fn the_check_while_running_waits_a_day_after_the_launch_check() {
         let (mut updater, fetch) = updater("periodic");
