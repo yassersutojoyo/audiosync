@@ -921,6 +921,9 @@ pub struct Controller<D: Driver> {
     /// Whether the last listing worked: false before the first one and after
     /// a failed one, so the next refresh lists again.
     listing_ok: bool,
+    /// Whether a change of the outputs still owes its volume listeners a
+    /// renewal (S202): one whose listing failed renews at the next that works.
+    renew_owed: bool,
     session: Option<Session<D>>,
     /// The equalizer settings, for the running session and the next.
     equalizer: EqSettings,
@@ -1245,6 +1248,7 @@ impl<D: Driver> Controller<D> {
             network_hold_backs: (0.0, 0.0),
             present: Vec::new(),
             listing_ok: false,
+            renew_owed: false,
             session: None,
             equalizer: EqSettings::default(),
             input_pairs: BTreeMap::new(),
@@ -2516,7 +2520,9 @@ impl<D: Driver> Controller<D> {
             }
             // A device unplugged and plugged in again (or whose stream
             // ended) may be listed as before, without its volume listener.
-            if (force || notified) && listed.is_ok() {
+            self.renew_owed |= force || notified;
+            if self.renew_owed && listed.is_ok() {
+                self.renew_owed = false;
                 self.renew_device_volumes();
             }
             self.reopen_listed_input();

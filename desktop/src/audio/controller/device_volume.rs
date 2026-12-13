@@ -854,6 +854,26 @@ mod tests {
 
     // covers: S195, S202
     #[test]
+    fn an_output_replugged_while_the_listing_fails_is_followed_again_at_the_next_listing() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.poll();
+        backend.disconnect_output(SPEAKERS);
+        backend.set_output_level(SPEAKERS, 0.25);
+        backend.connect_output(SPEAKERS, "Speakers");
+        backend.fail_listing(Some(BackendError::System {
+            call: "IMMDeviceEnumerator::EnumAudioEndpoints",
+            code: -1,
+        }));
+        backend.poll();
+        backend.fail_listing(None);
+        backend.poll();
+        assert_eq!(record.watched(), [HEADPHONES, SPEAKERS]);
+        assert_eq!(device_volume(&backend, SPEAKERS), at(0.25, false));
+    }
+
+    // covers: S195, S202
+    #[test]
     fn an_output_whose_volume_listener_doesnt_answer_shows_no_device_volume_until_a_later_try() {
         let dir = test_dir("controller-device-volume-stalled");
         let log = DebugLog::new(Some(dir.join(FILE_NAME)));
