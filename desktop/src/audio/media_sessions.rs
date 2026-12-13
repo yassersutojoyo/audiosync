@@ -441,7 +441,8 @@ struct Reader<L> {
     uncovered: Option<String>,
     /// The hash of each track's thumbnail as read.
     covers: HashMap<String, u64>,
-    /// By app: the album and cover hash of the track shown last.
+    /// By app: the album (the track's key when it has none, as a browser
+    /// video) and cover hash of the track shown last.
     last_cover: HashMap<String, (String, u64)>,
     /// A track whose thumbnail is still another album's, and since when.
     /// Its cover isn't kept, so it is read again until it changes.
@@ -784,7 +785,7 @@ impl<L: SessionList> Reader<L> {
         std::hash::Hash::hash(&image, &mut hasher);
         let hash = std::hash::Hasher::finish(&hasher);
         if let Some((album, last)) = self.last_cover.get(&session.app_id)
-            && *album != session.album
+            && album != cover_group(session, key)
             && *last == hash
         {
             let since = match &self.stale {
@@ -825,8 +826,10 @@ impl<L: SessionList> Reader<L> {
         if let Some(hash) = self.covers.get(key)
             && !self.held_back(key)
         {
-            self.last_cover
-                .insert(session.app_id.clone(), (session.album.clone(), *hash));
+            self.last_cover.insert(
+                session.app_id.clone(),
+                (cover_group(session, key).to_owned(), *hash),
+            );
         }
     }
 
@@ -872,6 +875,16 @@ impl<L: SessionList> Reader<L> {
 
 fn track_key(session: &MediaSession) -> String {
     format!("{}|{}|{}", session.app_id, session.title, session.album)
+}
+
+/// What a track shares its cover with: its album, or only itself when it
+/// has none.
+fn cover_group<'a>(session: &'a MediaSession, key: &'a str) -> &'a str {
+    if session.album.is_empty() {
+        key
+    } else {
+        &session.album
+    }
 }
 
 #[cfg(test)]
@@ -1204,6 +1217,34 @@ mod tests {
             track.and_then(|track| track.artwork),
             Some(FittedArtwork::single(JPEG.into()))
         );
+    }
+
+    /// A browser video has no album, so two videos are told apart by title.
+    #[test]
+    fn a_video_with_no_album_that_comes_before_its_thumbnail_never_keeps_the_last_cover() {
+        let (fake, _) = fake(Thumbnail::Other);
+        let mut reader = Reader::new(fake);
+        let video = |title: &str| MediaSession {
+            app_id: "chrome.exe".to_owned(),
+            title: title.to_owned(),
+            album: String::new(),
+            ..playing()
+        };
+        reader.sessions.sessions[0] = video("First video");
+        assert!(
+            poll(&mut reader)
+                .1
+                .is_some_and(|card| card.artwork.is_some())
+        );
+        reader.sessions.sessions[0] = video("Next video");
+        let (track, card) = poll(&mut reader);
+        let card = card.expect("the card shows");
+        assert_eq!(card.title, "Next video");
+        assert!(
+            card.artwork.is_none(),
+            "the last video's cover is not this one's"
+        );
+        assert!(track.is_some_and(|track| track.artwork.is_none()));
     }
 
     /// The cover a new song is checked against is the one shown last, also
