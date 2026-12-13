@@ -20295,6 +20295,27 @@ do {
           "\(lvmSettings.systemVolumesRemembered) \(lvmSettings.systemVolumesFound) \(lvmSettings.systemVolumesLeft)")
 }
 
+// An output whose device left the Core Audio list keeps its found level: localDevices keeps every output once
+// listed, so reading listed-ness from it erased the level of AirPods that disconnected, or were away at quit.
+do {
+    let unlistedOutputs = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Outputs.swift", encoding: .utf8)) ?? ""
+    let unlistedVolumes = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+DeviceVolume.swift", encoding: .utf8)) ?? ""
+    func unlistedBody(_ name: String, _ text: String) -> String {
+        text.components(separatedBy: name).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let unlistedReconcile = unlistedBody("func reconcileLocal(", unlistedOutputs)
+    let unlistedPrunes = unlistedReconcile.contains("localDevices = ") || unlistedReconcile.contains("localDevices.removeValue")
+        || unlistedReconcile.contains("localDevices.filter")
+    let unlistedFollow = unlistedBody("func followLocalVolumes(", unlistedVolumes)
+    let unlistedPutBack = unlistedBody("func putBackLocalVolumes(", unlistedVolumes)
+    let unlistedByMemory = unlistedFollow.contains("localDevices[$0] != nil")
+        || unlistedPutBack.contains("guard let device = localDevices[uid]")
+    check(!unlistedReconcile.isEmpty && !unlistedFollow.isEmpty && !unlistedPutBack.isEmpty
+            && (unlistedPrunes || !unlistedByMemory),
+          "macOS volume: an output whose device left the list keeps its found level until it is listed again",
+          "reconcileLocal prunes localDevices: \(unlistedPrunes); listed-ness read from localDevices: \(unlistedByMemory)")
+}
+
 // MARK: The built-in speakers' row shows and sets their macOS volume (SystemVolumeCue in WindowRules.swift)
 do {
     let svcPercents = [0.6, 0.004, 0.996, 1.4, -0.2, 0.125].map(SystemVolumeCue.percent)
