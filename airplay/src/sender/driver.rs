@@ -324,6 +324,10 @@ struct Speaker {
     /// The receiver closed its session and it hasn't played since, so a
     /// Busy answer means it was taken (P249).
     after_close: bool,
+    /// Its session was lost without that close and it hasn't played since,
+    /// so a Busy answer is probed for another sender: the `gid` advertised
+    /// at the loss (P266).
+    after_loss: Option<Option<String>>,
 }
 
 impl Speaker {
@@ -356,6 +360,7 @@ impl Speaker {
             airplay1_fallback: false,
             evidence: None,
             after_close: false,
+            after_loss: None,
         }
     }
 
@@ -1544,6 +1549,7 @@ impl Driver {
         active.played = true;
         speaker.backoff.on_playing();
         speaker.after_close = false;
+        speaker.after_loss = None;
         self.stream_ids.insert(id, key.clone());
         self.emit_speaker(key, SpeakerEvent::State(SpeakerState::Playing));
         self.send_now_playing(key, now);
@@ -1602,6 +1608,11 @@ impl Driver {
         let plain = !closing && !alac_retry && !path_switch && !fallback && !settling;
         let held = plain && played && self.evidence_window.is_some() && error.closed_by_receiver();
         let taken = plain && error.kind == ErrorKind::Busy && speaker.after_close;
+        let probe =
+            plain && error.kind == ErrorKind::Busy && !taken && speaker.after_loss.is_some();
+        if plain && !held && error.kind == ErrorKind::Lost && speaker.after_loss.is_none() {
+            speaker.after_loss = Some(speaker.device.group_keys().gid.clone());
+        }
         let retry_at = if closing || held || taken {
             None
         } else if alac_retry || path_switch || fallback {
@@ -1633,6 +1644,8 @@ impl Driver {
         };
         if held || taken {
             self.yield_speaker(key, held, now);
+        } else if probe && self.busy_evidence(key, now) {
+            return;
         } else if fallback {
             self.log_fallback(key, error.kind);
         } else {
@@ -1732,11 +1745,63 @@ impl Driver {
         }
     }
 
-    /// An answer to a speaker's `/info` probe (P249 (b)).
-    fn info_answer(&mut self, probe: SessionKey, body: Option<Vec<u8>>) {
+    /// A Busy answer after a plain loss: Taken when the TXT record shows
+    /// another sender, else one `/info` probe unless one is open (P266).
+    fn busy_evidence(&mut self, key: &DeviceKey, now: Instant) -> bool {
+        let Some(speaker) = self.speakers.get(key) else {
+            return false;
+        };
+        let gid = speaker.after_loss.as_ref().and_then(Option::as_deref);
+        if let Some(group) = crate::takeover::foreign_group(&speaker.device, gid, &self.own_groups)
+        {
+            self.taken_after_loss(key, group, now);
+            return true;
+        }
+        let address = (speaker.device.airplay_socket_addrs().into_iter())
+            .chain(speaker.device.connect_socket_addrs())
+            .next();
+        if let Some(address) = address
+            && !self.info_probes.values().any(|probed| probed == key)
+        {
+            self.probe_info(key, address);
+        }
+        false
+    }
+
+    /// Another sender has a speaker waiting to retry after a loss: the retry
+    /// is cancelled and no session starts until the host asks (P266).
+    fn taken_after_loss(&mut self, key: &DeviceKey, group: String, now: Instant) {
+        let Some(speaker) = self.speakers.get_mut(key) else {
+            return;
+        };
+        if !matches!(speaker.phase, Phase::Waiting(_)) {
+            return;
+        }
+        speaker.phase = Phase::Failed;
+        speaker.after_loss = None;
+        let place = std::mem::take(&mut speaker.ap2_retry);
+        let report = TakeoverReport::Taken { group: Some(group) };
+        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+        if place {
+            self.wake_ap2_waiter(now);
+        }
+    }
+
+    /// An answer to a speaker's `/info` probe (P249 (b), P266).
+    fn info_answer(&mut self, probe: SessionKey, body: Option<Vec<u8>>, now: Instant) {
         let (Some(key), Some(body)) = (self.info_probes.remove(&probe), body) else {
             return;
         };
+        let after_loss = (self.speakers.get(&key))
+            .filter(|speaker| speaker.evidence.is_none())
+            .and_then(|speaker| speaker.after_loss.clone());
+        if let Some(gid) = after_loss {
+            let found = crate::takeover::info_evidence(&body, gid.as_deref(), &self.own_groups);
+            if let Some(group) = found {
+                self.taken_after_loss(&key, group, now);
+            }
+            return;
+        }
         self.evidence_found(&key, |gid, own| {
             crate::takeover::info_evidence(&body, gid, own)
         });
@@ -2048,7 +2113,7 @@ impl Driver {
             return;
         }
         if let IoEvent::Info { probe, body } = event {
-            return self.info_answer(probe, body);
+            return self.info_answer(probe, body, now);
         }
         let session = match &event {
             IoEvent::Connected { session, .. }
@@ -3965,6 +4030,7 @@ mod tests {
                 airplay1_fallback: false,
                 evidence: None,
                 after_close: false,
+                after_loss: None,
             },
         );
 
@@ -4130,6 +4196,7 @@ mod tests {
                 airplay1_fallback: false,
                 evidence: None,
                 after_close: false,
+                after_loss: None,
             },
         );
 

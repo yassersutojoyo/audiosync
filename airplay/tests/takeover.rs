@@ -136,9 +136,15 @@ struct Rig {
 /// A speaker playing over AirPlay 1 whose `_airplay._tcp` record advertises
 /// its own `pi` as `gid`, with the evidence window `window`.
 fn playing(window: Duration) -> Rig {
+    playing_with(Some(window))
+}
+
+/// As [`playing`]; with no evidence window the receiver's close is a plain
+/// loss, retried on the P142 schedule.
+fn playing_with(evidence_window: Option<Duration>) -> Rig {
     let receiver = NetReceiver::start(Behavior::default());
     let config = SenderConfig {
-        evidence_window: Some(window),
+        evidence_window,
         ..SenderConfig::default()
     };
     let (sender, writer) = Sender::start(config).expect("the sender starts");
@@ -557,4 +563,78 @@ fn a_take_back_during_teardown_reads_taken() {
         )),
         "{after:?}"
     );
+}
+
+/// The body of an `/info` answer with bit 17 and `gid`.
+fn held_info(gid: &str) -> Vec<u8> {
+    let info = [
+        ("statusFlags", Value::Integer(0x20004.into())),
+        ("gid", Value::String(gid.to_owned())),
+        ("pi", Value::String(PI.to_owned())),
+    ];
+    let info = info.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    bodies::binary(Value::Dictionary(info))
+}
+
+/// Loses the session without the receiver's close of P249, then answers
+/// every attempt Busy and `GET /info` with `info`, for `seconds`.
+fn busy_after_loss(info: Vec<u8>, seconds: u64) -> (Rig, usize) {
+    let mut rig = playing_with(None);
+    let seen = rig.events.of(&rig.key).len();
+    let busy = [("ANNOUNCE".to_owned(), 453)];
+    rig.receiver.behavior().status.extend(busy);
+    rig.receiver.behavior().info = Some(info);
+    rig.receiver.kill();
+    let until = Instant::now() + Duration::from_secs(seconds);
+    watch(&mut rig.events, &rig.sender, until);
+    (rig, seen)
+}
+
+// A Busy answer after a plain loss whose one `/info` probe shows another
+// sender's group: Taken, and no attempt follows.
+// covers: P266
+#[test]
+fn a_busy_answer_after_a_loss_with_a_foreign_group_is_taken() {
+    let _serial = serial();
+    let (rig, seen) = busy_after_loss(held_info(FOREIGN), 6);
+    let after = &rig.events.of(&rig.key)[seen..];
+    let foreign = SpeakerEvent::Takeover(TakeoverReport::Taken {
+        group: Some(FOREIGN.to_owned()),
+    });
+    let Some(taken) = after.iter().position(|event| *event == foreign) else {
+        panic!("{after:?}");
+    };
+    assert_eq!(
+        retries_or_connects(&rig.events, &rig.key, seen + taken + 1),
+        []
+    );
+    assert_eq!(info_requests(&rig.receiver), 1);
+    rig.sender.shutdown();
+}
+
+// Without foreign evidence (bit 17 with the receiver's own `pi` as `gid`)
+// a Busy answer after a plain loss is the ordinary one: each is probed
+// once and the retries go on.
+// covers: P266
+#[test]
+fn a_busy_answer_after_a_loss_without_evidence_is_retried() {
+    let _serial = serial();
+    let (rig, seen) = busy_after_loss(held_info(PI), 8);
+    let after = &rig.events.of(&rig.key)[seen..];
+    assert!(
+        !after
+            .iter()
+            .any(|event| matches!(event, SpeakerEvent::Takeover(_))),
+        "{after:?}"
+    );
+    let busy = after
+        .iter()
+        .filter(|event| {
+            matches!(event,
+            SpeakerEvent::Error(e) if e.reason == UserReason::Busy && e.retry_at.is_some())
+        })
+        .count();
+    assert!(busy >= 2, "{after:?}");
+    assert!((1..=busy).contains(&info_requests(&rig.receiver)));
+    rig.sender.shutdown();
 }

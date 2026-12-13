@@ -1049,6 +1049,7 @@ impl Driver {
                 if let Some(speaker) = self.speakers.get_mut(key) {
                     speaker.backoff.on_playing();
                     speaker.after_close = false;
+                    speaker.after_loss = None;
                 }
                 self.emit_speaker(key, SpeakerEvent::State(SpeakerState::Playing));
                 // Ready follows the stream SETUP answer and FLUSH (P123).
