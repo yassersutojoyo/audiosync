@@ -20257,6 +20257,14 @@ do {
           "macOS volume: an output that started without a level read keeps its level until it is switched off",
           "\(String(describing: lvmRetryUnread)) \(String(describing: lvmRetryRead)) \(lvmRetry)")
 
+    var lvmFailed = LocalVolumeMemory(remembered: ["f": 0.6], found: [:], left: ["f": 0.18])
+    _ = lvmFailed.switchedOn("f", current: nil)
+    lvmFailed.startRefused("f")
+    let lvmFailedRead = lvmFailed.switchedOn("f", current: 0.18)
+    check(lvmFailedRead == 0.6,
+          "macOS volume: a failed start without a level read leaves the remembered level to the next start try",
+          "\(String(describing: lvmFailedRead)) \(lvmFailed)")
+
     var lvmChosen = LocalVolumeMemory()
     lvmChosen.chosen("e", level: 0.5)
     check(lvmChosen.switchedOn("e", current: 0.5) == nil && lvmChosen.remembered["e"] == 0.5,

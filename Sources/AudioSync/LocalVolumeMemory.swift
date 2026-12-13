@@ -21,6 +21,8 @@ struct LocalVolumeMemory: Equatable {
     private(set) var left: [String: Double]
     /// The outputs playing through AudioSync now.
     private(set) var playing: Set<String> = []
+    /// Playing outputs whose level couldn't be read at their start.
+    private var unread: Set<String> = []
 
     init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
         self.remembered = remembered
@@ -34,7 +36,10 @@ struct LocalVolumeMemory: Equatable {
     mutating func switchedOn(_ uid: String, current: Double?) -> Double? {
         guard !playing.contains(uid) else { return nil }
         playing.insert(uid)
-        guard let current else { return nil }
+        guard let current else {
+            unread.insert(uid)
+            return nil
+        }
         // One a crash left set keeps the level it had before AudioSync.
         if found[uid] == nil { found[uid] = current }
         guard let level = remembered[uid], let was = left[uid], abs(was - current) < 0.001 else {
@@ -52,6 +57,12 @@ struct LocalVolumeMemory: Equatable {
         guard let level = remembered.removeValue(forKey: old) else { return }
         remembered[new] = level
         left[new] = current
+    }
+
+    /// Output `uid`'s start failed: one whose level couldn't be read leaves
+    /// the decision to the next start try, which may read it.
+    mutating func startRefused(_ uid: String) {
+        if unread.remove(uid) != nil { playing.remove(uid) }
     }
 
     /// The device refused the level `switchedOn` returned: it keeps its own,
@@ -75,6 +86,7 @@ struct LocalVolumeMemory: Equatable {
     /// Output `uid` stopped playing (switched off, streaming stopped or
     /// AudioSync quits): returns the level to put back, nil to leave it.
     mutating func switchedOff(_ uid: String) -> Double? {
+        unread.remove(uid)
         guard playing.remove(uid) != nil else { return nil }
         left[uid] = found[uid]
         return found.removeValue(forKey: uid)
