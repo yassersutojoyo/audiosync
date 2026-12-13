@@ -7,10 +7,10 @@
 
 mod common;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::net::{SocketAddr, TcpStream};
-use std::os::windows::io::{FromRawSocket, IntoRawSocket, RawSocket};
+use std::os::windows::io::{AsRawSocket, FromRawSocket, IntoRawSocket, RawSocket};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -35,8 +35,26 @@ const PCM_TXT: &[&str] = &[
     "md=0,1,2",
 ];
 
+type Handle = *mut std::ffi::c_void;
+
 unsafe extern "system" {
-    fn GetHandleInformation(handle: *mut std::ffi::c_void, flags: *mut u32) -> i32;
+    fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+    fn GetCurrentProcess() -> Handle;
+    fn DuplicateHandle(
+        source_process: Handle,
+        source: Handle,
+        target_process: Handle,
+        target: *mut Handle,
+        access: u32,
+        inherit: i32,
+        options: u32,
+    ) -> i32;
+    fn CloseHandle(handle: Handle) -> i32;
+}
+
+#[link(name = "kernelbase", kind = "raw-dylib")]
+unsafe extern "system" {
+    fn CompareObjectHandles(first: Handle, second: Handle) -> i32;
 }
 
 /// The handle values this process has open. Asks the handle table only,
@@ -47,18 +65,70 @@ fn open_handles() -> BTreeSet<u64> {
         .filter(|&handle| {
             let mut flags = 0;
             // SAFETY: a value that is no handle only fails the call.
-            unsafe { GetHandleInformation(handle as *mut _, &mut flags) != 0 }
+            unsafe { GetHandleInformation(handle as Handle, &mut flags) != 0 }
         })
         .collect()
+}
+
+/// The handles open at one moment, each with a duplicate of its own, so a
+/// value closed and reused since then is told apart from the old handle.
+struct Snapshot(BTreeMap<u64, usize>);
+
+impl Snapshot {
+    fn take() -> Self {
+        let mut held = BTreeMap::new();
+        for handle in open_handles() {
+            let mut duplicate = std::ptr::null_mut();
+            // SAFETY: duplicating asks the handle table only. A handle that
+            // cannot be duplicated is kept as old (0), so it is never walked.
+            let ok = unsafe {
+                DuplicateHandle(
+                    GetCurrentProcess(),
+                    handle as Handle,
+                    GetCurrentProcess(),
+                    &mut duplicate,
+                    0,
+                    0,
+                    2, // DUPLICATE_SAME_ACCESS
+                ) != 0
+            };
+            held.insert(handle, if ok { duplicate as usize } else { 0 });
+        }
+        Snapshot(held)
+    }
+
+    /// Whether `handle` is still the object it was when the snapshot was
+    /// taken, or one of the snapshot's own duplicates.
+    fn holds(&self, handle: u64) -> bool {
+        if self.0.values().any(|&d| d as u64 == handle) {
+            return true;
+        }
+        self.0.get(&handle).is_some_and(|&duplicate| {
+            if duplicate == 0 {
+                return true;
+            }
+            // SAFETY: both are handles of this process; comparing does no I/O.
+            unsafe { CompareObjectHandles(duplicate as Handle, handle as Handle) != 0 }
+        })
+    }
+}
+
+impl Drop for Snapshot {
+    fn drop(&mut self) {
+        for &duplicate in self.0.values().filter(|&&d| d != 0) {
+            // SAFETY: each duplicate is owned by the snapshot alone.
+            unsafe { CloseHandle(duplicate as Handle) };
+        }
+    }
 }
 
 /// Closes every socket handle opened since `before` and connected to
 /// `peer`; returns how many it found (the reader and the writer hold one
 /// each). Asking an older pipe handle for a peer while another thread
 /// reads it waits for that read, which held CI for an hour.
-fn close_handles_to(peer: SocketAddr, before: &BTreeSet<u64>) -> usize {
+fn close_handles_to(peer: SocketAddr, before: &Snapshot) -> usize {
     let mut found = 0;
-    for &handle in open_handles().difference(before) {
+    for handle in open_handles().into_iter().filter(|&h| !before.holds(h)) {
         // SAFETY: the handle is only asked for its peer; a value that is no
         // socket answers with an error and is handed back unclosed.
         let stream = unsafe { TcpStream::from_raw_socket(handle as RawSocket) };
@@ -86,7 +156,11 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
     let mut events = Events::default();
     let key = DeviceKey::Id(DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, 1]));
     let device: Device = receiver.device(1, PCM_TXT);
-    let before = open_handles();
+    // Handles other threads close meanwhile give their values to the
+    // sender's new sockets, as in the control test below.
+    let freed_meanwhile: Vec<_> = (0..256).map(|_| std::io::pipe().expect("a pipe")).collect();
+    let before = Snapshot::take();
+    drop(freed_meanwhile);
     sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
     assert!(
         events
@@ -137,13 +211,16 @@ fn a_local_socket_error_is_not_a_close_by_the_receiver() {
 fn a_receive_on_a_handle_closed_behind_it_fails_with_a_local_error() {
     let _serial = serial();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("binds");
-    let before = open_handles();
+    // Another thread may close a handle meanwhile (libtest's handle of the
+    // test before, a leaked sender), and Windows gives its value to `ours`.
+    let freed_meanwhile = std::io::pipe().expect("a pipe");
+    drop(freed_meanwhile);
     let ours = TcpStream::connect(listener.local_addr().expect("address")).expect("connects");
     let (_theirs, _) = listener.accept().expect("accepts");
-    assert_eq!(
-        close_handles_to(ours.peer_addr().expect("peer"), &before),
-        1
-    );
+    // The test owns `ours`, so it closes that handle by value: a snapshot
+    // walk would take a reused value for an old handle.
+    // SAFETY: `ours` is forgotten after the peek, so it is closed only here.
+    drop(unsafe { TcpStream::from_raw_socket(ours.as_raw_socket()) });
     let (tx, rx) = mpsc::channel();
     thread::spawn(move || {
         let _ = tx.send(ours.peek(&mut [0u8; 16]).map_err(|e| e.raw_os_error()));
@@ -168,7 +245,7 @@ fn the_handle_walk_never_waits_on_a_handle_held_in_a_read() {
         let _ = reader.read(&mut [0u8; 1]);
     });
     thread::sleep(Duration::from_millis(200));
-    let before = open_handles();
+    let before = Snapshot::take();
     let (done, walked) = mpsc::channel();
     let address = listener.local_addr().expect("address");
     thread::spawn(move || {
