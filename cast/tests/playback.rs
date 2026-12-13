@@ -804,7 +804,7 @@ fn diagnostics_count_drift_and_resync_is_only_the_users() {
     });
     let first = diagnostics(&seen).expect("diagnostics");
     assert!(first.sent > Duration::from_millis(300), "{first:?}");
-    assert_eq!(first.current_time, Some(1.5));
+    assert_eq!(first.current_time, Some(0.0));
     assert_eq!(
         first.player_state,
         Some(audiosync_cast::media::PlayerState::Playing)
@@ -1218,8 +1218,9 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
-    // A host that runs the session late, as a busy macOS runner did.
-    thread::sleep(Duration::from_secs(1));
+    // A host that runs the session late, as busy macOS runners do: its
+    // first poll comes after the stand-still began.
+    thread::sleep(Duration::from_secs(2));
     let mut lag_reloads = 0;
     let mut last = None;
     let until = Instant::now() + Duration::from_secs(12);
@@ -1248,6 +1249,35 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         "loaded again during the stand-still, {:?} after the first LOAD",
         loads[1].duration_since(loads[0])
     );
+}
+
+// covers: C143
+#[test]
+fn a_playing_position_above_the_polls_still_lets_a_stand_still_bring_a_reload() {
+    // A stale PLAYING position of 1.5; the polls start near 0, play 0.2 s
+    // and stand still for 3 s.
+    let device = FakeDevice::start(Behavior {
+        hold_position: Some((0.2, Duration::from_secs(3))),
+        playing_position: 1.5,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(LagRule {
+        poll: Duration::from_millis(100),
+        settle: Duration::from_secs(2),
+        margin: Duration::from_secs(1),
+        confirm: Duration::from_millis(300),
+        spacing: Duration::from_secs(60),
+        ..LagRule::default()
+    });
+    let until = Instant::now() + Duration::from_secs(12);
+    while Instant::now() < until && count(&device, NS_MEDIA, "LOAD") < 2 {
+        session.run_for(Duration::from_millis(50));
+    }
+    let reloaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    assert_eq!(reloaded, 2, "a stand-still after a stale PLAYING position");
 }
 
 // covers: C143

@@ -152,6 +152,8 @@ pub struct Behavior {
     /// The position of the first `LOAD` that plays stands still at `.0` s
     /// for `.1` and then moves on, timed by the device's own clock (C143).
     pub hold_position: Option<(f64, Duration)>,
+    /// The position the `PLAYING` status after a `LOAD` gives.
+    pub playing_position: f64,
 }
 
 impl Default for Behavior {
@@ -179,6 +181,7 @@ impl Default for Behavior {
             read_pace: None,
             on_auth: OnAuth::Decline,
             hold_position: None,
+            playing_position: 0.0,
         }
     }
 }
@@ -847,11 +850,21 @@ impl Device {
                 let fetches = Arc::clone(&self.fetches);
                 let commands = self.commands.clone();
                 let pace = self.behavior.read_pace;
+                let playing_position = self.behavior.playing_position;
                 let rate = Arc::clone(&self.play_rate);
                 thread::spawn(move || {
                     fetch(&url, &fetches, &stop, &cut, pace, &rate, || {
                         if play {
-                            let playing = media_status(&transport, 0, session, "PLAYING", None);
+                            let playing = json_message(
+                                &transport,
+                                "*",
+                                NS_MEDIA,
+                                json!({"type": "MEDIA_STATUS", "requestId": 0, "status": [{
+                                    "mediaSessionId": session,
+                                    "playerState": "PLAYING",
+                                    "currentTime": playing_position,
+                                }]}),
+                            );
                             let _ = commands.send(Command::Send(playing));
                         }
                     })

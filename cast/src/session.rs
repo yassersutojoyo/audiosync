@@ -805,7 +805,11 @@ impl CastSession {
             .current_time
             .filter(|time| time.is_finite() && *time >= 0.0)
         {
-            let first = *self.first_position.get_or_insert(time);
+            // A poll below a stale PLAYING position starts the count again.
+            let first = match self.first_position {
+                Some(first) if first <= time => first,
+                _ => *self.first_position.insert(time),
+            };
             self.position_moved |= time >= first + rule.settle.as_secs_f64() / 2.0;
             if time > first {
                 // Audio the sender dropped while the device read nothing is no stand-still.
@@ -1127,7 +1131,13 @@ impl CastSession {
         self.playing_since = Instant::now();
         self.next_position_poll = self.playing_since + self.lag_rule.poll;
         self.lag_baseline = None;
-        self.first_position = None;
+        // The PLAYING status's own position, so the first poll inside a
+        // stand-still already shows the position moved (C143).
+        self.first_position = self
+            .last_media
+            .as_ref()
+            .and_then(|media| media.current_time)
+            .filter(|time| time.is_finite() && *time >= 0.0);
         self.position_moved = false;
         self.moving_since = None;
         self.lag_over_since = None;
