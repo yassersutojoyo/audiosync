@@ -535,6 +535,7 @@ extension AppDelegate {
         // mode refuses every start) is a stall in a row: the speaker stays on (S334).
         var failures: [LocalOutputSync.Failure] = []
         for failure in applied.failures {
+            localVolumeMemory.startRefused(failure.uid)
             switch stallRetry.failed(failure, afterStall: afterStall.contains(failure.uid), nowS: now) {
             case .retry(let retryAt):
                 DebugTrace.log("[AudioSync] output \(engine.outputNumber(failure.uid)) not reopened after a stall: "
