@@ -1322,7 +1322,7 @@ impl AscAirPlay {
                     SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
                 ) && let Some(owner) = self.reporting_for(&id)
                 {
-                    self.on_demand.answered(&owner);
+                    self.on_demand.answered(&owner, &id);
                 }
                 // P184 stops reads for one session only: the next one is
                 // asked again.
@@ -1953,7 +1953,9 @@ impl AscAirPlay {
         };
         let now = self.demand_now(at);
         match report {
-            TakeoverReport::ClosedByReceiver => self.on_demand.closed_by_receiver(&owner),
+            TakeoverReport::ClosedByReceiver => {
+                self.on_demand.closed_by_receiver(&owner, &id.to_owned())
+            }
             TakeoverReport::Taken { .. } => {
                 self.on_demand.taken(&owner, now);
                 self.let_go(owner, true);
@@ -3701,7 +3703,8 @@ pub unsafe extern "C" fn asc_airplay_demand_answered(airplay: *mut AscAirPlay, i
     // call uses now.
     unsafe {
         live(airplay, (), |airplay| {
-            airplay.on_demand.answered(&id.to_owned())
+            let id = id.to_owned();
+            airplay.on_demand.answered(&id, &id);
         })
     }
 }
@@ -12172,6 +12175,46 @@ mod tests {
             });
         }
         assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // Each member of a pair is its own receiver: one member answering after
+    // the wake proves nothing about the other, whose close is still the
+    // sleep's loss and retried, not a takeover of the whole pair.
+    // covers: S482
+    #[test]
+    fn a_pair_members_close_at_the_wake_is_retried_after_the_other_member_answered() {
+        let mut handle = create_with(quiet);
+        let (left, right) = (pair_member(0x1A, "0x2004"), pair_member(0x1B, "0x4"));
+        let found = audiosync_airplay::targets::find_targets([&left, &right]);
+        let pair = found.first().cloned().expect("a pair");
+        let pair_id = pair.id.to_string();
+        inside(handle).airplay2 = true;
+        inside(handle).take_in(SenderEvent::Receiver(ReceiverEvent::Target(
+            TargetChange::Updated(Box::new(pair)),
+        )));
+        let c_id = c_string(&pair_id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0));
+            asc_airplay_set_asleep(handle, true);
+            asc_airplay_set_asleep(handle, false);
+        }
+        inside(handle).take_in(SenderEvent::Speaker {
+            key: left.key.clone(),
+            event: SpeakerEvent::State(SpeakerState::Playing),
+        });
+        for report in [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence] {
+            inside(handle).take_in(SenderEvent::Speaker {
+                key: right.key.clone(),
+                event: SpeakerEvent::Takeover(report),
+            });
+        }
+        assert_eq!(
+            inside(handle).on_demand.status(&pair_id),
+            Some(on_demand::Status::Active)
+        );
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }

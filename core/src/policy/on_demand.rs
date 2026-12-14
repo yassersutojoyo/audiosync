@@ -86,9 +86,10 @@ pub struct OnDemand<K> {
     released: bool,
     speakers: BTreeMap<K, Status>,
     asleep_since: Option<Seconds>,
-    /// Speakers on at a noticed wake that no receiver answer has proven
-    /// since: a close of one is the sleep's loss (S482).
-    unproven: BTreeSet<K>,
+    /// Speakers on at a noticed wake, each with the receivers (a pair's
+    /// members, or the speaker itself) that answered or closed since: a
+    /// receiver's close before its own first answer is the sleep's loss (S482).
+    unproven: BTreeMap<K, BTreeSet<K>>,
     /// When each Closed speaker's receiver closed it.
     closed_at: BTreeMap<K, Seconds>,
     last_window: Seconds,
@@ -107,7 +108,7 @@ impl<K: Ord + Clone> OnDemand<K> {
             released: false,
             speakers: BTreeMap::new(),
             asleep_since: None,
-            unproven: BTreeSet::new(),
+            unproven: BTreeMap::new(),
             closed_at: BTreeMap::new(),
             last_window: now,
         }
@@ -164,18 +165,32 @@ impl<K: Ord + Clone> OnDemand<K> {
         let slept = now - noticed.unwrap_or(self.last_window);
         self.idle_from = (self.idle_from + slept.max(0.0)).min(now);
         if noticed.is_some() {
-            self.unproven = self.speakers.keys().cloned().collect();
+            self.unproven = self
+                .speakers
+                .keys()
+                .map(|key| (key.clone(), BTreeSet::new()))
+                .collect();
         }
     }
 
-    /// The receiver of `key` answered the sender (S482).
-    pub fn answered(&mut self, key: &K) {
-        self.unproven.remove(key);
+    /// Whether `member` of `key` had neither answered nor closed since the
+    /// noticed wake; it has from now on.
+    fn unproven_until_now(&mut self, key: &K, member: &K) -> bool {
+        self.unproven
+            .get_mut(key)
+            .is_some_and(|settled| settled.insert(member.clone()))
     }
 
-    /// The sender reports the receiver closed the connection (P249, C141).
-    pub fn closed_by_receiver(&mut self, key: &K) {
-        let sleep_loss = self.asleep_since.is_some() || self.unproven.remove(key);
+    /// The receiver `member` of `key`, `key` itself for a single speaker,
+    /// answered the sender (S482).
+    pub fn answered(&mut self, key: &K, member: &K) {
+        self.unproven_until_now(key, member);
+    }
+
+    /// The sender reports the receiver `member` of `key`, `key` itself for
+    /// a single speaker, closed the connection (P249, C141).
+    pub fn closed_by_receiver(&mut self, key: &K, member: &K) {
+        let sleep_loss = self.asleep_since.is_some() || self.unproven_until_now(key, member);
         // A pair's later member close never lowers what an earlier one found.
         let retried = matches!(
             self.speakers.get(key),
@@ -199,7 +214,7 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// and launched nothing (C141): a sleep's loss starts again, anything
     /// else waits for sound (S482).
     pub fn quiet_end(&mut self, key: &K, now: Seconds) -> Option<Action<K>> {
-        if self.asleep_since.is_none() && !self.unproven.remove(key) {
+        if self.asleep_since.is_none() && !self.unproven_until_now(key, key) {
             self.taken(key, now);
             return None;
         }
@@ -466,20 +481,59 @@ mod tests {
         let mut now = 0.0;
         let mut policy = OnDemand::new(now);
         policy.switched_on("tv");
-        policy.closed_by_receiver(&"tv");
+        policy.closed_by_receiver(&"tv", &"tv");
         feed(&mut policy, &mut now, 10.0, 0.0);
         assert_eq!(policy.no_evidence(&"tv", now), Some(Action::Release("tv")));
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         feed(&mut policy, &mut now, 2.0, 0.0);
         feed(&mut policy, &mut now, 6.0, LOUD);
         assert_eq!(policy.status(&"tv"), Some(Status::Active));
-        policy.closed_by_receiver(&"tv");
+        policy.closed_by_receiver(&"tv", &"tv");
         assert_eq!(policy.status(&"tv"), Some(Status::Closed { playing: true }));
         feed(&mut policy, &mut now, 10.0, LOUD);
         assert_eq!(policy.no_evidence(&"tv", now), Some(Action::Start("tv")));
         policy.taken(&"tv", now);
         policy.switched_on("tv");
         assert_eq!(policy.status(&"tv"), Some(Status::Active));
+    }
+
+    // After a noticed wake each member of a pair is proven by its own answer
+    // only: the other member's close is the sleep's loss, its own close after
+    // its answer is not.
+    // covers: S482
+    #[test]
+    fn a_pair_member_is_proven_after_a_wake_only_by_its_own_answer() {
+        let mut policy = OnDemand::new(0.0);
+        policy.switched_on("pair");
+        policy.set_asleep(true, 1.0);
+        policy.set_asleep(false, 2.0);
+        policy.answered(&"pair", &"left");
+        policy.closed_by_receiver(&"pair", &"right");
+        assert_eq!(
+            policy.status(&"pair"),
+            Some(Status::Closed { playing: true })
+        );
+        assert_eq!(
+            policy.no_evidence(&"pair", 3.0),
+            Some(Action::Start("pair"))
+        );
+
+        policy.set_asleep(true, 4.0);
+        policy.set_asleep(false, 5.0);
+        policy.answered(&"pair", &"left");
+        policy.closed_by_receiver(&"pair", &"left");
+        assert_eq!(
+            policy.status(&"pair"),
+            Some(Status::Closed { playing: false })
+        );
+        assert_eq!(
+            policy.no_evidence(&"pair", 6.0),
+            Some(Action::Release("pair"))
+        );
+        assert!(matches!(
+            policy.status(&"pair"),
+            Some(Status::Waiting { .. })
+        ));
     }
 
     // T14, T15: blips don't reset the idle clock; the release comes on time,

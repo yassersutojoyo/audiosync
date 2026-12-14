@@ -1212,9 +1212,9 @@ pub struct AirPlaySpeakers {
     take_back: BTreeSet<String>,
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
-    takeovers: Vec<(String, TakeoverReport)>,
+    takeovers: Vec<(String, String, TakeoverReport)>,
     /// Rows whose receiver answered since the last call (S482).
-    answered: Vec<String>,
+    answered: Vec<(String, String)>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
     /// to AirPlay 2, until the sender forgets it (P218).
     airplay1_outcome: BTreeMap<String, ErrorKind>,
@@ -3513,13 +3513,15 @@ impl AirPlaySpeakers {
         }
     }
 
-    /// The sender's takeover reports since the last call, by row (P249).
-    pub fn take_takeovers(&mut self) -> Vec<(String, TakeoverReport)> {
+    /// The sender's takeover reports since the last call, by row and the
+    /// receiver that closed: a pair's member or the row itself (P249).
+    pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
         std::mem::take(&mut self.takeovers)
     }
 
-    /// The rows whose receiver answered since the last call (S482).
-    pub fn take_answered(&mut self) -> Vec<String> {
+    /// The rows whose receiver answered since the last call, each with that
+    /// receiver: a pair's member or the row itself (S482).
+    pub fn take_answered(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.answered)
     }
 
@@ -4694,8 +4696,8 @@ impl AirPlaySpeakers {
             event,
             SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
         ) {
-            self.answered
-                .push(self.row_of(id).unwrap_or_else(|| id.to_owned()));
+            let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
+            self.answered.push((row, id.to_owned()));
         }
         // P184 stops reads for one session only: the next one is asked again.
         if let SpeakerEvent::State(state) = &event
@@ -4914,7 +4916,7 @@ impl AirPlaySpeakers {
                 self.log
                     .log(|| format!("AirPlay speaker {}: {report:?}", self.label(id)));
                 let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
-                self.takeovers.push((row, report));
+                self.takeovers.push((row, id.to_owned(), report));
                 false
             }
             SpeakerEvent::Methods(_) | SpeakerEvent::AudioJack(_) | SpeakerEvent::Path(_) => false,

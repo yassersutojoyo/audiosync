@@ -67,7 +67,7 @@ fn music_started_after_a_quiet_close_brings_the_speaker_back() {
     let mut actions = Vec::new();
     for n in 1..=1400u32 {
         if n == 200 {
-            policy.closed_by_receiver(&key);
+            policy.closed_by_receiver(&key, &key);
         }
         if n == 300 {
             assert!(

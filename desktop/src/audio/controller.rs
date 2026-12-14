@@ -1150,7 +1150,7 @@ impl<D: Driver> Controller<D> {
         }
         let mut actions = Vec::new();
         if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_answered) {
-            self.on_demand.answered(&id);
+            self.on_demand.answered(&id, &id);
         }
         if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
             actions.extend(self.on_demand.quiet_end(&id, now));
@@ -1165,12 +1165,14 @@ impl<D: Driver> Controller<D> {
             .as_mut()
             .map(AirPlaySpeakers::take_answered)
             .unwrap_or_default();
-        for id in &answered {
-            self.on_demand.answered(id);
+        for (id, member) in &answered {
+            self.on_demand.answered(id, member);
         }
-        for (id, report) in takeovers {
+        for (id, member, report) in takeovers {
             match report {
-                TakeoverReport::ClosedByReceiver => self.on_demand.closed_by_receiver(&id),
+                TakeoverReport::ClosedByReceiver => {
+                    self.on_demand.closed_by_receiver(&id, &member);
+                }
                 TakeoverReport::Taken { .. } => {
                     self.on_demand.taken(&id, now);
                     self.let_go(&id, true);

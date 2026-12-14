@@ -5845,7 +5845,7 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
     - If the policy was Playing, the host lets the sender retry as P142 says, and the first attempt comes no earlier than the end of P249's window.
     - A later Busy answer to one of those retries is Taken.
   - **Any other loss** (timeout, unreachable, P141's UDP and timing rules, an unannounced speaker P215, a sleep S412) keeps today's behavior.
-    - A sleep's loss is a speaker's connection ending between the host's sleep notice and its wake, or after that wake before the receiver's first answer to the sender (a playing session, a volume read); it is retried (P142, C141's exception for Cast), never Waiting for sound. A wake found only by the clock (S332) holds nothing, so a close after it is judged as above.
+    - A sleep's loss is a speaker's connection ending between the host's sleep notice and its wake, or after that wake before the receiver's first answer to the sender (a playing session, a volume read); in a pair or group each member is its own receiver, so one member's answer proves nothing about another's close. It is retried (P142, C141's exception for Cast), never Waiting for sound. A wake found only by the clock (S332) holds nothing, so a close after it is judged as above.
     - Each end of a window with no evidence is acted on once. A pair or group reports one per member (P177), and a report that finds the speaker no longer Closed changes nothing.
   - **Leaving Waiting for sound.** Only two things bring the speaker back, and a new session then starts:
     - the user switches the speaker off and on again, or picks it again, however quickly;
