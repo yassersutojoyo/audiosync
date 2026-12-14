@@ -224,7 +224,7 @@ final class DebugLogFile: @unchecked Sendable {
     }
 
     /// Moves the file to `.prev.log` in its folder, replacing an older one, so a
-    /// launch keeps the run before it (S489); a failed move leaves it to `empty()`.
+    /// launch keeps the run before it (S488); a failed move leaves it to `empty()`.
     func keepPrevious() {
         lock.lock()
         defer { lock.unlock() }
