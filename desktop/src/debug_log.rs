@@ -5,8 +5,8 @@
 //! It is off unless the environment sets `AUDIOSYNC_DEBUG` to exactly `1`.
 //! Then the app empties `audiosync-debug.log` in the temporary folder
 //! (`%TEMP%\audiosync-debug.log`; on Linux `$XDG_STATE_HOME/audiosync/debug.log`)
-//! at launch and appends one line per event,
-//! each starting with the time in UTC, to the millisecond
+//! at launch, after moving the last run's copy to `.prev.log`, and appends
+//! one line per event, each starting with the time in UTC, to the millisecond
 //! (`2026-10-18T17:52:13.456Z`), up to [`MAX_BYTES`]. While it is off, only
 //! a panic's line ([`log_panics`]) is appended to that file.
 //!
@@ -82,12 +82,16 @@ impl DebugLog {
         DebugLog::open(env_path().0, MAX_BYTES, false)
     }
 
-    /// The launch log at `path`, emptied unless the old copy relaunched this
-    /// one after an update, whose lines (the signature check among them) stay.
+    /// The launch log at `path`, the last run's kept as `.prev.log` and the
+    /// log emptied, unless the old copy relaunched this one after an update,
+    /// whose lines (the signature check among them) stay.
     fn at_launch(path: Option<PathBuf>, relaunched: bool) -> DebugLog {
         if relaunched {
             DebugLog::open(path, MAX_BYTES, false)
         } else {
+            if let Some(path) = &path {
+                keep_previous(path);
+            }
             DebugLog::new(path)
         }
     }
@@ -195,6 +199,15 @@ fn open_file(path: &Path, empty: bool) -> Option<File> {
         file.set_len(0).ok()?;
     }
     Some(file)
+}
+
+/// Moves the log at `path` to `.prev.log` in its folder, replacing an older
+/// one (spec S488); when the move fails the log is emptied as before.
+fn keep_previous(path: &Path) {
+    let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
+    if let Some(stem) = name.strip_suffix(".log") {
+        let _ = std::fs::rename(path, path.with_file_name(format!("{stem}.prev.log")));
+    }
 }
 
 /// The log file name `base` for the user's copy, with `-<name>` before

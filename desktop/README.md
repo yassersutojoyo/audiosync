@@ -82,7 +82,7 @@ build you make yourself, you write that file as shown below), and run it.
   start it from PowerShell in the exe's folder with
   `$env:AUDIOSYNC_DEBUG=1; .\audiosync.exe`. The log goes to
   `%TEMP%\audiosync-debug.log`; it starts over at every launch and stops at
-  50 MB. [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) says what it records.
+  50 MB. The run before is kept next to it as `audiosync-debug.prev.log`. [docs/DEVELOPMENT.md](../docs/DEVELOPMENT.md) says what it records.
   Attach it when you report a problem.
 - **Debug log, MSIX install:** quit AudioSync from the tray, then run
   `$env:AUDIOSYNC_DEBUG=1; audiosync.exe` in PowerShell from any folder (the
