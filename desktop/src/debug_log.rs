@@ -202,7 +202,7 @@ fn open_file(path: &Path, empty: bool) -> Option<File> {
 }
 
 /// Moves the log at `path` to `.prev.log` in its folder, replacing an older
-/// one (spec S488); when the move fails the log is emptied as before.
+/// one (spec S489); when the move fails the log is emptied as before.
 fn keep_previous(path: &Path) {
     let name = path.file_name().and_then(OsStr::to_str).unwrap_or_default();
     if let Some(stem) = name.strip_suffix(".log") {
@@ -572,7 +572,7 @@ mod tests {
         assert_eq!(file_name_for(FILE_NAME, None), FILE_NAME);
     }
 
-    // covers: S488
+    // covers: S489
     #[test]
     fn a_second_launch_keeps_the_first_runs_log_as_prev() {
         let dir = test_dir("keep-previous");
