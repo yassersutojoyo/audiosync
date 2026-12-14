@@ -183,3 +183,40 @@ fn a_pause_that_captures_zeros_then_a_resume_plays_on_the_same_stream_within_the
 fn a_pause_that_captures_nothing_then_a_resume_plays_on_the_same_stream_within_the_margin() {
     check(Paused::Nothing);
 }
+
+/// The milliseconds after `key` in a stream event's log text.
+fn logged_ms(text: &str, key: &str) -> Option<u64> {
+    let rest = &text[text.find(key)? + key.len()..];
+    rest.split(|c: char| !c.is_ascii_digit())
+        .next()?
+        .parse()
+        .ok()
+}
+
+// covers: C52
+#[test]
+fn the_log_shows_the_input_going_silent_and_the_sound_returning_with_the_silence_length() {
+    let device = FakeDevice::start(Behavior::default());
+    let run = play_pause_resume(&device, Paused::Zeros);
+    let logged: Vec<String> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Stream(stream) => Some(format!("{stream:?}")),
+            _ => None,
+        })
+        .filter(|text| text.starts_with("Input"))
+        .collect();
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert!(logged[0].starts_with("InputSilent"), "{logged:?}");
+    let held = logged_ms(&logged[0], "held_ms: ").expect("held_ms");
+    assert!((1000..1200).contains(&held), "{logged:?}");
+    assert!(logged[1].starts_with("InputSound"), "{logged:?}");
+    let silent = logged_ms(&logged[1], "silent_ms: ").expect("silent_ms");
+    let pause = PAUSE.as_millis() as u64;
+    assert!(
+        silent.abs_diff(pause) <= MARGIN.as_millis() as u64,
+        "{silent} ms for a {pause} ms pause: {logged:?}"
+    );
+    device.join();
+}
