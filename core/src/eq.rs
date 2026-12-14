@@ -820,8 +820,10 @@ impl EqProcessor {
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let ceiling = ramped(from, to, done + index as u64 + 1, full);
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
-            if peak * ceiling * self.backoff > 1.0 {
-                self.backoff = (1.0 / (peak * ceiling)).max(1.0 / ceiling);
+            // Every frame the full ceiling would push over full scale restarts the hold.
+            if peak * ceiling > 1.0 {
+                let fits = (1.0 / (peak * ceiling)).max(1.0 / ceiling);
+                self.backoff = self.backoff.min(fits);
                 self.backoff_hold = BACKOFF_HOLD_RAMPS * full;
             } else if self.backoff_hold > 0 {
                 self.backoff_hold -= 1;

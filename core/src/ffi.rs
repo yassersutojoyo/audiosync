@@ -2033,10 +2033,8 @@ mod tests {
         let factor = unsafe { asc_makeup_gain(false, 8, eq::MAKEUP_NEWEST_MACOS, &mut path) };
         assert_eq!(factor, 4.0);
         // SAFETY: the core wrote a static NUL-terminated string.
-        assert_eq!(
-            unsafe { CStr::from_ptr(path) },
-            c"fold of the default output"
-        );
+        let rule = unsafe { CStr::from_ptr(path) };
+        assert_eq!(rule, c"fold of the default output");
         // SAFETY: a null `path` is allowed.
         let stacked = unsafe { asc_makeup_gain(true, 8, 0, std::ptr::null_mut()) };
         assert_eq!(stacked, 1.0);
