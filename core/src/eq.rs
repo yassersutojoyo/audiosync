@@ -66,11 +66,11 @@ const LOOKAHEAD_SECONDS: f64 = 0.002;
 const RELEASE_SECONDS: f64 = 0.150;
 
 /// How long the make-up back-off holds after the last frame that needed it,
-/// in on/off ramps of 10 ms (S488): 3 s.
+/// in on/off ramps of 10 ms (S489): 3 s.
 const BACKOFF_HOLD_RAMPS: u64 = 300;
 
 /// How fast the make-up back-off returns after its hold, in dB per 10 ms
-/// ramp (S488): 3 dB a second.
+/// ramp (S489): 3 dB a second.
 const BACKOFF_RISE_DB_PER_RAMP: f64 = 0.03;
 
 /// The lookahead at the highest capture rate, 384 kHz (S16); buffers are
@@ -404,11 +404,11 @@ pub fn lookahead_frames(sample_rate: f64) -> usize {
     ((LOOKAHEAD_SECONDS * sample_rate).round() as usize).clamp(1, MAX_LOOKAHEAD_FRAMES)
 }
 
-/// The newest macOS major version the multichannel fold was measured on (S488).
+/// The newest macOS major version the multichannel fold was measured on (S489).
 pub const MAKEUP_NEWEST_MACOS: u32 = 27;
 
 /// What the host read about the default output when the capture started or
-/// the output changed (S488).
+/// the output changed (S489).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FoldFacts {
     /// Channels of its first output stream; 0 when unreadable.
@@ -420,7 +420,7 @@ pub struct FoldFacts {
 }
 
 /// The make-up factor for a tap of `facts` and the path that chose it, for the
-/// debug log (S488): N/2 for N channels in the first stream, else 1.
+/// debug log (S489): N/2 for N channels in the first stream, else 1.
 pub fn makeup_gain(facts: &FoldFacts) -> (f64, &'static CStr) {
     if facts.os_major > MAKEUP_NEWEST_MACOS {
         (1.0, c"macOS newer than measured")
@@ -554,7 +554,7 @@ struct Shared {
     /// The limiter's deepest gain reduction in dB since the control side last
     /// took it, as f64 bits (non-negative, so the bits order like the values).
     reduction: AtomicU64,
-    /// The make-up factor the host asked for, as f64 bits (S488).
+    /// The make-up factor the host asked for, as f64 bits (S489).
     makeup: AtomicU64,
 }
 
@@ -673,7 +673,7 @@ impl EqControl {
     }
 
     /// The make-up factor for a capture the system folded from more than two
-    /// channels (S488), from the next block. Below 1 or not finite counts as 1.
+    /// channels (S489), from the next block. Below 1 or not finite counts as 1.
     pub fn set_makeup_gain(&mut self, factor: f64) {
         let factor = if factor.is_finite() && factor > 1.0 {
             factor
@@ -758,12 +758,12 @@ pub struct EqProcessor {
     preamp_from: f64,
     preamp_frames: u64,
     seen_version: u64,
-    /// The make-up ramp: from, to, and frames of it played (S488).
+    /// The make-up ramp: from, to, and frames of it played (S489).
     makeup_from: f64,
     makeup_to: f64,
     makeup_frames: u64,
     /// The back-off under the make-up factor, at most 1, and the frames its
-    /// hold has left (S488).
+    /// hold has left (S489).
     backoff: f64,
     backoff_hold: u64,
     limiter: Limiter,
@@ -802,7 +802,7 @@ impl EqProcessor {
     /// Multiplies `block` by the make-up factor: a lower one at once, a higher
     /// one ramped over `fade_frames`, backed off at once to the largest gain
     /// that keeps a frame under full scale, held 3 s and returned at 3 dB a
-    /// second (S488). False when the factor is 1 and the block was left alone.
+    /// second (S489). False when the factor is 1 and the block was left alone.
     fn make_up(&mut self, block: &mut [f32]) -> bool {
         let full = self.current.fade_frames;
         let target = f64::from_bits(self.shared.makeup.load(Ordering::Relaxed));
