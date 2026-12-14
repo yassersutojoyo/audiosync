@@ -1019,3 +1019,27 @@ fn a_bluetooth_row_shows_headphones_or_a_speaker_not_the_bluetooth_mark() {
     headset.system_name = "Flip 6".into();
     assert!(!super::speaker_item(&state, &headset, false, false, None).headphone_name);
 }
+
+/// Resync keeps the Mac's accessibility identifiers, so a user's UI script
+/// finds the button and the menu item whatever the order of the row's buttons.
+#[test]
+fn resync_keeps_the_macs_accessibility_identifiers() {
+    let body = component(include_str!("../../ui/widgets.slint"), "SpeakerRow");
+    let ids: Vec<&str> = body
+        .match_indices("text: Strings.cast-resync;")
+        .map(|(at, _)| {
+            let after = &body[at..];
+            let block = &after[..after.find('}').expect("a block")];
+            block
+                .split("accessible-id: \"")
+                .nth(1)
+                .and_then(|rest| rest.split('"').next())
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(
+        ids,
+        ["audiosync.cast.resync", "audiosync.cast.resync.menu"],
+        "the button, then the menu item"
+    );
+}

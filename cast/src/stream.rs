@@ -103,6 +103,11 @@ pub enum ServerEvent {
     ResponseEnded(ResponseEnd),
     /// The listener failed; the server stops accepting.
     AcceptFailed(String),
+    /// The input has stayed silent for `held_ms` of stream time, the
+    /// pause of a player at the source as one case.
+    InputSilent { held_ms: u64 },
+    /// Sound is back after `silent_ms` of silence that [`ServerEvent::InputSilent`] logged.
+    InputSound { silent_ms: u64 },
 }
 
 /// The request headers of a stream fetch, for the log (G6): the names,
@@ -1264,6 +1269,51 @@ impl Pacer {
     }
 }
 
+/// A sample at most this far from zero is silence: about -90 dBFS.
+const SILENT_SAMPLE: i16 = 1;
+
+/// Silence that lasts this long is logged, so a quiet passage is not.
+const SILENCE_LOGGED: Duration = Duration::from_secs(1);
+
+/// Watches the blocks the pump sends for a lasting silence, for the log
+/// only: the blocks go out as they are.
+#[doc(hidden)]
+#[derive(Debug, Default)]
+pub struct SilenceWatch {
+    silent_frames: u64,
+    logged: bool,
+}
+
+impl SilenceWatch {
+    /// One block of `frames` frames at `rate`; the event to log, if any.
+    pub fn block(&mut self, silent: bool, frames: u64, rate: u32) -> Option<ServerEvent> {
+        let ms = |frames: u64| frames * 1000 / u64::from(rate);
+        if !silent {
+            let silent_frames = std::mem::take(&mut self.silent_frames);
+            return std::mem::take(&mut self.logged).then(|| ServerEvent::InputSound {
+                silent_ms: ms(silent_frames),
+            });
+        }
+        self.silent_frames += frames;
+        let held = ms(self.silent_frames);
+        if self.logged || held < SILENCE_LOGGED.as_millis() as u64 {
+            return None;
+        }
+        self.logged = true;
+        Some(ServerEvent::InputSilent { held_ms: held })
+    }
+}
+
+/// Whether every 16-bit sample of `block` is silence.
+#[doc(hidden)]
+pub fn is_silent(block: &[u8]) -> bool {
+    block
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .all(|pair| i16::from_le_bytes(*pair).unsigned_abs() <= SILENT_SAMPLE.unsigned_abs())
+}
+
 /// Moves 20 ms blocks from the ring to the queue, never ahead of real time
 /// (C64). Without a response the ring is drained, so a new response starts
 /// at the newest audio (C61).
@@ -1275,6 +1325,7 @@ fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
     let mut start = Instant::now();
     let mut pacer = Pacer::default();
     let mut overflow = reader.overflow();
+    let mut silence = SilenceWatch::default();
     while !shared.stopped.load(Ordering::SeqCst) {
         #[cfg(test)]
         shared.test_panic("cast-pump");
@@ -1315,9 +1366,17 @@ fn pump(mut reader: AudioReader, shared: Arc<Shared>) {
                 Pace::Audio => {
                     let mut block = Vec::with_capacity(block_frames * FRAME_BYTES);
                     reader.read_into(&mut block, block_frames);
+                    if let Some(event) =
+                        silence.block(is_silent(&block), block_frames as u64, format.rate())
+                    {
+                        shared.report(event);
+                    }
                     blocks.push(block);
                 }
                 Pace::Silence => {
+                    if let Some(event) = silence.block(true, block_frames as u64, format.rate()) {
+                        shared.report(event);
+                    }
                     blocks.push(vec![0; block_frames * FRAME_BYTES]);
                     silent += block_frames as u64;
                 }

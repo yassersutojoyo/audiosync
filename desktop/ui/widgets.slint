@@ -4735,6 +4735,7 @@ export component SpeakerRow inherits Rectangle {
 
                                 LinkButton {
                                     text: Strings.cast-resync;
+                                    accessible-id: "audiosync.cast.resync";
                                     label: Strings.cast-button-label(self.text, root.item.name);
                                     accessible-description: Strings.cast-resync-help;
                                     changed keyboard-focused => {
@@ -5044,6 +5045,7 @@ export component SpeakerRow inherits Rectangle {
             if root.cast-live: MenuRow {
                 index: root.i-resync;
                 text: Strings.cast-resync;
+                accessible-id: "audiosync.cast.resync.menu";
                 check-column: root.menu-auto;
                 current <=> panel.current;
                 keyboard <=> panel.keyboard;

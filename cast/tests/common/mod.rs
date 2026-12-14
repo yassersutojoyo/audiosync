@@ -11,7 +11,7 @@ mod crash_dump;
 pub mod http;
 
 use std::io::{self, Read, Write};
-use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -267,6 +267,11 @@ pub enum Command {
     /// time from now on, its position telling the truth; 1.0 plays on at
     /// real time from where it got to, reading no faster than it plays.
     PlayAt(f64),
+    /// The next `.1` answers to a media `GET_STATUS` give a position `.0` s
+    /// lower than the device's own, which itself plays on (C143).
+    Behind(f64, usize),
+    /// While set, answers to a media `GET_STATUS` say `BUFFERING`.
+    Buffering(bool),
     Disconnect,
 }
 
@@ -292,6 +297,8 @@ pub struct FakeDevice {
     pub fetches: Arc<Mutex<Vec<Fetch>>>,
     /// When each `LOAD` that plays arrived, on the device's clock.
     loads: Arc<Mutex<Vec<Instant>>>,
+    /// When each media `GET_STATUS` arrived, on the device's clock.
+    media_polls: Arc<Mutex<Vec<Instant>>>,
     pub connections: Arc<Mutex<u32>>,
     /// Accepted connections whose serving ended.
     hangups: Arc<Mutex<u32>>,
@@ -356,13 +363,14 @@ pub fn server_config(behavior: &Behavior) -> (Arc<ServerConfig>, Vec<u8>) {
 
 impl FakeDevice {
     pub fn start(behavior: Behavior) -> FakeDevice {
-        FakeDevice::start_on(behavior, IpAddr::from([127, 0, 0, 1]))
+        FakeDevice::start_on(behavior, SocketAddr::from(([127, 0, 0, 1], 0)))
     }
 
-    /// The device on `host` instead of 127.0.0.1, for the WSL-only example.
-    pub fn start_on(behavior: Behavior, host: IpAddr) -> FakeDevice {
+    /// The device on `address` instead of 127.0.0.1 and a free port, for
+    /// the example program.
+    pub fn start_on(behavior: Behavior, address: SocketAddr) -> FakeDevice {
         let (config, certificate) = server_config(&behavior);
-        let listener = TcpListener::bind((host, 0)).expect("bind");
+        let listener = TcpListener::bind(address).expect("bind");
         listener.set_nonblocking(true).expect("nonblocking");
         let address = listener.local_addr().expect("address");
         let mut listener = Some(listener);
@@ -372,6 +380,7 @@ impl FakeDevice {
         let log = Arc::new(Mutex::new(Vec::new()));
         let fetches = Arc::new(Mutex::new(Vec::new()));
         let loads = Arc::new(Mutex::new(Vec::new()));
+        let media_polls = Arc::new(Mutex::new(Vec::new()));
         let connections = Arc::new(Mutex::new(0));
         let hangups = Arc::new(Mutex::new(0));
         let stop_fetching = Arc::new(AtomicBool::new(false));
@@ -387,6 +396,9 @@ impl FakeDevice {
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
+            media_polls: Arc::clone(&media_polls),
+            behind: (0.0, 0),
+            buffering: false,
             stop_fetching: Arc::clone(&stop_fetching),
             stream_cut: Arc::clone(&stream_cut),
             ipv4_closed: false,
@@ -456,6 +468,7 @@ impl FakeDevice {
             log,
             fetches,
             loads,
+            media_polls,
             connections,
             hangups,
             certificate_der: certificate,
@@ -553,6 +566,10 @@ impl FakeDevice {
         self.loads.lock().expect("loads").clone()
     }
 
+    pub fn media_poll_times(&self) -> Vec<Instant> {
+        self.media_polls.lock().expect("media polls").clone()
+    }
+
     pub fn fetches(&self) -> Vec<Fetch> {
         self.fetches.lock().expect("fetches").clone()
     }
@@ -607,6 +624,10 @@ struct Device {
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
+    media_polls: Arc<Mutex<Vec<Instant>>>,
+    /// What is left of [`Command::Behind`].
+    behind: (f64, usize),
+    buffering: bool,
     stop_fetching: Arc<AtomicBool>,
     stream_cut: Arc<AtomicBool>,
     ipv4_closed: bool,
@@ -757,20 +778,33 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused => vec![json_message(
-                    &message.destination_id,
-                    "*",
-                    NS_MEDIA,
-                    json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
-                        "mediaSessionId": self.media_session,
-                        "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
-                            "PAUSED"
-                        } else {
-                            "PLAYING"
-                        },
-                        "currentTime": self.position(),
-                    }]}),
-                )],
+                OnMediaStatus::Playing | OnMediaStatus::Paused => {
+                    self.media_polls
+                        .lock()
+                        .expect("media polls")
+                        .push(Instant::now());
+                    let mut position = self.position();
+                    if self.behind.1 > 0 {
+                        self.behind.1 -= 1;
+                        position = (position - self.behind.0).max(0.0);
+                    }
+                    vec![json_message(
+                        &message.destination_id,
+                        "*",
+                        NS_MEDIA,
+                        json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
+                            "mediaSessionId": self.media_session,
+                            "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
+                                "PAUSED"
+                            } else if self.buffering {
+                                "BUFFERING"
+                            } else {
+                                "PLAYING"
+                            },
+                            "currentTime": position,
+                        }]}),
+                    )]
+                }
                 OnMediaStatus::Empty => vec![json_message(
                     &message.destination_id,
                     &message.source_id,
@@ -1089,6 +1123,8 @@ fn serve(
                     }
                     device.play_rate.store(rate.to_bits(), Ordering::SeqCst);
                 }
+                Ok(Command::Behind(by, answers)) => device.behind = (by, answers),
+                Ok(Command::Buffering(on)) => device.buffering = on,
                 Ok(Command::DropConnection) => {
                     let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);
                     return false;

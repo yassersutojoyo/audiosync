@@ -21,7 +21,8 @@ use audiosync_cast::host::{
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{
-    CastSession, Fingerprints, SessionConfig, SessionEnd, SessionError, SessionEvent,
+    CastSession, Fingerprints, START_UP_BUFFERING, SessionConfig, SessionEnd, SessionError,
+    SessionEvent,
 };
 use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, json_message};
 use serde_json::{Value, json};
@@ -343,6 +344,8 @@ fn queue_state_and_current_time_never_change_the_offset_or_reload() {
         "repeatMode": "REPEAT_ALL",
         "queueData": {"startIndex": 1, "shuffle": true},
     });
+    // The BUFFERING below must count as a dry run, which a start-up one does not.
+    thread::sleep(START_UP_BUFFERING);
     for (state, current_time) in [
         ("BUFFERING", 0.0),
         ("PLAYING", 400.0),

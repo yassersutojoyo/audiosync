@@ -21070,5 +21070,10 @@ do {
           "row status: none for a speaker that simply plays, and VoiceOver keeps the whole note")
 }
 
+do {
+    check(CastRow.resyncButtonID == "audiosync.cast.resync" && CastRow.resyncMenuItemID == "audiosync.cast.resync.menu",
+          "Cast Resync: the button and its menu item keep the accessibility identifiers a user's script finds them by")
+}
+
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
 exit(failedChecks > 0 ? 1 : 0)
