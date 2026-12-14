@@ -9041,7 +9041,8 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
-    // covers: S277 (a level set on the TV itself, read back, is the user moving the volume)
+    // A level set on the TV itself and read back is the user moving the volume.
+    // covers: S277
     #[test]
     fn a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
         let mut handle = create_with(quiet);
