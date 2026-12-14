@@ -407,37 +407,25 @@ pub fn lookahead_frames(sample_rate: f64) -> usize {
 /// The newest macOS major version the multichannel fold was measured on (S488).
 pub const MAKEUP_NEWEST_MACOS: u32 = 27;
 
-/// Which tap a capture reads, for the make-up gain (S488).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum FoldSource {
-    /// The whole system, also with some apps left out.
-    WholeSystem,
-    /// A mixdown of chosen apps, not measured yet.
-    ChosenApps,
-}
-
 /// What the host read about the default output when the capture started or
 /// the output changed (S488).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FoldFacts {
-    pub source: FoldSource,
-    /// The default output's output streams; 0 when unreadable.
-    pub output_streams: u32,
-    /// Channels of its one output stream; 0 when unreadable.
+    /// Channels of its first output stream; 0 when unreadable.
     pub channels: u32,
+    /// A stacked multi-output device, whose fold was not measured.
+    pub stacked: bool,
     /// macOS's major version.
     pub os_major: u32,
 }
 
 /// The make-up factor for a tap of `facts` and the path that chose it, for the
-/// debug log (S488): N/2 for N channels in one stream, else 1.
+/// debug log (S488): N/2 for N channels in the first stream, else 1.
 pub fn makeup_gain(facts: &FoldFacts) -> (f64, &'static CStr) {
-    if facts.source == FoldSource::ChosenApps {
-        (1.0, c"chosen apps, not measured")
-    } else if facts.os_major > MAKEUP_NEWEST_MACOS {
+    if facts.os_major > MAKEUP_NEWEST_MACOS {
         (1.0, c"macOS newer than measured")
-    } else if facts.output_streams != 1 {
-        (1.0, c"default output has other than one output stream")
+    } else if facts.stacked {
+        (1.0, c"stacked multi-output device, not measured")
     } else if facts.channels == 0 {
         (1.0, c"default output's channels unreadable")
     } else {

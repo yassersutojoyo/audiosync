@@ -609,9 +609,9 @@ pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f
     })
 }
 
-/// The make-up factor for a tap of the whole system or of chosen apps, given
-/// the default output's output streams and their channels (0 when unreadable)
-/// and macOS's major version (S488). `path` gets a static string naming the
+/// The make-up factor for a tap, given the channels of the default output's
+/// first output stream (0 when unreadable), whether it is a stacked
+/// multi-output device and macOS's major version (S488). `path` gets a static string naming the
 /// rule that chose it, for the debug log.
 ///
 /// # Safety
@@ -619,22 +619,15 @@ pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f
 /// `path` is null or points to a writable `const char*`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_makeup_gain(
-    chosen_apps: bool,
-    output_streams: u32,
+    stacked: bool,
     channels: u32,
     os_major: u32,
     path: *mut *const c_char,
 ) -> f64 {
     guard(1.0, || {
-        let source = if chosen_apps {
-            eq::FoldSource::ChosenApps
-        } else {
-            eq::FoldSource::WholeSystem
-        };
         let (factor, rule) = eq::makeup_gain(&eq::FoldFacts {
-            source,
-            output_streams,
             channels,
+            stacked,
             os_major,
         });
         if !path.is_null() {
