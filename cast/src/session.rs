@@ -34,6 +34,9 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(1);
 /// Drift since the `LOAD` above which a Resync is offered (C79).
 pub const RESYNC_DRIFT: Duration = Duration::from_millis(250);
+/// A `BUFFERING` this soon after a `LOAD`'s `PLAYING` is the device's
+/// start-up, not a dry run (C51).
+pub const START_UP_BUFFERING: Duration = Duration::from_secs(1);
 /// The teardown budget when the user stops: two steps of 2 s and the
 /// closes (C87).
 pub const STOP_BUDGET: Duration = Duration::from_secs(5);
@@ -1177,6 +1180,7 @@ impl CastSession {
                 }
             }
             Event::Multizone(message) => self.on_multizone(message),
+            Event::Rebuffering if self.playing_since.elapsed() < START_UP_BUFFERING => {}
             Event::Rebuffering => {
                 self.rebuffers += 1;
                 self.stall_since = Some(Instant::now());
