@@ -1121,7 +1121,8 @@ fn growing_lag_rule() -> LagRule {
 }
 
 /// Lets the device play from its latest `LOAD` long enough for a baseline
-/// (its position moves 1 s after the `LOAD`), then holds its position until the next `LOAD`; returns when it came.
+/// (its position moves 1 s after the `LOAD`), then holds its position until the next `LOAD`; returns when it came,
+/// on the device's clock, so a late test loop does not stretch the gaps.
 fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> Instant {
     let loads = count(device, NS_MEDIA, "LOAD");
     session.run_for(Duration::from_millis(1500));
@@ -1130,7 +1131,7 @@ fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> I
         run_until_loads(session, device, loads + 1, Duration::from_secs(25)),
         "a device that stands still is loaded again"
     );
-    Instant::now()
+    *device.load_times().last().expect("a load")
 }
 
 // covers: C143
@@ -1183,7 +1184,7 @@ fn a_resync_by_the_user_starts_the_wait_and_clears_the_doublings() {
     stand_still_until_reload(&mut session, &device);
     stand_still_until_reload(&mut session, &device);
     session.resync().expect("resync");
-    let resynced = Instant::now();
+    let resynced = *device.load_times().last().expect("the Resync's load");
     let gap = stand_still_until_reload(&mut session, &device).duration_since(resynced);
     assert!(
         gap >= Duration::from_millis(2850) && gap < Duration::from_millis(4500),
