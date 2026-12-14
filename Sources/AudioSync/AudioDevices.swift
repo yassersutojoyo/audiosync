@@ -204,6 +204,35 @@ struct AudioDevices: Sendable {
             .map { HALProperty.uint32(of: $0, kAudioDevicePropertyTransportType) ?? 0 }
     }
 
+    // One interleaved multichannel stream, with the front pair first.
+    static func stereoCandidate() -> Device? {
+        let out = kAudioObjectPropertyScopeOutput
+        guard let d = AudioDevices().defaultOutputDevice(), !d.uid.isEmpty,
+              !isVirtual(transport: d.transport),
+              HALProperty.channelCount(of: d.id, in: out) > 2,
+              HALProperty.objectIDs(of: d.id, kAudioDevicePropertyStreams, out).count == 1,
+              HALProperty.objectIDs(of: d.id, kAudioDevicePropertyPreferredChannelsForStereo, out) == [1, 2]
+        else { return nil }
+        return d
+    }
+
+    static var audioProcesses: [AudioObjectID] {
+        HALProperty.objectIDs(of: AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList)
+    }
+
+    /// A private device tap must never replace a mix containing a second source.
+    static func onlyPlayer(on device: AudioDeviceID, excluding excluded: [AudioObjectID]) -> Bool {
+        var found = false
+        for p in audioProcesses where !excluded.contains(p) {
+            guard let playing = HALProperty.uint32(of: p, kAudioProcessPropertyIsRunningOutput) else { return false }
+            if playing == 0 { continue }
+            guard !found, HALProperty.objectIDs(of: p, kAudioProcessPropertyDevices, kAudioObjectPropertyScopeOutput) == [device]
+            else { return false }
+            found = true
+        }
+        return found
+    }
+
     /// Channel count of a device in one scope (0 when it doesn't answer).
     static func channelCount(of device: AudioObjectID, in scope: AudioObjectPropertyScope) -> Int {
         HALProperty.channelCount(of: device, in: scope)

@@ -3274,6 +3274,46 @@ do {
         storage.forEach { $0.deallocate() }
         free(list.unsafeMutablePointer)
     }
+    // Exercise the same selector across changes of route and program.
+    do {
+        var selector = StereoPairSelector()
+        var original = AudioStreamBasicDescription()
+        original.mSampleRate = 48000
+        original.mChannelsPerFrame = 8
+        original.mBitsPerChannel = 32
+        check(StereoPairSelector.matches(original, original), "capture pair: unchanged format")
+        var changed = original
+        changed.mSampleRate = 44100
+        check(!StereoPairSelector.matches(original, changed), "capture pair: rate changed")
+        changed = original
+        changed.mChannelsPerFrame = 6
+        check(!StereoPairSelector.matches(original, changed), "capture pair: layout changed")
+        changed = original
+        changed.mBitsPerChannel = 24
+        check(!StereoPairSelector.matches(original, changed), "capture pair: sample width changed")
+        let mix: [Float] = (0..<1024).map { $0 % 4 < 2 ? 0.165 : 0.085 }
+        func selected(_ raw: [Float]?, channels: UInt32 = 8, allowed: Bool = true) -> [Float] {
+            var result = mix
+            withInput([(2, mix), (channels, raw)]) { list in
+                result.withUnsafeMutableBufferPointer { samples in
+                    selector.select(list, allowed: allowed, offset: 0, frames: 512, mix: samples.baseAddress!)
+                }
+            }
+            return result
+        }
+        for n in [6, 8] {
+            let pair: [Float] = [0.5, -0.25] + Array(repeating: 0, count: n - 2)
+            var raw = Array(repeating: pair, count: 512).flatMap { $0 }
+            check(Array(selected(raw, channels: UInt32(n)).suffix(2)) == [0.5, -0.25],
+                  "capture pair: original stereo on a \(n)-channel stream")
+            check(selected(raw, channels: UInt32(n), allowed: false) == mix,
+                  "capture pair: preserve the entire mix on a second route")
+            raw[2] = 0.01
+            check(selected(raw, channels: UInt32(n)) == mix, "capture pair: preserve surround")
+        }
+        check(selected(nil) == mix && selected([1, 2]) == mix, "capture pair: missing or short stream")
+        check(selected(Array(repeating: 0, count: 4096)) == mix, "capture pair: silent device")
+    }
     // What the capture IOProc hands to the engine parts: the blocks, joined.
     func stereo(_ buffers: [Buffer], blockFrames: Int = CaptureChannels.blockFrames,
                 layout: CaptureChannels.Layout = .stereoFloat) -> (samples: [Float], blocks: [Int]) {
@@ -20439,7 +20479,7 @@ do {
     let tapOpenBody = tapOpenPart(tapOpenSource, "private func openTap(")
     check(tapOpenBody.contains("CaptureOpen.run(") && tapOpenBody.contains("offMain: { Self.teardown.async(execute: $0) }"),
           "capture start off main: a session's tap is made and started on the queue that destroys taps, so a switch's old tap still goes after the new one is made")
-    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription) throws {").dropFirst().first?
+    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription, uid: String? = nil) throws {").dropFirst().first?
         .components(separatedBy: "\n        }\n").first ?? ""
     check(!tapObjectsInit.isEmpty && !tapObjectsInit.contains("teardown.sync") && !tapObjectsInit.contains("MainBlock.timed("),
           "capture start off main: making a tap neither waits on the teardown queue, which would deadlock on it, nor times itself as main-thread work")

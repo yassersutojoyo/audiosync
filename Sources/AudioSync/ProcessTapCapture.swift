@@ -144,6 +144,9 @@ final class SourceCapture {
     }
 
     private var source: AudioSource?
+    private var rawUID: String?
+    private var playerListeners: [AudioObjectID: Listeners] = [:]
+    private var pairPending = false
     /// The stored channel pair (`InputChannelPair.index`) an input source reads.
     private var inputPair = 0
     private var parts: EngineParts?
@@ -211,6 +214,7 @@ final class SourceCapture {
         self.inputPair = inputPair
         self.parts = parts
         _ = Self.runHeard   // the static's lazy init runs here, never on the IO thread
+        rawUID = source == .system ? AudioDevices.stereoCandidate()?.uid : nil
         sink = CaptureSink(parts: parts, provesPermission: CaptureCheck.provesPermission(source))
         sampleRate = CaptureRate.untilRead(reopening: reopening)
         opening = opened
@@ -256,6 +260,8 @@ final class SourceCapture {
     func halt() {
         sessionMark &+= 1
         sessionListeners.removeAll()
+        for var listeners in playerListeners.values { listeners.removeAll() }
+        playerListeners.removeAll()
         runningAppsWatch = nil
         stopWaitRecheck()
         callPoll?.cancel()
@@ -294,6 +300,53 @@ final class SourceCapture {
             "[AudioSync] capture: whole system at \($0) Hz"
         }
         watchCalls()
+        let mark = sessionMark
+        if rawUID != nil {
+            sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
+                [weak self] in
+                guard let self, self.isCurrent(mark) else { return }
+                self.watchPlayers()
+                self.refreshRoute()
+            }
+            watchPlayers()
+        }
+        sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) {
+            [weak self] in
+            guard let self, self.isCurrent(mark) else { return }
+            self.refreshRoute()
+        }
+    }
+
+    // A short alert can start and finish between two microphone polls.
+    private func watchPlayers() {
+        let mark = sessionMark
+        let ids = Set(AudioDevices.audioProcesses)
+        for id in playerListeners.keys where !ids.contains(id) {
+            if var listeners = playerListeners.removeValue(forKey: id) { listeners.removeAll() }
+        }
+        for id in ids where playerListeners[id] == nil {
+            let changed = { [weak self] in
+                guard let self, self.isCurrent(mark) else { return }
+                self.refreshRoute()
+            }
+            var listeners = Listeners()
+            listeners.add(id, kAudioProcessPropertyIsRunningOutput, changed)
+            listeners.add(id, kAudioProcessPropertyDevices, scope: kAudioObjectPropertyScopeOutput, changed)
+            playerListeners[id] = listeners
+        }
+    }
+
+    // Control queue only. Keep the audio callback free of HAL queries.
+    private func refreshRoute() {
+        guard let tap, !tapOpening, !interrupted, case .system? = source else { return }
+        let candidate = AudioDevices.stereoCandidate()
+        guard candidate?.uid == rawUID else {
+            sink?.usePair.store(false, ordering: .relaxed)
+            interrupt(.formatChanged)
+            return
+        }
+        let direct = tap.rawTap != 0 && !pairPending && candidate.map { AudioDevices.onlyPlayer(on: $0.id, excluding: tapped) } == true
+        sink?.usePair.store(direct, ordering: .releasing)
     }
 
     /// One or more apps and the processes each is responsible for (S11), in
@@ -411,7 +464,7 @@ final class SourceCapture {
     /// off the main thread (S461).
     private func openTap(_ description: CATapDescription, _ note: @escaping (Double) -> String) throws {
         guard let opened = opening, let parts, let sink else {
-            let objects = try Self.makeTapOnMain(description)
+            let objects = try Self.makeTapOnMain(description, uid: rawUID)
             sampleRate = CaptureRate.session(reported: Self.rate(of: objects))
             do { try startReading(objects) } catch { retire(objects); throw error }
             DebugTrace.log(note(sampleRate))
@@ -420,9 +473,10 @@ final class SourceCapture {
         opening = nil
         tapOpening = true
         let mark = sessionMark
+        let uid = rawUID
         pendingOpen = CaptureOpen.run(
             make: { () throws -> TapObjects in
-                try MainBlock.timedOffMain("the tap's creation") { try TapObjects(description) }
+                try MainBlock.timedOffMain("the tap's creation") { try TapObjects(description, uid: uid) }
             },
             read: { (objects: TapObjects) throws -> (link: IOLink, rate: Double) in
                 let rate = CaptureRate.session(reported: SourceCapture.rate(of: objects))
@@ -478,9 +532,9 @@ final class SourceCapture {
 
     /// Makes a tap on the main thread once every earlier one queued for
     /// destroying is gone, as when both ran on main.
-    private static func makeTapOnMain(_ description: CATapDescription) throws -> TapObjects {
+    private static func makeTapOnMain(_ description: CATapDescription, uid: String? = nil) throws -> TapObjects {
         MainBlock.timed("the wait for the last tap's destroy") { teardown.sync {} }
-        return try MainBlock.timed("the tap's creation") { try TapObjects(description) }
+        return try MainBlock.timed("the tap's creation") { try TapObjects(description, uid: uid) }
     }
 
     /// Starts an IOProc on the tap's aggregate device and makes the tap the
@@ -515,6 +569,17 @@ final class SourceCapture {
         return status == noErr
     }
 
+    // Publish only the complete mix until both taps exclude the same processes.
+    // A refused secondary update must not tear down a working system tap.
+    private func syncPair() {
+        guard pairPending, let tap, let uid = rawUID, let uuid = tap.rawUUID else { return }
+        let raw = CATapDescription(excludingProcesses: tapped, deviceUID: uid, stream: 0)
+        raw.isPrivate = true
+        raw.muteBehavior = .unmuted
+        raw.uuid = uuid
+        pairPending = HAL.setTapDescription(of: tap.rawTap, to: raw) != noErr
+    }
+
     private func watchCalls() {
         callWatch = CallListenerWatch()
         let mark = sessionMark
@@ -531,7 +596,14 @@ final class SourceCapture {
     /// Feeds the apps listening now to the core's rule and changes the tap
     /// in place when what it should exclude differs from what it does, else
     /// builds it again as a retap does; a tap still being made is tried again next poll.
-    private func pollCalls() {
+    private func pollCalls(retryStaleProcess: Bool = true) {
+        let mark = sessionMark
+        defer {
+            if isCurrent(mark) {
+                syncPair()
+                refreshRoute()
+            }
+        }
         guard let callWatch, let own = AudioProcesses.processObject(for: getpid()) else { return }
         let listening = AudioProcesses.listeningApps().map { String($0) }
         if callWatch.update(wholeSystem: true, listening: listening, now: ProcessInfo.processInfo.systemUptime) {
@@ -541,18 +613,25 @@ final class SourceCapture {
         let excluded = CallListenerWatch.excluded(own: own, leftOut: callWatch.leftOut,
                                                   processesOf: AudioProcesses.objects(forAppPID:))
         guard excluded != tapped, tap != nil, !tapOpening else { return }
+        sink?.usePair.store(false, ordering: .releasing)
+        pairPending = tap?.rawUUID != nil
         let outcome: AppRetap.Outcome
         do {
             outcome = try callWatch.moveTap(
                 to: excluded, changeInPlace: { updateTap(to: excluded, logsRefusal: false) },
                 log: { DebugTrace.log($0) },
                 makeTap: { () throws -> TapObjects in
-                    try Self.makeTapOnMain(Self.describe(excluded, excluding: tapExcludes))
+                    try Self.makeTapOnMain(Self.describe(excluded, excluding: tapExcludes), uid: rawUID)
                 },
                 rateFits: { !CaptureRate.needsRestart(current: sampleRate, reported: Self.rate(of: $0)) },
                 discard: { retire($0) },
                 closeOld: { closeCapture() },
                 startReading: { try startReading($0) })
+        } catch CaptureError.tapNotCreated(kAudioHardwareBadObjectError) where retryStaleProcess {
+            // A helper may have exited between enumeration and creation. The
+            // running tap is still intact; resolve the process IDs once more.
+            pollCalls(retryStaleProcess: false)
+            return
         } catch { retapFailed("the whole system", error); return }
         guard outcome != .rateChanged else {
             DebugTrace.log("[AudioSync] capture rate changed: the whole system's new tap runs at another rate than \(sampleRate) Hz")
@@ -566,6 +645,8 @@ final class SourceCapture {
     /// (S134). The tap and its aggregate device follow on the main queue's
     /// next turn, after whatever starts in this one (`CaptureClose`).
     private func closeCapture() {
+        sink?.usePair.store(false, ordering: .releasing)
+        pairPending = false
         tapMark &+= 1
         tapListeners.removeAll()
         let link = io, objects = tap
@@ -735,6 +816,15 @@ final class SourceCapture {
     /// The tap's or the aggregate device's rate may have changed (S20, S157).
     private func checkTapRate() {
         guard let tap else { return }
+        if let original = tap.rawFormat {
+            var now = AudioStreamBasicDescription()
+            guard HAL.read(tap.rawTap, kAudioTapPropertyFormat, into: &now) == noErr,
+                  StereoPairSelector.matches(original, now) else {
+                sink?.usePair.store(false, ordering: .releasing)
+                interrupt(.formatChanged)
+                return
+            }
+        }
         let rate = CaptureRate.running(device: HAL.nominalRate(of: tap.aggregate), tap: HAL.tapRate(of: tap.tap))
         guard CaptureRate.needsRestart(current: sampleRate, reported: rate) else { return }
         DebugTrace.log("[AudioSync] capture rate changed: \(sampleRate) → \(rate) Hz")
@@ -761,11 +851,15 @@ final class SourceCapture {
 
     private func watchTap(_ objects: TapObjects) {
         let mark = sessionMark, build = tapMark
+        if case .system? = source { refreshRoute() }
         let rateChanged = { [weak self] in
             guard let self, self.isCurrent(mark, tap: build) else { return }
             self.checkTapRate()
         }
         tapListeners.add(objects.tap, kAudioTapPropertyFormat, rateChanged)
+        if objects.rawTap != 0 {
+            tapListeners.add(objects.rawTap, kAudioTapPropertyFormat, rateChanged)
+        }
         tapListeners.add(objects.aggregate, kAudioDevicePropertyNominalSampleRate, rateChanged)
         tapListeners.add(objects.aggregate, kAudioDevicePropertyDeviceIsAlive) { [weak self] in
             guard let self, self.isCurrent(mark, tap: build), !HAL.isAlive(objects.aggregate) else { return }
@@ -866,6 +960,8 @@ private extension SourceCapture {
     final class CaptureSink {
         let parts: EngineParts
         private let stereoBlock: UnsafeMutablePointer<Float>
+        let usePair = Atomic<Bool>(false)
+        private var selector = StereoPairSelector()
         let callbacks = Atomic<UInt64>(0)
         let frames = Atomic<UInt64>(0)
         let silentCallbacks = Atomic<UInt64>(0)
@@ -902,15 +998,17 @@ private extension SourceCapture {
             parts.gate.lastCallbackFrames.store(channels.frames, ordering: .relaxed)
             let now = mach_absolute_time()
             var offset = 0
-            channels.forEachBlock(in: stereoBlock) { block, count in
-                if CaptureChannels.hasSound(block, frames: count) {
+            let direct = usePair.load(ordering: .acquiring)
+            channels.forEachBlock(in: stereoBlock) { shared, count in
+                self.selector.select(input, allowed: direct, offset: offset, frames: count, mix: shared)
+                if CaptureChannels.hasSound(shared, frames: count) {
                     self.soundBlocks.wrappingAdd(1, ordering: .relaxed)
                     if !self.heard.load(ordering: .relaxed) {
                         self.heard.store(true, ordering: .relaxed)
                         if self.provesPermission { CaptureSink.runHeard.store(true, ordering: .relaxed) }
                     }
                 }
-                self.parts.deliver(block, frames: count, offset: offset, callbackFrames: channels.frames, now: now)
+                self.parts.deliver(shared, frames: count, offset: offset, callbackFrames: channels.frames, now: now)
                 offset += count
             }
             frames.wrappingAdd(UInt64(channels.frames), ordering: .relaxed)
@@ -952,6 +1050,9 @@ private extension SourceCapture {
 
     /// A process tap and the private aggregate device it is read through.
     struct TapObjects {
+        let rawTap: AudioObjectID
+        let rawUUID: UUID?
+        let rawFormat: AudioStreamBasicDescription?
         let tap: AudioObjectID
         let aggregate: AudioObjectID
         /// The tap's UUID, which is also its UID; a description set in place keeps it.
@@ -961,7 +1062,7 @@ private extension SourceCapture {
 
         /// Makes the tap, reads its format, then makes an aggregate device
         /// holding only the tap.
-        init(_ setup: CATapDescription) throws {
+        init(_ setup: CATapDescription, uid: String? = nil) throws {
             SourceCapture.configureTap(setup)
             // A UUID of its own for every tap, so a new tap never shares one
             // with an earlier tap that has yet to be destroyed (`CaptureClose`).
@@ -978,7 +1079,7 @@ private extension SourceCapture {
                 throw CaptureError.formatUnusable(status)
             }
             let tapUID = HAL.string(of: tap, kAudioTapPropertyUID) ?? setup.uuid.uuidString
-            let settings: [String: Any] = [
+            var settings: [String: Any] = [
                 kAudioAggregateDeviceNameKey: SourceCapture.aggregateName,
                 kAudioAggregateDeviceUIDKey: "\(Bundle.main.bundleIdentifier ?? "AudioSync").capture.\(UUID().uuidString)",
                 kAudioAggregateDeviceIsPrivateKey: true,
@@ -988,8 +1089,42 @@ private extension SourceCapture {
                     [kAudioSubTapUIDKey: tapUID, kAudioSubTapDriftCompensationKey: true] as [String: Any]
                 ],
             ]
+            let original = settings
+            var extra: AudioObjectID = 0
+            var extraID: UUID?
+            var fmt = AudioStreamBasicDescription()
+            if let uid {
+                let raw = CATapDescription(excludingProcesses: setup.processes,
+                                           deviceUID: uid, stream: 0)
+                raw.isPrivate = true
+                raw.muteBehavior = .unmuted
+                raw.uuid = UUID()
+                if AudioHardwareCreateProcessTap(raw, &extra) == noErr, extra != 0 {
+                    if HAL.read(extra, kAudioTapPropertyFormat, into: &fmt) == noErr,
+                       fmt.mChannelsPerFrame > 2, fmt.mSampleRate == format.mSampleRate,
+                       fmt.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0,
+                       CaptureChannels.Sample.of(fmt) == .float32 {
+                        let id = HAL.string(of: extra, kAudioTapPropertyUID) ?? raw.uuid.uuidString
+                        extraID = raw.uuid
+                        settings[kAudioAggregateDeviceTapListKey] = [tapUID, id].map {
+                            [kAudioSubTapUIDKey: $0, kAudioSubTapDriftCompensationKey: true] as [String: Any]
+                        }
+                    } else {
+                        AudioHardwareDestroyProcessTap(extra)
+                        extra = 0
+                    }
+                } else { extra = 0 }
+            }
             var aggregate = AudioObjectID(kAudioObjectUnknown)
             status = AudioHardwareCreateAggregateDevice(settings as CFDictionary, &aggregate)
+            if extra != 0 && (status != noErr || aggregate == 0) {
+                AudioHardwareDestroyProcessTap(extra)
+                extra = 0
+                status = AudioHardwareCreateAggregateDevice(original as CFDictionary, &aggregate)
+            }
+            rawTap = extra
+            rawUUID = extra == 0 ? nil : extraID
+            rawFormat = extra == 0 ? nil : fmt
             guard status == noErr, aggregate != kAudioObjectUnknown else {
                 AudioHardwareDestroyProcessTap(tap)
                 throw CaptureError.aggregateDeviceFailed(status == noErr ? kAudioHardwareUnspecifiedError : status)
@@ -1003,6 +1138,7 @@ private extension SourceCapture {
         /// The aggregate device first: it holds the tap.
         func destroy() {
             AudioHardwareDestroyAggregateDevice(aggregate)
+            if rawTap != 0 { AudioHardwareDestroyProcessTap(rawTap) }
             AudioHardwareDestroyProcessTap(tap)
         }
     }

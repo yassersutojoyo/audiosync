@@ -1,6 +1,51 @@
 import CoreAudio
 import Foundation
 
+/// The first buffer is the complete mix. Only substitute a valid stereo
+/// program from the optional second stream, before the common fan-out.
+struct StereoPairSelector {
+    private var blend: Float = 0
+
+    static func matches(_ original: AudioStreamBasicDescription, _ current: AudioStreamBasicDescription) -> Bool {
+        original.mSampleRate == current.mSampleRate
+            && !CaptureInputFormat.needsRestart(started: [original], now: [current])
+    }
+
+    mutating func select(_ input: UnsafePointer<AudioBufferList>, allowed: Bool, offset: Int,
+                         frames: Int, mix: UnsafeMutablePointer<Float>) {
+        guard allowed else { blend = 0; return }
+        let buffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+        guard buffers.count == 2, buffers[0].mNumberChannels == 2,
+              let data = buffers[1].mData?.assumingMemoryBound(to: Float.self) else {
+            blend = 0
+            return
+        }
+        let stride = Int(buffers[1].mNumberChannels)
+        guard stride > 2, offset + frames <= Int(buffers[1].mDataByteSize) / 4 / stride else {
+            blend = 0
+            return
+        }
+        let pair = data + offset * stride
+        var sound = false
+        for i in 0..<frames {
+            let p = pair + i * stride
+            guard p[0].isFinite, p[1].isFinite else { blend = 0; return }
+            for c in 2..<stride where p[c] != 0 { blend = 0; return }
+            sound = sound || p[0] != 0 || p[1] != 0
+        }
+        guard sound else { blend = 0; return }
+        // About 10 ms at 48 kHz; no level estimation or gain compensation.
+        for i in 0..<frames {
+            blend = min(1, blend + 1/512)
+            for c in 0..<2 {
+                let j = i * 2 + c
+                let sample = pair[i * stride + c]
+                mix[j] = blend == 1 ? sample : mix[j] + blend * (sample - mix[j])
+            }
+        }
+    }
+}
+
 // The parts of the capture stage that need no audio hardware, so the logic
 // suite can check them: how the IOProc turns whatever buffers Core Audio hands
 // it into the pipeline's interleaved stereo, and how an app source's tap keeps
