@@ -3051,7 +3051,8 @@ The checks for the delay reader (S41 to S59, S158, S159), in `core/src/reader.rs
 | work_per_block_is_twenty_biquad_steps_per_frame (`core/src/eq.rs`) | S127 |
 | two_channels_or_fewer_leave_the_captured_samples_bit_identical (`core/tests/eq_makeup.rs`) | S488 |
 | eight_and_sixteen_channels_restore_the_two_channel_level (`core/tests/eq_makeup.rs`) | S488 |
-| hot_surround_content_after_make_up_stays_under_full_scale_through_the_limiter (`core/tests/eq_makeup.rs`) | S488, S26 |
+| hot_surround_content_after_make_up_never_exceeds_full_scale (`core/tests/eq_makeup.rs`) | S488, S26 |
+| centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_back (`core/tests/eq_makeup.rs`) | S488, S26 |
 | outside_the_measured_case_the_factor_stays_one (`core/tests/eq_makeup.rs`) | S488 |
 | an_output_change_drops_the_factor_at_once_and_ramps_the_rise_without_a_click (`core/tests/eq_makeup.rs`) | S488 |
 | a_saved_curve_keeps_its_gains_and_matches_before_the_presets (`core/tests/eq.rs`) | S270 |
