@@ -415,8 +415,10 @@ pub struct CastSession {
     /// The first position that moved past `first_position`, and the frames
     /// sent by then: a stand-still after it stays out of the baseline.
     moving_since: Option<(f64, u64)>,
-    /// Statuses in an unbroken run over the lag margin (C143).
+    /// Statuses in an unbroken run over the lag margin, and when the latest
+    /// counted one came (C143).
     lag_over_count: u32,
+    lag_over_at: Instant,
     last_lag_reload: Option<Instant>,
     /// Reloads for lag since the spacing was last `spacing` (C143).
     lag_doublings: u32,
@@ -605,6 +607,7 @@ impl CastSession {
             position_moved: false,
             moving_since: None,
             lag_over_count: 0,
+            lag_over_at: Instant::now(),
             last_lag_reload: None,
             lag_doublings: 0,
             lag_reload_held: None,
@@ -802,10 +805,14 @@ impl CastSession {
     fn check_lag(&mut self) {
         let now = Instant::now();
         let rule = self.lag_rule;
+        self.lag_fast_poll = false;
         // A BUFFERING position is where the device ran dry, not what it holds.
         let Some(media) = self.last_media.as_ref() else {
             return;
         };
+        if media.player_state == PlayerState::Buffering {
+            self.lag_over_count = 0;
+        }
         if !self.playing || self.paused || media.player_state != PlayerState::Playing {
             return;
         }
@@ -864,7 +871,11 @@ impl CastSession {
             self.lag_over_count = 0;
             return;
         }
-        self.lag_over_count = self.lag_over_count.saturating_add(1);
+        // An unrequested status right after a counted one is not a second look.
+        if self.lag_over_count == 0 || now.duration_since(self.lag_over_at) >= rule.fast_poll / 2 {
+            self.lag_over_count = self.lag_over_count.saturating_add(1);
+            self.lag_over_at = now;
+        }
         if self.lag_over_count < 2 || !spaced {
             return;
         }
