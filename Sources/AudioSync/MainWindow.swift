@@ -2659,6 +2659,7 @@ struct SpeakerRow: View {
             }
             if cast.live {
                 Button(t.castResync) { model.actions.resyncCast(speaker.id) }
+                    .accessibilityIdentifier(CastRow.resyncMenuItemID)
             }
             if cast.removable { Button(t.castRemove) { model.actions.removeCastAddress(speaker.id) } }
         } else {
@@ -2738,6 +2739,7 @@ struct SpeakerRow: View {
                 }
             }
             castButton(t.castResync, help: t.castResyncHelp, t) { model.actions.resyncCast(speaker.id) }
+                .accessibilityIdentifier(CastRow.resyncButtonID)
         }
     }
 

@@ -409,6 +409,9 @@ struct CastRow: Equatable {
     var live: Bool { status != .idle }
     /// The row menu and the button under the volume offer Mute; a fixed volume has none (C68).
     var offersMute: Bool { live && !volumeFixed }
+    /// Resync's accessibility identifiers, fixed so a user's UI script finds it whatever the button order.
+    static let resyncButtonID = "audiosync.cast.resync"
+    static let resyncMenuItemID = "audiosync.cast.resync.menu"
 }
 
 /// What the speaker list says about Google Cast while it lists none.
