@@ -912,6 +912,37 @@ fn the_start_up_buffering_after_a_load_is_neither_a_dry_run_nor_drift() {
     device.join();
 }
 
+// covers: C51, C79
+#[test]
+fn a_buffering_that_starts_in_the_start_up_window_and_lasts_counts_from_its_start() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.run_for(Duration::from_millis(500));
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "BUFFERING",
+        None,
+    )));
+    let began = Instant::now();
+    let mut seen = Vec::new();
+    while began.elapsed() < Duration::from_secs(5) {
+        session.run_for(Duration::from_millis(50));
+        seen.extend(std::iter::from_fn(|| session.poll_event()));
+    }
+    let dry = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::Rebuffering))
+        .count();
+    assert_eq!(dry, 1, "{seen:?}");
+    let now = session.diagnostics();
+    assert_eq!(now.rebuffers, 1, "{now:?}");
+    assert!(now.drift > Duration::from_millis(4_500), "{now:?}");
+    session.stop();
+    device.join();
+}
+
 // covers: C52, C78
 #[test]
 fn underrun_silence_counts_from_the_latest_load() {
