@@ -35,7 +35,7 @@ pub const DIAGNOSTICS_INTERVAL: Duration = Duration::from_secs(1);
 /// Drift since the `LOAD` above which a Resync is offered (C79).
 pub const RESYNC_DRIFT: Duration = Duration::from_millis(250);
 /// A `BUFFERING` this soon after a `LOAD`'s `PLAYING` is the device's
-/// start-up, not a dry run (C51).
+/// start-up, not a dry run, unless it lasts this long too (C51).
 pub const START_UP_BUFFERING: Duration = Duration::from_secs(1);
 /// The teardown budget when the user stops: two steps of 2 s and the
 /// closes (C87).
@@ -399,6 +399,9 @@ pub struct CastSession {
     rebuffers: u32,
     stalled: Duration,
     stall_since: Option<Instant>,
+    /// A start-up `BUFFERING`'s start, until `PLAYING` ends it or it lasts
+    /// [`START_UP_BUFFERING`] and counts as a dry run from then (C51).
+    start_up_stall: Option<Instant>,
     next_diagnostics: Instant,
     playing_since: Instant,
     next_position_poll: Instant,
@@ -591,6 +594,7 @@ impl CastSession {
             rebuffers: 0,
             stalled: Duration::ZERO,
             stall_since: None,
+            start_up_stall: None,
             next_diagnostics: Instant::now(),
             playing_since: Instant::now(),
             next_position_poll: Instant::now(),
@@ -970,6 +974,14 @@ impl CastSession {
                 self.client.request_media_status();
                 self.next_position_poll = Instant::now() + self.lag_rule.poll;
             }
+            if let Some(began) = self.start_up_stall
+                && began.elapsed() >= START_UP_BUFFERING
+            {
+                self.start_up_stall = None;
+                self.rebuffers += 1;
+                self.stall_since = Some(began);
+                self.report(SessionEvent::Rebuffering);
+            }
             if self.playing && Instant::now() >= self.next_diagnostics {
                 let diagnostics = self.diagnostics();
                 self.report(SessionEvent::Diagnostics(diagnostics));
@@ -1130,6 +1142,7 @@ impl CastSession {
         self.rebuffers = 0;
         self.stalled = Duration::ZERO;
         self.stall_since = None;
+        self.start_up_stall = None;
         self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
         self.playing_since = Instant::now();
         self.next_position_poll = self.playing_since + self.lag_rule.poll;
@@ -1180,13 +1193,16 @@ impl CastSession {
                 }
             }
             Event::Multizone(message) => self.on_multizone(message),
-            Event::Rebuffering if self.playing_since.elapsed() < START_UP_BUFFERING => {}
+            Event::Rebuffering if self.playing_since.elapsed() < START_UP_BUFFERING => {
+                self.start_up_stall = Some(Instant::now());
+            }
             Event::Rebuffering => {
                 self.rebuffers += 1;
                 self.stall_since = Some(Instant::now());
                 self.report(SessionEvent::Rebuffering);
             }
             Event::Resumed => {
+                self.start_up_stall = None;
                 if let Some(since) = self.stall_since.take() {
                     self.stalled += since.elapsed();
                 }
@@ -1321,7 +1337,7 @@ impl CastSession {
                     &self.app,
                     self.media_session_id,
                     &self.load.url,
-                    self.stall_since.is_some(),
+                    self.stall_since.is_some() || self.start_up_stall.is_some(),
                 )
             };
             let result = if resumed && !reload {
