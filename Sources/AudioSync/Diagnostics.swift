@@ -41,7 +41,7 @@ enum DebugTrace {
         environment[environmentKey] == "1"
     }
 
-    /// Starts this launch's log: empties the file, then writes a first line
+    /// Starts this launch's log: keeps the last run as `.prev.log`, empties the file, then writes a first line
     /// with the app and macOS versions and the Mac's local time, so the UTC
     /// times that follow can be matched to the local clock.
     static func beginLaunchLog() {
@@ -143,7 +143,7 @@ final class DebugLog: @unchecked Sendable {
         self.clock = clock
     }
 
-    /// Queues emptying the file, then `firstLine` as its first line.
+    /// Queues moving the file to `.prev.log` and emptying it, then `firstLine` as its first line.
     func reset(firstLine: String) {
         let now = clock()
         let file = self.file
