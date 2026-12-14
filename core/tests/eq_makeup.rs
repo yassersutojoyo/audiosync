@@ -3,18 +3,18 @@
 use std::f64::consts::PI;
 
 use audiosync_core::eq::{
-    BAND_COUNT, EqProcessor, EqSettings, FoldFacts, FoldSource, MAKEUP_NEWEST_MACOS, equalizer,
-    makeup_gain,
+    BAND_COUNT, EqProcessor, EqSettings, FoldFacts, MAKEUP_NEWEST_MACOS, equalizer, makeup_gain,
 };
 
 const BLOCK: usize = 512;
 const RATE: f64 = 48_000.0;
 
+/// A default output whose first output stream has `channels`, a single device
+/// or an aggregate; the same for the whole system and for chosen apps.
 fn whole_system(channels: u32) -> FoldFacts {
     FoldFacts {
-        source: FoldSource::WholeSystem,
-        output_streams: 1,
         channels,
+        stacked: false,
         os_major: MAKEUP_NEWEST_MACOS,
     }
 }
@@ -221,18 +221,10 @@ fn outside_the_measured_case_the_factor_stays_one() {
     let (_, law_path) = makeup_gain(&law);
     let cases = [
         FoldFacts {
-            output_streams: 2,
-            ..law
-        },
-        FoldFacts {
-            output_streams: 0,
+            stacked: true,
             ..law
         },
         FoldFacts { channels: 0, ..law },
-        FoldFacts {
-            source: FoldSource::ChosenApps,
-            ..law
-        },
         FoldFacts {
             os_major: MAKEUP_NEWEST_MACOS + 1,
             ..law
