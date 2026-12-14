@@ -108,7 +108,7 @@ fn eight_and_sixteen_channels_restore_the_two_channel_level() {
 
 // covers: S488, S26
 #[test]
-fn hot_surround_content_after_make_up_stays_under_full_scale_through_the_limiter() {
+fn hot_surround_content_after_make_up_never_exceeds_full_scale() {
     // A 7.1-like fold already at 0.6 peak; four times that is 2.4.
     let (factor, _) = makeup_gain(&whole_system(8));
     let (mut control, mut processor) = equalizer();
@@ -129,10 +129,88 @@ fn hot_surround_content_after_make_up_stays_under_full_scale_through_the_limiter
         peak = block.iter().fold(peak, |p, x| p.max(x.abs()));
     }
     assert!(peak <= 1.0, "peak {peak}");
-    let taken = control.take_gain_reduction_db();
+    assert!(peak >= 0.9, "made up only to {peak}");
+}
+
+/// The captured stereo frame `i` of a 16-channel output: a front-pair 1 kHz
+/// tone at 0.5 folded to an eighth, plus channel 3's 200 Hz bursts, 120 ms
+/// each every 250 ms from 0.1 s to `bursts_end`, folded 12 dB over the front
+/// into both sides as measured on the rig.
+fn fold16(i: usize, bursts_end: f64) -> f32 {
+    let t = i as f64 / RATE;
+    let front = 0.5 / 8.0 * (2.0 * PI * 1000.0 * t).sin();
+    let into = (t - 0.1).rem_euclid(0.25);
+    let centre = if t >= 0.1 && t < bursts_end && into < 0.12 {
+        let envelope = 0.5 - 0.5 * (2.0 * PI * into / 0.12).cos();
+        0.5 * envelope * (2.0 * PI * 200.0 * t).sin()
+    } else {
+        0.0
+    };
+    (front + 0.5 * centre) as f32
+}
+
+/// The front tone's amplitude per 50 ms window of the left channel, by a
+/// single-bin transform at 1 kHz (whole cycles of 1 kHz and 200 Hz alike).
+fn front_levels_db(out: &[f32]) -> Vec<f64> {
+    const WINDOW: usize = 2400;
+    out.chunks_exact(2 * WINDOW)
+        .map(|window| {
+            let (mut re, mut im) = (0.0f64, 0.0f64);
+            for (n, frame) in window.chunks_exact(2).enumerate() {
+                let phase = 2.0 * PI * 1000.0 * n as f64 / RATE;
+                re += f64::from(frame[0]) * phase.cos();
+                im += f64::from(frame[0]) * phase.sin();
+            }
+            let amplitude = 2.0 * re.hypot(im) / WINDOW as f64;
+            20.0 * (amplitude / 0.5).log10()
+        })
+        .collect()
+}
+
+// covers: S488, S26
+#[test]
+fn centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_back() {
+    let bursts_end = 4.1;
+    let total = ((bursts_end + 16.0) * RATE) as usize;
+    let (mut control, mut processor) = equalizer();
+    control.set_makeup_gain(makeup_gain(&whole_system(16)).0);
+    let mut out = Vec::with_capacity(2 * total);
+    for start in (0..total).step_by(BLOCK) {
+        let mut block: Vec<f32> = (start..(start + BLOCK).min(total))
+            .flat_map(|i| {
+                let x = fold16(i, bursts_end);
+                [x, x]
+            })
+            .collect();
+        processor.process(&mut block);
+        out.extend_from_slice(&block);
+    }
+    let peak = out.iter().fold(0.0f32, |p, x| p.max(x.abs()));
+    assert!(peak <= 1.0, "peak {peak}");
+    let levels = front_levels_db(&out);
+    // 20 windows a second; the bursts' span from 0.5 s on, a second at a time.
+    let during = &levels[10..(bursts_end * 20.0) as usize];
+    let worst = during
+        .windows(20)
+        .map(|second| {
+            let (low, high) = second
+                .iter()
+                .fold((f64::MAX, f64::MIN), |(l, h), &x| (l.min(x), h.max(x)));
+            high - low
+        })
+        .fold(0.0f64, f64::max);
+    let ducked = during.iter().fold(0.0f64, |l, &x| l.min(x));
     assert!(
-        taken >= 20.0 * 2.0f64.log10(),
-        "the limiter took {taken:.2} dB"
+        worst <= 1.0,
+        "the front tone moved {worst:.2} dB within a second, ducked down to {ducked:.2} dB"
+    );
+    let back = levels
+        .iter()
+        .rposition(|x| x.abs() > 0.5)
+        .map_or(0.0, |last| (last + 1) as f64 / 20.0);
+    assert!(
+        back <= bursts_end + 15.0,
+        "back within 0.5 dB of parity only at {back:.2} s"
     );
 }
 
