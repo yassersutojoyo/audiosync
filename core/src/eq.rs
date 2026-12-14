@@ -65,6 +65,14 @@ const LOOKAHEAD_SECONDS: f64 = 0.002;
 /// Time constant of the limiter's return to unity after a peak (S26).
 const RELEASE_SECONDS: f64 = 0.150;
 
+/// How long the make-up back-off holds after the last frame that needed it,
+/// in on/off ramps of 10 ms (S488): 3 s.
+const BACKOFF_HOLD_RAMPS: u64 = 300;
+
+/// How fast the make-up back-off returns after its hold, in dB per 10 ms
+/// ramp (S488): 3 dB a second.
+const BACKOFF_RISE_DB_PER_RAMP: f64 = 0.03;
+
 /// The lookahead at the highest capture rate, 384 kHz (S16); buffers are
 /// sized for it once, so a rate change never allocates on the capture thread.
 const MAX_LOOKAHEAD_FRAMES: usize = 768;
@@ -595,6 +603,8 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         makeup_from: 1.0,
         makeup_to: 1.0,
         makeup_frames: 0,
+        backoff: 1.0,
+        backoff_hold: 0,
         limiter: Limiter::new(),
         #[cfg(test)]
         biquad_steps: 0,
@@ -764,6 +774,10 @@ pub struct EqProcessor {
     makeup_from: f64,
     makeup_to: f64,
     makeup_frames: u64,
+    /// The back-off under the make-up factor, at most 1, and the frames its
+    /// hold has left (S488).
+    backoff: f64,
+    backoff_hold: u64,
     limiter: Limiter,
     /// Biquad steps taken, to check the O(20·N) bound (S127).
     #[cfg(test)]
@@ -798,8 +812,9 @@ impl EqProcessor {
     }
 
     /// Multiplies `block` by the make-up factor: a lower one at once, a higher
-    /// one ramped over `fade_frames` (S488). False when the factor is 1 and
-    /// the block was left alone.
+    /// one ramped over `fade_frames`, backed off at once to the largest gain
+    /// that keeps a frame under full scale, held 3 s and returned at 3 dB a
+    /// second (S488). False when the factor is 1 and the block was left alone.
     fn make_up(&mut self, block: &mut [f32]) -> bool {
         let full = self.current.fade_frames;
         let target = f64::from_bits(self.shared.makeup.load(Ordering::Relaxed));
@@ -813,8 +828,20 @@ impl EqProcessor {
             return false;
         }
         let (from, to, done) = (self.makeup_from, self.makeup_to, self.makeup_frames);
+        let rise = 10f64.powf(BACKOFF_RISE_DB_PER_RAMP / 20.0 / full as f64);
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
-            let gain = ramped(from, to, done + index as u64 + 1, full);
+            let ceiling = ramped(from, to, done + index as u64 + 1, full);
+            let peak = f64::from(frame[0].abs().max(frame[1].abs()));
+            if peak * ceiling * self.backoff > 1.0 {
+                self.backoff = (1.0 / (peak * ceiling)).max(1.0 / ceiling);
+                self.backoff_hold = BACKOFF_HOLD_RAMPS * full;
+            } else if self.backoff_hold > 0 {
+                self.backoff_hold -= 1;
+            } else if self.backoff < 1.0 {
+                self.backoff = (self.backoff * rise).min(1.0);
+            }
+            // Never under unity: content already over full scale is the limiter's.
+            let gain = (ceiling * self.backoff).max(1.0);
             for sample in frame {
                 *sample = (f64::from(*sample) * gain) as f32;
             }
