@@ -53,12 +53,15 @@ const SLICE: Duration = Duration::from_millis(50);
 pub struct LagRule {
     /// How often a media `GET_STATUS` asks for the position.
     pub poll: Duration,
+    /// The faster poll while the lag is over the baseline by more than
+    /// `fast_margin` and a reload for lag may come.
+    pub fast_poll: Duration,
+    pub fast_margin: Duration,
     /// Play time after `PLAYING` before the baseline counts.
     pub settle: Duration,
-    /// How far over the baseline the lag may rise.
+    /// How far over the baseline the lag may rise; the second status in a
+    /// row over it brings the reload.
     pub margin: Duration,
-    /// How long the lag must stay over the margin before the reload.
-    pub confirm: Duration,
     /// The least time after a reload, for lag or the user's, before a
     /// reload for lag; it doubles after each reload for lag that did not
     /// hold through this long.
@@ -71,9 +74,10 @@ impl Default for LagRule {
     fn default() -> LagRule {
         LagRule {
             poll: Duration::from_secs(5),
+            fast_poll: Duration::from_secs(2),
+            fast_margin: Duration::from_millis(750),
             settle: Duration::from_secs(10),
             margin: Duration::from_millis(1500),
-            confirm: Duration::from_secs(5),
             spacing: Duration::from_secs(60),
             max_spacing: Duration::from_secs(30 * 60),
         }
@@ -405,6 +409,9 @@ pub struct CastSession {
     next_diagnostics: Instant,
     playing_since: Instant,
     next_position_poll: Instant,
+    last_position_poll: Instant,
+    /// Whether the latest status asks for the fast poll (C143).
+    lag_fast_poll: bool,
     lag_baseline: Option<Duration>,
     /// The first position a status gave since `PLAYING`, and whether a
     /// later one moved half the settle time past it: a position that never
@@ -414,8 +421,10 @@ pub struct CastSession {
     /// The first position that moved past `first_position`, and the frames
     /// sent by then: a stand-still after it stays out of the baseline.
     moving_since: Option<(f64, u64)>,
-    /// The first status of an unbroken run over the lag margin (C143).
-    lag_over_since: Option<Instant>,
+    /// Statuses in an unbroken run over the lag margin, and when the latest
+    /// counted one came (C143).
+    lag_over_count: u32,
+    lag_over_at: Instant,
     last_lag_reload: Option<Instant>,
     /// Reloads for lag since the spacing was last `spacing` (C143).
     lag_doublings: u32,
@@ -598,11 +607,14 @@ impl CastSession {
             next_diagnostics: Instant::now(),
             playing_since: Instant::now(),
             next_position_poll: Instant::now(),
+            last_position_poll: Instant::now(),
+            lag_fast_poll: false,
             lag_baseline: None,
             first_position: None,
             position_moved: false,
             moving_since: None,
-            lag_over_since: None,
+            lag_over_count: 0,
+            lag_over_at: Instant::now(),
             last_lag_reload: None,
             lag_doublings: 0,
             lag_reload_held: None,
@@ -800,10 +812,14 @@ impl CastSession {
     fn check_lag(&mut self) {
         let now = Instant::now();
         let rule = self.lag_rule;
+        self.lag_fast_poll = false;
         // A BUFFERING position is where the device ran dry, not what it holds.
         let Some(media) = self.last_media.as_ref() else {
             return;
         };
+        if media.player_state == PlayerState::Buffering {
+            self.lag_over_count = 0;
+        }
         if !self.playing || self.paused || media.player_state != PlayerState::Playing {
             return;
         }
@@ -850,11 +866,6 @@ impl CastSession {
                 self.lag_doublings = self.lag_doublings.saturating_add(1);
             }
         }
-        if !over {
-            self.lag_over_since = None;
-            return;
-        }
-        let since = *self.lag_over_since.get_or_insert(now);
         let spacing = rule
             .spacing
             .saturating_mul(2u32.saturating_pow(self.lag_doublings))
@@ -862,7 +873,17 @@ impl CastSession {
         let spaced = self
             .last_lag_reload
             .is_none_or(|at| now.duration_since(at) >= spacing);
-        if now.duration_since(since) < rule.confirm || !spaced {
+        self.lag_fast_poll = spaced && lag > baseline + rule.fast_margin;
+        if !over {
+            self.lag_over_count = 0;
+            return;
+        }
+        // An unrequested status right after a counted one is not a second look.
+        if self.lag_over_count == 0 || now.duration_since(self.lag_over_at) >= rule.fast_poll / 2 {
+            self.lag_over_count = self.lag_over_count.saturating_add(1);
+            self.lag_over_at = now;
+        }
+        if self.lag_over_count < 2 || !spaced {
             return;
         }
         self.lag_reload_held = Some(true);
@@ -970,8 +991,15 @@ impl CastSession {
             if self.server.failed() {
                 return self.end(SessionEnd::Failed(SessionError::Internal));
             }
-            if self.playing && !self.paused && Instant::now() >= self.next_position_poll {
+            let due = if self.lag_fast_poll {
+                self.next_position_poll
+                    .min(self.last_position_poll + self.lag_rule.fast_poll)
+            } else {
+                self.next_position_poll
+            };
+            if self.playing && !self.paused && Instant::now() >= due {
                 self.client.request_media_status();
+                self.last_position_poll = Instant::now();
                 self.next_position_poll = Instant::now() + self.lag_rule.poll;
             }
             if let Some(began) = self.start_up_stall
@@ -1146,6 +1174,7 @@ impl CastSession {
         self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
         self.playing_since = Instant::now();
         self.next_position_poll = self.playing_since + self.lag_rule.poll;
+        self.lag_fast_poll = false;
         self.lag_baseline = None;
         // The PLAYING status's own position, so the first poll inside a
         // stand-still already shows the position moved (C143).
@@ -1156,7 +1185,7 @@ impl CastSession {
             .filter(|time| time.is_finite() && *time >= 0.0);
         self.position_moved = false;
         self.moving_since = None;
-        self.lag_over_since = None;
+        self.lag_over_count = 0;
         self.report(SessionEvent::Playing);
     }
 

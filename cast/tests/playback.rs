@@ -1081,7 +1081,6 @@ fn a_device_that_stops_playing_but_keeps_reading_is_loaded_again_once_per_spacin
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1164,7 +1163,6 @@ fn a_device_whose_position_never_moves_is_never_loaded_again_for_lag() {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1187,14 +1185,15 @@ fn growing_lag_rule() -> LagRule {
         poll: Duration::from_millis(50),
         settle: Duration::from_millis(400),
         margin: Duration::from_millis(300),
-        confirm: Duration::from_millis(200),
         spacing: Duration::from_secs(3),
         max_spacing: Duration::from_secs(8),
+        ..LagRule::default()
     }
 }
 
 /// Lets the device play from its latest `LOAD` long enough for a baseline
-/// (its position moves 1 s after the `LOAD`), then holds its position until the next `LOAD`; returns when it came.
+/// (its position moves 1 s after the `LOAD`), then holds its position until the next `LOAD`; returns when it came,
+/// on the device's clock, so a late test loop does not stretch the gaps.
 fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> Instant {
     let loads = count(device, NS_MEDIA, "LOAD");
     session.run_for(Duration::from_millis(1500));
@@ -1203,7 +1202,7 @@ fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> I
         run_until_loads(session, device, loads + 1, Duration::from_secs(25)),
         "a device that stands still is loaded again"
     );
-    Instant::now()
+    *device.load_times().last().expect("a load")
 }
 
 // covers: C143
@@ -1256,7 +1255,7 @@ fn a_resync_by_the_user_starts_the_wait_and_clears_the_doublings() {
     stand_still_until_reload(&mut session, &device);
     stand_still_until_reload(&mut session, &device);
     session.resync().expect("resync");
-    let resynced = Instant::now();
+    let resynced = *device.load_times().last().expect("the Resync's load");
     let gap = stand_still_until_reload(&mut session, &device).duration_since(resynced);
     assert!(
         gap >= Duration::from_millis(2850) && gap < Duration::from_millis(4500),
@@ -1285,7 +1284,6 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(2),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1337,7 +1335,6 @@ fn a_playing_position_above_the_polls_still_lets_a_stand_still_bring_a_reload() 
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(2),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1364,7 +1361,6 @@ fn a_device_that_ran_dry_and_buffered_back_to_its_usual_lag_is_not_loaded_again(
         margin: Duration::from_millis(500),
         // The dry baseline sits a steady 0.9 s under the usual lag; a pump
         // catch-up burst under load lasts well under this.
-        confirm: Duration::from_millis(1000),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1420,7 +1416,6 @@ fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stan
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(12),
         margin: Duration::from_millis(2500),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     };
@@ -2010,7 +2005,6 @@ fn slow_drain_rule() -> LagRule {
     LagRule {
         poll: Duration::from_millis(250),
         settle: Duration::from_secs(2),
-        confirm: Duration::from_secs(1),
         spacing: Duration::from_secs(10),
         max_spacing: Duration::from_secs(40),
         ..LagRule::default()
@@ -2080,7 +2074,6 @@ fn a_network_drop_shorter_than_the_devices_buffer_brings_no_reload() {
     session.set_lag_rule(LagRule {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         ..LagRule::default()
     });
     session.run_for(Duration::from_secs(3));
@@ -2104,4 +2097,190 @@ fn a_network_drop_shorter_than_the_devices_buffer_brings_no_reload() {
         (1, 0),
         "no reload for a drop never heard"
     );
+}
+
+/// C143 with its default polls and margin and a 2 s settle, so the first
+/// 5 s poll after the rule is set gives the baseline.
+fn default_polls_rule() -> LagRule {
+    LagRule {
+        settle: Duration::from_secs(2),
+        ..LagRule::default()
+    }
+}
+
+fn run_collecting(session: &mut CastSession, time: Duration) -> Vec<SessionEvent> {
+    let until = Instant::now() + time;
+    let mut seen = Vec::new();
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            seen.push(event);
+        }
+    }
+    seen
+}
+
+/// Seconds between the media `GET_STATUS`es the device got from `since`
+/// on, on its own clock.
+fn poll_gaps_since(device: &FakeDevice, since: Instant) -> Vec<f64> {
+    let polls: Vec<Instant> = device
+        .media_poll_times()
+        .into_iter()
+        .filter(|at| *at >= since)
+        .collect();
+    polls
+        .windows(2)
+        .map(|pair| pair[1].duration_since(pair[0]).as_secs_f64())
+        .collect()
+}
+
+// The field's slow reader at 80%: its lag grows 0.2 s each second, so it
+// crosses the 1.5 s margin 7.5 s after it slows.
+// covers: C143
+#[test]
+fn a_device_that_reads_at_80_percent_is_loaded_again_within_4_s_of_crossing_the_margin() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    let slowed = Instant::now();
+    device.send(Command::PlayAt(0.8));
+    run_until(&mut session, Duration::from_secs(25), |event| {
+        matches!(event, SessionEvent::LagReload { .. })
+    });
+    let loads = device.load_times();
+    session.stop();
+    device.join();
+    let crossed = slowed + Duration::from_millis(7500);
+    let delay = loads
+        .last()
+        .expect("a load")
+        .saturating_duration_since(crossed);
+    eprintln!("reload {delay:?} after the lag crossed the margin");
+    assert_eq!(loads.len(), 2, "one reload for lag");
+    assert!(
+        delay <= Duration::from_millis(4300),
+        "the reload comes within 4 s of the crossing, not {delay:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_single_status_over_the_margin_brings_no_reload() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    let marked = Instant::now();
+    device.send(Command::Behind(2.0, 1));
+    let seen = run_collecting(&mut session, Duration::from_secs(14));
+    let polls = poll_gaps_since(&device, marked).len() + 1;
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    let lag_reloads = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::LagReload { .. }))
+        .count();
+    assert!(polls >= 2, "the status behind was followed by one in step");
+    assert_eq!((loaded, lag_reloads), (1, 0), "no reload for one status");
+}
+
+// covers: C143
+#[test]
+fn the_fast_polls_stop_when_the_lag_falls_back_and_while_the_wait_holds() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    // 1 s over the baseline: past the 0.75 s of the fast poll, under the margin.
+    let marked = Instant::now();
+    device.send(Command::Behind(1.0, 3));
+    run_collecting(&mut session, Duration::from_secs(18));
+    let gaps = poll_gaps_since(&device, marked);
+    assert!(
+        gaps.len() >= 4 && gaps[..3].iter().all(|gap| *gap < 2.6) && gaps[3] > 4.5,
+        "polls 2 s apart while behind, 5 s once back in step: {gaps:?}"
+    );
+    session.resync().expect("resync");
+    run_collecting(&mut session, Duration::from_secs(6));
+    let resynced = Instant::now();
+    device.send(Command::Behind(1.0, 3));
+    run_collecting(&mut session, Duration::from_secs(16));
+    let gaps = poll_gaps_since(&device, resynced);
+    session.stop();
+    device.join();
+    assert!(
+        gaps.len() >= 2 && gaps.iter().all(|gap| *gap > 4.5),
+        "the wait after a Resync keeps the 5 s poll: {gaps:?}"
+    );
+}
+
+/// Runs `session` until the device answered one more media `GET_STATUS`,
+/// and a little past it so the session took the answer.
+fn run_past_next_poll(session: &mut CastSession, device: &FakeDevice) {
+    let polls = device.media_poll_times().len();
+    let until = Instant::now() + Duration::from_secs(8);
+    while device.media_poll_times().len() == polls && Instant::now() < until {
+        session.run_for(Duration::from_millis(20));
+    }
+    session.run_for(Duration::from_millis(200));
+}
+
+// covers: C143
+#[test]
+fn statuses_that_say_buffering_end_the_fast_poll() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    device.send(Command::Behind(1.0, 1));
+    run_past_next_poll(&mut session, &device);
+    device.send(Command::Buffering(true));
+    let marked = Instant::now();
+    run_collecting(&mut session, Duration::from_secs(15));
+    let gaps = poll_gaps_since(&device, marked);
+    session.stop();
+    device.join();
+    assert!(
+        gaps.len() >= 2 && gaps.iter().all(|gap| *gap > 4.5),
+        "a device that only says BUFFERING is polled every 5 s: {gaps:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_buffering_status_between_two_over_the_margin_brings_no_reload() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    device.send(Command::Behind(2.0, 1));
+    run_past_next_poll(&mut session, &device);
+    // Unrequested statuses less than 2 s after the poll over the margin; the
+    // PLAYING one's position is far behind too.
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "BUFFERING",
+        None,
+    )));
+    session.run_for(Duration::from_millis(100));
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "PLAYING",
+        None,
+    )));
+    let seen = run_collecting(&mut session, Duration::from_millis(1200));
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    let lag_reloads = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::LagReload { .. }))
+        .count();
+    assert_eq!((loaded, lag_reloads), (1, 0), "no reload within 2 s");
 }
