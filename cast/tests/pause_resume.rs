@@ -1,0 +1,185 @@
+//! A player paused and resumed at the source, as a user pausing VLC does:
+//! the device must hear one silent stretch as long as the pause and the
+//! audio again right after it, on the same stream with no reload, whether
+//! the capture delivers zeros (a whole-system tap) or nothing (a tap on an
+//! app that stopped playing).
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use audiosync_cast::audio::{StreamFormat, audio_ring};
+use audiosync_cast::media::Metadata;
+use audiosync_cast::message::NS_MEDIA;
+use audiosync_cast::session::{CastSession, SessionConfig, SessionEvent};
+use audiosync_cast::stream::ServerEvent;
+use common::{Behavior, FakeDevice, http};
+
+const MUSIC: i16 = 9;
+const PLAY: Duration = Duration::from_secs(2);
+const PAUSE: Duration = Duration::from_secs(5);
+const RESUMED: Duration = Duration::from_secs(3);
+/// Slack for the pump's 100 ms underrun wait and a busy runner's timing.
+const MARGIN: Duration = Duration::from_millis(400);
+const WAV_BYTES_PER_SECOND: f64 = 192_000.0;
+
+#[derive(Clone, Copy)]
+enum Paused {
+    Zeros,
+    Nothing,
+}
+
+fn config(device: &FakeDevice) -> SessionConfig {
+    SessionConfig {
+        addresses: vec![device.address],
+        format: StreamFormat::wav(48_000).expect("rate"),
+        metadata: Metadata::default(),
+        artwork: None,
+        group: None,
+        records: None,
+        fingerprints: None,
+        auth: None,
+    }
+}
+
+/// Body bytes the device read over each phase, and every session event.
+struct Run {
+    phase_bytes: Vec<(Duration, usize)>,
+    events: Vec<SessionEvent>,
+}
+
+fn play_pause_resume(device: &FakeDevice, paused: Paused) -> Run {
+    let (writer, reader) = audio_ring(48_000);
+    let selected = Arc::new(AtomicBool::new(true));
+    // Music feeds before the start so the first fetch has audio to send.
+    let mode = Arc::new(Mutex::new(Some(MUSIC)));
+    let done = Arc::new(AtomicBool::new(false));
+    let (feed_mode, feed_done) = (Arc::clone(&mode), Arc::clone(&done));
+    let feeder = thread::spawn(move || {
+        let start = Instant::now();
+        let mut ticks = 0u32;
+        while !feed_done.load(Ordering::SeqCst) {
+            if let Some(value) = *feed_mode.lock().expect("mode") {
+                writer.write_i16(&[value; 960]);
+            }
+            ticks += 1;
+            let next = start + Duration::from_millis(10) * ticks;
+            thread::sleep(next.saturating_duration_since(Instant::now()));
+        }
+    });
+    let mut session =
+        CastSession::start(config(device), reader, selected, |_, _| {}).expect("plays");
+    let pause_value = match paused {
+        Paused::Zeros => Some(0),
+        Paused::Nothing => None,
+    };
+    let mut events = Vec::new();
+    let mut phase_bytes = Vec::new();
+    for (value, length) in [
+        (Some(MUSIC), PLAY),
+        (pause_value, PAUSE),
+        (Some(MUSIC), RESUMED),
+    ] {
+        *mode.lock().expect("mode") = value;
+        let (began, before) = (Instant::now(), device.bytes_read());
+        while began.elapsed() < length {
+            session.run_for(Duration::from_millis(50));
+            events.extend(std::iter::from_fn(|| session.poll_event()));
+        }
+        phase_bytes.push((began.elapsed(), device.bytes_read() - before));
+    }
+    done.store(true, Ordering::SeqCst);
+    feeder.join().expect("feeder");
+    session.stop();
+    Run {
+        phase_bytes,
+        events,
+    }
+}
+
+/// The lengths in frames of each run of silence after the first audio,
+/// and whether audio follows the last one.
+fn silent_runs(device: &FakeDevice) -> (Vec<usize>, bool) {
+    let body = device.fetches()[0].body.clone();
+    let frames: Vec<bool> = http::chunks(&body)
+        .iter()
+        .skip(1)
+        .flat_map(|chunk| chunk.as_chunks::<4>().0.iter())
+        .map(|frame| frame.iter().any(|byte| *byte != 0))
+        .collect();
+    let first = frames.iter().position(|audible| *audible).expect("audio");
+    let mut runs = Vec::new();
+    let mut run = 0;
+    for audible in &frames[first..] {
+        if *audible {
+            if run > 0 {
+                runs.push(std::mem::take(&mut run));
+            }
+        } else {
+            run += 1;
+        }
+    }
+    (runs, run == 0)
+}
+
+fn check(paused: Paused) {
+    let device = FakeDevice::start(Behavior::default());
+    let run = play_pause_resume(&device, paused);
+    assert_eq!(device.payloads(NS_MEDIA, "LOAD").len(), 1, "a reload");
+    let fetches = device.fetches();
+    assert_eq!(fetches.len(), 1, "the device fetched again");
+    let unexpected: Vec<&SessionEvent> = run
+        .events
+        .iter()
+        .filter(|event| {
+            !matches!(
+                event,
+                SessionEvent::Playing
+                    | SessionEvent::Diagnostics(_)
+                    | SessionEvent::Volume(..)
+                    | SessionEvent::DeviceAuth { .. }
+                    | SessionEvent::Stream(ServerEvent::Fetch { .. })
+            )
+        })
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+    // The device keeps reading at real time through the pause and after
+    // it: no gap while the source is silent, no burst once it plays again.
+    for (index, (length, bytes)) in run.phase_bytes.iter().enumerate() {
+        let expected = length.as_secs_f64() * WAV_BYTES_PER_SECOND;
+        let slack = MARGIN.as_secs_f64() * WAV_BYTES_PER_SECOND;
+        assert!(
+            (*bytes as f64 - expected).abs() <= slack,
+            "phase {index}: {bytes} bytes in {length:?}, expected {expected:.0}"
+        );
+    }
+    let (runs, audible_at_end) = silent_runs(&device);
+    assert!(audible_at_end, "the audio did not come back: {runs:?}");
+    // A feeder thread a loaded runner starts late gets the pump's underrun
+    // silence, tens of milliseconds; only the pause may last seconds.
+    let (long, short): (Vec<usize>, Vec<usize>) = runs.iter().partition(|run| **run >= 48_000);
+    assert_eq!(long.len(), 1, "silent runs in frames: {runs:?}");
+    let silent = Duration::from_secs_f64(long[0] as f64 / 48_000.0);
+    assert!(
+        silent.abs_diff(PAUSE) <= MARGIN,
+        "{silent:?} of silence for a {PAUSE:?} pause"
+    );
+    let stray = Duration::from_secs_f64(short.iter().sum::<usize>() as f64 / 48_000.0);
+    assert!(stray <= MARGIN, "{stray:?} of other silence: {runs:?}");
+    device.join();
+}
+
+// covers: C52, C64
+#[test]
+fn a_pause_that_captures_zeros_then_a_resume_plays_on_the_same_stream_within_the_margin() {
+    check(Paused::Zeros);
+}
+
+// covers: C52, C64
+#[test]
+fn a_pause_that_captures_nothing_then_a_resume_plays_on_the_same_stream_within_the_margin() {
+    check(Paused::Nothing);
+}
