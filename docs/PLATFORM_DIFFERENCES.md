@@ -87,3 +87,10 @@ Every speaker row shows a short status, and the (i) next to it opens the rest. T
 
 - **Windows and Linux:** only a named test copy (`AUDIOSYNC_INSTANCE`) with its debug log on.
 - **Mac:** there's no test copy, so any launch with the debug log on (`AUDIOSYNC_DEBUG=1`).
+
+## Multichannel outputs
+
+When your default output has more than two channels (a Studio Display has eight), the system folds them into the stereo AudioSync captures, and on the Mac that fold comes out quieter by the channel count: 12 dB on an 8-channel output. AudioSync makes that back up before the equalizer, and lowers it for a while when the made-up sound would pass full scale.
+
+- **Mac:** the make-up follows the default output's channel count. A stacked Multi-Output Device and macOS versions newer than the one it was measured on get none for now.
+- **Windows and Linux:** no make-up yet. Whether Windows' or PipeWire's fold to stereo loses level hasn't been measured, so the shared stage runs at 1 there.

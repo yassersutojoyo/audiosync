@@ -4770,6 +4770,8 @@ impl<D: Driver> Controller<D> {
         let (mut equalizer, processor) = eq::equalizer();
         equalizer.set_sample_rate(f64::from(SESSION_RATE));
         equalizer.set_settings(self.equalizer);
+        // S488: whether the system's fold to stereo loses level here is unmeasured.
+        equalizer.set_makeup_gain(1.0);
         let feed = self.feed.as_ref().and_then(FeedSlot::lease);
         let feeds_airplay = feed.is_some();
         let cast = self.cast.as_ref().and_then(CastSpeakers::lease);

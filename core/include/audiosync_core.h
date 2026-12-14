@@ -551,13 +551,12 @@ double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
 void asc_eq_set_makeup_gain(AscEqualizer *eq, double factor);
 
 /*
- * The make-up factor for a tap of the whole system or of chosen apps, given
- * the default output's output streams and their channels (0 when unreadable)
- * and macOS's major version (S488). A non-NULL path gets a static string
- * naming the rule that chose it, for the debug log.
+ * The make-up factor for a tap, given the channels of the default output's
+ * first output stream (0 when unreadable), whether it is a stacked
+ * multi-output device and macOS's major version (S488). A non-NULL path gets
+ * a static string naming the rule that chose it, for the debug log.
  */
-double asc_makeup_gain(bool chosen_apps, uint32_t output_streams, uint32_t channels, uint32_t os_major,
-                       const char **path);
+double asc_makeup_gain(bool stacked, uint32_t channels, uint32_t os_major, const char **path);
 
 /* ---- Delay ring, writer and readers ------------------------------------- */
 
