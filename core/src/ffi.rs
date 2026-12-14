@@ -2037,7 +2037,7 @@ mod tests {
     fn the_make_up_gain_crosses_the_boundary() {
         let mut path = std::ptr::null();
         // SAFETY: `path` is a writable pointer.
-        let factor = unsafe { asc_makeup_gain(false, 1, 8, eq::MAKEUP_NEWEST_MACOS, &mut path) };
+        let factor = unsafe { asc_makeup_gain(false, 8, eq::MAKEUP_NEWEST_MACOS, &mut path) };
         assert_eq!(factor, 4.0);
         // SAFETY: the core wrote a static NUL-terminated string.
         assert_eq!(
@@ -2045,8 +2045,8 @@ mod tests {
             c"fold of the default output"
         );
         // SAFETY: a null `path` is allowed.
-        let apps = unsafe { asc_makeup_gain(true, 1, 8, 0, std::ptr::null_mut()) };
-        assert_eq!(apps, 1.0);
+        let stacked = unsafe { asc_makeup_gain(true, 8, 0, std::ptr::null_mut()) };
+        assert_eq!(stacked, 1.0);
         let eq = asc_eq_create(48_000.0);
         // SAFETY: `eq` is live.
         unsafe { asc_eq_set_makeup_gain(eq, factor) };
