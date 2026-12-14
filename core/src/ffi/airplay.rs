@@ -589,6 +589,8 @@ struct Added {
     /// Its own delay on top of the hold-back
     /// ([`asc_airplay_set_speaker_offset`]).
     offset: Duration,
+    /// No device level came from the host since the add (S277).
+    just_added: bool,
 }
 
 impl Added {
@@ -614,6 +616,7 @@ impl Added {
             level: 0.0,
             playing: false,
             offset: Duration::ZERO,
+            just_added: true,
         }
     }
 
@@ -3273,13 +3276,18 @@ pub unsafe extern "C" fn asc_airplay_set_device_level(
             let Some(added) = airplay.added.get_mut(id) else {
                 return false;
             };
-            added.position = sanitize_own(own_position);
+            let position = sanitize_own(own_position);
+            let volume = device_volume(device_level.clamp(0.0, 100.0));
+            // The Mac resends the level an add just sent: no move of the user's (S277).
+            let unchanged = std::mem::take(&mut added.just_added)
+                && added.position == position
+                && device_level_for_db(volume.wire_db()).unwrap_or(0.0) == added.level;
+            added.position = position;
             added.volume_set();
-            added.set_volume(
-                &airplay.sender,
-                device_volume(device_level.clamp(0.0, 100.0)),
-            );
-            airplay.remote.forget(id);
+            added.set_volume(&airplay.sender, volume);
+            if !unchanged {
+                airplay.remote.forget(id);
+            }
             true
         })
     }
@@ -9026,6 +9034,108 @@ mod tests {
         add_playing(handle, id, 0.0);
         remote(handle, &key, None, RemoteCommand::MuteToggle);
         assert_eq!(volume_events(handle), vec![(id.to_owned(), 50.0)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// The Mac host follows every add with the row's level
+    /// (`syncNativeSpeakers` calls `sendNativeRowLevel`), which is no move
+    /// of the user's.
+    // covers: S277
+    #[test]
+    fn the_row_level_the_mac_sends_after_an_add_keeps_the_muted_position() {
+        let id = "02005E00540F";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        let key = add_playing(handle, id, 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe { assert!(asc_airplay_remove_speaker(handle, c_id.as_ptr())) };
+        add_playing(handle, id, 0.0);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_set_device_level(
+                handle,
+                c_id.as_ptr(),
+                0.0,
+                0.0
+            ))
+        };
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(
+            volume_events(handle),
+            vec![(id.to_owned(), 50.0)],
+            "a sleep or take-back re-add on the Mac keeps the remote's muted level"
+        );
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // covers: S277
+    #[test]
+    fn a_users_row_move_forgets_the_muted_position() {
+        let id = "02005E005410";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        let key = add_playing(handle, id, 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_set_device_level(
+                handle,
+                c_id.as_ptr(),
+                30.0,
+                30.0
+            ))
+        };
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_set_device_level(
+                handle,
+                c_id.as_ptr(),
+                0.0,
+                0.0
+            ))
+        };
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert!(volume_events(handle).is_empty());
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// Calibrate ends with the row's level after the user moved it 0, 30,
+    /// 0 while the speaker stayed silent: the same level, but a move.
+    // covers: S277
+    #[test]
+    fn the_same_level_long_after_the_add_forgets_the_muted_position() {
+        let id = "02005E005411";
+        let mut handle = listing(vec![loopback_record(id, "Den", closed_port())]);
+        let c_id = c_string(id);
+        let key = add_playing(handle, id, 50.0);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_set_device_level(
+                handle,
+                c_id.as_ptr(),
+                50.0,
+                50.0
+            ))
+        };
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        unsafe {
+            assert!(asc_airplay_set_device_level(
+                handle,
+                c_id.as_ptr(),
+                0.0,
+                0.0
+            ))
+        };
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert!(volume_events(handle).is_empty());
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }
