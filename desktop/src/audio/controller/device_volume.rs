@@ -535,6 +535,35 @@ mod tests {
         assert_eq!(hint(&backend, HEADPHONES), None);
     }
 
+    /// One that started without a level read plays at its own level until
+    /// it is switched off, also through a stream reset whose first reopen fails.
+    // covers: S472
+    #[test]
+    fn an_output_started_without_a_level_read_keeps_its_level_through_a_failed_reopen() {
+        let mut backend = backend();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.set_output_enabled(HEADPHONES, false).unwrap();
+        backend.poll();
+        backend.hide_output_volume(HEADPHONES);
+        backend.set_output_enabled(HEADPHONES, true).unwrap();
+        backend.poll();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        // Its stream resets, and the first reopen fails.
+        backend.end_renderer(HEADPHONES);
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceGone));
+        backend.poll();
+        backend.fail_output(HEADPHONES, None);
+        backend.poll();
+        let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
+        assert_eq!(percent, Some(18), "it keeps the level it played at");
+    }
+
     /// A DAC plugged into another port comes back under a new endpoint ID
     /// (S384): the level it last played at follows it.
     // covers: S472

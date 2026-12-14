@@ -2828,6 +2828,7 @@ impl<D: Driver> Controller<D> {
             }
             let failed = match started {
                 Ok(handle) => {
+                    self.local_volumes.started(&endpoint.id);
                     if let Some(trial) = self.stall_trials.get_mut(&endpoint.id) {
                         trial.polls = RESTART_TRIAL_POLLS;
                     }

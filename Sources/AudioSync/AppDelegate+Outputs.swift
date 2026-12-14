@@ -511,6 +511,7 @@ extension AppDelegate {
                                             holdBacks: localHoldBackTargets(), gain: { effectiveGain($0) })
         for (uid, holdBack) in applied.attached {
             localHoldBacks[uid] = holdBack
+            localVolumeMemory.started(uid)
             goneNotices.started(uid)
             // A disconnected notice stays until the reopened stream has played 5 s (S334).
             if !stallRetry.lost.contains(uid), !runawayRetry.struggling.contains(uid) {

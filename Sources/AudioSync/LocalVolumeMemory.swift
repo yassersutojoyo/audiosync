@@ -21,7 +21,7 @@ struct LocalVolumeMemory: Equatable {
     private(set) var left: [String: Double]
     /// The outputs playing through AudioSync now.
     private(set) var playing: Set<String> = []
-    /// Playing outputs whose level couldn't be read at their start.
+    /// Outputs whose level couldn't be read at a start that hasn't worked yet.
     private var unread: Set<String> = []
 
     init(remembered: [String: Double] = [:], found: [String: Double] = [:], left: [String: Double] = [:]) {
@@ -57,6 +57,11 @@ struct LocalVolumeMemory: Equatable {
         guard let level = remembered.removeValue(forKey: old) else { return }
         remembered[new] = level
         left[new] = current
+    }
+
+    /// Output `uid` started playing: a later failed reopen leaves its level alone.
+    mutating func started(_ uid: String) {
+        unread.remove(uid)
     }
 
     /// Output `uid`'s start failed: one whose level couldn't be read leaves

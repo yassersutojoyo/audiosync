@@ -53,7 +53,7 @@ impl LocalVolumes {
 pub struct LocalVolumeMemory {
     pub stored: LocalVolumes,
     playing: BTreeSet<String>,
-    /// Playing outputs whose level couldn't be read at their start.
+    /// Outputs whose level couldn't be read at a start that hasn't worked yet.
     unread: BTreeSet<String>,
 }
 
@@ -114,6 +114,11 @@ impl LocalVolumeMemory {
                 self.stored.left.insert(to.to_owned(), current);
             }
         }
+    }
+
+    /// Output `id` started playing: a later failed reopen leaves its level alone.
+    pub fn started(&mut self, id: &str) {
+        self.unread.remove(id);
     }
 
     /// Output `id`'s start failed: one whose level couldn't be read leaves
