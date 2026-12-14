@@ -15239,6 +15239,18 @@ do {
     check(m.apply(.volume(attempt: 1, reported(0.2))) == .changed && approx(m.rowVolume(of: tv), 20, 1e-9),
           "cast master: level 0.2 set elsewhere moves the row to 20, nothing sent back")
 
+    var outrunRace = session(attempt: 1)
+    _ = outrunRace.apply(.volume(attempt: 1, reported(0.4)))
+    ask(&outrunRace, 50)
+    ask(&outrunRace, 60)
+    _ = outrunRace.apply(.volume(attempt: 1, reported(0.5)))
+    _ = outrunRace.apply(.volume(attempt: 1, reported(0.45)))
+    _ = outrunRace.apply(.volume(attempt: 1, reported(0.6)))
+    // covers: C70, C104
+    check(approx(outrunRace.rowVolume(of: tv), 60, 1e-9),
+          "cast master: a remote's 0.45 between the answers of a drag to 60 leaves the row at the 60 the device plays",
+          "\(outrunRace.rowVolume(of: tv))")
+
     var kept = appeared()
     _ = kept.setVolume(tv, position: 0)
     var off = session(attempt: 2, from: kept)

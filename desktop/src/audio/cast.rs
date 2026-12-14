@@ -614,6 +614,9 @@ pub struct CastSpeakers {
     /// An own level the user set that no status has answered yet, at
     /// least 0.0.
     requested: Option<(DeviceId, f64)>,
+    /// A change from elsewhere cleared this device's request while levels
+    /// it sent were still awaited: their answers are what it now plays.
+    outrun: Option<DeviceId>,
     /// Each device's own level, at least 0.0 and possibly above 1.0, which
     /// the zone scales (C104).
     levels: BTreeMap<DeviceId, f64>,
@@ -681,6 +684,7 @@ impl CastSpeakers {
             saved_on: None,
             volumes: BTreeMap::new(),
             requested: None,
+            outrun: None,
             levels: BTreeMap::new(),
             held: None,
             master: MasterGain::default(),
@@ -1506,6 +1510,7 @@ impl CastSpeakers {
         };
         self.records = None;
         self.requested = None;
+        self.outrun = None;
         self.held = None;
         self.unanswered.clear();
         if let Some(link) = self.link.as_mut() {
@@ -1556,6 +1561,7 @@ impl CastSpeakers {
             return;
         }
         self.requested = Some((device, own));
+        self.outrun = None;
         self.send_level(device, own);
     }
 
@@ -1674,6 +1680,7 @@ impl CastSpeakers {
             .unanswered
             .iter()
             .position(|&(_, sent)| answers_volume(sent, &volume));
+        let answered_sent = answered.map(|index| self.unanswered[index].1);
         if let Some(index) = answered {
             self.unanswered.drain(..=index);
         }
@@ -1687,7 +1694,14 @@ impl CastSpeakers {
                     .is_some_and(|known| known.has_level && known.level == level));
         let own = match (first, elsewhere) {
             (true, _) => start_own_level(zone, shown, level),
-            (false, false) => shown.unwrap_or_else(|| own_level(level, zone, level)),
+            // A change from elsewhere took the slider's request: an answer
+            // after it is the level the device now plays.
+            (false, false) => match answered_sent {
+                Some(sent) if self.outrun == Some(device) => {
+                    own_level(sent, zone, shown.unwrap_or(sent))
+                }
+                _ => shown.unwrap_or_else(|| own_level(level, zone, level)),
+            },
             (false, true) => own_level(level, zone, shown.unwrap_or(level)),
         };
         if !first && elsewhere && zone == 0.0 {
@@ -1699,6 +1713,12 @@ impl CastSpeakers {
             && (elsewhere || self.unanswered.is_empty())
         {
             self.requested = None;
+            if elsewhere && !self.unanswered.is_empty() {
+                self.outrun = Some(device);
+            }
+        }
+        if self.unanswered.is_empty() && self.outrun == Some(device) {
+            self.outrun = None;
         }
         self.levels.insert(device, own);
         if self.volumes.get(&device) != Some(&volume) {
@@ -2035,6 +2055,7 @@ impl CastSpeakers {
                 self.records = None;
                 self.sent = None;
                 self.requested = None;
+                self.outrun = None;
                 self.held = None;
                 self.unanswered.clear();
                 self.feed.hand(None);
@@ -3668,6 +3689,22 @@ pub mod tests {
             report(&fake, &mut cast, answer);
         }
         assert_eq!(shown(&cast, KITCHEN), 52.0);
+    }
+
+    // covers: C70, C104 (the TV remote's press lands between two answers of a drag)
+    #[test]
+    fn a_change_elsewhere_between_answers_leaves_the_row_at_the_last_level_answered() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        report(&fake, &mut cast, 0.4);
+        cast.set_volume(KITCHEN, 50.0);
+        cast.set_volume(KITCHEN, 60.0);
+        assert_eq!(sent(&fake), [0.5, 0.6]);
+        report(&fake, &mut cast, 0.5);
+        report(&fake, &mut cast, 0.45);
+        report(&fake, &mut cast, 0.6);
+        assert_eq!(shown(&cast, KITCHEN), 60.0, "the device plays 0.6");
     }
 
     /// Reports each level's latest ask still awaited unanswered, as the

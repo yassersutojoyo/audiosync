@@ -523,6 +523,9 @@ struct CastModel {
     private(set) var volumes: [String: CastVolume] = [:]
     /// An own level the user set that no status has answered yet.
     private(set) var requested: (id: String, level: Double)?
+    /// A change from elsewhere cleared this device's request while levels it
+    /// sent were still awaited: their answers are what it now plays.
+    private var outrun: String?
     /// Each device's own level, at least 0 and possibly above 1, which the
     /// zone scales (C104).
     private(set) var levels: [String: Double] = [:]
@@ -926,6 +929,7 @@ struct CastModel {
     mutating func stopSent() {
         attempt = nil
         requested = nil
+        outrun = nil
         held = nil
         unanswered = []
         members = nil
@@ -1036,6 +1040,7 @@ struct CastModel {
         case .ended(_, let end):
             attempt = nil
             requested = nil
+            outrun = nil
             held = nil
             unanswered = []
             members = nil
@@ -1088,6 +1093,7 @@ struct CastModel {
             return nil
         }
         requested = (id, own)
+        outrun = nil
         return levelToSend(id, own: own)
     }
 
@@ -1170,6 +1176,7 @@ struct CastModel {
         let first = attempt?.heardVolume == false
         attempt?.heardVolume = true
         let answered = unanswered.firstIndex { asc_cast_volume_answers($0.level, level, volume.step) }
+        let answeredSent = answered.map { unanswered[$0].level }
         if let answered { unanswered.removeFirst(answered + 1) }
         // The answer to a mute repeating the known level is no change from elsewhere: a level still awaited stays.
         let elsewhere = answered == nil && !(answersMute && volumes[id]?.level == level)
@@ -1177,12 +1184,21 @@ struct CastModel {
         if first {
             own = asc_cast_zone_start_own_level(zone, shown != nil, shown ?? 0, level)
         } else if !elsewhere {
-            own = shown ?? asc_cast_zone_own_level(level, zone, level)
+            // A change from elsewhere took the slider's request: an answer after it is the level the device now plays.
+            if let sent = answeredSent, outrun == id {
+                own = asc_cast_zone_own_level(sent, zone, shown ?? sent)
+            } else {
+                own = shown ?? asc_cast_zone_own_level(level, zone, level)
+            }
         } else {
             own = asc_cast_zone_own_level(level, zone, shown ?? level)
             if zone == 0 { held = (id, level) }
         }
-        if requested?.id == id, elsewhere || unanswered.isEmpty { requested = nil }
+        if requested?.id == id, elsewhere || unanswered.isEmpty {
+            requested = nil
+            if elsewhere, !unanswered.isEmpty { outrun = id }
+        }
+        if unanswered.isEmpty, outrun == id { outrun = nil }
         levels[id] = own
         let changed = volumes[id] != volume || ownLevel(of: id) != shown
         volumes[id] = volume
@@ -1213,6 +1229,7 @@ struct CastModel {
         guard asc_cast_row_move(row, zone(of: id), &own)
         else { return nil }
         requested = (id, own)
+        outrun = nil
         attempt?.reportedMute = nil
         // The device's own step moves its level, which is the own level only at zone 1 (C104).
         // The sender's own step has an ask the model never learns, so its level

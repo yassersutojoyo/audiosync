@@ -10362,6 +10362,36 @@ pub mod tests {
         assert_eq!(airplay.speakers()[0].volume, 0.5, "restored");
     }
 
+    // covers: S277 (a level set on the TV itself, read back, is the user moving the volume)
+    #[test]
+    fn hunt10_a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(airplay.speakers()[0].volume, 0.0);
+        settle(&mut airplay, &id);
+        read_now(&mut airplay);
+        report_volume(&fake, &kitchen, MUTED_DB);
+        airplay.poll();
+        read_now(&mut airplay);
+        report_volume(&fake, &kitchen, -24.0);
+        assert_eq!(airplay.poll(), [BackendEvent::AirPlayChanged]);
+        assert_eq!(airplay.speakers()[0].volume, 20.0, "turned up on the TV");
+        read_now(&mut airplay);
+        report_volume(&fake, &kitchen, MUTED_DB);
+        assert_eq!(airplay.poll(), [BackendEvent::AirPlayChanged]);
+        assert_eq!(airplay.speakers()[0].volume, 0.0, "turned down on the TV");
+        settle(&mut airplay, &id);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(
+            airplay.speakers()[0].volume,
+            0.0,
+            "the user moved the volume since the mute"
+        );
+    }
+
     /// Kitchen muted from its remote, then re-added the way `again` does
     /// and playing; returns its volume after a second MuteToggle.
     fn volume_after_mute_and(again: impl FnOnce(&mut AirPlaySpeakers, &str)) -> f64 {

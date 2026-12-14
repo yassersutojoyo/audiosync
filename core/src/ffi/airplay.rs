@@ -9013,6 +9013,37 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
+    // covers: S277 (a level set on the TV itself, read back, is the user moving the volume)
+    #[test]
+    fn hunt10_a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
+        let mut handle = create_with(quiet);
+        let id = "02005E00540D";
+        let key = speaker_key(0x0D);
+        add_for_volume(handle, id, key.clone(), 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        inside(handle)
+            .added
+            .get_mut(id)
+            .expect("added")
+            .volume_set_at = None;
+        for (db, level) in [(MUTED_DB, None), (-24.0, Some(20.0)), (MUTED_DB, Some(0.0))] {
+            // SAFETY: a live handle, used by this thread only.
+            unsafe { asc_airplay_read_volumes(handle) };
+            report_volume(handle, &key, db);
+            let expected: Vec<(String, f64)> =
+                level.map(|l| (id.to_owned(), l)).into_iter().collect();
+            assert_eq!(volume_events(handle), expected, "read {db}");
+        }
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert!(
+            volume_events(handle).is_empty(),
+            "the user moved the volume since the mute"
+        );
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
     /// Adds the listed receiver `id` through the host's call at `own` and
     /// lets its remote's commands count; returns its key.
     fn add_playing(handle: *mut AscAirPlay, id: &str, own: f64) -> DeviceKey {
