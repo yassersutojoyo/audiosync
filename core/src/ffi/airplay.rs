@@ -1520,6 +1520,8 @@ impl AscAirPlay {
         // nearest, for a reconnect or a target member that starts late
         // (P119, P180).
         added.keep_volume(&self.sender, kept_volume(db));
+        // The user moved the volume on the speaker: a MuteToggle has nothing to restore (S277).
+        self.remote.forget(&owner);
         self.queue_event(Pending::Volume(owner, position, level));
     }
 
@@ -9013,9 +9015,35 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
+    // covers: S277
+    #[test]
+    fn a_read_that_echoes_the_muted_level_keeps_the_muted_position() {
+        let mut handle = create_with(quiet);
+        let id = "02005E00540E";
+        let key = speaker_key(0x0E);
+        add_for_volume(handle, id, key.clone(), 50.0);
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 0.0)]);
+        inside(handle)
+            .added
+            .get_mut(id)
+            .expect("added")
+            .volume_set_at = None;
+        for db in [-30.0, MUTED_DB] {
+            // SAFETY: a live handle, used by this thread only.
+            unsafe { asc_airplay_read_volumes(handle) };
+            report_volume(handle, &key, db);
+            assert!(volume_events(handle).is_empty(), "read {db}");
+        }
+        remote(handle, &key, None, RemoteCommand::MuteToggle);
+        assert_eq!(volume_events(handle), vec![(id.to_owned(), 50.0)]);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
     // covers: S277 (a level set on the TV itself, read back, is the user moving the volume)
     #[test]
-    fn hunt10_a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
+    fn a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
         let mut handle = create_with(quiet);
         let id = "02005E00540D";
         let key = speaker_key(0x0D);

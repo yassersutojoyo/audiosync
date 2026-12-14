@@ -3377,6 +3377,8 @@ impl AirPlaySpeakers {
         // A silenced speaker that reconnects during the solo starts muted; the solo end sends the new level.
         let kept = if silenced { Volume::Muted } else { level };
         added.keep_volume(self.link.as_mut(), kept);
+        // The user moved the volume on the speaker: a MuteToggle has nothing to restore (S277).
+        self.remote.forget(&row);
         let entry = self.entry(&row);
         entry.volume = moved.own_position;
         entry.held_level = held_level(moved.device_level, zone);
@@ -10364,7 +10366,7 @@ pub mod tests {
 
     // covers: S277 (a level set on the TV itself, read back, is the user moving the volume)
     #[test]
-    fn hunt10_a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
+    fn a_level_set_on_the_speaker_and_read_back_forgets_the_muted_position() {
         let fake = FakeAirPlay::new();
         let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
         remote(&fake, &kitchen, RemoteCommand::MuteToggle);
@@ -10390,6 +10392,24 @@ pub mod tests {
             0.0,
             "the user moved the volume since the mute"
         );
+    }
+
+    // covers: S277
+    #[test]
+    fn a_read_that_echoes_the_muted_level_keeps_the_muted_position() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        settle(&mut airplay, &id);
+        for db in [-30.0, MUTED_DB] {
+            read_now(&mut airplay);
+            report_volume(&fake, &kitchen, db);
+            assert!(airplay.poll().is_empty(), "read {db}");
+        }
+        remote(&fake, &kitchen, RemoteCommand::MuteToggle);
+        airplay.poll();
+        assert_eq!(airplay.speakers()[0].volume, 50.0, "restored");
     }
 
     /// Kitchen muted from its remote, then re-added the way `again` does
