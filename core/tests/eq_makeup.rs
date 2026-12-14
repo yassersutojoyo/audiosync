@@ -133,19 +133,20 @@ fn hot_surround_content_after_make_up_never_exceeds_full_scale() {
 }
 
 /// The captured stereo frame `i` of a 16-channel output: a front-pair 1 kHz
-/// tone at 0.5 folded to an eighth, plus channel 3's 200 Hz bursts, 120 ms
-/// each every 250 ms from 0.1 s to `bursts_end`, folded 12 dB over the front
-/// into both sides as measured on the rig.
-fn fold16(i: usize, bursts_end: f64) -> f32 {
+/// tone at 0.5 folded to an eighth, plus channel 3's 200 Hz bursts of 120 ms,
+/// each a (start in s, amplitude) pair, folded 12 dB over the front into both
+/// sides as measured on the rig.
+fn fold16(i: usize, bursts: &[(f64, f64)]) -> f32 {
     let t = i as f64 / RATE;
     let front = 0.5 / 8.0 * (2.0 * PI * 1000.0 * t).sin();
-    let into = (t - 0.1).rem_euclid(0.25);
-    let centre = if t >= 0.1 && t < bursts_end && into < 0.12 {
-        let envelope = 0.5 - 0.5 * (2.0 * PI * into / 0.12).cos();
-        0.5 * envelope * (2.0 * PI * 200.0 * t).sin()
-    } else {
-        0.0
-    };
+    let centre: f64 = bursts
+        .iter()
+        .filter(|&&(start, _)| t >= start && t < start + 0.12)
+        .map(|&(start, amplitude)| {
+            let envelope = 0.5 - 0.5 * (2.0 * PI * (t - start) / 0.12).cos();
+            amplitude * envelope * (2.0 * PI * 200.0 * t).sin()
+        })
+        .sum();
     (front + 0.5 * centre) as f32
 }
 
@@ -170,7 +171,32 @@ fn front_levels_db(out: &[f32]) -> Vec<f64> {
 // covers: S488, S26
 #[test]
 fn centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_back() {
-    let bursts_end = 4.1;
+    // Speech rate: a 120 ms burst every 250 ms from 0.1 s to 4.1 s.
+    let bursts: Vec<(f64, f64)> = (0..16).map(|k| (0.1 + 0.25 * f64::from(k), 0.5)).collect();
+    hold_steady_and_come_back(&bursts);
+}
+
+// covers: S488
+#[test]
+fn quieter_words_further_apart_keep_the_hold_and_the_front_tone_steady() {
+    // Dialogue: the loudest word first, then words 1 to 2 dB quieter with
+    // 0.5 to 0.8 s between them, longer than the hold altogether.
+    let mut bursts = vec![(0.1, 0.5)];
+    let (mut start, mut k) = (0.1, 0);
+    while start < 9.0 {
+        start += 0.12 + if k % 2 == 0 { 0.5 } else { 0.8 };
+        let quieter_db = [1.0, 2.0, 1.5][k % 3];
+        bursts.push((start, 0.5 * 10f64.powf(-quieter_db / 20.0)));
+        k += 1;
+    }
+    hold_steady_and_come_back(&bursts);
+}
+
+/// Plays `bursts` at 16 channels: nothing over full scale, the front tone
+/// steady within 1 dB in any second from 0.5 s until the last burst, and back
+/// within 0.5 dB of parity 15 s after it.
+fn hold_steady_and_come_back(bursts: &[(f64, f64)]) {
+    let bursts_end = bursts.last().unwrap().0 + 0.12;
     let total = ((bursts_end + 16.0) * RATE) as usize;
     let (mut control, mut processor) = equalizer();
     control.set_makeup_gain(makeup_gain(&whole_system(16)).0);
@@ -178,7 +204,7 @@ fn centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_bac
     for start in (0..total).step_by(BLOCK) {
         let mut block: Vec<f32> = (start..(start + BLOCK).min(total))
             .flat_map(|i| {
-                let x = fold16(i, bursts_end);
+                let x = fold16(i, bursts);
                 [x, x]
             })
             .collect();
