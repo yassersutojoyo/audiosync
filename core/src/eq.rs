@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 use std::f64::consts::PI;
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -395,6 +396,50 @@ pub fn lookahead_frames(sample_rate: f64) -> usize {
     ((LOOKAHEAD_SECONDS * sample_rate).round() as usize).clamp(1, MAX_LOOKAHEAD_FRAMES)
 }
 
+/// The newest macOS major version the multichannel fold was measured on (S488).
+pub const MAKEUP_NEWEST_MACOS: u32 = 27;
+
+/// Which tap a capture reads, for the make-up gain (S488).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FoldSource {
+    /// The whole system, also with some apps left out.
+    WholeSystem,
+    /// A mixdown of chosen apps, not measured yet.
+    ChosenApps,
+}
+
+/// What the host read about the default output when the capture started or
+/// the output changed (S488).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldFacts {
+    pub source: FoldSource,
+    /// The default output's output streams; 0 when unreadable.
+    pub output_streams: u32,
+    /// Channels of its one output stream; 0 when unreadable.
+    pub channels: u32,
+    /// macOS's major version.
+    pub os_major: u32,
+}
+
+/// The make-up factor for a tap of `facts` and the path that chose it, for the
+/// debug log (S488): N/2 for N channels in one stream, else 1.
+pub fn makeup_gain(facts: &FoldFacts) -> (f64, &'static CStr) {
+    if facts.source == FoldSource::ChosenApps {
+        (1.0, c"chosen apps, not measured")
+    } else if facts.os_major > MAKEUP_NEWEST_MACOS {
+        (1.0, c"macOS newer than measured")
+    } else if facts.output_streams != 1 {
+        (1.0, c"default output has other than one output stream")
+    } else if facts.channels == 0 {
+        (1.0, c"default output's channels unreadable")
+    } else {
+        (
+            f64::from(facts.channels.max(2)) / 2.0,
+            c"fold of the default output",
+        )
+    }
+}
+
 /// Everything the capture thread needs for one block, copied as a whole.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Snapshot {
@@ -513,6 +558,8 @@ struct Shared {
     /// The limiter's deepest gain reduction in dB since the control side last
     /// took it, as f64 bits (non-negative, so the bits order like the values).
     reduction: AtomicU64,
+    /// The make-up factor the host asked for, as f64 bits (S488).
+    makeup: AtomicU64,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -528,6 +575,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         version: AtomicU64::new(0),
         nan_resets: AtomicU64::new(0),
         reduction: AtomicU64::new(0),
+        makeup: AtomicU64::new(1f64.to_bits()),
     });
     let control = EqControl {
         shared: Arc::clone(&shared),
@@ -544,6 +592,9 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         preamp_from: snapshot.preamp,
         preamp_frames: snapshot.fade_frames,
         seen_version: 0,
+        makeup_from: 1.0,
+        makeup_to: 1.0,
+        makeup_frames: 0,
         limiter: Limiter::new(),
         #[cfg(test)]
         biquad_steps: 0,
@@ -623,6 +674,19 @@ impl EqControl {
         self.shared.nan_resets.load(Ordering::Relaxed)
     }
 
+    /// The make-up factor for a capture the system folded from more than two
+    /// channels (S488), from the next block. Below 1 or not finite counts as 1.
+    pub fn set_makeup_gain(&mut self, factor: f64) {
+        let factor = if factor.is_finite() && factor > 1.0 {
+            factor
+        } else {
+            1.0
+        };
+        self.shared
+            .makeup
+            .store(factor.to_bits(), Ordering::Relaxed);
+    }
+
     /// The limiter's deepest gain reduction in dB since the last call, for
     /// the debug log (S26). 0 when it left every frame alone.
     pub fn take_gain_reduction_db(&self) -> f64 {
@@ -696,6 +760,10 @@ pub struct EqProcessor {
     preamp_from: f64,
     preamp_frames: u64,
     seen_version: u64,
+    /// The make-up ramp: from, to, and frames of it played (S488).
+    makeup_from: f64,
+    makeup_to: f64,
+    makeup_frames: u64,
     limiter: Limiter,
     /// Biquad steps taken, to check the O(20·N) bound (S127).
     #[cfg(test)]
@@ -717,14 +785,42 @@ impl EqProcessor {
         self.pick_up();
         let samples = interleaved.len() / 2 * 2;
         let block = &mut interleaved[..samples];
+        let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let lowest = self.limiter.run(block, wet);
+        let touched = if made_up { block.len() / 2 } else { wet };
+        let lowest = self.limiter.run(block, touched);
         if lowest < 1.0 {
             let db = -20.0 * lowest.log10();
             self.shared
                 .reduction
                 .fetch_max(db.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Multiplies `block` by the make-up factor: a lower one at once, a higher
+    /// one ramped over `fade_frames` (S488). False when the factor is 1 and
+    /// the block was left alone.
+    fn make_up(&mut self, block: &mut [f32]) -> bool {
+        let full = self.current.fade_frames;
+        let target = f64::from_bits(self.shared.makeup.load(Ordering::Relaxed));
+        let now = ramped(self.makeup_from, self.makeup_to, self.makeup_frames, full);
+        if target < now {
+            (self.makeup_from, self.makeup_to, self.makeup_frames) = (target, target, full);
+        } else if target != self.makeup_to {
+            (self.makeup_from, self.makeup_to, self.makeup_frames) = (now, target, 0);
+        }
+        if self.makeup_from == 1.0 && self.makeup_to == 1.0 {
+            return false;
+        }
+        let (from, to, done) = (self.makeup_from, self.makeup_to, self.makeup_frames);
+        for (index, frame) in block.chunks_exact_mut(2).enumerate() {
+            let gain = ramped(from, to, done + index as u64 + 1, full);
+            for sample in frame {
+                *sample = (f64::from(*sample) * gain) as f32;
+            }
+        }
+        self.makeup_frames = (done + (block.len() / 2) as u64).min(full);
+        true
     }
 
     /// The bands and the on/off ramp, unclamped: the number of leading frames

@@ -544,6 +544,21 @@ uint64_t asc_eq_nan_resets(const AscEqualizer *eq);
  */
 double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
 
+/*
+ * Control thread: the make-up factor for a capture the system folded from
+ * more than two channels, from the next block (S488). Below 1 counts as 1.
+ */
+void asc_eq_set_makeup_gain(AscEqualizer *eq, double factor);
+
+/*
+ * The make-up factor for a tap of the whole system or of chosen apps, given
+ * the default output's output streams and their channels (0 when unreadable)
+ * and macOS's major version (S488). A non-NULL path gets a static string
+ * naming the rule that chose it, for the debug log.
+ */
+double asc_makeup_gain(bool chosen_apps, uint32_t output_streams, uint32_t channels, uint32_t os_major,
+                       const char **path);
+
 /* ---- Delay ring, writer and readers ------------------------------------- */
 
 /*
