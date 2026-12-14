@@ -1182,6 +1182,17 @@ do {
           + DebugLogFile.line("second", at: t.addingTimeInterval(2)),
           "debug log: queued lines land in order, stamped when they were logged")
 
+    let launchPath = dir.appendingPathComponent("launch.log").path
+    for run in ["first run", "second run"] {
+        let launchSink = DebugLog(file: DebugLogFile(path: launchPath))
+        launchSink.reset(firstLine: run)
+        launchSink.flush()
+    }
+    let keptRun = contents(dir.appendingPathComponent("launch.prev.log").path)
+    check(keptRun.hasSuffix(" first run\n") && contents(launchPath).hasSuffix(" second run\n")
+          && !contents(launchPath).contains("first run"),
+          "debug log: a launch keeps the run before it as .prev.log", keptRun)
+
     let busy = dir.appendingPathComponent("busy.log").path
     let shared = DebugLogFile(path: busy)
     shared.empty()

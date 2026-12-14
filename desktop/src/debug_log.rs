@@ -559,6 +559,33 @@ mod tests {
         assert_eq!(file_name_for(FILE_NAME, None), FILE_NAME);
     }
 
+    // covers: S488
+    #[test]
+    fn a_second_launch_keeps_the_first_runs_log_as_prev() {
+        let dir = test_dir("keep-previous");
+        for (name, prev) in [
+            (FILE_NAME, "audiosync-debug.prev.log"),
+            ("audiosync-debug-test.log", "audiosync-debug-test.prev.log"),
+        ] {
+            let path = dir.join(name);
+            for run in ["first run", "second run"] {
+                let log = DebugLog::at_launch(Some(path.clone()), false);
+                log.log(|| run.to_owned());
+                assert!(log.flush(TEST_FLUSH));
+            }
+            let kept = fs::read_to_string(dir.join(prev)).unwrap_or_default();
+            let current = fs::read_to_string(&path).expect("the log is there");
+            assert!(
+                kept.contains("first run") && !kept.contains("second run"),
+                "{prev}: {kept:?}"
+            );
+            assert!(
+                current.contains("second run") && !current.contains("first run"),
+                "{name}: {current:?}"
+            );
+        }
+    }
+
     // covers: S170
     #[test]
     fn the_log_is_on_only_when_audiosync_debug_is_exactly_1() {
