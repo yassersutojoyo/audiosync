@@ -1010,7 +1010,6 @@ fn a_device_that_stops_playing_but_keeps_reading_is_loaded_again_once_per_spacin
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1093,7 +1092,6 @@ fn a_device_whose_position_never_moves_is_never_loaded_again_for_lag() {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1116,9 +1114,9 @@ fn growing_lag_rule() -> LagRule {
         poll: Duration::from_millis(50),
         settle: Duration::from_millis(400),
         margin: Duration::from_millis(300),
-        confirm: Duration::from_millis(200),
         spacing: Duration::from_secs(3),
         max_spacing: Duration::from_secs(8),
+        ..LagRule::default()
     }
 }
 
@@ -1214,7 +1212,6 @@ fn a_stand_still_soon_after_playing_is_loaded_again_once_the_device_plays_on() {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(2),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1266,7 +1263,6 @@ fn a_playing_position_above_the_polls_still_lets_a_stand_still_bring_a_reload() 
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(2),
         margin: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1293,7 +1289,6 @@ fn a_device_that_ran_dry_and_buffered_back_to_its_usual_lag_is_not_loaded_again(
         margin: Duration::from_millis(500),
         // The dry baseline sits a steady 0.9 s under the usual lag; a pump
         // catch-up burst under load lasts well under this.
-        confirm: Duration::from_millis(1000),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     });
@@ -1349,7 +1344,6 @@ fn a_wifi_drop_before_the_baseline_does_not_count_the_audio_never_sent_as_a_stan
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(12),
         margin: Duration::from_millis(2500),
-        confirm: Duration::from_millis(300),
         spacing: Duration::from_secs(60),
         ..LagRule::default()
     };
@@ -1939,7 +1933,6 @@ fn slow_drain_rule() -> LagRule {
     LagRule {
         poll: Duration::from_millis(250),
         settle: Duration::from_secs(2),
-        confirm: Duration::from_secs(1),
         spacing: Duration::from_secs(10),
         max_spacing: Duration::from_secs(40),
         ..LagRule::default()
@@ -2009,7 +2002,6 @@ fn a_network_drop_shorter_than_the_devices_buffer_brings_no_reload() {
     session.set_lag_rule(LagRule {
         poll: Duration::from_millis(100),
         settle: Duration::from_secs(1),
-        confirm: Duration::from_millis(300),
         ..LagRule::default()
     });
     session.run_for(Duration::from_secs(3));
