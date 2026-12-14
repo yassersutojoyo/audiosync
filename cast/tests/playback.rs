@@ -872,6 +872,46 @@ fn diagnostics_count_drift_and_resync_is_only_the_users() {
     device.join();
 }
 
+// A Nest group answers each LOAD with PLAYING, BUFFERING about 0.5 s later, then PLAYING.
+// covers: C51, C79
+#[test]
+fn the_start_up_buffering_after_a_load_is_neither_a_dry_run_nor_drift() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "BUFFERING",
+        None,
+    )));
+    session.run_for(Duration::from_millis(400));
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "PLAYING",
+        None,
+    )));
+    let mut seen = Vec::new();
+    for _ in 0..2 {
+        seen.extend(run_until(&mut session, Duration::from_secs(3), |event| {
+            matches!(event, SessionEvent::Diagnostics(_))
+        }));
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Rebuffering)),
+        "{seen:?}"
+    );
+    let after = diagnostics(&seen).expect("diagnostics");
+    assert_eq!(after.rebuffers, 0, "{after:?}");
+    assert!(after.drift < Duration::from_millis(400), "{after:?}");
+    session.stop();
+    device.join();
+}
+
 // covers: C52, C78
 #[test]
 fn underrun_silence_counts_from_the_latest_load() {
