@@ -270,6 +270,8 @@ pub enum Command {
     /// The next `.1` answers to a media `GET_STATUS` give a position `.0` s
     /// lower than the device's own, which itself plays on (C143).
     Behind(f64, usize),
+    /// While set, answers to a media `GET_STATUS` say `BUFFERING`.
+    Buffering(bool),
     Disconnect,
 }
 
@@ -395,6 +397,7 @@ impl FakeDevice {
             loads: Arc::clone(&loads),
             media_polls: Arc::clone(&media_polls),
             behind: (0.0, 0),
+            buffering: false,
             stop_fetching: Arc::clone(&stop_fetching),
             stream_cut: Arc::clone(&stream_cut),
             ipv4_closed: false,
@@ -623,6 +626,7 @@ struct Device {
     media_polls: Arc<Mutex<Vec<Instant>>>,
     /// What is left of [`Command::Behind`].
     behind: (f64, usize),
+    buffering: bool,
     stop_fetching: Arc<AtomicBool>,
     stream_cut: Arc<AtomicBool>,
     ipv4_closed: bool,
@@ -791,6 +795,8 @@ impl Device {
                             "mediaSessionId": self.media_session,
                             "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
                                 "PAUSED"
+                            } else if self.buffering {
+                                "BUFFERING"
                             } else {
                                 "PLAYING"
                             },
@@ -1117,6 +1123,7 @@ fn serve(
                     device.play_rate.store(rate.to_bits(), Ordering::SeqCst);
                 }
                 Ok(Command::Behind(by, answers)) => device.behind = (by, answers),
+                Ok(Command::Buffering(on)) => device.buffering = on,
                 Ok(Command::DropConnection) => {
                     let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);
                     return false;

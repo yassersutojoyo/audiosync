@@ -2143,3 +2143,72 @@ fn the_fast_polls_stop_when_the_lag_falls_back_and_while_the_wait_holds() {
         "the wait after a Resync keeps the 5 s poll: {gaps:?}"
     );
 }
+
+/// Runs `session` until the device answered one more media `GET_STATUS`,
+/// and a little past it so the session took the answer.
+fn run_past_next_poll(session: &mut CastSession, device: &FakeDevice) {
+    let polls = device.media_poll_times().len();
+    let until = Instant::now() + Duration::from_secs(8);
+    while device.media_poll_times().len() == polls && Instant::now() < until {
+        session.run_for(Duration::from_millis(20));
+    }
+    session.run_for(Duration::from_millis(200));
+}
+
+// covers: C143
+#[test]
+fn statuses_that_say_buffering_end_the_fast_poll() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    device.send(Command::Behind(1.0, 1));
+    run_past_next_poll(&mut session, &device);
+    device.send(Command::Buffering(true));
+    let marked = Instant::now();
+    run_collecting(&mut session, Duration::from_secs(15));
+    let gaps = poll_gaps_since(&device, marked);
+    session.stop();
+    device.join();
+    assert!(
+        gaps.len() >= 2 && gaps.iter().all(|gap| *gap > 4.5),
+        "a device that only says BUFFERING is polled every 5 s: {gaps:?}"
+    );
+}
+
+// covers: C143
+#[test]
+fn a_buffering_status_between_two_over_the_margin_brings_no_reload() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_lag_rule(default_polls_rule());
+    run_collecting(&mut session, Duration::from_secs(6));
+    device.send(Command::Behind(2.0, 1));
+    run_past_next_poll(&mut session, &device);
+    // Unrequested statuses less than 2 s after the poll over the margin; the
+    // PLAYING one's position is far behind too.
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "BUFFERING",
+        None,
+    )));
+    session.run_for(Duration::from_millis(100));
+    device.send(Command::Send(media_status(
+        "transport-1",
+        0,
+        1,
+        "PLAYING",
+        None,
+    )));
+    let seen = run_collecting(&mut session, Duration::from_millis(1200));
+    let loaded = count(&device, NS_MEDIA, "LOAD");
+    session.stop();
+    device.join();
+    let lag_reloads = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::LagReload { .. }))
+        .count();
+    assert_eq!((loaded, lag_reloads), (1, 0), "no reload within 2 s");
+}
