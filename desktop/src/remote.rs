@@ -991,6 +991,7 @@ pub(crate) mod tests {
             mix_apps: Vec::new(),
             mix_all_except: false,
             master_volume: 70.0,
+            master_unmute: None,
             speakers: vec![
                 desk,
                 speaker("pc", SpeakerKind::BuiltIn, None),

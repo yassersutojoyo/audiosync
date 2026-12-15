@@ -1399,6 +1399,7 @@ impl App {
             calibration_rows: Rc::new(VecModel::default()),
             calibration_left_out: Rc::new(VecModel::default()),
         };
+        let master_unmute = MasterUnmute::restored(backend.snapshot().master_unmute);
         let app = Rc::new(App {
             backend,
             main: MainWindow::new()?,
@@ -1479,7 +1480,7 @@ impl App {
             now_playing: RefCell::default(),
             now_playing_source: RefCell::default(),
             network_watch: RefCell::default(),
-            master_unmute: RefCell::default(),
+            master_unmute: RefCell::new(master_unmute),
             #[cfg(all(windows, not(test)))]
             volume_key_hook: RefCell::default(),
         });
@@ -3452,6 +3453,13 @@ impl App {
             None => SharedString::new(),
         };
         self.master_unmute.borrow_mut().moved(state.master_volume);
+        let unmute = self.master_unmute.borrow().unmute_to();
+        if state.master_unmute != Some(unmute) {
+            // Not while the backend is away starting; the next refresh keeps it.
+            if let Some(mut backend) = self.backend.try_borrow_mut() {
+                backend.keep_master_unmute(unmute);
+            }
+        }
         let windows: [(&dyn WindowState, &SharedString); 2] =
             [(&self.main, &status), (&self.flyout, &status)];
         for (window, status) in windows {

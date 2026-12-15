@@ -153,6 +153,7 @@ final class AppModel: ObservableObject {
         var toggleMixApp: (String) -> Void = { _ in }
         var setMixMode: (AppMixMode) -> Void = { _ in }
         var setMaster: (Double, MasterSource) -> Void = { _, _ in }
+        var saveMasterUnmute: (Double) -> Void = { _ in }
         var setAirPlayEnabled: (String, Bool, StartOrigin) -> Void = { _, _, _ in }
         var setAirPlayVolume: (String, Double) -> Void = { _, _ in }
         var setAirPlayVolumeDragging: (String, Bool) -> Void = { _, _ in }
@@ -289,7 +290,11 @@ final class AppModel: ObservableObject {
         didSet { masterUnmute.moved(master) }
     }
     /// Shared by the main window and the panel, so either one unmutes what the other muted.
-    private var masterUnmute = MasterUnmute()
+    private var masterUnmute = MasterUnmute() {
+        didSet { if masterUnmute.unmuteTo != oldValue.unmuteTo { actions.saveMasterUnmute(masterUnmute.unmuteTo) } }
+    }
+    /// The unmute level saved at the last quit (S490), before the saved master is published.
+    func restoreMasterUnmute(_ saved: Double?) { masterUnmute = MasterUnmute(restored: saved) }
     /// A volume key moved the master (S429), with the unmute level the speaker button uses.
     func volumeKey(_ key: VolumeKeys.Key) {
         if key == .mute { masterUnmute.muting(master) } else { masterUnmute.moved(master) }
