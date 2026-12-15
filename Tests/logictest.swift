@@ -12452,7 +12452,8 @@ do {
     // Pinned by type, so a renamed or reshaped call stops this suite from building.
     let start: (StreamEngine) -> (AudioSource, Int, Bool, ((Error?) -> Void)?) throws -> Void =
         StreamEngine.start(source:inputPair:rebuild:started:)
-    let stop: (StreamEngine) -> ((() -> Void)?) -> Void = StreamEngine.stop(then:)
+    let stop: (StreamEngine) -> (@escaping () -> Void, (() -> Void)?) -> Void =
+        StreamEngine.stop(putBackVolumes:then:)
     let running: KeyPath<StreamEngine, Bool> = \.isRunning
     let attach: (StreamEngine) -> (String, AudioObjectID, Double, Double) throws -> Void =
         StreamEngine.attachOutput(uid:device:delayMs:gain:)
