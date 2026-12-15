@@ -5,7 +5,8 @@ import Foundation
 ///
 /// It is off unless the environment sets `AUDIOSYNC_DEBUG` to exactly `1`, the
 /// same switch the Windows app reads. Then `beginLaunchLog()` empties
-/// `/tmp/audiosync-debug.log` at launch and every `log` call appends one line,
+/// `/tmp/audiosync-debug.log` at launch, after moving the last run's copy to
+/// `/tmp/audiosync-debug.prev.log`, and every `log` call appends one line,
 /// starting with the time in UTC to the millisecond
 /// (`2026-10-18T17:52:13.456Z`), the format of the Windows app's log, so logs
 /// from both can be lined up. The file stops growing at
@@ -40,7 +41,7 @@ enum DebugTrace {
         environment[environmentKey] == "1"
     }
 
-    /// Starts this launch's log: empties the file, then writes a first line
+    /// Starts this launch's log: keeps the last run as `.prev.log`, empties the file, then writes a first line
     /// with the app and macOS versions and the Mac's local time, so the UTC
     /// times that follow can be matched to the local clock.
     static func beginLaunchLog() {
@@ -142,11 +143,12 @@ final class DebugLog: @unchecked Sendable {
         self.clock = clock
     }
 
-    /// Queues emptying the file, then `firstLine` as its first line.
+    /// Queues moving the file to `.prev.log` and emptying it, then `firstLine` as its first line.
     func reset(firstLine: String) {
         let now = clock()
         let file = self.file
         queue.async {
+            file.keepPrevious()
             file.empty()
             file.append(firstLine, at: now)
         }
@@ -219,6 +221,16 @@ final class DebugLogFile: @unchecked Sendable {
         unusable = false
         reachedLimit = false
         openFile(truncating: true)
+    }
+
+    /// Moves the file to `.prev.log` in its folder, replacing an older one, so a
+    /// launch keeps the run before it (S488); a failed move leaves it to `empty()`.
+    func keepPrevious() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard filePath.hasSuffix(".log") else { return }
+        closeFile()
+        _ = rename(filePath, String(filePath.dropLast(4)) + ".prev.log")
     }
 
     /// Appends `message` as one line stamped with the current time.
