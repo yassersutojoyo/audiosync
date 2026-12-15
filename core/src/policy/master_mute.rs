@@ -29,7 +29,7 @@ impl Default for MasterUnmute {
 }
 
 impl MasterUnmute {
-    /// The memory at launch from the saved unmute level (S490): a master that
+    /// The memory at launch from the saved unmute level (S489): a master that
     /// comes back at 0 unmutes to it exactly, as after a mute press.
     pub fn restored(saved: Option<f64>) -> Self {
         MasterUnmute {
@@ -113,7 +113,7 @@ mod tests {
         assert_eq!(after(&[0.0], Some(0.0)), FIRST_UNMUTE);
     }
 
-    // covers: S490
+    // covers: S489
     #[test]
     fn a_saved_unmute_level_comes_back_after_a_relaunch_at_0() {
         let mut before = MasterUnmute::default();

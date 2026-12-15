@@ -21497,7 +21497,7 @@ pub(crate) mod tests {
         assert_eq!(app.snapshot().master_volume, 3.0, "volume up after a mute");
     }
 
-    // covers: S490
+    // covers: S489
     #[test]
     fn a_mute_from_27_kept_across_a_relaunch_unmutes_to_27() {
         let app = app_over(MockBackend::new());

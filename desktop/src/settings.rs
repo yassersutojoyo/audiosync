@@ -755,7 +755,7 @@ pub struct Settings {
     /// The master volume slider position, 0 to 100.
     #[serde(deserialize_with = "number_or_nan")]
     pub master_volume: f64,
-    /// The level the master's unmute brings back, 0 to 100 (spec S490).
+    /// The level the master's unmute brings back, 0 to 100 (spec S489).
     #[serde(
         skip_serializing_if = "Option::is_none",
         deserialize_with = "or_default"

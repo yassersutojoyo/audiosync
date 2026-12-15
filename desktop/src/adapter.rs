@@ -658,7 +658,7 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The debug log; it writes nothing unless `AUDIOSYNC_DEBUG=1`.
     log: DebugLog,
     master_move: Option<MasterMove>,
-    /// The level the master's unmute brings back, as the windows last kept it (S490).
+    /// The level the master's unmute brings back, as the windows last kept it (S489).
     master_unmute: Option<f64>,
     /// Where the settings are kept.
     settings_file: SettingsFile,
@@ -7129,7 +7129,7 @@ mod tests {
         );
     }
 
-    // covers: S490
+    // covers: S489
     #[test]
     fn the_unmute_level_is_saved_and_restored_and_a_file_without_it_keeps_none() {
         let mut adapter = adapter();

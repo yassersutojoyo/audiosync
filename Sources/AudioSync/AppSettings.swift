@@ -29,7 +29,7 @@ struct AppSettings: Equatable {
         static let enabledCast = "enabledCastID"
         /// The master slider's position, 0…100.
         static let master = "masterVolume"
-        /// The level the master's unmute brings back (S490), 0…100.
+        /// The level the master's unmute brings back (S489), 0…100.
         static let masterUnmute = "masterUnmuteLevel"
         /// Each local speaker's slider position (0…100), by device UID.
         static let localVolumes = "localVolumePosByUID"

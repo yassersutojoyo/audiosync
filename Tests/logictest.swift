@@ -19305,7 +19305,7 @@ do {
           "master mute: a master never at 5 or above this run unmutes to 50, never 100")
     check(MasterMute.snapped(0.4) == 0 && MasterMute.snapped(0.5) == 0.5 && MasterMute.isMuted(0.3) && !MasterMute.isMuted(5),
           "master mute: a master under 0.5 is kept as exactly 0, the level the struck speaker shows")
-    // covers: S490
+    // covers: S489
     let unmuteStore = SettingsStore(read: { _ in nil }, write: { _, _ in }).memoryOnly()
     var mutedAt27 = MasterUnmute()
     mutedAt27.muting(27)

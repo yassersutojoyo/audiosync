@@ -70,7 +70,7 @@ struct MasterUnmute {
 
     init() {}
 
-    /// The memory at launch from the saved unmute level (S490): a master that
+    /// The memory at launch from the saved unmute level (S489): a master that
     /// comes back at 0 unmutes to it exactly, as after a mute press.
     init(restored saved: Double?) {
         mutedFrom = saved.flatMap { (0.5...100).contains($0) ? $0 : nil }
