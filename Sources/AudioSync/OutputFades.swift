@@ -133,11 +133,12 @@ final class OutputRetirement {
     /// Ends a session (S186): `fadeInputs` asks the AirPlay inputs to fade
     /// out and every one of `outputs` is asked to fade out, all at once.
     /// Once they have faded (or the cap passed), and the switch-offs asked
-    /// for before have finished, `stopCapture` runs, then every output
-    /// stops, then `completion`. Capture also keeps running until the
-    /// AirPlay inputs have had their fade-out's frames (S189), also with no
-    /// local output on: until `inputsFaded` says so, or for
-    /// `inputsFallbackNs` while capture gives nothing, never past the cap.
+    /// for before have finished, `putBackVolumes` runs, then `stopCapture`
+    /// (S491), then every output stops, then `completion`. Capture also
+    /// keeps running until the AirPlay inputs have had their fade-out's
+    /// frames (S189), also with no local output on: until `inputsFaded`
+    /// says so, or for `inputsFallbackNs` while capture gives nothing,
+    /// never past the cap.
     func stopSession(_ outputs: [FadingOutput], fadeInputs: () -> Void,
                      inputsFaded: @escaping () -> Bool = { true }, inputsFallbackNs: UInt64 = 0,
                      putBackVolumes: @escaping () -> Void = {},
@@ -145,7 +146,7 @@ final class OutputRetirement {
         fadeInputs()
         for output in outputs { output.requestFadeOut() }
         let after: [() -> Void] = completion.map { [$0] } ?? []
-        batches.append(Batch(outputs: outputs, askedNs: clock(), stopCapture: { stopCapture(); putBackVolumes() },
+        batches.append(Batch(outputs: outputs, askedNs: clock(), stopCapture: { putBackVolumes(); stopCapture() },
                              after: after,
                              inputsFaded: inputsFaded, inputsFallbackNs: inputsFallbackNs))
         poll()

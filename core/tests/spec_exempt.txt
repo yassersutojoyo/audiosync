@@ -237,3 +237,4 @@ S484 Windows host only: the sign-in entry that restores S469's and S471's output
 S486 Windows host only: a call app pinned to the original output through the per-app interface; the desktop controller tests check the pin, the rejoin, the stop and the stayed case with fakes.
 S487 Linux host only: a call app's playback pointed at the original sink through PipeWire metadata; the desktop graph tests check the listening apps and their streams.
 S488 host only (Mac, Windows, Linux): the debug log file kept as .prev.log at launch; the Swift logic test and the desktop debug log test check it.
+S491 host only (Mac, Windows, Linux): the found output level put back before the original sound returns at a stop and a quit; the Swift logic test and the desktop controller test check the order.

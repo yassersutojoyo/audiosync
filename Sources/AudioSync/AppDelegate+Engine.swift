@@ -450,7 +450,13 @@ extension AppDelegate {
         }
         let wasRunning = engine.isRunning
         // the outputs and the AirPlay input fade out, then capture and the outputs end (S186)
-        MainBlock.timed("the session stop") { engine.stop() }
+        // The tap's release lets direct playback through, so the found levels go back first (S491).
+        MainBlock.timed("the session stop") {
+            engine.stop(putBackVolumes: { [weak self] in
+                guard let self else { return }
+                self.putBackLocalVolumes(self.localVolumeMemory.playing)
+            })
+        }
         // nothing streams: AudioSync's own sender's speakers leave
         MainBlock.timed("the AirPlay speakers' leave") { syncNativeSpeakers() }
         endNativePinSessions(.stopped(reason), streaming: wasRunning, midRebuild: midRebuild)

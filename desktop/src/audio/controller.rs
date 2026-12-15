@@ -5342,10 +5342,11 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.next_start = None;
         self.end_session();
         self.reap(true);
+        // Before the original sound comes back on the output (S491).
+        self.put_back_local_volumes();
         self.sync_app_output(true);
         self.sync_default_output(false);
         self.sync_call_listeners();
-        self.put_back_local_volumes();
         self.stop_following_device_volumes();
         self.airplay = None;
         self.starter = None;
@@ -5491,12 +5492,13 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.next_start = None;
         self.switch_from = None;
         self.end_session();
+        // Before the original sound comes back on the output (S491).
+        self.put_back_local_volumes();
         self.sync_app_output(true);
         self.sync_default_output(false);
         self.sync_call_listeners();
         self.airplay_streaming(false);
         self.release_busy();
-        self.put_back_local_volumes();
     }
 
     fn default_output_record(&self) -> Option<Record> {
