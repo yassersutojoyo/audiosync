@@ -19305,6 +19305,23 @@ do {
           "master mute: a master never at 5 or above this run unmutes to 50, never 100")
     check(MasterMute.snapped(0.4) == 0 && MasterMute.snapped(0.5) == 0.5 && MasterMute.isMuted(0.3) && !MasterMute.isMuted(5),
           "master mute: a master under 0.5 is kept as exactly 0, the level the struck speaker shows")
+    // covers: S489
+    let unmuteStore = SettingsStore(read: { _ in nil }, write: { _, _ in }).memoryOnly()
+    var mutedAt27 = MasterUnmute()
+    mutedAt27.muting(27)
+    mutedAt27.moved(0)
+    unmuteStore.save(master: 0)
+    unmuteStore.save(masterUnmute: mutedAt27.unmuteTo)
+    let unmuteSaved = unmuteStore.load()
+    var relaunchedUnmute = MasterUnmute(restored: unmuteSaved.masterUnmute)
+    relaunchedUnmute.moved(unmuteSaved.master)
+    var unmuteNeverSaved = MasterUnmute(restored: SettingsStore(read: { _ in nil }, write: { _, _ in }).load().masterUnmute)
+    unmuteNeverSaved.moved(0)
+    check(unmuteSaved.master == 0
+            && MasterMute.toggled(level: unmuteSaved.master, remembered: relaunchedUnmute.unmuteTo) == 27
+            && unmuteNeverSaved.unmuteTo == 50,
+          "master mute: a mute from 27 kept across a relaunch unmutes to 27; settings without the level unmute to 50",
+          "relaunched \(relaunchedUnmute.unmuteTo), never saved \(unmuteNeverSaved.unmuteTo)")
 }
 
 // MARK: The main window's white light page and its columns' top edge (MainWindow.swift)

@@ -658,6 +658,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The debug log; it writes nothing unless `AUDIOSYNC_DEBUG=1`.
     log: DebugLog,
     master_move: Option<MasterMove>,
+    /// The level the master's unmute brings back, as the windows last kept it (S489).
+    master_unmute: Option<f64>,
     /// Where the settings are kept.
     settings_file: SettingsFile,
     /// The settings as last read or written: the file holds them.
@@ -872,6 +874,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             clock,
             log,
             master_move: None,
+            master_unmute: None,
             settings_file,
             saved: Settings::default(),
             delays_to_migrate: matches!(
@@ -951,6 +954,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
         self.audio.set_master_volume(saved.master_volume);
+        self.master_unmute = saved.master_unmute;
         // Nothing came before the saved level, so it is both ends.
         let restored = self.audio.master_volume();
         self.log
@@ -1256,6 +1260,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 _ => None,
             },
             master_volume: self.audio.master_volume(),
+            master_unmute: self.master_unmute,
             outputs,
             airplay,
             auto_connect: self.auto_connect.clone(),
@@ -5392,6 +5397,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             mix_apps: self.mix_apps(),
             mix_all_except: mix_mode(&self.chosen, self.mix_mode) == MixMode::AllExcept,
             master_volume: self.audio.master_volume(),
+            master_unmute: self.master_unmute,
             speakers,
             absent,
             hidden,
@@ -5622,6 +5628,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             by,
             at: Instant::now(),
         });
+    }
+
+    fn keep_master_unmute(&mut self, level: f64) {
+        self.master_unmute = Some(level);
     }
 
     fn set_speaker_enabled(&mut self, id: &str, on: bool) {
@@ -7117,6 +7127,23 @@ mod tests {
                 "Microphone (USB Audio)"
             ]
         );
+    }
+
+    // covers: S489
+    #[test]
+    fn the_unmute_level_is_saved_and_restored_and_a_file_without_it_keeps_none() {
+        let mut adapter = adapter();
+        adapter.restore(Settings {
+            master_volume: 0.0,
+            master_unmute: Some(27.0),
+            ..Settings::default()
+        });
+        assert_eq!(adapter.snapshot().master_unmute, Some(27.0));
+        adapter.keep_master_unmute(30.0);
+        assert_eq!(adapter.current_settings().master_unmute, Some(30.0));
+        let (read, _) =
+            Settings::from_json(r#"{"version": 2, "master_volume": 0}"#).expect("it reads");
+        assert_eq!(read.master_unmute, None);
     }
 
     // covers: S355

@@ -148,6 +148,7 @@ impl Backend for Stage {
     fn set_master_volume(&mut self, volume: f64) {
         self.0.borrow_mut().master_volume = volume;
     }
+    fn keep_master_unmute(&mut self, _level: f64) {}
     fn set_speaker_enabled(&mut self, _id: &str, _on: bool) {}
     fn set_speaker_volume(&mut self, _id: &str, _volume: f64) {}
     fn set_speaker_delay(&mut self, _id: &str, _ms: f64) {}

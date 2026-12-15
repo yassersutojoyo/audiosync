@@ -29,6 +29,15 @@ impl Default for MasterUnmute {
 }
 
 impl MasterUnmute {
+    /// The memory at launch from the saved unmute level (S489): a master that
+    /// comes back at 0 unmutes to it exactly, as after a mute press.
+    pub fn restored(saved: Option<f64>) -> Self {
+        MasterUnmute {
+            muted_from: saved.filter(|level| (MUTED_UNDER..=100.0).contains(level)),
+            ..MasterUnmute::default()
+        }
+    }
+
     /// The master moved to `level`, by anything.
     pub fn moved(&mut self, level: f64) {
         if level >= MUTED_UNDER {
@@ -102,5 +111,19 @@ mod tests {
     fn a_fresh_start_at_0_unmutes_to_50() {
         assert_eq!(after(&[0.0], None), FIRST_UNMUTE);
         assert_eq!(after(&[0.0], Some(0.0)), FIRST_UNMUTE);
+    }
+
+    // covers: S489
+    #[test]
+    fn a_saved_unmute_level_comes_back_after_a_relaunch_at_0() {
+        let mut before = MasterUnmute::default();
+        before.muting(27.0);
+        before.moved(0.0);
+        let mut relaunched = MasterUnmute::restored(Some(before.unmute_to()));
+        relaunched.moved(0.0);
+        assert_eq!(relaunched.unmute_to(), 27.0);
+        let mut never_saved = MasterUnmute::restored(None);
+        never_saved.moved(0.0);
+        assert_eq!(never_saved.unmute_to(), FIRST_UNMUTE);
     }
 }

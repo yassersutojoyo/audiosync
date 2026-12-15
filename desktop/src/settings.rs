@@ -755,6 +755,12 @@ pub struct Settings {
     /// The master volume slider position, 0 to 100.
     #[serde(deserialize_with = "number_or_nan")]
     pub master_volume: f64,
+    /// The level the master's unmute brings back, 0 to 100 (spec S489).
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "or_default"
+    )]
+    pub master_unmute: Option<f64>,
     /// The local outputs, by endpoint ID.
     #[serde(deserialize_with = "speakers_that_read")]
     pub outputs: BTreeMap<String, SavedSpeaker>,
@@ -1067,6 +1073,7 @@ impl Default for Settings {
             source_mix: None,
             last_mix: None,
             master_volume: DEFAULT_MASTER_POSITION,
+            master_unmute: None,
             outputs: BTreeMap::new(),
             airplay: BTreeMap::new(),
             auto_connect: BTreeSet::new(),
@@ -1356,6 +1363,7 @@ impl Settings {
             source_mix,
             last_mix,
             master_volume: sanitize_position(self.master_volume).unwrap_or(DEFAULT_MASTER_POSITION),
+            master_unmute: self.master_unmute.and_then(sanitize_position),
             outputs: clamp_speakers(self.outputs, output_delays, false),
             airplay: clamp_speakers(self.airplay, (0.0, MAX_AIRPLAY_DELAY_MS), true),
             auto_connect: self
@@ -1623,6 +1631,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("source_mix", reads::<Option<SavedMix>>),
         ("last_mix", reads::<Option<SavedMix>>),
         ("master_volume", Value::is_number),
+        ("master_unmute", reads::<Option<f64>>),
         ("outputs", Value::is_object),
         ("airplay", Value::is_object),
         ("auto_connect", Value::is_array),
@@ -2147,6 +2156,7 @@ mod tests {
                 }],
             }),
             master_volume: sample.master_volume,
+            master_unmute: Some(27.0),
             outputs: sample.outputs,
             airplay: sample.airplay,
             auto_connect: sample.auto_connect,
@@ -2717,6 +2727,7 @@ mod tests {
             source_mix,
             last_mix,
             master_volume,
+            master_unmute,
             outputs,
             airplay,
             auto_connect,
@@ -2766,6 +2777,7 @@ mod tests {
         assert_ne!(source_mix, default.source_mix);
         assert_ne!(last_mix, default.last_mix);
         assert_ne!(master_volume, default.master_volume);
+        assert_ne!(master_unmute, default.master_unmute);
         assert_ne!(outputs, default.outputs);
         assert_ne!(airplay, default.airplay);
         assert_ne!(auto_connect, default.auto_connect);

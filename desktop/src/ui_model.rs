@@ -1107,6 +1107,8 @@ pub struct AppState {
     pub mix_all_except: bool,
     /// 0 to 100.
     pub master_volume: f64,
+    /// The level the master's unmute brings back, as last kept (S489).
+    pub master_unmute: Option<f64>,
     /// The speakers listed; a hidden one never is.
     pub speakers: Vec<Speaker>,
     /// The hidden speakers, by name (case-insensitively), then by ID.
@@ -1772,6 +1774,8 @@ pub trait Backend {
     fn set_master_volume_by(&mut self, volume: f64, _by: MasterSource) {
         self.set_master_volume(volume);
     }
+    /// Keeps the level the master's unmute brings back, to save it (S489).
+    fn keep_master_unmute(&mut self, level: f64);
     fn set_speaker_enabled(&mut self, id: &str, on: bool);
     /// A switch from the web remote: a speaker it turns on never pairs or
     /// asks for a password (spec S257).
@@ -2398,6 +2402,7 @@ impl MockBackend {
             ],
             mix_all_except: false,
             master_volume: volume::DEFAULT_MASTER_POSITION,
+            master_unmute: None,
             speakers,
             hidden: Vec::new(),
             zones: Vec::new(),
@@ -2919,6 +2924,10 @@ impl Backend for MockBackend {
 
     fn set_master_volume(&mut self, position: f64) {
         self.state.master_volume = volume::clamp_position(position);
+    }
+
+    fn keep_master_unmute(&mut self, level: f64) {
+        self.state.master_unmute = Some(level);
     }
 
     fn set_speaker_enabled(&mut self, id: &str, on: bool) {

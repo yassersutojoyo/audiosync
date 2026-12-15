@@ -388,6 +388,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         enabledLocal = saved.enabledLocal.filter { !saved.hiddenSpeakers.contains(SpeakerKey.make(id: $0, airplay: false)) }
         hiddenSpeakers = saved.hiddenSpeakers
         masterVolume = saved.master
+        appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
         localOffsetMs = saved.localOffsets
         airPlayDelay = saved.airPlayDelay

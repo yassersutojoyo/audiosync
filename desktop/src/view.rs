@@ -1399,6 +1399,7 @@ impl App {
             calibration_rows: Rc::new(VecModel::default()),
             calibration_left_out: Rc::new(VecModel::default()),
         };
+        let master_unmute = MasterUnmute::restored(backend.snapshot().master_unmute);
         let app = Rc::new(App {
             backend,
             main: MainWindow::new()?,
@@ -1479,7 +1480,7 @@ impl App {
             now_playing: RefCell::default(),
             now_playing_source: RefCell::default(),
             network_watch: RefCell::default(),
-            master_unmute: RefCell::default(),
+            master_unmute: RefCell::new(master_unmute),
             #[cfg(all(windows, not(test)))]
             volume_key_hook: RefCell::default(),
         });
@@ -3452,6 +3453,13 @@ impl App {
             None => SharedString::new(),
         };
         self.master_unmute.borrow_mut().moved(state.master_volume);
+        let unmute = self.master_unmute.borrow().unmute_to();
+        if state.master_unmute != Some(unmute) {
+            // Not while the backend is away starting; the next refresh keeps it.
+            if let Some(mut backend) = self.backend.try_borrow_mut() {
+                backend.keep_master_unmute(unmute);
+            }
+        }
         let windows: [(&dyn WindowState, &SharedString); 2] =
             [(&self.main, &status), (&self.flyout, &status)];
         for (window, status) in windows {
@@ -21487,6 +21495,23 @@ pub(crate) mod tests {
         app.volume_key(VolumeKey::Mute);
         app.volume_key(VolumeKey::Up);
         assert_eq!(app.snapshot().master_volume, 3.0, "volume up after a mute");
+    }
+
+    // covers: S489
+    #[test]
+    fn a_mute_from_27_kept_across_a_relaunch_unmutes_to_27() {
+        let app = app_over(MockBackend::new());
+        app.update(|b| b.set_master_volume(27.0));
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 0.0);
+        assert_eq!(app.snapshot().master_unmute, Some(27.0));
+
+        let mut backend = MockBackend::new();
+        Backend::set_master_volume(&mut backend, 0.0);
+        backend.keep_master_unmute(27.0);
+        let relaunched = app_over(backend);
+        relaunched.main.invoke_master_mute_toggled();
+        assert_eq!(relaunched.snapshot().master_volume, 27.0);
     }
 
     /// A backend with the playing Cast speaker "cc:attic", which steps by 5.
