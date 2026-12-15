@@ -918,6 +918,9 @@ fn a_buffering_that_starts_in_the_start_up_window_and_lasts_counts_from_its_star
     let device = FakeDevice::start(Behavior::default());
     let (mut session, _feed) = start(&device);
     session.run_for(Duration::from_millis(500));
+    // The position poll's answers say BUFFERING too, or the first one would
+    // end the stall early.
+    device.send(Command::Buffering(true));
     device.send(Command::Send(media_status(
         "transport-1",
         0,
@@ -925,20 +928,33 @@ fn a_buffering_that_starts_in_the_start_up_window_and_lasts_counts_from_its_star
         "BUFFERING",
         None,
     )));
-    let began = Instant::now();
+    let sent = Instant::now();
     let mut seen = Vec::new();
-    while began.elapsed() < Duration::from_secs(5) {
-        session.run_for(Duration::from_millis(50));
+    // The status reaches the session late on a slow runner, so the stall is
+    // timed from the first step that shows it, not from the send.
+    let mut shown = None;
+    while shown.is_none_or(|at: Instant| at.elapsed() < Duration::from_secs(4)) {
+        session.run_for(Duration::from_millis(10));
         seen.extend(std::iter::from_fn(|| session.poll_event()));
+        if shown.is_none()
+            && session.diagnostics().player_state
+                == Some(audiosync_cast::media::PlayerState::Buffering)
+        {
+            shown = Some(Instant::now());
+        }
+        assert!(sent.elapsed() < Duration::from_secs(30), "{seen:?}");
     }
     let dry = seen
         .iter()
         .filter(|event| matches!(event, SessionEvent::Rebuffering))
         .count();
     assert_eq!(dry, 1, "{seen:?}");
+    // Counted from its start, the drift is at least the time since it showed;
+    // counted from 1 s later it would be about 1 s short of that.
+    let lasted = shown.expect("buffering shown").elapsed();
     let now = session.diagnostics();
     assert_eq!(now.rebuffers, 1, "{now:?}");
-    assert!(now.drift > Duration::from_millis(4_500), "{now:?}");
+    assert!(now.drift >= lasted, "{now:?} after {lasted:?}");
     session.stop();
     device.join();
 }
