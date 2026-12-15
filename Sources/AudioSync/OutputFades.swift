@@ -140,11 +140,13 @@ final class OutputRetirement {
     /// `inputsFallbackNs` while capture gives nothing, never past the cap.
     func stopSession(_ outputs: [FadingOutput], fadeInputs: () -> Void,
                      inputsFaded: @escaping () -> Bool = { true }, inputsFallbackNs: UInt64 = 0,
+                     putBackVolumes: @escaping () -> Void = {},
                      stopCapture: @escaping () -> Void, then completion: (() -> Void)? = nil) {
         fadeInputs()
         for output in outputs { output.requestFadeOut() }
         let after: [() -> Void] = completion.map { [$0] } ?? []
-        batches.append(Batch(outputs: outputs, askedNs: clock(), stopCapture: stopCapture, after: after,
+        batches.append(Batch(outputs: outputs, askedNs: clock(), stopCapture: { stopCapture(); putBackVolumes() },
+                             after: after,
                              inputsFaded: inputsFaded, inputsFallbackNs: inputsFallbackNs))
         poll()
     }
