@@ -1,4 +1,4 @@
-//! Make-up gain for a capture macOS folded from a multichannel output (S489).
+//! Make-up gain for a capture macOS folded from a multichannel output (S490).
 
 use std::f64::consts::PI;
 
@@ -53,7 +53,7 @@ fn largest_step(interleaved: &[f32]) -> f32 {
         .fold(0.0f32, |step, d| step.max(d.abs()))
 }
 
-// covers: S489
+// covers: S490
 #[test]
 fn two_channels_or_fewer_leave_the_captured_samples_bit_identical() {
     // Over full scale with the equalizer off, and boosted with it on: both pass
@@ -85,7 +85,7 @@ fn two_channels_or_fewer_leave_the_captured_samples_bit_identical() {
     }
 }
 
-// covers: S489
+// covers: S490
 #[test]
 fn eight_and_sixteen_channels_restore_the_two_channel_level() {
     let stereo = {
@@ -106,7 +106,7 @@ fn eight_and_sixteen_channels_restore_the_two_channel_level() {
     }
 }
 
-// covers: S489, S26
+// covers: S490, S26
 #[test]
 fn hot_surround_content_after_make_up_never_exceeds_full_scale() {
     // A 7.1-like fold already at 0.6 peak; four times that is 2.4.
@@ -168,7 +168,7 @@ fn front_levels_db(out: &[f32]) -> Vec<f64> {
         .collect()
 }
 
-// covers: S489, S26
+// covers: S490, S26
 #[test]
 fn centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_back() {
     // Speech rate: a 120 ms burst every 250 ms from 0.1 s to 4.1 s.
@@ -176,7 +176,7 @@ fn centre_bursts_at_sixteen_channels_hold_the_front_tone_steady_and_it_comes_bac
     hold_steady_and_come_back(&bursts);
 }
 
-// covers: S489
+// covers: S490
 #[test]
 fn quieter_words_further_apart_keep_the_hold_and_the_front_tone_steady() {
     // Dialogue: the loudest word first, then words 1 to 2 dB quieter with
@@ -240,7 +240,7 @@ fn hold_steady_and_come_back(bursts: &[(f64, f64)]) {
     );
 }
 
-// covers: S489
+// covers: S490
 #[test]
 fn outside_the_measured_case_the_factor_stays_one() {
     let law = whole_system(8);
@@ -264,7 +264,7 @@ fn outside_the_measured_case_the_factor_stays_one() {
     assert_eq!(makeup_gain(&law).0, 4.0);
 }
 
-// covers: S489
+// covers: S490
 #[test]
 fn an_output_change_drops_the_factor_at_once_and_ramps_the_rise_without_a_click() {
     let (mut control, mut processor) = equalizer();

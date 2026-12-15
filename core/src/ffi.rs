@@ -591,7 +591,7 @@ pub unsafe extern "C" fn asc_eq_take_gain_reduction_db(eq: *const AscEqualizer) 
 }
 
 /// Control thread: the make-up factor for a capture the system folded from
-/// more than two channels, from the next block (S489). Below 1 counts as 1.
+/// more than two channels, from the next block (S490). Below 1 counts as 1.
 ///
 /// # Safety
 ///
@@ -611,7 +611,7 @@ pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f
 
 /// The make-up factor for a tap, given the channels of the default output's
 /// first output stream (0 when unreadable), whether it is a stacked
-/// multi-output device and macOS's major version (S489). `path` gets a static string naming the
+/// multi-output device and macOS's major version (S490). `path` gets a static string naming the
 /// rule that chose it, for the debug log.
 ///
 /// # Safety
@@ -2025,7 +2025,7 @@ mod tests {
         unsafe { asc_eq_destroy(eq) };
     }
 
-    // covers: S489
+    // covers: S490
     #[test]
     fn the_make_up_gain_crosses_the_boundary() {
         let mut path = std::ptr::null();

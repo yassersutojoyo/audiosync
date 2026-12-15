@@ -4,7 +4,7 @@ import CoreAudio
 import Synchronization
 import CAudioSyncCore
 
-/// The make-up ceiling for a tap of the default output (S489), and its debug
+/// The make-up ceiling for a tap of the default output (S490), and its debug
 /// line once per change of path, channel count or ceiling.
 struct CaptureMakeup {
     private var last: String?
@@ -179,9 +179,9 @@ final class SourceCapture {
     private var waitRecheck: DispatchSourceTimer?
     /// Listeners for the current tap and aggregate device only.
     private var tapListeners = Listeners()
-    /// The listener on the current default output's stream layout (S489).
+    /// The listener on the current default output's stream layout (S490).
     private var outputListeners = Listeners()
-    /// The session's make-up ceiling and its last debug line (S489).
+    /// The session's make-up ceiling and its last debug line (S490).
     private var makeup = CaptureMakeup()
     /// Bumped by every start and stop, so a listener call that was already
     /// queued for an earlier session does nothing.
@@ -836,7 +836,7 @@ final class SourceCapture {
     }
 
     /// A tap's make-up ceiling from the default output, set again whenever
-    /// the default output or its stream layout changes (S489); 1 for an input.
+    /// the default output or its stream layout changes (S490); 1 for an input.
     private func followDefaultOutput() {
         guard let source, let parts else { return }
         if case .input = source {
@@ -1176,7 +1176,7 @@ private extension SourceCapture {
             return Array(streams.prefix(Int(listBytes) / MemoryLayout<AudioStreamID>.size))
         }
 
-        /// Channels of the device's first output stream, or 0 when unreadable (S489).
+        /// Channels of the device's first output stream, or 0 when unreadable (S490).
         static func firstOutputChannels(of device: AudioObjectID) -> UInt32 {
             var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
                                                      mScope: kAudioObjectPropertyScopeOutput,

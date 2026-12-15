@@ -21103,6 +21103,7 @@ do {
           "Cast Resync: the button and its menu item keep the accessibility identifiers a user's script finds them by")
 // S488: the tap's make-up ceiling comes from the core and is logged once per change.
 // S489: the tap's make-up ceiling comes from the core and is logged once per change.
+// S490: the tap's make-up ceiling comes from the core and is logged once per change.
 do {
     var makeup = CaptureMakeup()
     let studio = makeup.update(channels: 8, stacked: false, osMajor: 27)
