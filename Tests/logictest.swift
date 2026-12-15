@@ -20791,7 +20791,7 @@ do {
             && powerPressButton.contains("model.powerPresses.turn(target, running: model.running)")
             && !powerPressButton.contains("guard model.pendingPower == nil"),
           "power presses: the power switch takes each press through PowerPresses and ignores none")
-    let tapOpenStop = tapOpenPart(tapOpenEngine, "func stop(then completion: (() -> Void)? = nil) {")
+    let tapOpenStop = tapOpenPart(tapOpenEngine, "func stop(putBackVolumes: @escaping () -> Void = {}, then completion: (() -> Void)? = nil) {")
         .components(separatedBy: "guard isRunning, let parts else {").dropFirst().first?
         .components(separatedBy: "return").first ?? ""
     check(tapOpenStop.contains("capture.halt()"),
