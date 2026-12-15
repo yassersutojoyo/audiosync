@@ -7298,6 +7298,80 @@ mod tests {
         assert_eq!(backend.default_output_record(), None);
     }
 
+    /// The switch fake, noting the output-level writes made before each default move.
+    struct LevelsSeen {
+        fake: switch_fakes::Shared<switch_fakes::Fake>,
+        record: crate::audio::mock::VolumeRecord,
+        seen: Arc<SyncRefCell<Vec<Vec<crate::audio::mock::VolumeWrite>>>>,
+    }
+
+    impl DefaultEndpoints for LevelsSeen {
+        fn default_id(&mut self, role: Role) -> Result<Option<String>, String> {
+            self.fake.default_id(role)
+        }
+
+        fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
+            self.seen.borrow_mut().push(self.record.writes());
+            self.fake.set_default(id, role)
+        }
+
+        fn endpoints(&mut self) -> Result<Vec<crate::audio::default_output::Candidate>, String> {
+            self.fake.endpoints()
+        }
+    }
+
+    // covers: S491, S472
+    #[test]
+    fn the_found_level_goes_back_before_the_default_output_at_a_stop_and_a_quit() {
+        let mut backend = backend();
+        backend.set_output_level(SPEAKERS, 0.18);
+        backend.poll();
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        let store =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Store::new(&calls))));
+        let seen = Arc::new(SyncRefCell::new(Vec::new()));
+        let levels = LevelsSeen {
+            fake: fake.clone(),
+            record: backend.volume_record(),
+            seen: Arc::clone(&seen),
+        };
+        backend.set_default_switch(Box::new(levels), Box::new(store));
+        let found = crate::audio::mock::VolumeWrite::Level {
+            id: SPEAKERS.to_owned(),
+            level: 0.18,
+        };
+        let session = |backend: &mut MockBackend, quit: bool| {
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            // Raised in Windows while it streams.
+            backend.set_output_level(SPEAKERS, 0.6);
+            backend.poll();
+            if quit {
+                backend.shut_down();
+            } else {
+                backend.stop();
+                for _ in 0..10 {
+                    backend.poll();
+                }
+            }
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+            let before_restore = seen.borrow().last().cloned().unwrap_or_default();
+            let put_back = before_restore
+                .iter()
+                .filter(|write| **write == found)
+                .count();
+            assert_eq!(
+                put_back,
+                if quit { 2 } else { 1 },
+                "quit {quit}: {before_restore:?}"
+            );
+        };
+        session(&mut backend, false);
+        session(&mut backend, true);
+    }
+
     // covers: VC41
     #[test]
     fn a_stream_started_while_vb_cable_installs_never_takes_the_cable_as_the_default() {
