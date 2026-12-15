@@ -1614,8 +1614,9 @@ impl<D: Driver> Controller<D> {
             });
         if root.is_none() {
             self.app_said.clear();
-            // The app's own sound comes back only after the copy faded (S186).
-            if self.last_session_fading() {
+            // The app's own sound comes back only after every output faded
+            // and the found levels are back (S186, S491).
+            if !self.retiring.is_empty() {
                 self.app_checked = None;
                 return;
             }
@@ -2000,7 +2001,7 @@ impl<D: Driver> Controller<D> {
             && (self.policy.enabled_ids().into_iter().any(listed)
                 || !self.enabled_airplay().is_empty()
                 || self.cast_enabled().is_some());
-        let fading = self.last_session_fading();
+        let fading = !self.retiring.is_empty();
         let Some((endpoints, store)) = self.default_output.as_mut() else {
             return;
         };
@@ -2010,7 +2011,8 @@ impl<D: Driver> Controller<D> {
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
         let lines = if !whole_system && fading {
-            // The PC's own sound comes back only after the copy faded (S186).
+            // The PC's own sound comes back only after every output faded
+            // and the found levels are back (S186, S491).
             Vec::new()
         } else if !whole_system {
             // A stream left with no output keeps a fallback: a default the
