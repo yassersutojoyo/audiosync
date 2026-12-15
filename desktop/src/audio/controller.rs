@@ -1614,8 +1614,9 @@ impl<D: Driver> Controller<D> {
             });
         if root.is_none() {
             self.app_said.clear();
-            // The app's own sound comes back only after the copy faded (S186).
-            if self.last_session_fading() {
+            // The app's own sound comes back only after every output faded
+            // and the found levels are back (S186, S491).
+            if !self.retiring.is_empty() {
                 self.app_checked = None;
                 return;
             }
@@ -2000,7 +2001,7 @@ impl<D: Driver> Controller<D> {
             && (self.policy.enabled_ids().into_iter().any(listed)
                 || !self.enabled_airplay().is_empty()
                 || self.cast_enabled().is_some());
-        let fading = self.last_session_fading();
+        let fading = !self.retiring.is_empty();
         let Some((endpoints, store)) = self.default_output.as_mut() else {
             return;
         };
@@ -2010,7 +2011,8 @@ impl<D: Driver> Controller<D> {
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
         let lines = if !whole_system && fading {
-            // The PC's own sound comes back only after the copy faded (S186).
+            // The PC's own sound comes back only after every output faded
+            // and the found levels are back (S186, S491).
             Vec::new()
         } else if !whole_system {
             // A stream left with no output keeps a fallback: a default the
@@ -7372,6 +7374,50 @@ mod tests {
         };
         session(&mut backend, false);
         session(&mut backend, true);
+    }
+
+    // covers: S491, S472
+    #[test]
+    fn the_found_level_goes_back_before_the_default_output_after_a_late_switch_off() {
+        let mut backend = backend();
+        backend.set_output_level(SPEAKERS, 0.18);
+        backend.poll();
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        let store =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Store::new(&calls))));
+        let seen = Arc::new(SyncRefCell::new(Vec::new()));
+        let levels = LevelsSeen {
+            fake: fake.clone(),
+            record: backend.volume_record(),
+            seen: Arc::clone(&seen),
+        };
+        backend.set_default_switch(Box::new(levels), Box::new(store));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(SPEAKERS, 0.6);
+        backend.poll();
+        // The headphones are switched off just before the stop and fade out longer.
+        backend.driver().hold_fades(true);
+        backend.set_output_enabled(HEADPHONES, false).unwrap();
+        backend.poll();
+        backend.stop();
+        backend.end_renderer(SPEAKERS);
+        for _ in 0..5 {
+            backend.poll();
+        }
+        backend.driver().hold_fades(false);
+        for _ in 0..5 {
+            backend.poll();
+        }
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+        let found = crate::audio::mock::VolumeWrite::Level {
+            id: SPEAKERS.to_owned(),
+            level: 0.18,
+        };
+        let before_restore = seen.borrow().last().cloned().unwrap_or_default();
+        assert!(before_restore.contains(&found), "{before_restore:?}");
     }
 
     // covers: VC41
