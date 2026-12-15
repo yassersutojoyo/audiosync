@@ -209,6 +209,12 @@ final class CoreEqualizer {
         _ = asc_eq_set_sample_rate(handle, rate)
     }
 
+    /// Control thread: the make-up ceiling for a tap of a multichannel default
+    /// output, from the next block (S490).
+    func setMakeupGain(_ factor: Double) {
+        asc_eq_set_makeup_gain(handle, factor)
+    }
+
     /// Control thread: the limiter's deepest gain reduction in dB since the
     /// last call (S26).
     func takeGainReductionDb() -> Double {

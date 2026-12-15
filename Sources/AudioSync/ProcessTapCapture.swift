@@ -2,6 +2,22 @@ import Foundation
 import AppKit
 import CoreAudio
 import Synchronization
+import CAudioSyncCore
+
+/// The make-up ceiling for a tap of the default output (S490), and its debug
+/// line once per change of path, channel count or ceiling.
+struct CaptureMakeup {
+    private var last: String?
+
+    mutating func update(channels: UInt32, stacked: Bool, osMajor: Int) -> (factor: Double, line: String?) {
+        var path: UnsafePointer<CChar>?
+        let factor = asc_makeup_gain(stacked, channels, UInt32(clamping: osMajor), &path)
+        let line = "capture make-up: \(path.map { String(cString: $0) } ?? "unknown path"), "
+            + "\(channels) channels, factor \(factor)"
+        defer { last = line }
+        return (factor, line == last ? nil : line)
+    }
+}
 
 /// The capture stage: reads the session's source and hands its audio to the
 /// session's engine parts as interleaved stereo float32 at the capture rate
@@ -163,6 +179,10 @@ final class SourceCapture {
     private var waitRecheck: DispatchSourceTimer?
     /// Listeners for the current tap and aggregate device only.
     private var tapListeners = Listeners()
+    /// The listener on the current default output's stream layout (S490).
+    private var outputListeners = Listeners()
+    /// The session's make-up ceiling and its last debug line (S490).
+    private var makeup = CaptureMakeup()
     /// Bumped by every start and stop, so a listener call that was already
     /// queued for an earlier session does nothing.
     private var sessionMark: UInt64 = 0
@@ -214,7 +234,9 @@ final class SourceCapture {
         sink = CaptureSink(parts: parts, provesPermission: CaptureCheck.provesPermission(source))
         sampleRate = CaptureRate.untilRead(reopening: reopening)
         opening = opened
+        makeup = CaptureMakeup()
         do { try startSource(source, rebuild: rebuild) } catch { halt(); throw error }
+        followDefaultOutput()
         if let opened = opening {
             opening = nil
             opened(nil)
@@ -256,6 +278,7 @@ final class SourceCapture {
     func halt() {
         sessionMark &+= 1
         sessionListeners.removeAll()
+        outputListeners.removeAll()
         runningAppsWatch = nil
         stopWaitRecheck()
         callPoll?.cancel()
@@ -812,6 +835,42 @@ final class SourceCapture {
         }
     }
 
+    /// A tap's make-up ceiling from the default output, set again whenever
+    /// the default output or its stream layout changes (S490); 1 for an input.
+    private func followDefaultOutput() {
+        guard let source, let parts else { return }
+        if case .input = source {
+            parts.equalizer.setMakeupGain(1)
+            return
+        }
+        let mark = sessionMark
+        sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice) {
+            [weak self] in
+            guard let self, self.isCurrent(mark) else { return }
+            self.applyMakeup()
+        }
+        applyMakeup()
+    }
+
+    private func applyMakeup() {
+        outputListeners.removeAll()
+        var device = AudioObjectID(kAudioObjectUnknown)
+        _ = HAL.read(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyDefaultOutputDevice, into: &device)
+        if device != kAudioObjectUnknown {
+            let mark = sessionMark
+            outputListeners.add(device, kAudioDevicePropertyStreamConfiguration, scope: kAudioObjectPropertyScopeOutput) {
+                [weak self] in
+                guard let self, self.isCurrent(mark) else { return }
+                self.applyMakeup()
+            }
+        }
+        let (factor, line) = makeup.update(channels: HAL.firstOutputChannels(of: device),
+                                           stacked: HAL.isStacked(device),
+                                           osMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion)
+        parts?.equalizer.setMakeupGain(factor)
+        if let line { DebugTrace.log("[AudioSync] " + line) }
+    }
+
     private func isCurrent(_ mark: UInt64, tap build: UInt64? = nil) -> Bool {
         !interrupted && sessionMark == mark && (build == nil || tapMark == build)
     }
@@ -1115,6 +1174,30 @@ private extension SourceCapture {
             status = AudioObjectGetPropertyData(device, &address, 0, nil, &listBytes, &streams)
             guard status == noErr else { throw CaptureError.formatUnusable(status) }
             return Array(streams.prefix(Int(listBytes) / MemoryLayout<AudioStreamID>.size))
+        }
+
+        /// Channels of the device's first output stream, or 0 when unreadable (S490).
+        static func firstOutputChannels(of device: AudioObjectID) -> UInt32 {
+            var address = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyStreams,
+                                                     mScope: kAudioObjectPropertyScopeOutput,
+                                                     mElement: kAudioObjectPropertyElementMain)
+            var listBytes: UInt32 = 0
+            guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &listBytes) == noErr else { return 0 }
+            var streams = [AudioStreamID](repeating: 0, count: Int(listBytes) / MemoryLayout<AudioStreamID>.size)
+            guard !streams.isEmpty,
+                  AudioObjectGetPropertyData(device, &address, 0, nil, &listBytes, &streams) == noErr,
+                  listBytes > 0 else { return 0 }
+            var format = AudioStreamBasicDescription()
+            return read(streams[0], kAudioStreamPropertyVirtualFormat, into: &format) == noErr ? format.mChannelsPerFrame : 0
+        }
+
+        /// Whether the device is a stacked multi-output device.
+        static func isStacked(_ device: AudioObjectID) -> Bool {
+            var composition: Unmanaged<CFDictionary>?
+            guard read(device, kAudioAggregateDevicePropertyComposition, into: &composition) == noErr,
+                  let composition else { return false }
+            let stacked = (composition.takeRetainedValue() as NSDictionary)[kAudioAggregateDeviceIsStackedKey]
+            return (stacked as? NSNumber)?.boolValue == true
         }
 
         /// The formats the device's input streams deliver to an IOProc, in stream order.

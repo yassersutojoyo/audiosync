@@ -20,6 +20,7 @@
 #![forbid(unsafe_code)]
 
 use std::f64::consts::PI;
+use std::ffi::CStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
@@ -63,6 +64,14 @@ const LOOKAHEAD_SECONDS: f64 = 0.002;
 
 /// Time constant of the limiter's return to unity after a peak (S26).
 const RELEASE_SECONDS: f64 = 0.150;
+
+/// How long the make-up back-off holds after the last frame that needed it,
+/// in on/off ramps of 10 ms (S490): 3 s.
+const BACKOFF_HOLD_RAMPS: u64 = 300;
+
+/// How fast the make-up back-off returns after its hold, in dB per 10 ms
+/// ramp (S490): 3 dB a second.
+const BACKOFF_RISE_DB_PER_RAMP: f64 = 0.03;
 
 /// The lookahead at the highest capture rate, 384 kHz (S16); buffers are
 /// sized for it once, so a rate change never allocates on the capture thread.
@@ -395,6 +404,38 @@ pub fn lookahead_frames(sample_rate: f64) -> usize {
     ((LOOKAHEAD_SECONDS * sample_rate).round() as usize).clamp(1, MAX_LOOKAHEAD_FRAMES)
 }
 
+/// The newest macOS major version the multichannel fold was measured on (S490).
+pub const MAKEUP_NEWEST_MACOS: u32 = 27;
+
+/// What the host read about the default output when the capture started or
+/// the output changed (S490).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FoldFacts {
+    /// Channels of its first output stream; 0 when unreadable.
+    pub channels: u32,
+    /// A stacked multi-output device, whose fold was not measured.
+    pub stacked: bool,
+    /// macOS's major version.
+    pub os_major: u32,
+}
+
+/// The make-up factor for a tap of `facts` and the path that chose it, for the
+/// debug log (S490): N/2 for N channels in the first stream, else 1.
+pub fn makeup_gain(facts: &FoldFacts) -> (f64, &'static CStr) {
+    if facts.os_major > MAKEUP_NEWEST_MACOS {
+        (1.0, c"macOS newer than measured")
+    } else if facts.stacked {
+        (1.0, c"stacked multi-output device, not measured")
+    } else if facts.channels == 0 {
+        (1.0, c"default output's channels unreadable")
+    } else {
+        (
+            f64::from(facts.channels.max(2)) / 2.0,
+            c"fold of the default output",
+        )
+    }
+}
+
 /// Everything the capture thread needs for one block, copied as a whole.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Snapshot {
@@ -513,6 +554,8 @@ struct Shared {
     /// The limiter's deepest gain reduction in dB since the control side last
     /// took it, as f64 bits (non-negative, so the bits order like the values).
     reduction: AtomicU64,
+    /// The make-up factor the host asked for, as f64 bits (S490).
+    makeup: AtomicU64,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -528,6 +571,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         version: AtomicU64::new(0),
         nan_resets: AtomicU64::new(0),
         reduction: AtomicU64::new(0),
+        makeup: AtomicU64::new(1f64.to_bits()),
     });
     let control = EqControl {
         shared: Arc::clone(&shared),
@@ -544,6 +588,11 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         preamp_from: snapshot.preamp,
         preamp_frames: snapshot.fade_frames,
         seen_version: 0,
+        makeup_from: 1.0,
+        makeup_to: 1.0,
+        makeup_frames: 0,
+        backoff: 1.0,
+        backoff_hold: 0,
         limiter: Limiter::new(),
         #[cfg(test)]
         biquad_steps: 0,
@@ -623,6 +672,19 @@ impl EqControl {
         self.shared.nan_resets.load(Ordering::Relaxed)
     }
 
+    /// The make-up factor for a capture the system folded from more than two
+    /// channels (S490), from the next block. Below 1 or not finite counts as 1.
+    pub fn set_makeup_gain(&mut self, factor: f64) {
+        let factor = if factor.is_finite() && factor > 1.0 {
+            factor
+        } else {
+            1.0
+        };
+        self.shared
+            .makeup
+            .store(factor.to_bits(), Ordering::Relaxed);
+    }
+
     /// The limiter's deepest gain reduction in dB since the last call, for
     /// the debug log (S26). 0 when it left every frame alone.
     pub fn take_gain_reduction_db(&self) -> f64 {
@@ -696,6 +758,14 @@ pub struct EqProcessor {
     preamp_from: f64,
     preamp_frames: u64,
     seen_version: u64,
+    /// The make-up ramp: from, to, and frames of it played (S490).
+    makeup_from: f64,
+    makeup_to: f64,
+    makeup_frames: u64,
+    /// The back-off under the make-up factor, at most 1, and the frames its
+    /// hold has left (S490).
+    backoff: f64,
+    backoff_hold: u64,
     limiter: Limiter,
     /// Biquad steps taken, to check the O(20·N) bound (S127).
     #[cfg(test)]
@@ -717,14 +787,57 @@ impl EqProcessor {
         self.pick_up();
         let samples = interleaved.len() / 2 * 2;
         let block = &mut interleaved[..samples];
+        let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let lowest = self.limiter.run(block, wet);
+        let touched = if made_up { block.len() / 2 } else { wet };
+        let lowest = self.limiter.run(block, touched);
         if lowest < 1.0 {
             let db = -20.0 * lowest.log10();
             self.shared
                 .reduction
                 .fetch_max(db.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Multiplies `block` by the make-up factor: a lower one at once, a higher
+    /// one ramped over `fade_frames`, backed off at once to the largest gain
+    /// that keeps a frame under full scale, held 3 s and returned at 3 dB a
+    /// second (S490). False when the factor is 1 and the block was left alone.
+    fn make_up(&mut self, block: &mut [f32]) -> bool {
+        let full = self.current.fade_frames;
+        let target = f64::from_bits(self.shared.makeup.load(Ordering::Relaxed));
+        let now = ramped(self.makeup_from, self.makeup_to, self.makeup_frames, full);
+        if target < now {
+            (self.makeup_from, self.makeup_to, self.makeup_frames) = (target, target, full);
+        } else if target != self.makeup_to {
+            (self.makeup_from, self.makeup_to, self.makeup_frames) = (now, target, 0);
+        }
+        if self.makeup_from == 1.0 && self.makeup_to == 1.0 {
+            return false;
+        }
+        let (from, to, done) = (self.makeup_from, self.makeup_to, self.makeup_frames);
+        let rise = 10f64.powf(BACKOFF_RISE_DB_PER_RAMP / 20.0 / full as f64);
+        for (index, frame) in block.chunks_exact_mut(2).enumerate() {
+            let ceiling = ramped(from, to, done + index as u64 + 1, full);
+            let peak = f64::from(frame[0].abs().max(frame[1].abs()));
+            // Every frame the full ceiling would push over full scale restarts the hold.
+            if peak * ceiling > 1.0 {
+                let fits = (1.0 / (peak * ceiling)).max(1.0 / ceiling);
+                self.backoff = self.backoff.min(fits);
+                self.backoff_hold = BACKOFF_HOLD_RAMPS * full;
+            } else if self.backoff_hold > 0 {
+                self.backoff_hold -= 1;
+            } else if self.backoff < 1.0 {
+                self.backoff = (self.backoff * rise).min(1.0);
+            }
+            // Never under unity: content already over full scale is the limiter's.
+            let gain = (ceiling * self.backoff).max(1.0);
+            for sample in frame {
+                *sample = (f64::from(*sample) * gain) as f32;
+            }
+        }
+        self.makeup_frames = (done + (block.len() / 2) as u64).min(full);
+        true
     }
 
     /// The bands and the on/off ramp, unclamped: the number of leading frames

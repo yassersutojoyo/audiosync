@@ -590,6 +590,54 @@ pub unsafe extern "C" fn asc_eq_take_gain_reduction_db(eq: *const AscEqualizer) 
     })
 }
 
+/// Control thread: the make-up factor for a capture the system folded from
+/// more than two channels, from the next block (S490). Below 1 counts as 1.
+///
+/// # Safety
+///
+/// `eq` is null or a live handle, called under the threading contract (a
+/// control call).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f64) {
+    guard((), || {
+        if eq.is_null() {
+            return;
+        }
+        // SAFETY: the handle is live; control calls run on one thread at a time and
+        // borrow only the `control` field, which the capture thread never touches.
+        unsafe { &mut (*eq).control }.set_makeup_gain(factor);
+    })
+}
+
+/// The make-up factor for a tap, given the channels of the default output's
+/// first output stream (0 when unreadable), whether it is a stacked
+/// multi-output device and macOS's major version (S490). `path` gets a static string naming the
+/// rule that chose it, for the debug log.
+///
+/// # Safety
+///
+/// `path` is null or points to a writable `const char*`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_makeup_gain(
+    stacked: bool,
+    channels: u32,
+    os_major: u32,
+    path: *mut *const c_char,
+) -> f64 {
+    guard(1.0, || {
+        let (factor, rule) = eq::makeup_gain(&eq::FoldFacts {
+            channels,
+            stacked,
+            os_major,
+        });
+        if !path.is_null() {
+            // SAFETY: non-null, and by the caller's contract writable.
+            unsafe { *path = rule.as_ptr() };
+        }
+        factor
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1975,6 +2023,37 @@ mod tests {
         assert!(!unsafe { asc_eq_set_sample_rate(eq, f64::NAN) });
         // SAFETY: `eq` is live; it is destroyed once.
         unsafe { asc_eq_destroy(eq) };
+    }
+
+    // covers: S490
+    #[test]
+    fn the_make_up_gain_crosses_the_boundary() {
+        let mut path = std::ptr::null();
+        // SAFETY: `path` is a writable pointer.
+        let factor = unsafe { asc_makeup_gain(false, 8, eq::MAKEUP_NEWEST_MACOS, &mut path) };
+        assert_eq!(factor, 4.0);
+        // SAFETY: the core wrote a static NUL-terminated string.
+        let rule = unsafe { CStr::from_ptr(path) };
+        assert_eq!(rule, c"fold of the default output");
+        // SAFETY: a null `path` is allowed.
+        let stacked = unsafe { asc_makeup_gain(true, 8, 0, std::ptr::null_mut()) };
+        assert_eq!(stacked, 1.0);
+        let eq = asc_eq_create(48_000.0);
+        // SAFETY: `eq` is live.
+        unsafe { asc_eq_set_makeup_gain(eq, factor) };
+        let mut block = vec![0.125f32; 2 * 1024];
+        // SAFETY: `eq` is live and the block holds 1024 stereo frames.
+        unsafe { asc_eq_process(eq, block.as_mut_ptr(), 1024) };
+        assert_eq!(
+            block[2 * 1023],
+            0.5,
+            "past the 10 ms rise and the 2 ms delay"
+        );
+        // SAFETY: a null handle is allowed; `eq` is live and destroyed once.
+        unsafe {
+            asc_eq_set_makeup_gain(std::ptr::null_mut(), 2.0);
+            asc_eq_destroy(eq);
+        }
     }
 
     // covers: S29, S131

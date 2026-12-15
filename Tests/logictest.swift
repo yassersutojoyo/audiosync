@@ -21103,5 +21103,23 @@ do {
           "Cast Resync: the button and its menu item keep the accessibility identifiers a user's script finds them by")
 }
 
+// S490: the tap's make-up ceiling comes from the core and is logged once per change.
+do {
+    var makeup = CaptureMakeup()
+    let studio = makeup.update(channels: 8, stacked: false, osMajor: 27)
+    let studioAgain = makeup.update(channels: 8, stacked: false, osMajor: 27)
+    check(studio.factor == 4 && studio.line?.contains("8 channels") == true && studioAgain.line == nil,
+          "make-up: an 8-channel default output gets 4, logged once", "\(studio), \(studioAgain)")
+    let stereo = makeup.update(channels: 2, stacked: false, osMajor: 27)
+    check(stereo.factor == 1 && stereo.line != nil, "make-up: a 2-channel output gets 1, and the change is logged",
+          "\(stereo)")
+    let stackedOutput = makeup.update(channels: 8, stacked: true, osMajor: 27)
+    let newerMac = makeup.update(channels: 8, stacked: false, osMajor: 99)
+    let unread = makeup.update(channels: 0, stacked: false, osMajor: 27)
+    check([stackedOutput, newerMac, unread].allSatisfy { $0.factor == 1 && $0.line != nil },
+          "make-up: a stacked output, a newer macOS and an unreadable output get 1 with a log line",
+          "\(stackedOutput), \(newerMac), \(unread)")
+}
+
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
 exit(failedChecks > 0 ? 1 : 0)
