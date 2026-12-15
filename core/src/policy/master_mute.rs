@@ -103,4 +103,18 @@ mod tests {
         assert_eq!(after(&[0.0], None), FIRST_UNMUTE);
         assert_eq!(after(&[0.0], Some(0.0)), FIRST_UNMUTE);
     }
+
+    // covers: S490
+    #[test]
+    fn a_saved_unmute_level_comes_back_after_a_relaunch_at_0() {
+        let mut before = MasterUnmute::default();
+        before.muting(27.0);
+        before.moved(0.0);
+        let mut relaunched = MasterUnmute::restored(Some(before.unmute_to()));
+        relaunched.moved(0.0);
+        assert_eq!(relaunched.unmute_to(), 27.0);
+        let mut never_saved = MasterUnmute::restored(None);
+        never_saved.moved(0.0);
+        assert_eq!(never_saved.unmute_to(), FIRST_UNMUTE);
+    }
 }

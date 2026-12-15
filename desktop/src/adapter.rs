@@ -7119,6 +7119,23 @@ mod tests {
         );
     }
 
+    // covers: S490
+    #[test]
+    fn the_unmute_level_is_saved_and_restored_and_a_file_without_it_keeps_none() {
+        let mut adapter = adapter();
+        adapter.restore(Settings {
+            master_volume: 0.0,
+            master_unmute: Some(27.0),
+            ..Settings::default()
+        });
+        assert_eq!(adapter.snapshot().master_unmute, Some(27.0));
+        adapter.keep_master_unmute(30.0);
+        assert_eq!(adapter.current_settings().master_unmute, Some(30.0));
+        let (read, _) =
+            Settings::from_json(r#"{"version": 2, "master_volume": 0}"#).expect("it reads");
+        assert_eq!(read.master_unmute, None);
+    }
+
     // covers: S355
     #[test]
     fn an_input_device_choice_is_saved_and_restored_while_it_is_unplugged() {

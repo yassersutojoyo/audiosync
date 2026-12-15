@@ -21489,6 +21489,23 @@ pub(crate) mod tests {
         assert_eq!(app.snapshot().master_volume, 3.0, "volume up after a mute");
     }
 
+    // covers: S490
+    #[test]
+    fn a_mute_from_27_kept_across_a_relaunch_unmutes_to_27() {
+        let app = app_over(MockBackend::new());
+        app.update(|b| b.set_master_volume(27.0));
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 0.0);
+        assert_eq!(app.snapshot().master_unmute, Some(27.0));
+
+        let mut backend = MockBackend::new();
+        Backend::set_master_volume(&mut backend, 0.0);
+        backend.keep_master_unmute(27.0);
+        let relaunched = app_over(backend);
+        relaunched.main.invoke_master_mute_toggled();
+        assert_eq!(relaunched.snapshot().master_volume, 27.0);
+    }
+
     /// A backend with the playing Cast speaker "cc:attic", which steps by 5.
     fn cast_backend(volume_fixed: bool) -> MockBackend {
         let mut backend = MockBackend::new();
