@@ -11697,6 +11697,25 @@ do {
               "held \(heldAtOnce)/\(heldTo29), stopped at 30 ms \(stoppedAt30), silent capture waited \(waited / ms) ms")
     }
 
+    // S491: the found system levels go back once the outputs have faded and
+    // before capture stops, so the tap's release never lets direct playback
+    // through at the level the user streamed at.
+    do {
+        let burstBench = FadeBench(), burstRetirement = burstBench.retirement()
+        burstRetirement.stopSession([FakeFadingOutput("display", burstBench, fadesAfterMs: 45)],
+                                    fadeInputs: {}, putBackVolumes: { burstBench.note("put back") },
+                                    stopCapture: { burstBench.note("capture stops") })
+        burstBench.now += 44 * ms
+        burstRetirement.poll()
+        let burstHeldDuringFade = !burstBench.events.contains("put back")
+        burstRetirement.finishAll()
+        // covers: S491
+        check(burstHeldDuringFade && burstBench.index("put back") < burstBench.index("capture stops")
+                && burstBench.times["put back"] == burstBench.times["capture stops"],
+              "fade: a stop puts the found system levels back after the fade-outs and before the tap is released",
+              "\(burstBench.events)")
+    }
+
     // S186: the slowest output sets the wait, and 500 ms is the most it waits.
     do {
         let bench = FadeBench(), r = bench.retirement()
@@ -12433,7 +12452,8 @@ do {
     // Pinned by type, so a renamed or reshaped call stops this suite from building.
     let start: (StreamEngine) -> (AudioSource, Int, Bool, ((Error?) -> Void)?) throws -> Void =
         StreamEngine.start(source:inputPair:rebuild:started:)
-    let stop: (StreamEngine) -> ((() -> Void)?) -> Void = StreamEngine.stop(then:)
+    let stop: (StreamEngine) -> (@escaping () -> Void, (() -> Void)?) -> Void =
+        StreamEngine.stop(putBackVolumes:then:)
     let running: KeyPath<StreamEngine, Bool> = \.isRunning
     let attach: (StreamEngine) -> (String, AudioObjectID, Double, Double) throws -> Void =
         StreamEngine.attachOutput(uid:device:delayMs:gain:)
@@ -20771,7 +20791,7 @@ do {
             && powerPressButton.contains("model.powerPresses.turn(target, running: model.running)")
             && !powerPressButton.contains("guard model.pendingPower == nil"),
           "power presses: the power switch takes each press through PowerPresses and ignores none")
-    let tapOpenStop = tapOpenPart(tapOpenEngine, "func stop(then completion: (() -> Void)? = nil) {")
+    let tapOpenStop = tapOpenPart(tapOpenEngine, "func stop(putBackVolumes: @escaping () -> Void = {}, then completion: (() -> Void)? = nil) {")
         .components(separatedBy: "guard isRunning, let parts else {").dropFirst().first?
         .components(separatedBy: "return").first ?? ""
     check(tapOpenStop.contains("capture.halt()"),

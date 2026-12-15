@@ -433,7 +433,8 @@ final class StreamEngine {
     /// Returns at once: `isRunning` is false from now on, and a short timer
     /// finishes the stop. Without a session, `completion` runs once a stop
     /// under way has finished, or now. Idempotent.
-    func stop(then completion: (() -> Void)? = nil) {
+    /// `putBackVolumes` runs once they have faded, before capture stops (S491).
+    func stop(putBackVolumes: @escaping () -> Void = {}, then completion: (() -> Void)? = nil) {
         guard isRunning, let parts else {
             if starting {   // a capture still opening is halted, so its tap is closed when it comes (S461)
                 starting = false
@@ -458,7 +459,8 @@ final class StreamEngine {
         let inputs = Self.inputsFadedCheck(ring: parts.ring, captureRate: capture.sampleRate)
         DebugTrace.log("[AudioSync] session stopping: \(leaving.count) output(s) and the AirPlay inputs fade out")
         retirement.stopSession(leaving.map { $0.renderer }, fadeInputs: fadeSenderInputs,
-                               inputsFaded: inputs.faded, inputsFallbackNs: inputs.fallbackNs, stopCapture: {
+                               inputsFaded: inputs.faded, inputsFallbackNs: inputs.fallbackNs,
+                               putBackVolumes: putBackVolumes, stopCapture: {
             capture.halt()
         }, then: {
             for output in leaving {
