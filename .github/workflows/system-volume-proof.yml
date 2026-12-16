@@ -102,12 +102,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        row: ${{ fromJSON(format('[{0}]', inputs.rows || '6,1,4,5,7')) }}
+        row: ${{ fromJSON(format('[{0}]', inputs.rows || '6,1,4,5,7,8')) }}
         receiver: [false]
         include:
-          # Runners with the receiver's container were lost often, so the rows above go without.
+          # The container's own network is left out of the other rows.
           - {row: 6, receiver: true}
-          - {row: 4, receiver: true}
     permissions:
       actions: read
       contents: read

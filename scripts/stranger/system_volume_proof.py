@@ -16,7 +16,8 @@ as 10 ms blocks of what it plays, in dB against the tone.
 Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
 adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
 on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
-tone in every channel of the captured output. Without --new-rules a row only
+tone in every channel of the captured output, and row 8 starts AudioSync from an
+app that plays on another output. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -74,7 +75,6 @@ class Recording:
     def __init__(self, name):
         self.name = name
         self.blocks = []
-        self.done = False
 
     def span(self, start, end):
         return [db for at, db in list(self.blocks) if start <= at < end]
@@ -155,8 +155,7 @@ class Host:
         self.starts += 1
         if os.path.exists(self.log):
             os.remove(self.log)
-        self.app = subprocess.Popen([self.options.app], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    **self.group)
+        self.app = self.open_app(env)
         self.remote = Remote(PORT)
 
         def paired():
@@ -178,6 +177,10 @@ class Host:
         # The network session and the start lead come before steady sound.
         time.sleep(SETTLE + 3)
         self.tell("started")
+
+    def open_app(self, env):
+        return subprocess.Popen([self.options.app], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                **self.group)
 
     def tell(self, when):
         """Only Windows has numbers to tell."""
@@ -378,13 +381,13 @@ def make_windows():
 
     def record(recording, sink):
         """The endpoint's loopback, stamped with Windows' own capture time."""
-        while not recording.done:
+        while True:
             try:
                 client, rate, channels = open_stream(sink, 0x20000)
                 capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
                 call(client, 10)
                 size, held, due = rate // 100 * channels, array.array("f"), 0.0
-                while not recording.done:
+                while True:
                     data, frames, flags, position = c_void_p(), c_uint(), c_ulong(), c_longlong()
                     if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), byref(position)) != 0:
                         time.sleep(0.004)
@@ -404,29 +407,27 @@ def make_windows():
                             block = block[0::channels] + block[1::channels]
                         recording.blocks.append((due - len(held) / channels / rate, block_db(block)))
                         held = held[size:]
-                call(client, 11)
-                release(capture)
-                release(client)
             except OSError as error:
                 print(f"recording {recording.name}: {error}, opened again", flush=True)
                 time.sleep(0.5)
 
     every_channel = threading.Event()
 
-    def play():
+    def play(fixed=None):
         """The tone on the default output, moving with it as apps do: in front left and right as
-        Windows places a stereo app, or in every channel while `every_channel` is set."""
+        Windows places a stereo app, or in every channel while `every_channel` is set. On the
+        output `fixed` when given."""
         cycle, phase, enumerator = [TONE_PEAK * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
         while True:
             try:
-                sink = default_id(enumerator)
+                sink = fixed or default_id(enumerator)
                 client, rate, channels = open_stream(sink, 0)
                 if rate != 48000:
                     raise OSError(f"{sink} runs at {rate} Hz")
                 render, size = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
                 call(client, 4, byref(size))
                 call(client, 10)
-                while default_id(enumerator) == sink:
+                while (fixed or default_id(enumerator)) == sink:
                     padding, data = c_uint(), c_void_p()
                     call(client, 6, byref(padding))
                     frames = min(size.value, 2400) - padding.value
@@ -446,6 +447,67 @@ def make_windows():
                 print(f"player: {error}, opened again", flush=True)
                 time.sleep(0.2)
 
+    def helper(kind, sink="", app=""):
+        """A player or a recorder as a process of its own, as a user's are: AudioSync captures the whole
+        tree of a process that plays on another output, and this script started AudioSync."""
+        def obey():
+            for word in sys.stdin:
+                (every_channel.set if word.strip() == "every" else every_channel.clear)()
+            os._exit(0)
+
+        threading.Thread(target=obey, daemon=True).start()
+        if kind == "record":
+            class Printed(list):
+                def append(self, block):
+                    print(f"{block[0]:.4f} {block[1]:.2f}", flush=True)
+
+            recording = Recording(sink)
+            recording.blocks = Printed()
+            record(recording, sink)
+        if app:
+            threading.Thread(target=play, args=(sink,), daemon=True).start()
+            time.sleep(3)
+            print(subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid, flush=True)
+            while True:
+                time.sleep(60)
+        play()
+
+    def start_helper(*words, env=None):
+        return subprocess.Popen([sys.executable, "-I", "-u", os.path.abspath(__file__), "--helper", *words],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
+
+    def start_recorder(recording, sink):
+        process = start_helper("record", sink)
+
+        def read():
+            for line in process.stdout:
+                try:
+                    at, db = map(float, line.split())
+                except ValueError:
+                    print(f"recorder {recording.name}: {line.strip()}", flush=True)
+                    continue
+                recording.blocks.append((at, db))
+
+        threading.Thread(target=read, daemon=True).start()
+        return process
+
+    class Started:
+        """An app another process started, by its ID."""
+
+        def __init__(self, pid):
+            self.pid = pid
+
+        def poll(self):
+            listed = subprocess.run(["tasklist", "/NH", "/FI", f"PID eq {self.pid}"], capture_output=True, text=True,
+                                    timeout=30).stdout
+            return None if str(self.pid) in listed else 0
+
+        def wait(self, seconds):
+            wait("the app's end", seconds, lambda: self.poll() is not None)
+
+        def kill(self):
+            subprocess.Popen(["taskkill", "/PID", str(self.pid), "/F"])
+
     # Another writer than AudioSync, as the volume flyout is.
     writer = guid("{6E9D0C54-3C0B-4B0E-9B0D-3F2B6D6A51C7}")
 
@@ -458,8 +520,23 @@ def make_windows():
             self.log = os.path.join(os.environ["TEMP"], "audiosync-debug.log")
             self.enumerator = devices()
             for name, sink in self.ids.items():
-                threading.Thread(target=record, args=(self.recordings[name], sink), daemon=True).start()
-            threading.Thread(target=play, daemon=True).start()
+                start_recorder(self.recordings[name], sink)
+            self.player = self.starter = None
+            self.starter_sink = None
+            self.play_again()
+
+        def play_again(self):
+            if not self.player or self.player.poll() is not None:
+                self.player = start_helper("play")
+
+        def silence(self):
+            self.player.kill()
+
+        def open_app(self, env):
+            if not self.starter_sink:
+                return super().open_app(env)
+            self.starter = start_helper("start", self.starter_sink, self.options.app, env=env)
+            return Started(int(self.starter.stdout.readline()))
 
         def others(self):
             """The active outputs that aren't A, B or C: VB-CABLE's, AudioSync's stand-in among them."""
@@ -490,7 +567,7 @@ def make_windows():
         def raw_loopback(self, sink):
             """Its loopback at 100% and 70% with the tone on it and AudioSync off."""
             heard, before = Recording("raw"), self.volume(sink)
-            threading.Thread(target=record, args=(heard, sink), daemon=True).start()
+            recorder = start_recorder(heard, sink)
             self.set_default(sink)
             levels = []
             for level in (1.0, 0.7):
@@ -498,7 +575,7 @@ def make_windows():
                 time.sleep(2)
                 levels.append(f"raw_{100 * level:.0f}={heard.level(1.0):.2f} "
                               f"says_{100 * level:.0f}={self.volume_db(sink):.2f}")
-            heard.done = True
+            recorder.kill()
             self.set_volume(sink, before)
             return " ".join(levels)
 
@@ -511,7 +588,8 @@ def make_windows():
             print("app log: " + "\napp log: ".join(told[-12:]), flush=True)
 
         def all_channels(self, on):
-            (every_channel.set if on else every_channel.clear)()
+            self.player.stdin.write("every\n" if on else "stereo\n")
+            self.player.stdin.flush()
 
         def endpoint(self, sink):
             return activate(sink, "{5CDF2C82-841E-4546-9722-0CF74078229A}")
@@ -562,7 +640,7 @@ def make_windows():
                            timeout=30)
             self.app.wait(15)
 
-    return Windows
+    return Windows, helper
 
 
 class Proof:
@@ -692,6 +770,25 @@ class Proof:
         time.sleep(SETTLE)
         steps.update(self.levels("stereo_again"))
         self.row("7-tone-in-every-channel", [], **steps)
+
+    def started_by_a_player(self):
+        """AudioSync started by an app that plays on another output, whose process tree it is then in."""
+        host = self.host
+        self.set_up(0.7)
+        host.silence()
+        host.starter_sink = host.ids["C"]
+        began = now()
+        host.launch()
+        steps = self.levels("on")
+        time.sleep(10)
+        climb = [statistics.median(host.recordings["B"].span(began + s, began + s + 1) or [SILENT])
+                 for s in range(round(now() - began) - 1)]
+        self.line("CLIMB b_per_second=" + ",".join(f"{db:.2f}" for db in climb))
+        self.row("8-started-by-an-app-playing-on-another-output",
+                 [("b_at_the_tone_1dB", abs(steps["b_on"]) <= 1)], **steps)
+        host.quit()
+        host.starter.kill()
+        host.starter_sink = None
 
     def start_at_70(self):
         self.set_up(0.7)
@@ -838,7 +935,8 @@ class Proof:
                  "1": [[self.start_at_70, self.sweep, self.edges]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
                  "5": [[self.update]],
-                 "7": [[self.every_channel]]}
+                 "7": [[self.every_channel]],
+                 "8": [[self.started_by_a_player]]}
         for steps in (steps for row in rows for steps in plans[row]):
             for step in steps:
                 self.begin(step.__name__)
@@ -860,6 +958,8 @@ def main():
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
         return 2
+    if sys.argv[1:2] == ["--helper"]:
+        make_windows()[1](*sys.argv[2:])
     parser = argparse.ArgumentParser()
     for name in ("a", "b", "c", "app", "work"):
         parser.add_argument(f"--{name}", required=True)
@@ -869,7 +969,7 @@ def main():
     # Linux: the outputs' monitors carry the sound before the volume, as a real card's do.
     parser.add_argument("--monitor-before-volume", action="store_true")
     options = parser.parse_args()
-    host = (make_windows() if WINDOWS else Linux)(options)
+    host = (make_windows()[0] if WINDOWS else Linux)(options)
     return Proof(host, options).run(options.rows.split(","))
 
 
