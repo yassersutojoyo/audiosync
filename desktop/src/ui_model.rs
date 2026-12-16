@@ -2527,7 +2527,7 @@ impl MockBackend {
     #[cfg(test)]
     pub fn set_system_master(&mut self, output: Option<&str>, silence: MasterSilence) {
         self.state.master = MasterView {
-            system: true,
+            system: output.is_some(),
             output: output.map(str::to_owned),
             silence,
             ..MasterView::default()

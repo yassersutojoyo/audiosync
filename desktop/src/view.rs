@@ -21485,6 +21485,18 @@ pub(crate) mod tests {
         assert!(app.snapshot().resume_after_sleep);
     }
 
+    // covers: S505, S506
+    #[test]
+    fn the_masters_button_ends_the_silence_on_an_output_without_a_volume() {
+        let mut backend = MockBackend::new();
+        Backend::set_master_volume(&mut backend, 0.0);
+        backend.set_system_master(None, MasterSilence::Held);
+        let app = app_over(backend);
+        app.refresh();
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master.silence, MasterSilence::None);
+    }
+
     // covers: S496, S500, S507
     #[test]
     fn a_silent_master_says_why_in_both_windows_and_unmutes_the_computer() {
