@@ -12,6 +12,8 @@ using System.Runtime.InteropServices;
 public static class Front {
   [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr hwnd);
+  [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr hwnd, int how);
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, IntPtr pid);
   [DllImport("user32.dll")] static extern bool AttachThreadInput(uint from, uint to, bool attach);
   [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
@@ -20,6 +22,8 @@ public static class Front {
   public static void Take(IntPtr hwnd) {
     uint them = GetWindowThreadProcessId(GetForegroundWindow(), IntPtr.Zero), me = GetCurrentThreadId();
     if (them != me) AttachThreadInput(me, them, true);
+    ShowWindow(hwnd, 9);
+    BringWindowToTop(hwnd);
     SetForegroundWindow(hwnd);
     if (them != me) AttachThreadInput(me, them, false);
   }
@@ -36,8 +40,11 @@ for ($i = 0; $i -lt 3; $i++) {
     $handle = [IntPtr]$window.Current.NativeWindowHandle
     [Front]::Take($handle)
     Start-Sleep -Milliseconds 500
-    if ([Front]::GetForegroundWindow() -eq $handle) { [System.Windows.Forms.SendKeys]::SendWait('^q') }
-  }
+    $front = [Front]::GetForegroundWindow() -eq $handle
+    "quit: try $($i + 1), the window is in front: $front"
+    if ($front) { [System.Windows.Forms.SendKeys]::SendWait('^q') }
+  } else { "quit: try $($i + 1), no window" }
   if ($app.WaitForExit(10000)) { 'quit: by Ctrl+Q'; exit 0 }
 }
-throw 'Ctrl+Q did not quit AudioSync'
+'quit: not by Ctrl+Q'
+exit 1

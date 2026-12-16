@@ -60,7 +60,6 @@ SETTLE = 5.0
 STEP_LIMIT = 330
 SWITCH_SECONDS = 8
 ROUND_TRIPS = 10
-PLAYER_EXE = "proofplayer.exe"
 now = time.perf_counter
 
 
@@ -650,11 +649,11 @@ def make_windows():
         def silence(self):
             self.player.kill()
 
-        def player_of_its_own(self):
+        def player_of_its_own(self, exe):
             """The player under an executable no other process runs: Windows keeps an app's output by it."""
             self.player.kill()
             self.player.wait(10)
-            self.player_python = os.path.join(os.path.dirname(sys.executable), PLAYER_EXE)
+            self.player_python = os.path.join(os.path.dirname(sys.executable), exe)
             if not os.path.exists(self.player_python):
                 shutil.copy(sys.executable, self.player_python)
 
@@ -664,8 +663,9 @@ def make_windows():
                                   text=True, timeout=90)
             print(done.stdout.strip(), done.stderr.strip(), flush=True)
             if done.returncode:
-                raise RuntimeError("AudioSync did not quit by Ctrl+Q")
+                self.end_app()
             self.app = None
+            return "killed" if done.returncode else "ctrl-q"
 
         def audiosync_processes(self):
             listed = subprocess.run(["tasklist", "/NH", "/FO", "CSV", "/FI", "IMAGENAME eq audiosync.exe"],
@@ -1224,7 +1224,8 @@ class Proof:
         """One app streams; it is closed, AudioSync is quit, and the app is opened again."""
         host, a = self.host, self.host.ids["A"]
         self.round += 1
-        host.player_of_its_own()
+        exe = f"proofplayer{self.round}.exe"
+        host.player_of_its_own(exe)
         self.set_up(0.7)
         host.player.kill()
         host.player.wait(10)
@@ -1234,7 +1235,7 @@ class Proof:
         with open(path, encoding="utf-8") as file:
             settings = json.load(file)
         with open(path, "w", encoding="utf-8") as out:
-            json.dump(settings | {"source": {"kind": "app", "executable": PLAYER_EXE, "name": PLAYER_EXE}}, out)
+            json.dump(settings | {"source": {"kind": "app", "executable": exe, "name": exe}}, out)
         host.launch()
         steps.update(self.levels("on"))
         steps["app_plays_on"] = host.label(host.player_moved[1])
@@ -1242,7 +1243,7 @@ class Proof:
         host.player.kill()
         host.player.wait(10)
         time.sleep(3)
-        host.quit_as_a_person()
+        steps["ended_by"] = host.quit_as_a_person()
         # A different point of the guard's look each round.
         time.sleep(4 + 0.6 * self.round)
         steps.update(default_back=host.default() == a, guards_waiting=host.audiosync_processes())
@@ -1343,6 +1344,8 @@ class Proof:
                  "4d": [[self.switches]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
+                 "8b": [[self.started_through_another]],
+                 "8d": [[self.started_through_another_beside_one]],
                  "9": [[self.closed_before_audiosync]] * 5,
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],
                        [self.started_by_a_player], [self.started_through_another]]}
