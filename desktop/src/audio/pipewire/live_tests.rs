@@ -644,29 +644,28 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
 }
 
 // A link from a player into the capture can leave the player silent, or
-// crash it, on PipeWire 1.0.5.
+// crash it, on PipeWire 1.0.5: none is made while the default moves.
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
-fn a_player_keeps_playing_through_every_start_and_stop() {
+fn a_player_gets_no_link_of_its_own_while_the_default_moves() {
     set_default("as-a");
     let path = tone("moves", 440.0, 0.5, 120.0);
     let app = Player(detached(&format!("pw-play {}", path.display())));
     if let Err(failure) = wait_until_in(app.0, "as-a") {
         panic!("{failure}");
     }
-    // A recorder of each output keeps its cycle shorter than the capture's.
-    let recorders = ["as-a", "as-b"].map(|name| {
-        let command = format!(
-            "pw-record --target {name} --latency 960 \
-             -P '{{ stream.capture.sink = true node.dont-reconnect = true }}' /dev/null"
-        );
-        Player(detached(&command))
-    });
-    let ids = ["as-a", "as-b"].map(|name| node_id(name).to_string());
+    let player = node_id("pw-play");
+    let ids = ["as-a", "as-b"].map(node_id);
+    let seen = std::env::temp_dir().join("audiosync-moves.json");
+    let watch = Command::new("pw-dump")
+        .arg("--monitor")
+        .stdout(std::fs::File::create(&seen).unwrap())
+        .spawn()
+        .unwrap();
     let mut silent = Vec::new();
-    for round in 0..20 {
+    for round in 0..10 {
         // As at a start: the capture comes up while the player still moves.
-        run("wpctl", &["set-default", &ids[1]]);
+        run("wpctl", &["set-default", &ids[1].to_string()]);
         let ring = Ring::for_rate(SESSION_RATE).unwrap();
         let (_control, processor) = equalizer();
         let capture = stream::start_plan(
@@ -680,24 +679,45 @@ fn a_player_keeps_playing_through_every_start_and_stop() {
             Feeds::default(),
         )
         .unwrap();
-        std::thread::sleep(Duration::from_millis(1500));
-        ring.take_peak();
-        std::thread::sleep(Duration::from_millis(200));
-        let peak = ring.take_peak();
-        if peak < 0.1 {
-            silent.push(format!("{round}: {peak}"));
+        // Then the default moves back under the running capture.
+        for (name, id) in [("as-b", ids[1]), ("as-a", ids[0])] {
+            run("wpctl", &["set-default", &id.to_string()]);
+            std::thread::sleep(Duration::from_millis(1500));
+            ring.take_peak();
+            std::thread::sleep(Duration::from_millis(200));
+            if ring.take_peak() < 0.1 {
+                silent.push(format!("{round} in {name}"));
+            }
         }
-        // As at a stop: the capture ends, then the default moves back.
         drop(capture);
-        run("wpctl", &["set-default", &ids[0]]);
-        std::thread::sleep(Duration::from_millis(1000));
     }
-    let alive = std::path::Path::new(&format!("/proc/{}", app.0)).exists();
+    run("kill", &["-INT", &watch.id().to_string()]);
+    let _ = watch.wait_with_output();
+    let alive = Path::new(&format!("/proc/{}", app.0)).exists();
     drop(app);
-    drop(recorders);
+
+    let seen = std::fs::read(&seen).unwrap();
+    let mut links = std::collections::BTreeSet::new();
+    let mut own = std::collections::BTreeSet::new();
+    for object in serde_json::Deserializer::from_slice(&seen)
+        .into_iter::<Vec<serde_json::Value>>()
+        .map_while(Result::ok)
+        .flatten()
+    {
+        let info = &object["info"];
+        if info["output-node-id"].as_u64() == Some(player) {
+            let serial = info["props"]["object.serial"].as_u64();
+            links.insert(serial);
+            if !ids.map(Some).contains(&info["input-node-id"].as_u64()) {
+                own.insert(serial);
+            }
+        }
+    }
+    assert!(links.len() > 20, "the watch saw only {links:?}");
     assert!(
-        silent.is_empty() && alive,
-        "silent in {silent:?}; the player still runs: {alive}"
+        own.is_empty() && silent.is_empty() && alive,
+        "{} links of its own; silent in {silent:?}; the player still runs: {alive}",
+        own.len()
     );
 }
 
