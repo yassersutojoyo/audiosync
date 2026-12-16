@@ -15,7 +15,8 @@ as 10 ms blocks of what it plays, in dB against the tone.
 
 Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
 adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
-on from row 1's session, so 1 runs all three. Without --new-rules a row only
+on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
+tone in every channel of the captured output. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -73,6 +74,7 @@ class Recording:
     def __init__(self, name):
         self.name = name
         self.blocks = []
+        self.done = False
 
     def span(self, start, end):
         return [db for at, db in list(self.blocks) if start <= at < end]
@@ -175,12 +177,10 @@ class Host:
         self.stream(True)
         # The network session and the start lead come before steady sound.
         time.sleep(SETTLE + 3)
-        if WINDOWS:
-            # A lost runner keeps only what was printed.
-            with open(self.log, encoding="utf-8", errors="replace") as log:
-                told = [line[:240].rstrip() for line in log
-                        if any(word in line for word in ("captur", "source", "moved to", "dB", "gain"))]
-            print("app log: " + "\napp log: ".join(told[-14:]), flush=True)
+        self.tell("started")
+
+    def tell(self, when):
+        """Only Windows has numbers to tell."""
 
     def speaker(self, name):
         speakers = (self.state() or {}).get("speakers", [])
@@ -191,6 +191,7 @@ class Host:
         if not self.app:
             return
         if self.app.poll() is None:
+            self.tell("ending")
             try:
                 # The stand-in output remembers its slider; left where a row ended, it could pass for the next one's 70%.
                 if self.default() not in self.ids.values():
@@ -377,13 +378,13 @@ def make_windows():
 
     def record(recording, sink):
         """The endpoint's loopback, stamped with Windows' own capture time."""
-        while True:
+        while not recording.done:
             try:
                 client, rate, channels = open_stream(sink, 0x20000)
                 capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
                 call(client, 10)
                 size, held, due = rate // 100 * channels, array.array("f"), 0.0
-                while True:
+                while not recording.done:
                     data, frames, flags, position = c_void_p(), c_uint(), c_ulong(), c_longlong()
                     if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), byref(position)) != 0:
                         time.sleep(0.004)
@@ -398,14 +399,23 @@ def make_windows():
                     call(capture, 4, frames)
                     due = at + frames.value / rate
                     while len(held) >= size:
-                        recording.blocks.append((due - len(held) / channels / rate, block_db(held[:size])))
+                        block = held[:size]
+                        if channels > 2:
+                            block = block[0::channels] + block[1::channels]
+                        recording.blocks.append((due - len(held) / channels / rate, block_db(block)))
                         held = held[size:]
+                call(client, 11)
+                release(capture)
+                release(client)
             except OSError as error:
                 print(f"recording {recording.name}: {error}, opened again", flush=True)
                 time.sleep(0.5)
 
+    every_channel = threading.Event()
+
     def play():
-        """The tone on the default output, moving with it as apps do."""
+        """The tone on the default output, moving with it as apps do: in front left and right as
+        Windows places a stereo app, or in every channel while `every_channel` is set."""
         cycle, phase, enumerator = [TONE_PEAK * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
         while True:
             try:
@@ -421,8 +431,9 @@ def make_windows():
                     call(client, 6, byref(padding))
                     frames = min(size.value, 2400) - padding.value
                     if frames > 0:
-                        samples = array.array("f", [cycle[(phase + i) % 48] for i in range(frames)
-                                                    for _ in range(channels)])
+                        sounding = channels if every_channel.is_set() else 2
+                        samples = array.array("f", [cycle[(phase + i) % 48] if c < sounding else 0.0
+                                                    for i in range(frames) for c in range(channels)])
                         call(render, 3, c_uint(frames), byref(data))
                         ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
                         call(render, 4, c_uint(frames), c_ulong(0))
@@ -449,6 +460,57 @@ def make_windows():
             for name, sink in self.ids.items():
                 threading.Thread(target=record, args=(self.recordings[name], sink), daemon=True).start()
             threading.Thread(target=play, daemon=True).start()
+
+        def others(self):
+            """The active outputs that aren't A, B or C: VB-CABLE's, AudioSync's stand-in among them."""
+            found, count = c_void_p(), c_uint()
+            call(self.enumerator, 3, c_int(0), c_ulong(1), byref(found))
+            call(found, 3, byref(count))
+            sinks = []
+            for i in range(count.value):
+                device, text = c_void_p(), c_void_p()
+                call(found, 4, c_uint(i), byref(device))
+                call(device, 5, byref(text))
+                sinks.append(ctypes.wstring_at(text))
+                ole32.CoTaskMemFree(text)
+                release(device)
+            release(found)
+            return [sink for sink in sinks if sink not in self.ids.values()]
+
+        def facts(self, sink):
+            """What decides how AudioSync treats a capture of this output."""
+            hardware, (client, rate, channels) = c_ulong(), open_stream(sink, 0)
+            release(client)
+            call(self.endpoint(sink), 19, byref(hardware))
+            return (f"channels={channels} rate={rate} hardware_support={hardware.value} "
+                    f"hardware_volume={bool(hardware.value & 1)} at={100 * self.volume(sink):.0f} "
+                    f"db={self.volume_db(sink):.2f} muted={self.muted(sink)}")
+
+        def raw_loopback(self, sink):
+            """Its loopback at 100% and 70% with the tone on it and AudioSync off."""
+            heard, before = Recording("raw"), self.volume(sink)
+            threading.Thread(target=record, args=(heard, sink), daemon=True).start()
+            self.set_default(sink)
+            levels = []
+            for level in (1.0, 0.7):
+                self.set_volume(sink, level)
+                time.sleep(2)
+                levels.append(f"raw_{100 * level:.0f}={heard.level(1.0):.2f} "
+                              f"says_{100 * level:.0f}={self.volume_db(sink):.2f}")
+            heard.done = True
+            self.set_volume(sink, before)
+            return " ".join(levels)
+
+        def tell(self, when):
+            print(f"captured output, {when}: {self.facts(self.default())}", flush=True)
+            # A lost runner keeps only what was printed.
+            with open(self.log, encoding="utf-8", errors="replace") as log:
+                told = [line[:300].rstrip() for line in log
+                        if any(word in line for word in ("captur", "moved to", " dB", "gain", "channels", "limit"))]
+            print("app log: " + "\napp log: ".join(told[-12:]), flush=True)
+
+        def all_channels(self, on):
+            (every_channel.set if on else every_channel.clear)()
 
         def endpoint(self, sink):
             return activate(sink, "{5CDF2C82-841E-4546-9722-0CF74078229A}")
@@ -607,6 +669,29 @@ class Proof:
         if off or abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW:
             raise SystemExit(f"the recordings don't show what the outputs play: {off or 'the default move'}")
 
+    def outputs(self):
+        """Windows: every output's format, kind of volume and raw loopback, before AudioSync starts."""
+        host = self.host
+        for name, sink in [*host.ids.items(), *((f"other{i}", s) for i, s in enumerate(host.others()))]:
+            self.line(f"OUTPUT {name} {host.facts(sink)} {host.raw_loopback(sink)}")
+
+    def every_channel(self):
+        """The tone in front left and right, then in every channel of the captured output."""
+        host = self.host
+        self.set_up(0.7)
+        host.launch()
+        steps = self.levels("stereo")
+        host.all_channels(True)
+        began = now()
+        time.sleep(20)
+        steps.update(self.levels("every"))
+        host.all_channels(False)
+        climb = [statistics.median(host.recordings["B"].span(began + s, began + s + 1) or [SILENT]) for s in range(20)]
+        self.line("CLIMB b_per_second=" + ",".join(f"{db:.2f}" for db in climb))
+        time.sleep(SETTLE)
+        steps.update(self.levels("stereo_again"))
+        self.row("7-tone-in-every-channel", [], **steps)
+
     def start_at_70(self):
         self.set_up(0.7)
         direct = self.host.played("A")
@@ -741,6 +826,9 @@ class Proof:
     def run(self, rows):
         self.begin("calibrate")
         self.calibrate()
+        if WINDOWS:
+            self.begin("outputs")
+            self.outputs()
         self.host.start_receiver()
         if "R" in self.host.recordings:
             self.names.append("R")
@@ -748,7 +836,8 @@ class Proof:
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
-                 "5": [[self.update]]}
+                 "5": [[self.update]],
+                 "7": [[self.every_channel]]}
         for steps in (steps for row in rows for steps in plans[row]):
             for step in steps:
                 self.begin(step.__name__)
