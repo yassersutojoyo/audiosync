@@ -326,10 +326,14 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 4) {
             SwitchRow(title: t.volumeKeys, isOn: Binding(get: { model.volumeKeys },
                                                          set: { model.actions.setVolumeKeys($0) }))
-            Text(t.volumeKeysOn + " " + t.volumeKeysOff)
-                .font(.subheadline)
-                .foregroundStyle(Brand.secondaryText)
-                .fixedSize(horizontal: false, vertical: true)
+            let driven = model.masterLine?.driven
+            Group {
+                Text(driven.map(t.volumeKeysFollowMaster) ?? t.volumeKeysOn + " " + t.volumeKeysOff)
+                if driven != nil { Text(t.volumeKeysWithoutVolume) }
+            }
+            .font(.subheadline)
+            .foregroundStyle(Brand.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
             if model.volumeKeysNeedAccess {
                 HStack(spacing: 12) {
                     Text(t.volumeKeysNeedAccess)

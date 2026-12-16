@@ -289,7 +289,6 @@ extension AppDelegate {
         guard let setup = setupWindow else { return }
         let model = setup.model
         let rows = setupRows()
-        let volumeKeys = self.volumeKeys && !systemMaster.isSystemVolume   // else no key needs Accessibility
         if model.rows != rows {
             if setup.isOpen {
                 for permission in PermissionSetup.announced(from: model.rows, to: rows, volumeKeys: volumeKeys) {
@@ -302,6 +301,7 @@ extension AppDelegate {
         let players = setupPlayers()
         if model.players != players { model.players = players }
         if model.volumeKeys != volumeKeys { model.volumeKeys = volumeKeys }
+        if model.keysNeedNoAccess != systemMaster.isSystemVolume { model.keysNeedNoAccess = systemMaster.isSystemVolume }
         if model.asking != setupAsking { model.asking = setupAsking }
         if setupAsking, localNetworkProbe.access != .unknown { setupAskCapture() }
     }
