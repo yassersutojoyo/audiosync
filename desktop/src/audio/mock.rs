@@ -412,6 +412,9 @@ pub struct MockDriver {
     window_pids: Vec<u32>,
     app_names: BTreeMap<u32, String>,
     outputs: Vec<Endpoint>,
+    /// Connected outputs the listing leaves out, as PipeWire's does
+    /// AudioSync's own sink.
+    unlisted: BTreeSet<String>,
     /// The active capture endpoints, as Windows would describe them.
     inputs: Vec<EndpointReading>,
     inputs_error: Option<BackendError>,
@@ -516,6 +519,7 @@ impl MockDriver {
             window_pids: Vec::new(),
             app_names: BTreeMap::new(),
             outputs: Vec::new(),
+            unlisted: BTreeSet::new(),
             inputs: Vec::new(),
             inputs_error: None,
             readings: Vec::new(),
@@ -830,7 +834,10 @@ impl Driver for MockDriver {
             return Err(error.clone());
         }
         let mut listing = list_endpoints(self.readings.clone(), None);
-        listing.endpoints.extend(self.outputs.iter().cloned());
+        let listed = |output: &&Endpoint| !self.unlisted.contains(&output.id);
+        listing
+            .endpoints
+            .extend(self.outputs.iter().filter(listed).cloned());
         Ok(listing)
     }
 
@@ -1348,6 +1355,13 @@ impl Controller<MockDriver> {
                 traits: DeviceTraits::default(),
             }),
         }
+        driver.changed = true;
+    }
+
+    /// Leaves a connected output out of the listing.
+    pub fn leave_out_of_the_listing(&mut self, id: &str) {
+        let driver = self.driver_mut();
+        driver.unlisted.insert(id.to_owned());
         driver.changed = true;
     }
 

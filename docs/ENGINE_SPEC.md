@@ -4849,6 +4849,7 @@ The Mac (logic suite):
 | a_mute_before_the_fold_shows_leaves_the_fold_alone (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_level_set_keeps_the_balance_of_the_channels (`desktop/src/audio/pipewire/graph.rs`) | S496 |
 | the_balance_is_learned_from_the_user_and_never_from_a_write_of_ours (`desktop/src/audio/pipewire/graph.rs`) | S496 |
 | a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink (`desktop/src/audio/pipewire/live_tests.rs`) | S495, S496, S497 |

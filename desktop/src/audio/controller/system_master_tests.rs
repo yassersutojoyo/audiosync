@@ -625,6 +625,24 @@ fn another_jack_between_sessions_keeps_the_others_at_their_last_gain() {
     near(gain_db(&backend, DESK), heard);
 }
 
+// covers: S496
+#[test]
+fn a_stand_in_the_listing_leaves_out_is_followed_too() {
+    let mut backend = backend(true);
+    let _fakes = with_stand_in(&mut backend);
+    backend.leave_out_of_the_listing(CABLE);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_output_level(CABLE, 0.3);
+    backend.follow_volumes();
+    near(backend.master_volume(), 30.0);
+    near(level(&mut backend, SPEAKERS), 0.3);
+    backend.mute_output(CABLE, true);
+    backend.follow_volumes();
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.3, true));
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+}
+
 // covers: S495, S496, S497
 #[test]
 fn a_speaker_found_muted_or_at_0_comes_back_with_the_stand_in_and_stays_so_after_the_stop() {
