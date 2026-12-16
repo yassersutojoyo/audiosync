@@ -192,8 +192,10 @@ class Linux(Host):
         self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
         self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
         for name, sink in self.ids.items():
+            # Without dont-reconnect WirePlumber moves the default output's recorder along with the default.
             pipe = subprocess.Popen(["parecord", "--raw", "--format=float32le", "--rate=48000", "--channels=2",
-                                     "--latency-msec=20", "-d", f"{sink}.monitor"], stdout=subprocess.PIPE)
+                                     "--latency-msec=20", "--property=node.dont-reconnect=true", "-d", f"{sink}.monitor"],
+                                    stdout=subprocess.PIPE)
             threading.Thread(target=record_pipe, args=(self.recordings[name], pipe.stdout, 48000, "f"),
                              daemon=True).start()
         tone = os.path.join(os.environ["TMPDIR"], "tone.wav")

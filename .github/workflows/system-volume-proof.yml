@@ -94,7 +94,7 @@ jobs:
 
   windows:
     name: Windows
-    # The image where the relabeled Scream card and the receiver's container are known to work.
+    # The image where the Scream cards and the receiver's container are known to work.
     runs-on: windows-2022
     timeout-minutes: 60
     steps:

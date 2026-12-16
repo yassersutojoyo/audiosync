@@ -1,6 +1,6 @@
 # The Windows half of .github/workflows/system-volume-proof.yml: three Scream
-# sound cards (MS-PL, checked by hash, runner only) relabeled as the PC's own
-# outputs, as windows_silent_output.ps1 does with one, the fake AirPlay
+# sound cards (MS-PL, checked by hash, runner only) that read as the PC's own
+# outputs, made as windows_silent_output.ps1 makes one, the fake AirPlay
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
@@ -30,7 +30,7 @@ function Get-Scream {
   foreach ($key in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render') {
     $read = Get-ItemProperty (Join-Path $key.PSPath 'Properties') -ErrorAction SilentlyContinue
     if ($key.GetValue('DeviceState') -eq 1 -and $read.$adapter -match 'Scream') {
-      [pscustomobject]@{ Id = "{0.0.0.00000000}.$($key.PSChildName)"; Properties = Join-Path $key.PSPath 'Properties'; Bus = $read.$enumerator }
+      [pscustomobject]@{ Id = "{0.0.0.00000000}.$($key.PSChildName)"; Bus = $read.$enumerator }
     }
   }
 }
@@ -57,15 +57,18 @@ $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\si
 & $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat')
 if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
 pnputil /add-driver (Join-Path $driver 'Scream.inf') /install | Out-File -Append "$Work/setup.txt"
+# windows_silent_output.ps1's devnode under its own enumerator: a ROOT card reads
+# as virtual, and AudioSync would take a spare one as its stand-in.
+$source = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
+if ($source -notmatch '(?s)public static class NamedDevnode \{.*?\n\}\n') { throw 'no NamedDevnode class in windows_silent_output.ps1' }
+Add-Type -TypeDefinition "using System;`nusing System.Runtime.InteropServices;`n$($Matches[0])"
 foreach ($card in 1..3) {
-  & (Join-Path $scream 'Install/helpers/devcon-x64.exe') install (Join-Path $driver 'Scream.inf') '*Scream' | Out-File -Append "$Work/setup.txt"
+  $made = [NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$card", (Join-Path $driver 'Scream.inf'))
+  Note "Scream card ${card}: $made"
   if (-not (Wait-For { @(Get-Scream).Count -eq $card } 60)) { throw "$(@(Get-Scream).Count) Scream outputs after installing $card" }
 }
-# A ROOT card reads as virtual, and AudioSync would take a spare one as its stand-in.
-foreach ($card in Get-Scream) { Set-ItemProperty -Path $card.Properties -Name $enumerator -Value 'HDAUDIO' }
-Restart-Service -Force AudioEndpointBuilder
-Start-Service Audiosrv
-if (-not (Wait-For { @(Get-Scream | Where-Object Bus -eq 'HDAUDIO').Count -eq 3 } 60)) { throw 'the Scream outputs did not come back relabeled' }
+Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
+if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
 
 $rxDir = Split-Path -Parent $Rx
 docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
