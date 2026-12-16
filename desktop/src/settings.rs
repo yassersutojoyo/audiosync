@@ -65,6 +65,8 @@ use crate::audio::default_output::Record as DefaultRecord;
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::default_output::RecordStore;
 use crate::audio::local_volume::LocalVolumes;
+#[cfg(any(windows, target_os = "linux", test))]
+use crate::audio::system_master::FoldSaver;
 use crate::audio::system_master::StoredMaster;
 #[cfg(test)]
 use crate::audio::system_master::UnmuteLevels;
@@ -2037,6 +2039,29 @@ impl RecordStore for DefaultRecordFile {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
+}
+
+/// Writes a fold's master and row into the settings file at `path` (S502),
+/// as [`DefaultRecordFile`] does its record.
+#[cfg(any(windows, target_os = "linux", test))]
+pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
+    Box::new(move |master, row| {
+        let Some(path) = &path else {
+            return Err("there is no settings file".to_owned());
+        };
+        let file = SettingsFile::at(path.clone());
+        let mut settings = match file.load() {
+            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
+            (_, Loaded::Ignored(reason)) => return Err(reason),
+        };
+        if let Some(output) = &master.output {
+            settings.outputs.entry(output.clone()).or_default().volume = row;
+        }
+        settings.system_master = Some(master.clone());
+        file.save(&settings)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
 }
 
 /// The settings file as the store of S471's restore record, as
@@ -4297,6 +4322,28 @@ mod tests {
         store.save(None).expect("deleted");
         assert_eq!(file.load().0.default_output, None);
         assert!(DefaultRecordFile(None).save(None).is_err());
+    }
+
+    // covers: S502
+    #[test]
+    fn a_fold_is_saved_into_the_settings_file_with_the_row() {
+        let path = test_dir("settings-fold").join(FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let mut settings = every_field();
+        settings.system_master = None;
+        file.save(&settings).expect("saved");
+        let master = StoredMaster {
+            output: Some("speakers".to_owned()),
+            system_volume: true,
+            folded: ["speakers".to_owned()].into(),
+            ..StoredMaster::default()
+        };
+        fold_saver(Some(path))(&master, 100.0).expect("written");
+        let (read, _) = file.load();
+        assert_eq!(read.system_master, Some(master));
+        assert_eq!(read.outputs["speakers"].volume, 100.0);
+        assert_eq!(read.master_volume, settings.master_volume);
+        assert!(fold_saver(None)(&StoredMaster::default(), 100.0).is_err());
     }
 
     /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.

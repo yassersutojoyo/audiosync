@@ -542,6 +542,7 @@ impl<D: Driver> Controller<D> {
         self.local_volumes.master_takes(output);
         if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
             self.fold_written(output, arrival, lower, lowered);
+            self.save_fold(output, &arrival);
         }
         Ok(Live {
             heard: heard.clone(),
@@ -592,6 +593,26 @@ impl<D: Driver> Controller<D> {
         state
             .echo
             .wrote(reading_at(target.position, arrival.muted), now);
+    }
+
+    /// The write is on its way, so what is saved counts it as through (S502).
+    fn save_fold(&mut self, output: &str, arrival: &Arrival) {
+        let Some(mut stored) = self.system_master.stored() else {
+            return;
+        };
+        let mut row = self.policy.settings(output).volume;
+        let through = self.system_master.fold.map(|fold| fold.target);
+        if let Some(settled) = through.and_then(|target| arrival.settle(Some(target))) {
+            stored.keep(settled.saved);
+            row = settled.row.unwrap_or(row);
+        }
+        let Some(saver) = &mut self.system_master.fold_saver else {
+            return;
+        };
+        if let Err(error) = saver(&stored, row) {
+            self.log
+                .log(|| format!("master: the fold couldn't be saved at once: {error}"));
+        }
     }
 
     /// A start while the last fold still waits for its write: the same
