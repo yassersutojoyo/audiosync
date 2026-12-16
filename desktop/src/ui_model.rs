@@ -1727,8 +1727,6 @@ pub enum PresetError {
 /// What moved the master volume, named in the debug log with the Mac's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MasterSource {
-    /// The keyboard's volume keys (Windows only: Linux takes no keys).
-    Key,
     /// The speaker button beside the master slider.
     Mute,
     Slider,
@@ -1741,7 +1739,6 @@ pub enum MasterSource {
 impl MasterSource {
     pub fn word(self) -> &'static str {
         match self {
-            MasterSource::Key => "key",
             MasterSource::Mute => "mute",
             MasterSource::Slider => "slider",
             MasterSource::Remote => "remote",
@@ -2140,8 +2137,6 @@ pub struct ViewSettings {
     pub remote: crate::remote::RemoteSettings,
     /// Settings > Check for Updates Automatically.
     pub check_updates_automatically: bool,
-    /// Settings > Volume Keys Control AudioSync.
-    pub volume_keys: bool,
     /// The last update check that read the appcast, Unix seconds.
     pub last_update_check: Option<u64>,
     pub update_record: Option<UpdateRecord>,

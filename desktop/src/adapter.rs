@@ -1127,7 +1127,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             guide: saved.guide_window,
             remote: saved.remote,
             check_updates_automatically: saved.check_updates_automatically,
-            volume_keys: saved.volume_keys,
             last_update_check: saved.last_update_check,
             update_record: saved.update_record.clone(),
         };
@@ -1315,7 +1314,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 .cast_on_to_save()
                 .or_else(|| self.cast_unrestored.clone()),
             check_updates_automatically: self.view.check_updates_automatically,
-            volume_keys: self.view.volume_keys,
             last_update_check: self.view.last_update_check,
             update_record: self.view.update_record.clone(),
             default_output: self.audio.default_output_record(),
@@ -9798,7 +9796,7 @@ mod tests {
         adapter.set_master_volume_by(50.0, MasterSource::Slider);
         adapter.settle_master_log(Instant::now());
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
-        adapter.set_master_volume_by(53.0, MasterSource::Key);
+        adapter.set_master_volume_by(53.0, MasterSource::Remote);
         adapter.settle_master_log(Instant::now() + MASTER_LOG_SETTLE);
         assert!(log.flush(TEST_FLUSH));
         let messages = read_messages(&dir.join(FILE_NAME));
@@ -9807,7 +9805,7 @@ mod tests {
             &[
                 "-> 47 (restore)",
                 "master volume 47 -> 50 (slider)",
-                "master volume 50 -> 53 (key)",
+                "master volume 50 -> 53 (remote)",
             ],
         );
         let drags = messages.iter().filter(|m| m.contains("(slider)")).count();
@@ -15365,7 +15363,6 @@ mod tests {
                 port: 8123,
             },
             check_updates_automatically: false,
-            volume_keys: false,
             last_update_check: Some(1_800_000_000),
             update_record: None,
         });

@@ -52,7 +52,6 @@ use crate::ui_model::{
     PresetLeftOff, SheetRow, SheetState, SourceKind, SourceName, SpeakerState, SwitchName,
     ViewSettings, WindowFrame, WindowPlace,
 };
-use crate::volume_keys::{self, VolumeKey};
 use crate::window_rules::{Rgb, ambient_breath};
 use crate::{
     AboutDialog, AirPlayProblem, AmbientLook, AmbientStrand, AmbientStrip, Availability,
@@ -162,8 +161,6 @@ struct UiState {
     remote: crate::remote::RemoteSettings,
     /// Settings > Check for Updates Automatically, as saved.
     check_updates_automatically: bool,
-    /// Settings > Volume Keys Control AudioSync, as saved (spec S429).
-    volume_keys: bool,
     /// The last update check that read the appcast, Unix seconds.
     last_update_check: Option<u64>,
     /// The version the updater stopped offering at launch (spec S316).
@@ -961,9 +958,6 @@ pub struct App {
     network_watch: RefCell<Option<Watch>>,
     /// The level the master's mute brings back (spec S429).
     master_unmute: RefCell<MasterUnmute>,
-    /// The keyboard hook while the volume keys move the master (spec S429).
-    #[cfg(all(windows, not(test)))]
-    volume_key_hook: RefCell<Option<crate::volume_keys::KeyHook>>,
 }
 
 #[cfg(not(test))]
@@ -1019,14 +1013,6 @@ fn deliver_new_session() {
                 }
             });
         });
-    });
-}
-
-/// Runs on the keyboard hook's thread: hands the key to the UI thread.
-#[cfg(all(windows, not(test)))]
-fn deliver_volume_key(key: VolumeKey) {
-    let _ = slint::invoke_from_event_loop(move || {
-        NOTIFIED_APP.with(|app| with_app(&app.borrow(), |app| app.volume_key(key)));
     });
 }
 
@@ -1517,8 +1503,6 @@ impl App {
             now_playing_source: RefCell::default(),
             network_watch: RefCell::default(),
             master_unmute: RefCell::new(master_unmute),
-            #[cfg(all(windows, not(test)))]
-            volume_key_hook: RefCell::default(),
         });
         *app.me.borrow_mut() = Rc::downgrade(&app);
         app.main.set_instance_label(
@@ -3154,7 +3138,6 @@ impl App {
             .collect();
         let show_virtual = ui.show_virtual;
         let check_updates_automatically = ui.check_updates_automatically;
-        let keys_switch = ui.volume_keys;
         let airplay_typed = ui
             .airplay_delay_draft
             .text(state.airplay_field_ms())
@@ -3529,13 +3512,7 @@ impl App {
         }
         self.main
             .set_check_updates_automatically(check_updates_automatically);
-        self.main.set_volume_keys_available(cfg!(windows));
-        self.main.set_volume_keys(keys_switch);
         self.show_settings_state();
-        self.take_volume_keys(volume_keys::keys_taken(
-            keys_switch,
-            state.running && !state.no_speaker_on,
-        ));
         // As on the Mac, only while an AirPlay speaker is listed (S445).
         let airplay_listed = state.speakers.iter().any(|s| {
             matches!(
@@ -4271,8 +4248,6 @@ impl App {
         main.on_check_updates_automatically_toggled(move |on| {
             with_app(&w, |app| app.set_check_updates_automatically(on))
         });
-        let w = weak.clone();
-        main.on_volume_keys_toggled(move |on| with_app(&w, |app| app.set_volume_keys(on)));
         let w = weak.clone();
         main.on_check_for_updates_requested(move || with_app(&w, App::check_for_updates));
         let w = weak.clone();
@@ -5055,62 +5030,6 @@ impl App {
         }
     }
 
-    /// Settings > Volume Keys Control AudioSync (spec S429).
-    fn set_volume_keys(&self, on: bool) {
-        self.ui.borrow_mut().volume_keys = on;
-        self.log.log(|| {
-            format!(
-                "volume keys: Volume Keys Control AudioSync turned {}",
-                if on { "on" } else { "off" }
-            )
-        });
-        self.remember_view();
-        self.refresh();
-    }
-
-    /// Takes the volume keys from the system while `taken`, and gives them
-    /// back at once otherwise (spec S429).
-    fn take_volume_keys(&self, taken: bool) {
-        #[cfg(all(windows, not(test)))]
-        {
-            let mut hook = self.volume_key_hook.borrow_mut();
-            if !taken {
-                *hook = None;
-            } else if hook.is_none() {
-                *hook = crate::volume_keys::KeyHook::start(deliver_volume_key, self.log.clone());
-            }
-        }
-        #[cfg(not(all(windows, not(test))))]
-        let _ = taken;
-    }
-
-    /// A volume key the hook took: the master moves (spec S429) and the
-    /// level pop-up shows where it is.
-    #[cfg_attr(
-        all(not(windows), not(test)),
-        expect(dead_code, reason = "only the Windows keyboard hook takes the keys")
-    )]
-    fn volume_key(&self, key: VolumeKey) {
-        let master = self.snapshot().master_volume;
-        if key == VolumeKey::Mute {
-            self.master_unmute.borrow_mut().muting(master);
-        }
-        let level = volume_keys::master_after(key, master, self.master_unmute.borrow().unmute_to());
-        self.update(|b| b.set_master_volume_by(level, MasterSource::Key));
-        #[cfg(all(windows, not(test)))]
-        crate::volume_keys::show_level(
-            level,
-            volume_waves(level),
-            self.shows_dark(),
-            &self.main.global::<Strings>().get_volume_popup_name(),
-            &self
-                .main
-                .global::<Strings>()
-                .invoke_volume_popup_announcement(level.round() as i32),
-            crate::platform::animation_effects(),
-        );
-    }
-
     fn set_check_updates_automatically(&self, on: bool) {
         self.ui.borrow_mut().check_updates_automatically = on;
         self.log.log(|| {
@@ -5215,7 +5134,6 @@ impl App {
             guide: self.guide_place(),
             remote: self.ui.borrow().remote,
             check_updates_automatically: self.ui.borrow().check_updates_automatically,
-            volume_keys: self.ui.borrow().volume_keys,
             last_update_check: self.ui.borrow().last_update_check,
             update_record: self.ui.borrow().update_record.clone(),
         };
@@ -5236,7 +5154,6 @@ impl App {
         self.ui.borrow_mut().guide_place = saved.guide;
         self.ui.borrow_mut().remote = saved.remote;
         self.ui.borrow_mut().check_updates_automatically = saved.check_updates_automatically;
-        self.ui.borrow_mut().volume_keys = saved.volume_keys;
         self.ui.borrow_mut().last_update_check = saved.last_update_check;
         self.ui.borrow_mut().update_record = saved.update_record.clone();
         self.apply_appearance(saved.appearance);
@@ -16541,35 +16458,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// The volume keys' pop-up reads as the Mac's (LevelPopup.swift:90-119,
-    /// Localization.swift:53-54): its label, the level with a percent sign,
-    /// the master's speaker with its waves or crossed out at 0, and the
-    /// card's light fill #F6F6F6 at a 14 px corner.
-    #[test]
-    fn the_volume_key_popup_reads_as_the_macs() {
-        let app = app_over(MockBackend::new());
-        let strings = app.strings();
-        assert_eq!(
-            strings.get_volume_popup_name().as_str(),
-            "AudioSync master volume"
-        );
-        assert_eq!(strings.invoke_volume_popup_announcement(64).as_str(), "64%");
-        let popup = include_str!("volume_keys/popup.rs");
-        assert!(
-            !popup.contains("format!(\"{}\", shown.level"),
-            "the number is the percent text, not the bare level"
-        );
-        assert!(popup.contains("background: rgb(0xF6F6F6),"));
-        assert!(!popup.contains("16.0 * scale") && !popup.contains("px(16.0), px(16.0)"));
-        assert!(popup.contains("0xE74F, 0xE993, 0xE994, 0xE995"));
-        assert!(!popup.contains("0xE767"), "the speaker follows the level");
-        let view = include_str!("view.rs").replace("\r\n", "\n");
-        let call = &view[view
-            .find("crate::volume_keys::show_level(")
-            .expect("the call")..];
-        assert!(call[..300].contains("volume_waves(level),"));
-    }
-
     /// A main-window notice's x centres where the Mac's 16 pt dismiss button
     /// does, in the card's top right corner inside its 10 pt padding
     /// (MenuBar.swift:2788, :2822-2834); its 32 px hit area reaches past.
@@ -21459,29 +21347,6 @@ pub(crate) mod tests {
         assert_eq!(app.flyout.get_master_volume_waves(), 0);
     }
 
-    // covers: S429
-    #[test]
-    fn a_volume_key_moves_the_master_and_the_switch_is_kept() {
-        let app = app_over(MockBackend::new());
-        app.update(|b| b.set_master_volume(40.0));
-        app.volume_key(VolumeKey::Up);
-        assert_eq!(app.snapshot().master_volume, 43.0);
-        app.volume_key(VolumeKey::Mute);
-        assert_eq!(app.snapshot().master_volume, 0.0);
-        app.volume_key(VolumeKey::Up);
-        assert_eq!(
-            app.snapshot().master_volume,
-            43.0,
-            "up at 0 brings the level back"
-        );
-        assert_eq!(app.main.get_volume_keys_available(), cfg!(windows));
-        app.main.invoke_volume_keys_toggled(true);
-        assert!(app.main.get_volume_keys());
-        app.main.invoke_volume_keys_toggled(false);
-        assert!(!app.main.get_volume_keys());
-        assert!(!app.backend.borrow().view_settings().volume_keys);
-    }
-
     // covers: S465
     #[test]
     fn the_resume_after_sleep_switch_is_off_until_turned_on() {
@@ -21641,12 +21506,6 @@ pub(crate) mod tests {
         assert_eq!(app.snapshot().master_volume, 0.0);
         app.flyout.invoke_master_mute_toggled();
         assert_eq!(app.snapshot().master_volume, 3.0, "the speaker button");
-        app.volume_key(VolumeKey::Mute);
-        app.volume_key(VolumeKey::Mute);
-        assert_eq!(app.snapshot().master_volume, 3.0, "the mute key");
-        app.volume_key(VolumeKey::Mute);
-        app.volume_key(VolumeKey::Up);
-        assert_eq!(app.snapshot().master_volume, 3.0, "volume up after a mute");
     }
 
     // covers: S489
@@ -26569,14 +26428,7 @@ pub(crate) mod tests {
         assert!(app.main.invoke_shortcut(",".into(), true, false));
         app.main.invoke_speaker_hide_requested("local:desk".into());
         let strings = app.main.global::<crate::Strings>();
-        // Volume Keys shows on Windows only.
-        let labels: Vec<_> = [
-            cfg!(windows).then(|| strings.get_volume_keys()),
-            Some(strings.get_unhide()),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        let labels = [strings.get_unhide()];
         let boxes = |look| {
             app.main.invoke_appearance_chosen(look);
             draw_frames_at(460, 640);

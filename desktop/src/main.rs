@@ -87,11 +87,6 @@ mod ui_model;
 mod updater;
 mod view;
 #[cfg_attr(
-    all(not(windows), not(test)),
-    expect(dead_code, reason = "only the Windows keyboard hook takes the keys")
-)]
-mod volume_keys;
-#[cfg_attr(
     not(test),
     expect(dead_code, reason = "the Slint views adopt these rules later")
 )]

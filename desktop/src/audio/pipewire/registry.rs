@@ -126,7 +126,7 @@ static ON_CHANGE: OnceLock<fn()> = OnceLock::new();
 
 /// Has `notify` called after each change, so the gains follow at once
 /// (S501); only the first call counts.
-#[cfg_attr(test, expect(dead_code, reason = "only the app has a UI thread"))]
+#[cfg_attr(test, allow(dead_code))]
 pub fn on_volume_change(notify: fn()) {
     let _ = ON_CHANGE.set(notify);
 }

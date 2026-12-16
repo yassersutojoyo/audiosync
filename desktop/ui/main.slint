@@ -3146,9 +3146,6 @@ export component MainWindow inherits Window {
     // A release build that updates itself shows the updater's menu items.
     in property <bool> updater-available;
     in property <bool> check-updates-automatically;
-    // Settings > Volume Keys Control AudioSync (spec S429); Windows only.
-    in property <bool> volume-keys-available;
-    in property <bool> volume-keys;
     // The AirPlay delay, shown while an AirPlay sender runs: what its field
     // shows (the applied value, or what is being typed).
     in property <bool> airplay-delay-shown;
@@ -3351,7 +3348,6 @@ export component MainWindow inherits Window {
     callback release-when-quiet-changed(bool, int);
     callback launch-at-login-toggled(bool);
     callback check-updates-automatically-toggled(bool);
-    callback volume-keys-toggled(bool);
     callback check-for-updates-requested();
     // The gear's Web Remote…
     callback remote-requested();
