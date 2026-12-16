@@ -350,8 +350,11 @@ pub fn start_setup(
     feeds: Feeds,
 ) -> Result<MonitorCapture, BackendError> {
     let linked = plan.filter.is_some();
-    let converter =
-        CaptureConverter::new(setup.format, writer, equalizer, feeds)?.reading(setup.pair);
+    // Every link into a capture port adds to it, so a monitor's or an app's
+    // frames can be a sum of channels (S492).
+    let converter = CaptureConverter::new(setup.format, writer, equalizer, feeds)?
+        .reading(setup.pair)
+        .summing(plan.wiring != Wiring::Input);
     let status = Arc::new(Status::default());
     let (stop, stop_receiver) = pw::channel::channel();
     let (ready, ready_receiver) = mpsc::channel();

@@ -21,7 +21,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::Instant;
 
-use audiosync_core::channels::{InputPair, pair_to_stereo};
+use audiosync_core::channels::{InputPair, fold_to_stereo, pair_to_stereo};
 use audiosync_core::clock;
 use audiosync_core::eq::EqProcessor;
 use audiosync_core::resample::Resampler;
@@ -789,6 +789,25 @@ pub fn pair_attempts(saved: u16, channels: u16, mix_rate: u32) -> Vec<CaptureAtt
         .collect()
 }
 
+/// The attempt tried before [`CAPTURE_ATTEMPTS`] when the output a loopback
+/// hears has `channels` channels: all of them as float at the session rate,
+/// converted by Windows, for AudioSync to fold (S492), since Windows' own
+/// fold to stereo comes out quieter. None up to two channels.
+pub fn fold_attempts(channels: u16) -> Vec<CaptureAttempt> {
+    if channels <= 2 {
+        return Vec::new();
+    }
+    vec![CaptureAttempt {
+        format: StreamFormat {
+            sample: SampleType::F32,
+            rate: SESSION_RATE,
+            channels,
+        },
+        autoconvert: true,
+        pair: InputPair::FIRST,
+    }]
+}
+
 /// The channels of an input pair as the log shows them, numbered from 1.
 pub fn describe_pair(pair: InputPair) -> String {
     if pair.is_mono() {
@@ -890,6 +909,8 @@ pub struct CaptureConverter {
     resampled: Box<[f32]>,
     /// The channels that play as L and R.
     pair: InputPair,
+    /// The speaker mask of a capture folded here instead of read by pair (S492).
+    fold: Option<u32>,
     zero_runs: ZeroRuns,
     /// Where the holes found are published, for a capture that counts them.
     counters: Option<Arc<CaptureCounters>>,
@@ -900,6 +921,26 @@ impl CaptureConverter {
     /// first two.
     pub fn reading(mut self, pair: InputPair) -> CaptureConverter {
         self.pair = pair;
+        self
+    }
+
+    /// The converter folding every channel, placed by speaker mask `mask`,
+    /// to stereo (S492), instead of reading a pair; `None` reads the pair.
+    /// A fold's frames all go through the limiter as touched.
+    #[cfg_attr(
+        all(not(windows), not(test)),
+        allow(dead_code, reason = "only the WASAPI loopback folds")
+    )]
+    pub fn folding(mut self, mask: Option<u32>) -> CaptureConverter {
+        self.fold = mask;
+        self.summing(mask.is_some())
+    }
+
+    /// The converter handing on sums of several channels or streams (a
+    /// fold, a mix of apps, PipeWire's port links), every frame of which the
+    /// limiter treats as touched (S492, S26).
+    pub fn summing(mut self, summed: bool) -> CaptureConverter {
+        self.equalizer.set_summed(summed);
         self
     }
 
@@ -946,6 +987,7 @@ impl CaptureConverter {
             stereo: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             resampled: vec![0.0; resampled_frames * 2].into_boxed_slice(),
             pair: InputPair::FIRST,
+            fold: None,
             zero_runs: ZeroRuns::new(format.rate),
             counters: None,
         })
@@ -998,12 +1040,13 @@ impl CaptureConverter {
             } else {
                 let bytes = &data[done * block..(done + n) * block];
                 decode(self.format.sample, bytes, &mut self.decoded[..n * channels]);
-                let converted = pair_to_stereo(
-                    &self.decoded[..n * channels],
-                    channels,
-                    self.pair,
-                    &mut self.stereo[..n * 2],
-                );
+                let decoded = &self.decoded[..n * channels];
+                let converted = match self.fold {
+                    Some(mask) => {
+                        fold_to_stereo(decoded, channels, mask, &mut self.stereo[..n * 2])
+                    }
+                    None => pair_to_stereo(decoded, channels, self.pair, &mut self.stereo[..n * 2]),
+                };
                 // A pair beyond the format's channels converts nothing: silence, not stale samples.
                 self.stereo[converted * 2..n * 2].fill(0.0);
                 let stereo = &self.stereo[..n * 2];
@@ -1742,6 +1785,58 @@ mod tests {
             false,
         );
         assert_eq!(out(&ring, &mut converter, 2), [0.3, 0.4, 0.7, 0.8]);
+    }
+
+    // covers: S492
+    #[test]
+    fn a_loopback_of_a_surround_output_captures_every_channel_first() {
+        assert!(fold_attempts(2).is_empty());
+        assert!(fold_attempts(1).is_empty());
+        let attempts = fold_attempts(8);
+        assert_eq!(attempts.len(), 1);
+        assert_eq!(attempts[0].format.channels, 8);
+        assert_eq!(attempts[0].format.rate, SESSION_RATE);
+        assert!(attempts[0].autoconvert);
+    }
+
+    // covers: S492
+    #[test]
+    fn a_folding_converter_plays_stereo_on_seven_one_at_its_own_level() {
+        let format = StreamFormat {
+            sample: SampleType::F32,
+            rate: SESSION_RATE,
+            channels: 8,
+        };
+        let (ring, writer) = session_ring_after_lead_in();
+        let mut converter = new_converter(format, writer)
+            .expect("float at the session rate is accepted")
+            .folding(Some(0x63F));
+        let frames = [
+            [0.5, -0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+            [0.25, 0.125, 0.0, 0.9, 0.0, 0.0, 0.0, 0.0],
+        ];
+        converter.push(&f32_bytes(frames.as_flattened()), 2, false);
+        assert_eq!(out(&ring, &mut converter, 2), [0.5, -0.5, 0.25, 0.125]);
+    }
+
+    // covers: S492, S26
+    #[test]
+    fn a_hot_seven_one_fold_never_leaves_over_full_scale_with_the_equalizer_off() {
+        let format = StreamFormat {
+            sample: SampleType::F32,
+            rate: SESSION_RATE,
+            channels: 8,
+        };
+        let (ring, writer) = session_ring_after_lead_in();
+        let mut converter = new_converter(format, writer)
+            .expect("float at the session rate is accepted")
+            .folding(Some(0x63F));
+        // Every channel at -3 dBFS: L and R each sum four of them, about +9 dBFS.
+        let hot = vec![0.708_f32; 8 * 480];
+        converter.push(&f32_bytes(&hot), 480, false);
+        let played = out(&ring, &mut converter, 480);
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak <= 1.0, "the fold left at {peak}");
     }
 
     // covers: S10

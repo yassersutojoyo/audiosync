@@ -593,6 +593,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         makeup_frames: 0,
         backoff: 1.0,
         backoff_hold: 0,
+        summed: false,
         limiter: Limiter::new(),
         #[cfg(test)]
         biquad_steps: 0,
@@ -766,6 +767,9 @@ pub struct EqProcessor {
     /// hold has left (S490).
     backoff: f64,
     backoff_hold: u64,
+    /// Every frame is a sum the host made of several channels or streams, so
+    /// the limiter treats each as touched (S492).
+    summed: bool,
     limiter: Limiter,
     /// Biquad steps taken, to check the O(20·N) bound (S127).
     #[cfg(test)]
@@ -789,7 +793,11 @@ impl EqProcessor {
         let block = &mut interleaved[..samples];
         let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let touched = if made_up { block.len() / 2 } else { wet };
+        let touched = if made_up || self.summed {
+            block.len() / 2
+        } else {
+            wet
+        };
         let lowest = self.limiter.run(block, touched);
         if lowest < 1.0 {
             let db = -20.0 * lowest.log10();
@@ -797,6 +805,14 @@ impl EqProcessor {
                 .reduction
                 .fetch_max(db.to_bits(), Ordering::Relaxed);
         }
+    }
+
+    /// Whether the host hands over sums of several channels or streams, which
+    /// can pass full scale: the limiter then treats every frame as touched,
+    /// so none leaves over full scale (S492, S26). Frames at or under full
+    /// scale still pass at exactly unity gain.
+    pub fn set_summed(&mut self, summed: bool) {
+        self.summed = summed;
     }
 
     /// Multiplies `block` by the make-up factor: a lower one at once, a higher
