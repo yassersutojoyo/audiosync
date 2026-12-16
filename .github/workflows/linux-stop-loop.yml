@@ -23,13 +23,18 @@ permissions:
 
 jobs:
   package:
-    name: Package
-    if: false
+    name: package-${{ matrix.build }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
+    strategy:
+      matrix:
+        include:
+          - { build: before, ref: d9c38f19828b8029a1e9ce645700ff080b227f84 }
+          - { build: after, ref: 47df24cf4b9df66e4e7c39352113c1eaa742d77e }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          ref: ${{ matrix.ref }}
           persist-credentials: false
 
       - name: Build, as stranger.yml does
@@ -50,7 +55,7 @@ jobs:
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: stranger-linux-package
+          name: stranger-linux-package-${{ matrix.build }}
           path: |
             dist/AudioSync-*.deb
             desktop/target/release/examples/sni_watcher_stub
@@ -68,21 +73,10 @@ jobs:
       max-parallel: 9
       matrix:
         include:
-          - { arm: app-1, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: none-1, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: capture-1, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
-          - { arm: app-2, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: none-2, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: capture-2, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
-          - { arm: app-3, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: none-3, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: capture-3, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
-          - { arm: app-4, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: none-4, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: capture-4, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
-          - { arm: app-5, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: none-5, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
-          - { arm: capture-5, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
+          - { arm: before-pwplay, build: before, app: true, options: --follow --long --loops 30 --players pw-play }
+          - { arm: before-mpv, build: before, app: true, options: --follow --long --loops 30 --players mpv }
+          - { arm: after-pwplay, build: after, app: true, options: --follow --long --loops 30 --players pw-play }
+          - { arm: after-mpv, build: after, app: true, options: --follow --long --loops 30 --players mpv }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -90,10 +84,8 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: stranger-linux-package
+          name: stranger-linux-package-${{ matrix.build }}
           path: pkg
-          run-id: ${{ inputs.package_run || matrix.package || '49813936916' }}
-          github-token: ${{ github.token }}
 
       - name: System packages and the installed package
         run: |
@@ -137,3 +129,49 @@ jobs:
             stop-loop/*.log
             stop-loop/*.out
           retention-days: 14
+
+  live:
+    name: live-${{ matrix.build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { build: red, ref: c9b9a7f8a25395ff70f6bfe4fe2b80e6b2ea2476 }
+          - { build: green, ref: 47df24cf4b9df66e4e7c39352113c1eaa742d77e }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.ref }}
+          persist-credentials: false
+      - name: Packages
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session
+      - name: The live test
+        working-directory: desktop
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
+          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
+          dbus-run-session -- bash -euo pipefail -c '
+            pipewire & sleep 1
+            wireplumber & sleep 2
+            pipewire-pulse & sleep 1
+            for sink in a b; do
+              upper=$(echo "$sink" | tr a-z A-Z)
+              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
+            done
+            sleep 1
+            wpctl status
+            cargo test --locked --no-run
+            (while sleep 1; do date +%T; pw-top -b -n 2; done) > "$RUNNER_TEMP/top.txt" 2>&1 &
+            status=0
+            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests::a_new_default_wakes_the_host_before_its_next_poll || status=$?
+            head -n 700 "$RUNNER_TEMP/top.txt"
+            exit $status
+          '

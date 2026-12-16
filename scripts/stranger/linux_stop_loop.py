@@ -478,6 +478,71 @@ class Loop:
         with open(os.path.join(self.options.work, "app.log"), "a", encoding="utf-8") as out:
             out.write(f"#### launch {self.launches}\n{self.tail()}")
 
+    def hole(self, sink):
+        """The longest silence in ms over the last 2.5 s heard from `sink`, in 5 ms steps."""
+        path = self.recorders[sink].path
+        with open(path, "rb") as file:
+            count = RATE * 5 // 2
+            file.seek(44 + max(0, (os.fstat(file.fileno()).st_size - 44) // 2 - count) * 2)
+            samples = array.array("h", file.read(count * 2))
+        step = RATE // 200
+        longest = silent = 0
+        for at in range(0, len(samples) - step, step):
+            quiet = max(map(abs, samples[at:at + step])) < PEAK * 32768 / 4
+            silent = silent + 5 if quiet else 0
+            longest = max(longest, silent)
+        return longest
+
+    def linked(self, since, sign, source, sink):
+        """When `source` was first linked to (+) or last unlinked from (-) `sink` after `since`."""
+        with open(os.path.join(self.options.work, "links.txt"), encoding="utf-8") as links:
+            found = [words[0] for words in map(str.split, links)
+                     if len(words) == 6 and words[0] >= since and words[1] == sign
+                     and words[3].startswith(source) and words[5].startswith(sink + ":")]
+        if not found:
+            return None
+        hours, minutes, seconds = (found[0] if sign == "+" else found[-1]).split(":")
+        return 3600 * int(hours) + 60 * int(minutes) + float(seconds)
+
+    def follow(self):
+        """The default moved to and from a playing output while the whole system streams."""
+        self.set_default(self.real)
+        time.sleep(3)
+        self.launch()
+        time.sleep(5)
+        speakers, second, headphones = SINKS
+        player = next(iter(self.players))
+        player = NODE.get(player, player) + ":"
+        copy = "audiosync-out"
+        self.set_default(headphones)
+        time.sleep(4)
+        holes, overlaps, seconds = [], [], []
+        for loop in range(1, self.options.loops + 1):
+            for sink in (speakers, headphones):
+                since = now()
+                # Off the poll's beat, so the waits spread over its 500 ms.
+                self.set_default(sink)
+                time.sleep(3 + loop * 0.037 % 0.5)
+                other = self.hole(second)
+                seconds.append(other)
+                if sink == speakers:
+                    came, left = self.linked(since, "+", player, speakers), self.linked(since, "-", copy, speakers)
+                    both = round(1000 * (left - came)) if came and left else None
+                    overlaps.append(both)
+                    self.line(f"{since} loop={loop} to={sink} both={both} ms, hole on the third {other} ms")
+                else:
+                    left, came = self.linked(since, "-", player, speakers), self.linked(since, "+", copy, speakers)
+                    wait = round(1000 * (came - left)) if came and left else None
+                    holes.append(self.hole(speakers))
+                    self.line(f"{since} loop={loop} to={sink} hole={holes[-1]} ms, copy linked after {wait} ms, "
+                              f"hole on the third {other} ms")
+        self.quit()
+        for name, values in (("hole", holes), ("both", overlaps), ("third", seconds)):
+            known = sorted(value for value in values if value is not None)
+            self.line(f"SUMMARY {name} n={len(values)} missing={len(values) - len(known)} "
+                      + (f"min={known[0]} median={known[len(known) // 2]} max={known[-1]} ms" if known else ""))
+        return 0
+
     def run(self):
         options = self.options
         self.set_default(self.real)
@@ -552,6 +617,7 @@ def main():
                         help="app: AudioSync takes the one player alone, which plays on in the speaker")
     parser.add_argument("--speaker", action="store_true", help="with --source app, AudioSync plays in the speaker too")
     parser.add_argument("--switch-default", action="store_true", help="another default output in each session")
+    parser.add_argument("--follow", action="store_true", help="time the copies while the default moves in one stream")
     parser.add_argument("--changes", type=int, default=1, help="with --switch-default, how many in each session")
     parser.add_argument("--loudness", action="store_true", help="judge one lone player by loudness, not by its pitch")
     parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
@@ -566,7 +632,7 @@ def main():
         LongRecorder.latency[SINKS[2]] = "960"
     loop = Loop(options)
     try:
-        return loop.run()
+        return loop.follow() if options.follow else loop.run()
     finally:
         for player in (*loop.players.values(), *(r.pipe for r in loop.recorders.values()), receiver):
             if player and player.poll() is None:
