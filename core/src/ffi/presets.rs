@@ -367,11 +367,11 @@ pub unsafe extern "C" fn asc_preset_matches(
             on_now,
             &zones,
             Levels {
-                master: stored_master,
+                master: Some(stored_master),
                 gains_db: ten(stored_gains),
             },
             Levels {
-                master,
+                master: Some(master),
                 gains_db: ten(gains),
             },
         )

@@ -92,6 +92,7 @@ use audiosync_core::policy::session::{
 };
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::{NoticeSubject, Notices, SpeakerKey, compare_names};
+use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{self, CastLeftOff, MemberKind, Situation, Step, Zone, Zones};
 use audiosync_core::reader::DRIFT_TOLERANCE_MS;
 use audiosync_core::volume::row_level;
@@ -3018,7 +3019,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .log(|| format!("the user recalled preset \"{}\"", preset.name));
         // Before any member goes on, so a speaker that starts plays at the
         // preset's master, its zone level and its own volume.
-        self.set_master_volume_by(preset.master, MasterSource::Preset);
+        if let Some(master) = presets::recall_master(&preset, MasterModel::InAppMaster) {
+            self.set_master_volume_by(master, MasterSource::Preset);
+        }
         for (zone, volume) in presets::recall_zone_volumes(&preset, &self.zones) {
             self.zones.set_volume(zone, volume);
         }
@@ -19636,7 +19639,7 @@ mod tests {
                 id: "zone:1".to_owned(),
                 volume: 45.0,
             }],
-            master_volume: 70.0,
+            master_volume: Some(70.0),
             gains_db: [2.0; audiosync_core::eq::BAND_COUNT],
             reference_member: true,
         }

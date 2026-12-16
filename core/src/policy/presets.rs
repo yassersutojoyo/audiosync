@@ -6,6 +6,7 @@
 //! Members are speaker keys as text (S149), the form the hosts store.
 
 use super::speakers::{SpeakerKey, new_group_name, renamed_group};
+use super::system_volume::MasterModel;
 use super::zones::{self, MemberKind, SavedGroup, Zones, zone_volume};
 use crate::eq::{BAND_COUNT, quantize_gain_db};
 use crate::volume::{DEFAULT_MASTER_POSITION, sanitize_own, sanitize_position};
@@ -35,7 +36,8 @@ pub struct Preset {
     pub name: String,
     pub members: Vec<PresetMember>,
     pub zones: Vec<PresetZone>,
-    pub master: f64,
+    /// None when it was saved with the master as the system volume.
+    pub master: Option<f64>,
     pub gains_db: [f64; BAND_COUNT],
 }
 
@@ -121,7 +123,7 @@ impl Preset {
         Preset {
             members,
             zones,
-            master: master_volume(self.master),
+            master: self.master.map(master_volume),
             gains_db: self.gains_db.map(quantize_gain_db),
             ..self
         }
@@ -147,7 +149,7 @@ impl Preset {
             name: name.to_owned(),
             members,
             zones,
-            master: scene.master,
+            master: Some(scene.master),
             gains_db: scene.gains_db,
         }
         .sanitized()
@@ -184,7 +186,7 @@ impl Preset {
                 gains_db: self.gains_db,
             },
             Levels {
-                master: scene.master,
+                master: Some(scene.master),
                 gains_db: scene.gains_db,
             },
         )
@@ -269,6 +271,7 @@ pub struct Scene<'a> {
     pub on: &'a [SpeakerNow],
     pub zones: &'a Zones,
     pub master: f64,
+    pub master_model: MasterModel,
     pub gains_db: [f64; BAND_COUNT],
 }
 
@@ -293,7 +296,7 @@ pub struct ZoneNow {
 /// The master position and the ten gains.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Levels {
-    pub master: f64,
+    pub master: Option<f64>,
     pub gains_db: [f64; BAND_COUNT],
 }
 
@@ -524,6 +527,11 @@ pub fn recall_zone_volumes<'a>(preset: &'a Preset, zones: &Zones) -> Vec<(&'a st
         .collect()
 }
 
+/// The master position a recall sets under `model` (S252).
+pub fn recall_master(preset: &Preset, _model: MasterModel) -> Option<f64> {
+    preset.master
+}
+
 /// What the migration reads besides the groups (S254): the zones now (after
 /// S248), each member's saved own volume, the master and the gains.
 pub struct Saved<'a> {
@@ -565,7 +573,7 @@ pub fn presets_from_groups(groups: &[SavedGroup<'_>], saved: &Saved<'_>) -> Vec<
                 name: group.name.to_owned(),
                 zones: zones_of(group.members.iter().map(String::as_str), saved.zones),
                 members,
-                master: saved.master,
+                master: Some(saved.master),
                 gains_db: saved.gains_db,
             }
             .sanitized()

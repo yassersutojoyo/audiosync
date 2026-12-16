@@ -17,6 +17,7 @@ use audiosync_core::policy::presets as policy_presets;
 use audiosync_core::policy::presets::{Preset, Scene, SpeakerNow};
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::compare_names;
+use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{self, ClickAction, MemberKind, Situation, Zone, Zones};
 #[cfg(any(test, feature = "mock-backend"))]
 use audiosync_core::volume;
@@ -977,6 +978,7 @@ pub fn current_preset(
         on,
         zones: &zones,
         master: state.master_volume,
+        master_model: MasterModel::InAppMaster,
         gains_db: state.equalizer.gains_db,
     };
     presets
@@ -1004,6 +1006,7 @@ pub fn capture_preset(id: &str, name: &str, state: &AppState) -> Option<Preset> 
         on: &on,
         zones: &zones,
         master: state.master_volume,
+        master_model: MasterModel::InAppMaster,
         gains_db: state.equalizer.gains_db,
     };
     Some(Preset::capture(id, name, &scene))
@@ -1027,7 +1030,8 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            master: preset.master.round() as i32,
+            // Without one a recall leaves the master where it is.
+            master: preset.master.unwrap_or(state.master_volume).round() as i32,
         })
         .collect();
 }
@@ -2573,7 +2577,7 @@ impl MockBackend {
                 })
                 .collect(),
             zones: Vec::new(),
-            master: self.state.master_volume,
+            master: Some(self.state.master_volume),
             gains_db: self.state.equalizer.gains_db,
         });
     }
@@ -3303,7 +3307,9 @@ impl Backend for MockBackend {
                     zones.set_volume(&zone, volume);
                 }
             });
-            self.state.master_volume = preset.master;
+            if let Some(master) = policy_presets::recall_master(&preset, MasterModel::InAppMaster) {
+                self.state.master_volume = master;
+            }
             self.state.equalizer.gains_db = preset.gains_db;
             self.state.running = true;
         }

@@ -362,8 +362,10 @@ pub struct SavedPreset {
     pub members: Vec<SavedPresetMember>,
     #[serde(deserialize_with = "entries_that_read")]
     pub zones: Vec<SavedPresetZone>,
-    #[serde(deserialize_with = "number_or_nan")]
-    pub master_volume: f64,
+    /// Null for a preset saved with the master as the system volume (spec
+    /// S251); versions before that read it as 100.
+    #[serde(deserialize_with = "number_or_null")]
+    pub master_volume: Option<f64>,
     /// Band 0 (32 Hz) to band 9 (16 kHz), in dB; an entry without ten is
     /// skipped when read, and a gain that isn't a number reads as 0 dB.
     #[serde(deserialize_with = "ten_gains")]
@@ -381,7 +383,7 @@ impl Default for SavedPreset {
             name: String::new(),
             members: Vec::new(),
             zones: Vec::new(),
-            master_volume: DEFAULT_MASTER_POSITION,
+            master_volume: Some(DEFAULT_MASTER_POSITION),
             gains_db: [0.0; BAND_COUNT],
             reference_member: false,
         }
@@ -963,6 +965,14 @@ pub struct Settings {
 fn number_or_nan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_f64().unwrap_or(f64::NAN))
+}
+
+/// [`number_or_nan`], or `None` for a null.
+fn number_or_null<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(Some(value.as_f64().unwrap_or(f64::NAN)))
 }
 
 /// The stored gains, NaN for each that isn't a number, which `settings`
@@ -2197,7 +2207,7 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: 70.0,
                 }],
-                master_volume: 80.0,
+                master_volume: Some(80.0),
                 gains_db: [1.0; BAND_COUNT],
                 reference_member: true,
             }],
@@ -2510,7 +2520,7 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: 40.0,
                 }],
-                master_volume: 80.0,
+                master_volume: Some(80.0),
                 gains_db: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 12.0],
                 reference_member: false,
             }]
@@ -2580,7 +2590,7 @@ mod tests {
         assert_eq!(zone_volumes, [("g1", 100.0), ("g2", 60.0)]);
         assert_eq!(
             (preset[0].master_volume, preset[0].gains_db),
-            (70.0, [1.0; 10])
+            (Some(70.0), [1.0; 10])
         );
         let json = migrated.to_json();
         assert!(json.contains("\"speaker_presets_migrated\": true"));
@@ -4153,7 +4163,7 @@ mod tests {
                 {"id": "p1", "name": "Evening",
                  "members": [{"key": "lc:desk", "volume": "x"}, {"key": 5}, {"key": "ap:far", "volume": 30}],
                  "zones": [{"id": "z1", "volume": "loud"}, 3],
-                 "master_volume": null, "gains_db": [1, null, 0, 0, 0, 0, 0, 0, 0, "x"]}
+                 "master_volume": "loud", "gains_db": [1, null, 0, 0, 0, 0, 0, 0, 0, "x"]}
             ]
         }"#;
         let (read, _) = Settings::from_json(text).expect("read");
@@ -4176,11 +4186,34 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: DEFAULT_ZONE_VOLUME,
                 }],
-                master_volume: 100.0,
+                master_volume: Some(100.0),
                 gains_db: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 reference_member: false,
             }]
         );
+    }
+
+    // covers: S251 (a preset saved under the system volume has no master, as null)
+    #[test]
+    fn a_preset_without_a_master_stays_without_one_in_the_file() {
+        let saved = Settings {
+            speaker_presets: vec![SavedPreset {
+                id: "p1".to_owned(),
+                name: "Evening".to_owned(),
+                master_volume: None,
+                ..SavedPreset::default()
+            }],
+            ..Settings::default()
+        };
+        let text = saved.to_json();
+        let written: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert!(written["speaker_presets"][0]["master_volume"].is_null());
+        let (read, _) = Settings::from_json(&text).expect("read");
+        assert_eq!(read.speaker_presets[0].master_volume, None);
+        let older = r#"{"version": 3, "speaker_presets": [
+            {"id": "p1", "name": "Evening", "gains_db": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}"#;
+        let (read, _) = Settings::from_json(older).expect("read");
+        assert_eq!(read.speaker_presets[0].master_volume, Some(100.0));
     }
 
     // covers: S469
