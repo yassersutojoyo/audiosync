@@ -1550,6 +1550,12 @@ impl<D: Driver> Controller<D> {
         self.restore_guard = Some(keep);
     }
 
+    /// For S474's guard: puts the recorded apps back once one runs; true
+    /// while any is still recorded.
+    pub fn retry_recorded_apps(&mut self) -> bool {
+        self.app_redirect.record().is_some()
+    }
+
     /// The running processes of each executable `record` holds, those with
     /// an audio session first.
     fn recorded_running(&mut self, record: &AppRecord) -> Vec<Process> {
@@ -8730,6 +8736,35 @@ mod tests {
         assert_eq!(player_output(&apps), "");
         let kept = store.0.borrow().record.clone().map(|record| record.apps);
         assert_eq!(kept, Some(vec![ghost]));
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guards_retry_puts_a_closed_app_back_once_it_opens() {
+        let mut backend = backend();
+        backend.quit_app(PLAYER_PID);
+        let silent = render_interface(switch_fakes::CABLE);
+        let record = AppRecord {
+            silent: silent.clone(),
+            apps: vec![Previous {
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: silent.clone(),
+            }],
+            ..AppRecord::default()
+        };
+        let (apps, store) = with_app_outputs(&mut backend, Some(record));
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &silent);
+        }
+        assert!(backend.retry_recorded_apps(), "it isn't running");
+        assert_eq!(player_output(&apps), silent);
+        backend.add_app(PLAYER_PID, "player.exe");
+        assert!(!backend.retry_recorded_apps());
+        assert_eq!(player_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
     }
 
     // covers: S471

@@ -5,6 +5,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Registry::{
@@ -17,18 +18,25 @@ use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::default_output::{Record, RecordStore};
 use crate::debug_log::DebugLog;
 use crate::settings::{AppRecordFile, DefaultRecordFile, SettingsFile};
+use crate::single_instance;
 
 /// Followed by the streaming copy's process ID.
 const GUARD_ARG: &str = "--restore-guard";
-/// What the uninstaller passes.
+/// What the uninstaller passes, and a sign-in entry written before
+/// [`SIGN_IN_ARG`]; it never waits, so an uninstall can't hang on it.
 const RESTORE_ARG: &str = "--restore-outputs";
+/// What the sign-in entry passes.
+const SIGN_IN_ARG: &str = "--restore-at-sign-in";
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
+/// How often a waiting guard looks for the closed app.
+const APP_LOOK: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Command {
     Guard(u32),
     Restore,
+    SignIn,
 }
 
 /// What the command line asks of this copy, `None` for a normal launch.
@@ -37,6 +45,8 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
     let first = args.next()?;
     if first == RESTORE_ARG {
         Some(Command::Restore)
+    } else if first == SIGN_IN_ARG {
+        Some(Command::SignIn)
     } else if first == GUARD_ARG {
         args.next()?.to_str()?.parse().ok().map(Command::Guard)
     } else {
@@ -51,10 +61,12 @@ pub fn run(command: Command) {
     let mut records = SettingsRecords {
         path: SettingsFile::default_path(),
         log: log.clone(),
+        audio: None,
     };
     match command {
-        Command::Guard(parent) => guard(parent, &mut records),
+        Command::Guard(parent) => guard(parent, &mut records, &mut ThisSession),
         Command::Restore => restore(&mut records, &mut RunEntry),
+        Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession),
     }
     log.flush(crate::LOG_FLUSH_AT_EXIT);
 }
@@ -86,11 +98,24 @@ pub fn keeper() -> Box<dyn FnMut() + Send> {
 pub trait Records {
     fn on_disk(&mut self) -> bool;
     fn restore(&mut self);
+    /// Puts back a moved app that was closed, once it runs again; true
+    /// while one is still recorded.
+    fn retry_apps(&mut self) -> bool;
+}
+
+/// What a guard that waits for a closed app asks of the Windows session.
+pub trait Session {
+    /// False when another guard already waits.
+    fn claim(&mut self) -> bool;
+    /// Whether AudioSync runs, which then restores by itself.
+    fn taken_over(&mut self) -> bool;
+    fn pause(&mut self);
 }
 
 /// Waits on process `parent` and restores when it ends while a record is
-/// on disk; returns early once no record is.
-pub fn guard(parent: u32, records: &mut dyn Records) {
+/// on disk, then waits for a moved app that was closed; returns early once
+/// no record is.
+pub fn guard(parent: u32, records: &mut dyn Records, session: &mut dyn Session) {
     let parent = Parent::open(parent);
     loop {
         let ended = parent.as_ref().is_none_or(Parent::ended_within_a_look);
@@ -99,8 +124,24 @@ pub fn guard(parent: u32, records: &mut dyn Records) {
         }
         if ended {
             records.restore();
+            wait_for_apps(records, session);
             return;
         }
+    }
+}
+
+/// Windows keeps an app's output across restarts and takes a change only
+/// while the app runs, so an app closed before AudioSync would open silent
+/// (S474).
+fn wait_for_apps(_records: &mut dyn Records, _session: &mut dyn Session) {}
+
+/// The sign-in entry's run (S484): restores, waits as the guard does, and
+/// removes the entry once no record is left.
+pub fn sign_in(records: &mut dyn Records, entry: &mut dyn SignInEntry, session: &mut dyn Session) {
+    records.restore();
+    wait_for_apps(records, session);
+    if !records.on_disk() {
+        entry.remove();
     }
 }
 
@@ -258,6 +299,8 @@ impl Drop for Parent {
 struct SettingsRecords {
     path: Option<PathBuf>,
     log: DebugLog,
+    /// Kept after a restore, for [`Records::retry_apps`].
+    audio: Option<crate::audio::wasapi::WasapiBackend>,
 }
 
 impl Records for SettingsRecords {
@@ -271,11 +314,34 @@ impl Records for SettingsRecords {
                 audio.set_debug_log(self.log.clone());
                 crate::os::restore_records(&mut audio, &self.log, self.path.as_deref());
                 crate::audio::wasapi::restore_kept(&self.log);
+                self.audio = Some(audio);
             }
             Err(error) => self
                 .log
                 .log(|| format!("restore guard: the audio backend didn't open: {error}")),
         }
+    }
+
+    fn retry_apps(&mut self) -> bool {
+        self.audio
+            .as_mut()
+            .is_some_and(|audio| audio.retry_recorded_apps())
+    }
+}
+
+struct ThisSession;
+
+impl Session for ThisSession {
+    fn claim(&mut self) -> bool {
+        single_instance::claim_wait(single_instance::GUARD_NAME)
+    }
+
+    fn taken_over(&mut self) -> bool {
+        single_instance::held()
+    }
+
+    fn pause(&mut self) {
+        std::thread::sleep(APP_LOOK);
     }
 }
 
@@ -289,6 +355,8 @@ mod tests {
     struct Fake {
         present: bool,
         restored: u32,
+        /// How many looks find the moved app still closed.
+        closed_for: u32,
     }
 
     impl Records for Fake {
@@ -298,6 +366,47 @@ mod tests {
 
         fn restore(&mut self) {
             self.restored += 1;
+        }
+
+        fn retry_apps(&mut self) -> bool {
+            if self.closed_for == 0 {
+                self.present = false;
+                return false;
+            }
+            self.closed_for -= 1;
+            true
+        }
+    }
+
+    /// A session where another guard waits already when `claimed`, and
+    /// AudioSync starts after `starts_after` pauses.
+    #[derive(Default)]
+    struct Desk {
+        claimed: bool,
+        starts_after: Option<u32>,
+        pauses: u32,
+    }
+
+    impl Session for Desk {
+        fn claim(&mut self) -> bool {
+            !self.claimed
+        }
+
+        fn taken_over(&mut self) -> bool {
+            self.starts_after.is_some_and(|after| self.pauses >= after)
+        }
+
+        fn pause(&mut self) {
+            self.pauses += 1;
+        }
+    }
+
+    /// The moved app was closed before AudioSync and opens after three looks.
+    fn closed_app() -> Fake {
+        Fake {
+            present: true,
+            closed_for: 3,
+            ..Fake::default()
         }
     }
 
@@ -379,7 +488,7 @@ mod tests {
             present: true,
             ..Fake::default()
         };
-        guard(parent.id(), &mut records);
+        guard(parent.id(), &mut records, &mut Desk::default());
         assert_eq!(records.restored, 1);
         parent.wait().expect("cmd ended");
     }
@@ -389,9 +498,59 @@ mod tests {
     fn the_guard_does_nothing_when_no_record_is_on_disk() {
         let mut parent = ended_parent();
         let mut records = Fake::default();
-        guard(parent.id(), &mut records);
+        guard(parent.id(), &mut records, &mut Desk::default());
         assert_eq!(records.restored, 0);
         parent.wait().expect("cmd ended");
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guard_waits_for_a_closed_app_and_ends_once_it_is_put_back() {
+        let mut parent = ended_parent();
+        let mut records = closed_app();
+        let mut desk = Desk::default();
+        guard(parent.id(), &mut records, &mut desk);
+        assert_eq!((desk.pauses, records.present), (3, false));
+        parent.wait().expect("cmd ended");
+    }
+
+    // covers: S474
+    #[test]
+    fn a_waiting_guard_ends_when_audiosync_starts() {
+        let mut records = closed_app();
+        let mut desk = Desk {
+            starts_after: Some(1),
+            ..Desk::default()
+        };
+        wait_for_apps(&mut records, &mut desk);
+        assert_eq!((desk.pauses, records.closed_for), (1, 2));
+    }
+
+    // covers: S474
+    #[test]
+    fn a_second_guard_doesnt_wait_beside_the_first() {
+        let mut records = closed_app();
+        let mut desk = Desk {
+            claimed: true,
+            ..Desk::default()
+        };
+        wait_for_apps(&mut records, &mut desk);
+        assert_eq!((desk.pauses, records.closed_for), (0, 3));
+
+        let name = format!("Local\\audiosync-guard-test-{}", std::process::id());
+        assert!(single_instance::claim_wait(&name));
+        assert!(!single_instance::claim_wait(&name));
+    }
+
+    // covers: S484
+    #[test]
+    fn the_sign_in_entry_waits_for_a_closed_app_and_then_goes() {
+        let log = Log::default();
+        let mut records = closed_app();
+        let mut desk = Desk::default();
+        sign_in(&mut records, &mut Entry(Arc::clone(&log)), &mut desk);
+        assert_eq!(desk.pauses, 3);
+        assert_eq!(*log.lock().unwrap(), ["entry removed"]);
     }
 
     // covers: S484
@@ -425,7 +584,7 @@ mod tests {
 
     // covers: S484
     #[test]
-    fn the_restore_argument_removes_the_entry_once_no_record_is_left() {
+    fn the_uninstallers_restore_never_waits_and_always_removes_the_entry() {
         let log = Log::default();
         let mut restored = Fake::default();
         restore(&mut restored, &mut Entry(Arc::clone(&log)));
@@ -435,6 +594,14 @@ mod tests {
         };
         restore(&mut kept, &mut Entry(Arc::clone(&log)));
         assert_eq!((restored.restored, kept.restored), (1, 1));
-        assert_eq!(*log.lock().unwrap(), ["entry removed"]);
+        assert_eq!(*log.lock().unwrap(), ["entry removed", "entry removed"]);
+    }
+
+    // covers: S484
+    #[test]
+    fn the_sign_in_entry_and_the_uninstaller_pass_their_own_argument() {
+        let asked = |arg: &str| command(["audiosync".into(), arg.into()]);
+        assert_eq!(asked(SIGN_IN_ARG), Some(Command::SignIn));
+        assert_eq!(asked(RESTORE_ARG), Some(Command::Restore));
     }
 }
