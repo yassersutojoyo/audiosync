@@ -133,6 +133,7 @@ extension AppDelegate {
         host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
+        host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
         host.save = { [weak self] in self?.store.save(masterMemory: $0) }
         host.changed = { [weak self] in
             guard let self else { return }

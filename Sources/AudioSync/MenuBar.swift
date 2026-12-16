@@ -320,6 +320,8 @@ final class AppModel: ObservableObject {
     }
     /// The unmute level saved at the last quit (S489), before the saved master is published.
     func restoreMasterUnmute(_ saved: Double?) { masterUnmute = MasterUnmute(restored: saved) }
+    /// The master starts at 0 where the Mac's volume was silent, and unmutes to `level` (S506).
+    func startMuted(from level: Double) { masterUnmute.muting(level) }
     /// A volume key moved the master (S429), with the unmute level the speaker button uses.
     func volumeKey(_ key: VolumeKeys.Key) {
         if key == .mute { masterUnmute.muting(master) } else { masterUnmute.moved(master) }

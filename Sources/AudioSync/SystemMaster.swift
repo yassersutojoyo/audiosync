@@ -210,8 +210,9 @@ final class SystemMaster {
         let id: Int
         var last: MasterMemory.Last?
         /// The position before that change.
-        var from = 0.0
-        let levels: [Double]
+        let from: Double
+        let first: [Double]
+        var levels: [Double]
         /// The balance and the waiting fold of the output then, which the change may have touched.
         let balance: [Double]?
         let left: Fold?
@@ -219,6 +220,12 @@ final class SystemMaster {
         var mayBeOwn = false
         /// A fold was waiting, so nothing was taken from it.
         var inFold = false
+
+        /// `now` may be more of one jack change: its channels can come one by
+        /// one, each of them once.
+        func takesIn(_ now: [Double]) -> Bool {
+            now.count == levels.count && now.indices.allSatisfy { now[$0] == levels[$0] || levels[$0] == first[$0] }
+        }
     }
     /// The volume changed, and the data source's own change may still follow.
     private var beforeSwap: Swap?
@@ -335,10 +342,12 @@ final class SystemMaster {
     /// to a session that plays.
     func follow(_ next: Output?) {
         let sameOutput = next?.isSame(as: output) ?? (output == nil)
-        let before = reading?.levels
+        let before = reading
         let oldKey = output?.key
         let isJack = !sameOutput && next?.uid == output?.uid
         let wasMuted = reading?.muted == true
+        let wasHeld = streaming && held
+        let keptGain = memory.last?.gainDb
         let wasSilent = reading?.isSilent == true || (isJack && recent[.unmute] != nil)
         // Streaming, every move is stored already; a fold on its way has its own position.
         var restedAt = streaming || fold != nil ? nil : reading?.isSilent == true ? reading?.position : silentAt
@@ -367,18 +376,20 @@ final class SystemMaster {
         output = next
         let now = read(mutedBefore: sameOutput && wasMuted)
         if isJack { note(.jack) }
-        if isJack, let now, now.levels == before {
-            if let beforeSwap, beforeSwap.levels == now.levels {
-                if restedAt != nil { restedAt = beforeSwap.from }   // the jack's volume came before its source
+        if isJack, let now, let before {
+            var first = now.levels == before.levels ? now : before
+            if let beforeSwap, beforeSwap.levels == before.levels, beforeSwap.takesIn(now.levels) {
+                if restedAt != nil { restedAt = beforeSwap.from }   // some of the jack's volume came before its source
                 if !beforeSwap.inFold { undo(beforeSwap, oldKey) }
-            } else if streaming {
-                afterSwap = swap(now)
+                if now.levels != before.levels { first.levels = beforeSwap.first }
             }
+            if streaming { afterSwap = swap(from: first, now) }
         }
         if !sameOutput { beforeSwap = nil }
         if let now, sameOutput, wasReadable {
             take(now)
-            if isReplugged, wasSilent, !now.isSilent {
+            if isReplugged, wasSilent || wasHeld, !now.isSilent {
+                memory.last?.gainDb = keptGain
                 hold(restedOn, at: restedAt)
                 releaseIfMoved()
             }
@@ -511,22 +522,33 @@ final class SystemMaster {
         if let fold {
             if now.levels != before.levels {
                 afterSwap = nil
-                beforeSwap = swap(now)
+                beforeSwap = swap(from: before, now)
                 beforeSwap?.inFold = true
             }
             if fold.isShown(now) { settle(fold, now) } else { reading = now }
             return host.changed()
         }
-        if let swap = afterSwap, now.levels != before.levels {
+        if var swap = afterSwap, now.levels != before.levels {
             afterSwap = nil
-            memory.last = swap.last
-            if let output { leftFolds[output.key] = swap.left }
-            reading = now
-            learnBalance(now)
-            arrive()
-            return host.changed()
+            if swap.takesIn(now.levels) {
+                memory.last = swap.last
+                if let output {
+                    leftFolds[output.key] = swap.left
+                    memory.balances[output.key] = swap.balance
+                }
+                reading = now
+                learnBalance(now)
+                swap.levels = now.levels
+                afterSwap = swap
+                arrive()
+                return host.changed()
+            }
         }
-        var swap = output?.source != nil && now.levels != before.levels ? swap(now) : nil
+        var swap = output?.source == nil ? nil : swap(from: before, now)
+        if swap != nil, let run = beforeSwap, !run.inFold, run.levels == before.levels, run.takesIn(now.levels) {
+            swap = run
+            swap?.levels = now.levels
+        }
         reading = now
         if now.levels != before.levels { learnBalance(now) }
         // A press of mute on an output without one goes to 0, and is no move.
@@ -537,8 +559,7 @@ final class SystemMaster {
         noteShown()
         if streaming { remember() }
         if swap != nil {
-            swap?.mayBeOwn = mayBeOwn
-            swap?.from = before.position
+            if mayBeOwn { swap?.mayBeOwn = true }
             beforeSwap = swap
         }
         host.changed()
@@ -556,10 +577,11 @@ final class SystemMaster {
         host.save(memory)
     }
 
-    private func swap(_ now: Reading) -> Swap {
+    private func swap(from first: Reading, _ now: Reading) -> Swap {
         swaps += 1
         let key = output?.key ?? ""
-        let swap = Swap(id: swaps, last: memory.last, levels: now.levels, balance: memory.balances[key], left: leftFolds[key])
+        let swap = Swap(id: swaps, last: memory.last, from: first.position, first: first.levels, levels: now.levels,
+                        balance: memory.balances[key], left: leftFolds[key])
         after(Self.settleTime) { [weak self] in
             if self?.beforeSwap?.id == swap.id { self?.beforeSwap = nil }
             if self?.afterSwap?.id == swap.id { self?.afterSwap = nil }
@@ -677,7 +699,10 @@ final class SystemMaster {
 
     private func wroteByUser(_ before: Reading, endsHold: Bool) {
         reading = read(mutedBefore: before.muted) ?? before
-        if endsHold { endHold() }
+        if endsHold {
+            endHold()
+            afterSwap?.last?.silent = false
+        }
         noteShown()
         if asked != nil {
             let write = writes
@@ -851,10 +876,12 @@ final class SystemMaster {
     }
 
     /// The default output has no volume: AudioSync's own master takes over at
-    /// the gain the others had (S505, S506).
+    /// the gain the others had, or at 0 when they were silent (S505, S506).
     private func arriveInApp() {
         if let last = memory.last, last.systemVolume {
-            host.setInAppMaster(asc_master_for_gain(last.gainDb ?? -.infinity))
+            let level = asc_master_for_gain(last.gainDb ?? -.infinity)
+            if last.silent { host.setInAppUnmute(level) }
+            host.setInAppMaster(last.silent ? 0 : level)
         }
         held = memory.last?.silent ?? false
         memory.fresh = false
