@@ -1451,7 +1451,7 @@ fn a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent() {
                 backend.stop();
             }
             silence(&mut backend, SPEAKERS, true);
-            for (jack, level) in [(form_factor::HEADPHONES, 0.4), (form_factor::SPEAKERS, 0.7)] {
+            for (jack, level) in [(JACKS[1], 0.4), (JACKS[0], 0.7)] {
                 backend.hold_ui_loop(LATE_WRITE * 2);
                 backend.follow_volumes();
                 if !volume_first {
@@ -1466,7 +1466,7 @@ fn a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent() {
                 }
                 backend.mute_output(SPEAKERS, false);
                 backend.follow_volumes();
-                if jack == form_factor::HEADPHONES {
+                if jack == JACKS[1] {
                     backend.mute_output(SPEAKERS, true);
                     backend.follow_volumes();
                 }

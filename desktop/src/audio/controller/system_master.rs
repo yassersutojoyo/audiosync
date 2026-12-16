@@ -86,6 +86,26 @@ struct Asked {
 /// order and within this time (S506).
 const PORT_SWAP: Duration = Duration::from_millis(500);
 
+/// The port changed, and its level and its mute may still follow, one by one.
+#[derive(Clone, Copy, Debug)]
+struct PortSwapped {
+    at: Duration,
+    /// The port's own came already.
+    level: bool,
+    mute: bool,
+}
+
+impl PortSwapped {
+    /// Whether a change of `level` and `mute` is the port's rather than the
+    /// user's.
+    fn brings(&mut self, level: bool, mute: bool, now: Duration) -> bool {
+        let came = (level && self.level) || (mute && self.mute);
+        self.level |= level;
+        self.mute |= mute;
+        !came && now.saturating_sub(self.at) <= PORT_SWAP
+    }
+}
+
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
     /// None until the first start after the update.
@@ -113,8 +133,7 @@ pub(super) struct SystemMaster {
     port: Option<String>,
     /// What was kept before a volume change the port's may still follow.
     before_swap: Option<(SavedMaster, Duration)>,
-    /// The port changed, and its volume may still follow.
-    port_swapped: Option<Duration>,
+    port_swapped: Option<PortSwapped>,
     /// Keeps a fold on disk at once, so an app killed before the next save
     /// doesn't fold again (S502).
     pub(super) fold_saver: Option<FoldSaver>,
@@ -1115,8 +1134,8 @@ impl<D: Driver> Controller<D> {
         }
         let shown = reading_at(reading.level.position, reading.muted);
         let own = own || self.system_master.echo.echoes(shown, now);
-        let unchanged =
-            live.master.level.db == reading.level.db && live.still_muted == reading.muted;
+        let leveled = live.master.level.db != reading.level.db;
+        let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
         if own {
             let late = self
@@ -1128,11 +1147,11 @@ impl<D: Driver> Controller<D> {
             }
             return true;
         }
-        if unchanged {
+        if !leveled && !muted {
             return false;
         }
-        let swapped = self.system_master.port_swapped.take();
-        if swapped.is_some_and(|at| now.saturating_sub(at) <= PORT_SWAP) {
+        let swapped = self.system_master.port_swapped.as_mut();
+        if swapped.is_some_and(|swapped| swapped.brings(leveled, muted, now)) {
             if live.heard.streaming {
                 let kept = self.system_master.left(live);
                 return self.port_arrives(live, kept);
@@ -1142,6 +1161,7 @@ impl<D: Driver> Controller<D> {
             live.master.muted = reading.muted;
             return true;
         }
+        self.system_master.port_swapped = None;
         if self.system_master.port.is_some() {
             let kept = self.system_master.left(live);
             let swap = &mut self.system_master.before_swap;
@@ -1292,18 +1312,24 @@ impl<D: Driver> Controller<D> {
             let now = self.driver.awake_clock();
             let kept = match self.system_master.before_swap.take() {
                 Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => {
-                    // The change was the user's mute, and the port's volume may
-                    // still follow.
-                    if !kept.silent && live.is_silent() {
-                        self.system_master.port_swapped = Some(now);
-                    }
+                    // Silent only since that change, it was the user's, and
+                    // the port's level may still follow.
+                    self.system_master.port_swapped = Some(PortSwapped {
+                        at: now,
+                        level: kept.silent || !live.is_silent(),
+                        mute: !live.is_silent(),
+                    });
                     SavedMaster {
                         silent: kept.silent || live.is_silent(),
                         ..kept
                     }
                 }
                 _ => {
-                    self.system_master.port_swapped = Some(now);
+                    self.system_master.port_swapped = Some(PortSwapped {
+                        at: now,
+                        level: false,
+                        mute: false,
+                    });
                     self.system_master.left(&live)
                 }
             };
