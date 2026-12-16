@@ -20,7 +20,8 @@ extension AppDelegate {
             return PresetScene.Speaker(key: speaker.key, volume: speaker.cast?.volumeFixed == true ? nil : volume)
         }
         return PresetScene(on: on, zones: zones, master: masterVolume,
-                           gains: equalizerModel?.settings.gains ?? Equalizer.Settings().gains)
+                           gains: equalizerModel?.settings.gains ?? Equalizer.Settings().gains,
+                           masterModel: systemMaster.model)
     }
 
     /// The rows the windows show, worked out again on every push (S264).
@@ -75,7 +76,9 @@ extension AppDelegate {
             return
         }
 
-        setMasterVolume(preset.master, by: .preset)
+        if let master = PresetCore.master(preset.master, model: systemMaster.model) {
+            setMasterVolume(master, by: .preset)
+        }
         var zoned = zones
         for stored in preset.zones {
             if let index = zoned.firstIndex(where: { $0.id == stored.id }) { zoned[index].volume = stored.volume }

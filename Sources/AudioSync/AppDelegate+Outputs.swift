@@ -11,7 +11,7 @@ extension AppDelegate {
 
     private func effectiveGain(_ uid: String) -> Double {
         LocalOutputGain.gain(uid, solo: calibrationRun?.soloUID ?? calibrateAllRun?.localSolo, volumes: localVolume,
-                             zones: zones, master: masterVolume)
+                             zones: zones, master: systemMaster.position(for: uid))
     }
 
     /// Zone `id`'s volume (0 to 100, S245); its playing members hear it at once (S249).
@@ -99,22 +99,79 @@ extension AppDelegate {
         engine.logGain(uid: uid, g: effectiveGain(uid), limiterDb: engine.takeLimiterDb())
     }
 
-    /// The master is a gain on what AudioSync plays: a local speaker's gain and the
-    /// AirPlay and Cast streams' samples, never a speaker's own or device volume (S413, S415).
+    /// The master is the default output's own volume, which the other speakers
+    /// follow (S493, S500). Where that output has none it is a gain on what
+    /// AudioSync plays: a local speaker's gain and the AirPlay and Cast
+    /// streams' samples, never a speaker's own or device volume (S413, S415).
     func setMasterVolume(_ position: Double, by source: MasterSource) {
         guard let v = VolumeCurve.accepted(position) else { return }
-        let before = masterVolume
-        masterVolume = MasterMute.snapped(v)
-        masterTrail.moved(from: before, to: masterVolume, by: source)
-        LocalOutputSync.reapplyGains(on: engine, gain: { effectiveGain($0) })
-        nativeAirPlay?.setMaster(masterVolume)
-        castSender?.setMaster(masterVolume)
-        pushModel()
+        let before = systemMaster.shown
+        if !systemMaster.set(v, by: source) {
+            masterVolume = MasterMute.snapped(v)
+            systemMaster.inAppMoved()
+            applyMaster()
+        }
+        masterTrail.moved(from: before, to: systemMaster.silence == .muted ? 0 : systemMaster.shown, by: source)
         if DebugTrace.enabled {
             // Per drag, not per step: logged once the master rests.
             NSObject.cancelPreviousPerformRequests(withTarget: self, selector: #selector(logMasterGains), object: nil)
             perform(#selector(logMasterGains), with: nil, afterDelay: 0.5)
         }
+    }
+
+    /// The master's gain to every speaker that plays, and the master to the views.
+    private func applyMaster() {
+        reapplyLocalGains()
+        nativeAirPlay?.setMaster(systemMaster.position(for: nil))
+        castSender?.setMaster(systemMaster.position(for: nil))
+        pushModel()
+    }
+
+    func makeSystemMaster() -> SystemMaster {
+        var host = SystemMaster.Host()
+        host.row = { [weak self] uid in self?.heardRow(uid) }
+        host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
+        host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
+        host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
+        host.save = { [weak self] in self?.store.save(masterMemory: $0) }
+        host.changed = { [weak self] in
+            guard let self else { return }
+            if self.systemMaster.silence != .muted { self.clearNotices([Notice.masterMuted]) }
+            if self.systemMaster.silence != .atZero { self.clearNotices([Notice.masterAtZero]) }
+            self.applyMaster()
+        }
+        host.notice = { [weak self] in self?.postMasterNotice($0) }
+        return SystemMaster(memory: masterMemoryAtLaunch, access: CoreAudioDeviceVolumeAccess(), host: host)
+    }
+
+    private func postMasterNotice(_ notice: MasterNotice) {
+        let subject: String
+        switch notice {
+        case .lower: subject = Notice.masterLower
+        case .muted: subject = Notice.masterMuted
+        case .atZero: subject = Notice.masterAtZero
+        }
+        postNotice(text.masterIsSystemVolume(notice), subject: subject,
+                   shortName: text.masterIsSystemVolumeNoticeName, info: true)
+    }
+
+    /// The row output `uid` was ever heard through AudioSync at; nil for one that never was (S502).
+    private func heardRow(_ uid: String) -> Double? {
+        let heard = localVolumeMemory.remembered[uid] != nil || localOnAtLaunch.contains(uid)
+        return localVolume[uid] ?? (heard ? AppSettings.defaultVolume : nil)
+    }
+
+    /// The default output changed. One the list doesn't have yet waits for the
+    /// list's own pass, which knows a moved output from a new one.
+    func defaultOutputChanged() {
+        let next = defaultOutput()
+        if let next, !localOrder.contains(next.uid) { devicesChanged() } else { systemMaster.follow(next) }
+    }
+
+    /// macOS's default output, whose volume is the master where it has one.
+    func defaultOutput() -> SystemMaster.Output? {
+        guard let device = devices.defaultOutputDevice(), !device.uid.isEmpty else { return nil }
+        return SystemMaster.Output(uid: device.uid, device: device.id)
     }
 
     @objc private func logMasterGains() {
@@ -385,6 +442,7 @@ extension AppDelegate {
         let available = listedThisSession.list(outputs, showVirtual: showVirtualDevices, keep: chosen)
         followMovedOutputs(available.filter { !localOrder.contains($0.uid) }, listed: Set(outputs.map(\.uid)))
         seedBluetoothOffsets(listed: outputs)   // after the moves, so a moved output keeps its offset
+        systemMaster.follow(defaultOutput())   // after both, since it stores a row for an output new to it
         var known = Set(localOrder)
         var appeared: [String] = []
         for device in available {
@@ -449,6 +507,7 @@ extension AppDelegate {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)
             let current = appeared.first { $0.uid == new }.flatMap { deviceVolumes.level($0.id) }
             localVolumeMemory.moved(old, to: new, current: current)
+            systemMaster.moved(old, to: new)
             localDevices[old] = nil   // its UID counts as new if the device comes back to that port
         }
         groups = saved.groups

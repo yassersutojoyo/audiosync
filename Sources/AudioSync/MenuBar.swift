@@ -153,6 +153,7 @@ final class AppModel: ObservableObject {
         var toggleMixApp: (String) -> Void = { _ in }
         var setMixMode: (AppMixMode) -> Void = { _ in }
         var setMaster: (Double, MasterSource) -> Void = { _, _ in }
+        var unmuteMac: () -> Void = {}
         var saveMasterUnmute: (Double) -> Void = { _ in }
         var setAirPlayEnabled: (String, Bool, StartOrigin) -> Void = { _, _, _ in }
         var setAirPlayVolume: (String, Double) -> Void = { _, _ in }
@@ -289,6 +290,17 @@ final class AppModel: ObservableObject {
     @Published var master: Double = 100 {
         didSet { masterUnmute.moved(master) }
     }
+    /// Why every speaker but `masterOutput` is silent; nil while they play.
+    @Published var masterSilence: MasterSilence?
+    /// The UID of the local output whose own volume the master is.
+    @Published var masterOutput: String?
+    /// The master's speaker button shows it muted.
+    var masterMuted: Bool { masterSilence == .muted || MasterMute.isMuted(master) }
+    /// Why `speaker` is silent though its row plays.
+    func silence(of speaker: Speaker) -> MasterSilence? {
+        guard state(of: speaker) == .playing, speaker.isAirPlay || speaker.isCast || speaker.id != masterOutput else { return nil }
+        return masterSilence
+    }
     /// Shared by the main window and the panel, so either one unmutes what the other muted.
     private var masterUnmute = MasterUnmute() {
         didSet { if masterUnmute.unmuteTo != oldValue.unmuteTo { actions.saveMasterUnmute(masterUnmute.unmuteTo) } }
@@ -301,6 +313,7 @@ final class AppModel: ObservableObject {
         actions.setMaster(VolumeKeys.master(after: key, level: master, remembered: masterUnmute.unmuteTo), .key)
     }
     func toggleMasterMute() {
+        if masterSilence == .muted { return actions.unmuteMac() }
         // The level the app started at never passed through didSet.
         masterUnmute.muting(master)
         actions.setMaster(MasterMute.toggled(level: master, remembered: masterUnmute.unmuteTo), .mute)
@@ -1717,6 +1730,8 @@ struct MenuBarView: View {
     @StateObject private var slide = TrackSlideState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let rowHeight: CGFloat = 36
+    @FocusState private var masterFocused: Bool
+    @FocusState private var masterUnmuteFocused: Bool
 
     /// What gives the panel's rows their places: when it changes, they move to
     /// the new ones on one ease-out (`PanelRowMotion`).
@@ -1729,6 +1744,7 @@ struct MenuBarView: View {
         places.append("\(model.notices.items.count) \(showsNoSpeakerOn) \(PresetPanel.showsRow(model.presets))")
         places.append(model.airPlayProblem ?? "")
         places.append(model.liveInputAirPlayHint ?? "")
+        places.append(model.masterSilence.map(model.text.masterSilence) ?? "")
         return places
     }
 
@@ -1739,7 +1755,8 @@ struct MenuBarView: View {
         PanelChrome.height(notices: model.notices.items.count, permissionCard: model.permissionOffer != nil,
                            airPlayNote: model.airPlayProblem != nil || model.localNetworkHint != .none,
                            presets: PresetPanel.showsRow(model.presets),
-                           liveInputHint: model.liveInputAirPlayHint != nil, noSpeakerOn: showsNoSpeakerOn)
+                           liveInputHint: model.liveInputAirPlayHint != nil, noSpeakerOn: showsNoSpeakerOn,
+                           masterSilence: model.masterSilence != nil)
     }
 
     private var showsNoSpeakerOn: Bool {
@@ -1768,6 +1785,12 @@ struct MenuBarView: View {
             // divider, one gap apart (`PanelLayout`).
             VStack(alignment: .leading, spacing: 0) {
                 masterRow(t)
+                if let silence = model.masterSilence {
+                    MasterSilenceLine(silence: silence, model: model, text: t,
+                                      unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
+                        .padding(.leading, PanelLayout.textColumn)   // under the slider
+                        .padding(.top, 4)
+                }
                 thisMacRows(t)
                 Divider().padding(.top, PanelLayout.rowsToDivider)
             }
@@ -1861,7 +1884,7 @@ struct MenuBarView: View {
         HStack(spacing: PanelLayout.iconGap) {
             MasterMuteButton(model: model, text: t, panel: true)
             HStack(spacing: PanelLayout.iconGap) {
-                MasterSlider(model: model, text: t)
+                MasterSlider(model: model, text: t, focus: $masterFocused)
                     .help(t.masterVolume)
                 Text(t.volumeValue(model.master))
                     .font(.body.monospacedDigit())
@@ -1933,8 +1956,9 @@ struct MenuBarView: View {
         if !thisMac.isEmpty {
             VStack(spacing: 0) {
                 ForEach(thisMac) { speaker in
+                    let silent = model.silence(of: speaker).map(t.rowSilence)
                     CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
-                               text: t, height: rowHeight, renamedFrom: speaker.renamedFrom,
+                               text: t, height: rowHeight, hint: silent, shownNote: silent, renamedFrom: speaker.renamedFrom,
                                deviceVolume: model.deviceVolume(of: speaker).map { DeviceVolumeGlyph($0, text: t) }) {
                         model.actions.setLocalEnabled(speaker.id, model.state(of: speaker).clickTurnsOn, .user)
                     }
@@ -2003,12 +2027,13 @@ struct MenuBarView: View {
                                  taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
                                  unannounced: speaker.unannounced, target: speaker.airPlayTarget,
                                  availability: speaker.availability, standby: speaker.standby)
+        let silent = model.silence(of: speaker).map(t.rowSilence)
         let castWaits = speaker.cast?.status == .connecting || speaker.cast?.status == .reconnecting
         let connecting = model.state(of: speaker) != .off && (castWaits || speaker.cast == nil && speaker.reconnecting)
         return CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
                           text: t, height: rowHeight,
-                          hint: hint ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
-                          shownNote: status?.word ?? t.panelRowNote(note), connecting: connecting, taken: speaker.taken,
+                          hint: hint ?? silent ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
+                          shownNote: status?.word ?? t.panelRowNote(note) ?? silent, connecting: connecting, taken: speaker.taken,
                           renamedFrom: speaker.renamedFrom,
                           value: t.rowValue(model.state(of: speaker), offline: speaker.unannounced, taken: speaker.taken),
                           kind: speaker.tag, airPlay2: speaker.airPlay2, product: speaker.product,
@@ -3001,9 +3026,9 @@ struct MasterMuteButton: View {
     private static let panelInset = MasterMute.panelInset(box: PanelLayout.iconBox, point: QuickRowIcon.point)
 
     var body: some View {
-        let label = MasterMute.isMuted(model.master) ? text.unmuteMaster : text.muteMaster
+        let label = model.masterMuted ? text.unmuteMaster : text.muteMaster
         Button { model.toggleMasterMute() } label: {
-            Image(systemName: MasterMute.symbol(level: model.master))
+            Image(systemName: MasterMute.symbol(level: model.masterMuted ? 0 : model.master))
                 .font(.system(size: QuickRowIcon.point))
                 .padding(.leading, panel ? Self.panelInset : 0)
                 .frame(width: panel ? PanelLayout.iconBox : QuickRowIcon.slot, height: 18, alignment: .leading)
@@ -3023,7 +3048,11 @@ struct MasterSlider: View {
     @ObservedObject var model: AppModel
     let text: UIStrings
     @StateObject private var click = SliderClick()
-    @FocusState private var focused: Bool
+    let focus: FocusState<Bool>.Binding
+    private var focused: Bool {
+        get { focus.wrappedValue }
+        nonmutating set { focus.wrappedValue = newValue }
+    }
     static let height: CGFloat = 18
 
     static func key(_ key: KeyEquivalent) -> MasterTrack.Key? {
@@ -3072,7 +3101,7 @@ struct MasterSlider: View {
         })
         // As the equalizer bands: NSSlider's rule, the ring only under keyboard navigation, a clicked slider keeps the arrows.
         .focusable(interactions: click.clicked ? .edit : .activate)
-        .focused($focused)
+        .focused(focus)
         .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .onChange(of: click.clicked) { _, now in if now { focused = true } }
         .onChange(of: focused) { _, now in if !now { click.clicked = false } }

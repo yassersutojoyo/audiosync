@@ -19,7 +19,7 @@ extension AppDelegate {
                                 onChanges: { [weak self] changes in self?.castDevicesChanged(changes) },
                                 onEvents: { [weak self] events in self?.castEventsArrived(events) })
         castSender = sender
-        sender.setMaster(masterVolume)
+        sender.setMaster(systemMaster.position(for: nil))
         castModel.foundIDs = store.castFoundIDs
         sender.start { [weak self] running, discovering, memoryUnread in
             self?.castSenderStarted(sender, running: running, discovering: discovering, memoryUnread: memoryUnread)

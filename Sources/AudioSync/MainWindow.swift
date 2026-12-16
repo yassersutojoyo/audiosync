@@ -233,6 +233,8 @@ struct MainView: View {
     @StateObject private var slide = TrackSlideState()
     @Environment(\.displayScale) private var displayScale
     @FocusState private var modeFocus: TransportMode?
+    @FocusState private var masterFocused: Bool
+    @FocusState private var masterUnmuteFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
@@ -536,7 +538,7 @@ struct MainView: View {
             HStack(spacing: 8) {
                 MasterMuteButton(model: model, text: t)
                 HStack(spacing: 6) {
-                    MasterSlider(model: model, text: t)
+                    MasterSlider(model: model, text: t, focus: $masterFocused)
                     Text(t.volumeValue(model.master))
                         .font(.body.monospacedDigit())
                         .foregroundStyle(.primary)
@@ -545,6 +547,11 @@ struct MainView: View {
                 }
                 // Past the last digit's bearing, its ink ends on the chevrons' right edge.
                 .padding(.trailing, 1)
+            }
+            if let silence = model.masterSilence {
+                MasterSilenceLine(silence: silence, model: model, text: t,
+                                  unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
+                    .padding(.leading, QuickRowIcon.slot + 8)   // under the slider
             }
         }
     }
@@ -2566,6 +2573,9 @@ struct SpeakerRow: View {
                             if deviceVolumeFixFocused { volumeFocused = true }
                             model.actions.fixDeviceVolume(speaker.id)
                         }
+                    }
+                    if let silence = model.silence(of: speaker) {
+                        Text(t.rowSilence(silence)).font(.caption).foregroundStyle(Brand.secondaryText)
                     }
                     if let cast = speaker.cast, cast.live { castButtons(cast, t) }
                 }

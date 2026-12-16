@@ -16340,7 +16340,8 @@ do {
         return (root?["master"] as? [String: Any])?["silent"] as? String
     }
     // covers: S256
-    check([nil, .muted, .atZero, .held].map(silentField) == ["none", "muted", "zero", "held"],
+    let silences: [MasterSilence?] = [nil, .muted, .atZero, .held]
+    check(silences.map(silentField) == ["none", "muted", "zero", "held"],
           "web remote: the snapshot says why speakers are silent")
     let clamped = field("builtin", "volume") as? Double == 100
     // covers: S343, S76, S181
@@ -21306,9 +21307,7 @@ do {
               "system master: the notice names the lower number and the old one", "\(app.notices)")
 
         mac.change(41) { $0.position = now + 10 / 64.5 }
-        let anchor = -64.5 * (1 - now)
-        let raised = min(0, db(old) * (anchor + 10) / anchor)
-        check(near(app.others, position(raised)), "system master: a move in macOS carries the other speakers", "\(app.others)")
+        check(near(app.others, position(db(old) + 10)), "system master: a move in macOS carries the other speakers", "\(app.others)")
         mac.change(41) { $0.position = now }
         check(near(app.others, old), "system master: and coming back gives them the gain they had there", "\(app.others)")
 

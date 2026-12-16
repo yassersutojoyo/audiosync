@@ -96,6 +96,7 @@ struct UIStrings {
     let pairingsIgnoredNoticeName = "pairings reset"
     func airPlayAheadNoticeName(_ castSpeaker: String) -> String { "AirPlay ahead of \(castSpeaker)" }
     let groupsBecameZonesNoticeName = "groups became zones"
+    let masterIsSystemVolumeNoticeName = "Master is your computer's volume"
     let presetLeftOffNoticeName = "some speakers stayed off"
     func launchAtLoginNoticeName(turningOn on: Bool) -> String {
         on ? "launch at login failed" : "launch at login still on"
@@ -1332,6 +1333,23 @@ struct UIStrings {
     let masterVolume = "Master volume"
     let muteMaster = "Mute Master Volume"
     let unmuteMaster = "Unmute Master Volume"
+    /// Under the master volume while every other speaker is silent.
+    func masterSilence(_ silence: MasterSilence) -> String {
+        switch silence {
+        case .muted: return "Muted in macOS, so every speaker is silent."
+        case .atZero: return "macOS volume is 0%, so every speaker is silent. Raise Master to hear them."
+        case .held: return "Other speakers are silent until you move Master."
+        }
+    }
+    let unmuteMac = "Unmute"
+    /// On the row of each speaker that is silent for it.
+    func rowSilence(_ silence: MasterSilence) -> String {
+        switch silence {
+        case .muted: return "Silent while the computer is muted"
+        case .atZero: return "Silent while Master is at 0"
+        case .held: return "Silent until you move Master"
+        }
+    }
     let openApp = "Open AudioSync"
     let quitApp = "Quit AudioSync"
     /// The menu bar panel's short Quit, next to Open AudioSync.
@@ -1397,6 +1415,18 @@ struct UIStrings {
     /// The notice at the first launch after the groups became zones (S248).
     let groupsBecameZones = "Your groups are zones now. Each zone has its own volume, and its speakers show under it."
 
+    /// The one-time notice once the default output's volume is the master (S507).
+    func masterIsSystemVolume(_ notice: MasterNotice) -> String {
+        switch notice {
+        case .lower(let now, let before):
+            return "Master is your computer's volume now, so it reads \(Int(now.rounded())) instead of \(Int(before.rounded())). It sounds the same."
+        case .muted:
+            return "Master is your computer's volume now. Your computer is muted, so every speaker is silent until you unmute it."
+        case .atZero:
+            return "Master is your computer's volume now. It is at 0, so every speaker is silent until you raise it."
+        }
+    }
+
     // MARK: Speaker presets (S259 to S269)
 
     let presets = "Presets"
@@ -1420,8 +1450,9 @@ struct UIStrings {
     /// VoiceOver, on the list row of the preset the Presets row names.
     let presetInUseMark = "In use"
     /// A preset list row's second line: what the preset holds.
-    func presetSummary(speakers: Int, master: Double) -> String {
-        "\(speakers) \(speakers == 1 ? "speaker" : "speakers"), master \(Int(master.rounded()))%"
+    func presetSummary(speakers: Int, master: Double?) -> String {
+        "\(speakers) \(speakers == 1 ? "speaker" : "speakers")"
+            + (master.map { ", master \(Int($0.rounded()))%" } ?? "")
     }
     let showPresetList = "Show presets"
     let hidePresetList = "Hide presets"

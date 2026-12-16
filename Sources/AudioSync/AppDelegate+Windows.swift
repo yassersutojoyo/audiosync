@@ -289,6 +289,7 @@ extension AppDelegate {
         guard let setup = setupWindow else { return }
         let model = setup.model
         let rows = setupRows()
+        let volumeKeys = self.volumeKeys && !systemMaster.isSystemVolume   // else no key needs Accessibility
         if model.rows != rows {
             if setup.isOpen {
                 for permission in PermissionSetup.announced(from: model.rows, to: rows, volumeKeys: volumeKeys) {
@@ -392,7 +393,12 @@ extension AppDelegate {
         a.toggleMixApp = { [weak self] id in self?.toggleMixApp(id) }
         a.setMixMode = { [weak self] mode in self?.setMixMode(mode) }
         a.setMaster = { [weak self] position, source in self?.setMasterVolume(position, by: source) }
-        a.saveMasterUnmute = { [weak self] level in self?.store.save(masterUnmute: level) }
+        a.unmuteMac = { [weak self] in self?.systemMaster.unmute() }
+        a.saveMasterUnmute = { [weak self] level in
+            // macOS keeps the mute of its own volume (S489).
+            guard let self, !self.systemMaster.isSystemVolume else { return }
+            self.store.save(masterUnmute: level)
+        }
         a.setAirPlayEnabled = { [weak self] id, on, origin in self?.setNativeAirPlayEnabled(id, on, origin: origin) }
         a.setAirPlayVolume = { [weak self] id, volume in self?.setNativeAirPlayVolume(id, volume) }
         a.setAirPlayVolumeDragging = { [weak self] id, dragging in self?.setNativeAirPlayVolumeDragging(id, dragging) }
@@ -637,7 +643,9 @@ extension AppDelegate {
             streaming: engine.isRunning, enabledAirPlay: playableAirPlay.union(castSwitchedOn), enabledLocal: enabledLocal))
         publish(\.sourceID, audioSource.defaultsValue)
         publish(\.inputPair, currentInputPair)
-        publish(\.master, masterVolume)
+        publish(\.master, systemMaster.shown)
+        publish(\.masterSilence, systemMaster.silence)
+        publish(\.masterOutput, systemMaster.systemOutputUID)
         // Hidden speakers leave the rows here, so every list built from them loses them.
         let hiddenKey = { (s: AppModel.Speaker) in HiddenSpeakers.key(id: s.id, tag: s.tag) }
         let airplay = hiddenSpeakers.partition(airplaySnapshot(), key: hiddenKey)

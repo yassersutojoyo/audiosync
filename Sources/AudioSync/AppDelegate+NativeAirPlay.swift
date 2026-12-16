@@ -69,7 +69,7 @@ extension AppDelegate {
         let airPlay2Line = asc_airplay2_auto()
             ? ", AirPlay 2 on by the flag, preferred"
             : (airPlay2On ? ", AirPlay 2 on" : ", AirPlay 2 off")
-        native.start(master: masterVolume) { [weak self] started in
+        native.start(master: systemMaster.position(for: nil)) { [weak self] started in
             DebugTrace.log("[AudioSync] native AirPlay: "
                 + (started ? "the sender and its discovery started" : "the sender or its discovery could not start")
                 + airPlay2Line)
@@ -544,7 +544,7 @@ extension AppDelegate {
             // It starts at the level its row shows, one its remote set included, as on Windows.
             native.add(id, volume: volume)
             let level = sendNativeRowLevel(NativeAirPlayID.app(id))
-            DebugTrace.log("[AudioSync] native AirPlay: added \(nativeLabel(id)) at level \(Int(level.rounded(.down))), volume \(Int(volume.rounded())), master \(Int(masterVolume.rounded()))")
+            DebugTrace.log("[AudioSync] native AirPlay: added \(nativeLabel(id)) at level \(Int(level.rounded(.down))), volume \(Int(volume.rounded())), master \(Int(systemMaster.position(for: nil).rounded()))")
         }
         retimeLocalOutputs()
         for off in plan.turnOff {
