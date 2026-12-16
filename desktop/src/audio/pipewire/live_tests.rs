@@ -643,29 +643,26 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     );
 }
 
-// A link from a player into the capture can leave the player silent, or
-// crash it, on PipeWire 1.0.5: none is made while the default moves.
+// covers: S477
+// On PipeWire 1.0.5 a player alone in the own sink goes silent, or crashes,
+// once the capture joins it with a shorter quantum.
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
-fn a_player_gets_no_link_of_its_own_while_the_default_moves() {
+fn a_player_plays_on_after_each_session_in_the_own_sink() {
     set_default("as-a");
-    let path = tone("moves", 440.0, 0.5, 120.0);
+    let registry = Registry::start().unwrap();
+    let mut defaults = registry.sink_defaults();
+    let path = tone("sessions", 440.0, 0.5, 120.0);
     let app = Player(detached(&format!("pw-play {}", path.display())));
     if let Err(failure) = wait_until_in(app.0, "as-a") {
         panic!("{failure}");
     }
-    let player = node_id("pw-play");
-    let ids = ["as-a", "as-b"].map(node_id);
-    let seen = std::env::temp_dir().join("audiosync-moves.json");
-    let watch = Command::new("pw-dump")
-        .arg("--monitor")
-        .stdout(std::fs::File::create(&seen).unwrap())
-        .spawn()
-        .unwrap();
-    let mut silent = Vec::new();
-    for round in 0..10 {
-        // As at a start: the capture comes up while the player still moves.
-        run("wpctl", &["set-default", &ids[1].to_string()]);
+    let mut peaks = Vec::new();
+    for round in 0..8 {
+        defaults
+            .set_default(graph::OWN_SINK, Role::Console)
+            .unwrap();
+        wait();
         let ring = Ring::for_rate(SESSION_RATE).unwrap();
         let (_control, processor) = equalizer();
         let capture = stream::start_plan(
@@ -679,45 +676,19 @@ fn a_player_gets_no_link_of_its_own_while_the_default_moves() {
             Feeds::default(),
         )
         .unwrap();
-        // Then the default moves back under the running capture.
-        for (name, id) in [("as-b", ids[1]), ("as-a", ids[0])] {
-            run("wpctl", &["set-default", &id.to_string()]);
-            std::thread::sleep(Duration::from_millis(1500));
-            ring.take_peak();
-            std::thread::sleep(Duration::from_millis(200));
-            if ring.take_peak() < 0.1 {
-                silent.push(format!("{round} in {name}"));
-            }
-        }
+        wait();
         drop(capture);
+        defaults.set_default("as-a", Role::Console).unwrap();
+        wait();
+        let recorder = Recorder::start(&format!("session-{round}"));
+        wait();
+        let (heard, _) = recorder.finish();
+        peaks.push(heard.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())));
     }
-    run("kill", &["-INT", &watch.id().to_string()]);
-    let _ = watch.wait_with_output();
     let alive = Path::new(&format!("/proc/{}", app.0)).exists();
-    drop(app);
-
-    let seen = std::fs::read(&seen).unwrap();
-    let mut links = std::collections::BTreeSet::new();
-    let mut own = std::collections::BTreeSet::new();
-    for object in serde_json::Deserializer::from_slice(&seen)
-        .into_iter::<Vec<serde_json::Value>>()
-        .map_while(Result::ok)
-        .flatten()
-    {
-        let info = &object["info"];
-        if info["output-node-id"].as_u64() == Some(player) {
-            let serial = info["props"]["object.serial"].as_u64();
-            links.insert(serial);
-            if !ids.map(Some).contains(&info["input-node-id"].as_u64()) {
-                own.insert(serial);
-            }
-        }
-    }
-    assert!(links.len() > 20, "the watch saw only {links:?}");
     assert!(
-        own.is_empty() && silent.is_empty() && alive,
-        "{} links of its own; silent in {silent:?}; the player still runs: {alive}",
-        own.len()
+        alive && peaks.iter().all(|&peak| peak > 0.1),
+        "after each session: {peaks:?}; the player still runs: {alive}"
     );
 }
 
