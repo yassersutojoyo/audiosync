@@ -223,6 +223,8 @@ final class SystemMaster {
     /// jack's two sources may each have a mute and a volume of their own.
     private var recent: [Recent: Int] = [:]
     private enum Recent { case unmute, jack }
+    /// The position the latest silence ended at.
+    private var silentAt = 0.0
     /// How long Core Audio may take, in seconds, to report one change after another.
     private static let settleTime = 0.5
     /// How long a write may take to show; one that shows later counts as the user's.
@@ -332,6 +334,9 @@ final class SystemMaster {
         let isJack = !sameOutput && next?.uid == output?.uid
         let wasMuted = reading?.muted == true
         let wasSilent = reading?.isSilent == true || (isJack && recent[.unmute] != nil)
+        // Streaming, every move is stored already; a fold on its way has its own position.
+        let restedAt = streaming || fold != nil ? nil : reading?.isSilent == true ? reading?.position : silentAt
+        let restedOn = output
         let isReplugged = sameOutput && next?.device != output?.device
         if !sameOutput, !isJack { recent = [:] }
         if !sameOutput {
@@ -370,7 +375,13 @@ final class SystemMaster {
             return
         }
         if now == nil { closeFold() }
-        if wasSilent { hold() }
+        if wasSilent {
+            if let restedAt, let last = memory.last, last.systemVolume, last.output == restedOn?.uid,
+               last.source == restedOn?.source {
+                memory.last?.position = restedAt   // found there again, it wasn't moved in between
+            }
+            hold()
+        }
         reading = now
         if let next, !sameOutput, written[next.key] != nil { noteWrite() }
         if let now, let next, memory.balances[next.key] == nil { learnBalance(now) }
@@ -467,7 +478,10 @@ final class SystemMaster {
 
     private func take(_ now: Reading) {
         guard let before = reading, now != before else { return }
-        if before.isSilent, !now.isSilent { note(.unmute) }
+        if before.isSilent, !now.isSilent {
+            note(.unmute)
+            silentAt = before.position
+        }
         let mayBeOwn = isAsked(now) && !askedShown
         if isAsked(now) { askedShown = true }
         if let fold {
@@ -495,7 +509,7 @@ final class SystemMaster {
         let isMute = asked == 0 && zip(now.levels, before.levels).allSatisfy { $0 <= 1e-4 || abs($0 - $1) <= 1e-4 }
         let moved = !isMute && abs(now.position - before.position) > 1e-4
         let isUnmuted = before.muted && !now.muted
-        if recent[.jack] == nil ? moved || isUnmuted : moved && streaming { endHold() }
+        if recent[.jack] == nil, moved || isUnmuted { endHold() }   // else it may be the new source's
         noteShown()
         if streaming { remember() }
         if swap != nil {
