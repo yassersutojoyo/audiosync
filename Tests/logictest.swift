@@ -18334,9 +18334,12 @@ do {
             && PermissionSetup.shows(.microphone, volumeKeys: false),
           "setup check: the volume keys row shows only while Volume Keys Control AudioSync is on")
     check(t.setupState(.accessibility, .notAsked)
-            == "Not asked yet. macOS asks the first time you start streaming with this switch on."
+            == "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
             && t.setupState(.accessibility, .denied) == "Not allowed. The volume keys keep changing the Mac's volume.",
           "setup check: the volume keys row says when macOS asks, and what a refusal leaves the keys doing")
+    check(t.permissionTitle(.accessibility) == "Let the volume keys change Master on HDMI and similar outputs"
+            && t.setupDetail(.accessibility) == "Only for an output without its own macOS volume, while Volume Keys Control AudioSync is on in Settings. Other outputs need nothing. In System Settings → Privacy & Security → Accessibility.",
+          "setup check: the volume keys row says which outputs need Accessibility access")
     check(t.setupState(.audioCapture, .allowed).contains("heard")
             && t.setupState(.audioCapture, .askedUnknown).contains("doesn't report"),
           "setup check: audio capture says it is allowed because AudioSync heard sound, and why it can't say before")
@@ -18872,6 +18875,8 @@ do {
     check(card >= 120, "panel chrome: the permission card's room is kept", "\(card)")
     check(PanelChrome.height(notices: 0, masterSilence: true) - bare >= 32,
           "panel chrome: the room for two lines under the master is kept")
+    check(PanelChrome.height(notices: 0, masterLine: true) - bare >= 18,
+          "panel chrome: the room for the master's usual line is kept")
 }
 
 // MARK: The panel's v3.1 look: song in the hero, Open AudioSync by Quit, one row motion (MenuBar.swift)
@@ -21465,6 +21470,85 @@ do {
         mac.change(41) { $0.position = 0.5 }
         check(app.master.silence == nil && app.others > 0, "system master: raising an output found at 0 brings the others in",
               "\(app.others)")
+    }
+
+    // covers: S503 (the row of a speaker switched on for the first time)
+    do {
+        let mac = macWith(1 - 6 / 64.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        check(near(app.master.firstRow(of: nil) ?? 0, 80)
+                && near(app.master.firstRow(of: "usb") ?? 0, 60 * pow(10, 6 / 60.0)),
+              "system master: a new speaker starts as loud as row 60 with no gain on top, on the network and on this Mac",
+              "\(String(describing: app.master.firstRow(of: nil))) \(String(describing: app.master.firstRow(of: "usb")))")
+        check(app.master.firstRow(of: "built-in") == nil, "system master: the default output gets its row from the fold alone")
+        mac.change(41) { $0.position = 0.5 }
+        check(app.master.firstRow(of: nil) == 100, "system master: under a low volume a new speaker's row stops at 100")
+        mac.change(41) { $0.position = 1 - 6 / 64.5 }
+        mac.change(41) { $0.position = 0 }
+        check(near(app.master.firstRow(of: nil) ?? 0, 80),
+              "system master: at 0 a new speaker gets the row of the last gain the others had")
+        app.master.follow(hdmi)
+        check(app.master.firstRow(of: nil) == nil && app.master.firstRow(of: "usb") == nil,
+              "system master: under AudioSync's own master a new speaker starts at 60")
+    }
+    // covers: S503 (which speakers are new)
+    do {
+        var fresh = MetSpeakers(stored: nil, fresh: true, known: [])
+        fresh.listed(["airplay:a"])
+        check(fresh.switchedOn("airplay:a", hasRow: false) && !fresh.switchedOn("airplay:a", hasRow: false),
+              "new speakers: on a fresh install one is new the first time it is switched on, and only then")
+        check(!fresh.switchedOn("airplay:b", hasRow: true), "new speakers: one whose level is stored isn't new")
+        var updated = MetSpeakers(stored: nil, fresh: false, known: ["local:usb"])
+        updated.listed(["airplay:a"])
+        check(!updated.switchedOn("airplay:a", hasRow: false) && !updated.switchedOn("local:usb", hasRow: false),
+              "new speakers: after the update the speakers known or listed in the first launch keep their 60")
+        var later = MetSpeakers(stored: updated.keys, fresh: false, known: [])
+        later.listed(["airplay:c"])
+        check(!later.switchedOn("airplay:a", hasRow: false) && later.switchedOn("airplay:c", hasRow: false),
+              "new speakers: one first listed in a later launch is new")
+        later.moved("airplay:c", to: "airplay:d")
+        check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
+    }
+
+    // covers: S493 (what the window and the panel say about the master)
+    do {
+        let words = UIStrings()
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        check(app.master.othersUnderDb == 0, "system master: at full gain the others play at their number",
+              "\(String(describing: app.master.othersUnderDb))")
+        mac.change(41) { $0.position = 0.5 - 22 / 64.5 }
+        check(app.master.othersUnderDb == 22, "system master: the rows say how far under their number the others play",
+              "\(String(describing: app.master.othersUnderDb))")
+        mac.change(41) { $0.position = 0 }
+        check(app.master.othersUnderDb == nil, "system master: at 0 there is no number to say")
+        app.master.follow(hdmi)
+        check(app.master.othersUnderDb == nil, "system master: nor under AudioSync's own master")
+
+        check(words.masterLine(.systemVolume(of: "MacBook Pro Speakers"), panel: false) == "macOS volume of MacBook Pro Speakers"
+                && words.masterLine(.systemVolume(of: "MacBook Pro Speakers"), panel: true) == "macOS volume of MacBook Pro Speakers"
+                && words.masterLine(.own(output: "LG TV"), panel: false) == "AudioSync's own. LG TV has no macOS volume."
+                && words.masterLine(.own(output: "LG TV"), panel: true) == "AudioSync's own",
+              "master line: it names the output whose volume Master is, or says that Master is AudioSync's own")
+        let note = { (isOutput: Bool, state: SpeakerState, silence: MasterSilence?, under: Int?) in
+            MasterRowNote.of(isMasterOutput: isOutput, state: state, silence: silence, underDb: under).map(words.masterRowNote)
+        }
+        check(note(true, .playing, .muted, 22) == "Its macOS volume is Master"
+                && note(false, .playing, nil, 22) == "Follows Master, 22 dB under its number"
+                && note(false, .playing, nil, 0) == "At its number, the most it plays"
+                && note(false, .playing, .muted, 22) == "Silent while the computer is muted"
+                && note(false, .playing, .atZero, nil) == "Silent while Master is at 0"
+                && note(false, .playing, .held, nil) == "Silent until you move Master",
+              "master row notes: each row says what Master does to it")
+        check(note(false, .off, .muted, 22) == nil && note(false, .willPlay, nil, 22) == nil
+                && note(true, .off, nil, 22) == nil && note(false, .playing, nil, nil) == nil,
+              "master row notes: none on a row that is off or while AudioSync's own master counts")
+        check(words.volumeKeysFollowMaster("MacBook Pro Speakers")
+                == "Master is the macOS volume of MacBook Pro Speakers, so the volume keys change it without Accessibility access."
+                && words.volumeKeysWithoutVolume == "On an output without its own volume, such as HDMI, this switch lets AudioSync take the keys.",
+              "volume keys: Settings says why the switch has nothing to do on an output with its own volume")
     }
 
     // covers: S494 (S456's remembered level leaves the default output alone)
