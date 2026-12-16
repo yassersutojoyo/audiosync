@@ -94,8 +94,18 @@ class Loop:
         self.silent = {}
         self.died = {}
         self.parts = []
+        threading.Thread(target=self.watch, daemon=True).start()
         for name in options.players.split(","):
             self.players[name] = self.play(name)
+
+    def watch(self):
+        """Every link made or removed, with its time, into links.txt."""
+        with open(os.path.join(self.options.work, "links.txt"), "w", encoding="utf-8") as out:
+            pipe = subprocess.Popen(["stdbuf", "-oL", "pw-link", "--links", "--monitor", "--id"], text=True,
+                                    stdout=subprocess.PIPE).stdout
+            for text in pipe:
+                out.write(f"{now()} {text}")
+                out.flush()
 
     def line(self, text):
         print(text, flush=True)
@@ -292,7 +302,7 @@ class Loop:
         if not parts:
             self.set_default(CONTROL_SINK)
             return
-        direct = any(part in parts for part in ("direct", "before", "after"))
+        direct = any(part in parts for part in ("direct", "before", "after", "bridge", "own"))
         if "before" not in parts:
             self.set_default(CONTROL_SINK)
         if "after" in parts:
@@ -309,10 +319,14 @@ class Loop:
                 if "control-capture" in run("pw-link", "-i"):
                     break
                 time.sleep(0.005)
-            linked = [NODE.get(name, name) for name in (self.players if "every" in parts else ["pw-play"])]
+            linked = [f"{NODE.get(name, name)}:output" for name in (self.players if "every" in parts else ["pw-play"])]
+            if "bridge" in parts:
+                linked = [f"{self.real}:monitor"]
+            elif "own" in parts:
+                linked = []
             for player in linked:
                 for side in ("FL", "FR"):
-                    run("pw-link", "-L", f"{player}:output_{side}", f"control-capture:input_{side}")
+                    run("pw-link", "-L", f"{player}_{side}", f"control-capture:input_{side}")
             if "before" in parts:
                 time.sleep(1)
                 self.set_default(CONTROL_SINK)
@@ -320,7 +334,7 @@ class Loop:
             for side in ("FL", "FR"):
                 run("pw-link", "-L", f"{CONTROL_SINK}:monitor_{side}", f"control-capture:input_{side}")
                 for player in linked:
-                    run("pw-link", "-d", f"{player}:output_{side}", f"control-capture:input_{side}")
+                    run("pw-link", "-d", f"{player}_{side}", f"control-capture:input_{side}")
         if "outputs" in parts:
             for sink in SINKS[:2]:
                 self.parts.append(subprocess.Popen(
@@ -385,7 +399,8 @@ def main():
     parser.add_argument("--minutes", type=float, default=25)
     parser.add_argument("--control", default="", help="capture, outputs and one of direct (the player linked as it moves), before (linked through the "
                              "whole move) and after (linked once it has moved), each for pw-play, or with every for "
-                             "all players, joined by +")
+                             "all players, bridge (the old output's monitor, until the new one's is linked), own (the "
+                             "new output's monitor alone), joined by +")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None

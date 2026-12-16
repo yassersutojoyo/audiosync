@@ -24,7 +24,7 @@ permissions:
 jobs:
   package:
     name: Package
-    if: inputs.package_run == ''
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -67,16 +67,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: app-pwplay-1, app: true, options: --players pw-play }
-          - { arm: app-pwplay-2, app: true, options: --players pw-play }
-          - { arm: app-pwplay-3, app: true, options: --players pw-play }
-          - { arm: app-all-1, app: true, options: '' }
-          - { arm: app-all-2, app: true, options: '' }
-          - { arm: app-all-receiver, app: true, receiver: true, options: '' }
-          - { arm: control, options: --loops 80 }
-          - { arm: control-direct, options: --loops 40 --players pw-play --control direct }
-          - { arm: control-every, options: --loops 80 --control after+every }
-          - { arm: control-every-others, options: '--loops 80 --players paplay,mpv,aplay,gst --control after+every' }
+          - { arm: app-pwplay, app: true, options: --players pw-play --loops 30 }
+          - { arm: app-all, app: true, options: --loops 30 }
+          - { arm: control-bridge, options: --players pw-play --control bridge }
+          - { arm: control-bridge-outputs, options: --players pw-play --control bridge+outputs }
+          - { arm: control-own, options: --players pw-play --control own }
+          - { arm: control-own-outputs, options: --players pw-play --control own+outputs }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -86,7 +82,7 @@ jobs:
         with:
           name: stranger-linux-package
           path: pkg
-          run-id: ${{ inputs.package_run || github.run_id }}
+          run-id: ${{ inputs.package_run || '49804282601' }}
           github-token: ${{ github.token }}
 
       - name: System packages and the installed package
