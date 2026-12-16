@@ -73,5 +73,7 @@ for row in ${rows//,/ }; do
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1
   sudo pkill -f "$rx" || true
+  # The player outlives its row and would play into the next one.
+  pkill -x pw-play || true
 done
 exit "$status"

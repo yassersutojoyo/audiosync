@@ -25,7 +25,8 @@ function Wait-For([scriptblock] $Test, [int] $Seconds) {
 }
 # A program with a deadline, its output in setup.txt.
 function Invoke-Bounded([int] $Seconds, [string] $File, [string[]] $Arguments) {
-  Note "$File $($Arguments -join ' ')"
+  # Not on the output, which is the exit code.
+  Note "$File $($Arguments -join ' ')" | Write-Host
   $run = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -NoNewWindow `
     -RedirectStandardOutput "$Work/bounded.out" -RedirectStandardError "$Work/bounded.err"
   $null = $run.Handle
@@ -67,7 +68,9 @@ foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $c
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
 & $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat')
 if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
-Note "pnputil exit $(Invoke-Bounded 120 'pnputil' '/add-driver', "`"$(Join-Path $driver 'Scream.inf')`"", '/install')"
+$inf = Join-Path $driver 'Scream.inf'
+$code = Invoke-Bounded 120 'pnputil' @('/add-driver', "`"$inf`"", '/install')
+Note "pnputil exit $code"
 # windows_silent_output.ps1's devnode under its own enumerator: a ROOT card reads
 # as virtual, and AudioSync would take a spare one as its stand-in.
 $source = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
