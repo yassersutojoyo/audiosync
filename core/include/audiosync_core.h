@@ -1583,9 +1583,20 @@ void asc_preset_member_keeps(const char *const *keys, size_t count, bool *keep);
  * 0...100 (NaN, no volume, stays; infinity becomes NaN), zone volumes as a
  * zone's, the master clamped (100 when it isn't a number), and the ten
  * gains in `gains_db` on the controls' 0.5 dB steps within +-12 dB (S23).
- * A NULL array is skipped. Pure function for the control thread.
+ * A NULL array is skipped, and so is a NULL `master`, for a preset that
+ * stores none. Pure function for the control thread.
  */
 void asc_preset_levels(double *volumes, size_t count, double *zone_volumes, size_t zone_count, double *master, double *gains_db);
+
+/*
+ * The master of a preset under `model`, an ASC_MASTER_ code (S251 to S253):
+ * NaN, none, while the master is the system volume or `master` is NaN, else
+ * `master`. Given the master now, what a save stores and what
+ * asc_preset_matches compares; given a stored one, what a recall sets,
+ * which leaves the master alone at NaN. Pure function for the control
+ * thread.
+ */
+double asc_preset_master(uint32_t model, double master);
 
 /*
  * The plan of a preset recall (S252), a full scene: an ASC_PRESET_RECALL_
@@ -1599,9 +1610,9 @@ uint32_t asc_preset_recall_plan(const AscPresetMember *members, size_t count, co
 
 /*
  * Whether the host plays a preset exactly (S253): `on_now` speakers are on,
- * the reference output included; the gains are ten each. False for a NULL
- * array with a count above 0, or NULL gains. Pure function for the control
- * thread.
+ * the reference output included; the gains are ten each, and a master that
+ * is NaN on either side is not compared. False for a NULL array with a count
+ * above 0, or NULL gains. Pure function for the control thread.
  */
 bool asc_preset_matches(const AscPresetMemberNow *members, size_t count, size_t on_now, const AscPresetZoneNow *zones, size_t zone_count, double stored_master, const double *stored_gains_db, double master, const double *gains_db);
 

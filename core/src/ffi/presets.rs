@@ -15,6 +15,7 @@ use crate::policy::presets::{
 };
 use crate::policy::zones::{MemberKind, zone_volume};
 
+use super::system_volume::master_model;
 use super::zones::{
     ZONE_MEMBER_AIRPLAY, ZONE_MEMBER_AIRPLAY2, ZONE_MEMBER_CAST, ZONE_MEMBER_LOCAL,
 };
@@ -227,6 +228,14 @@ pub unsafe extern "C" fn asc_preset_levels(
     })
 }
 
+/// [`presets::preset_master`] under a `MASTER_` code, NaN standing for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_preset_master(model: u32, master: f64) -> f64 {
+    guard(f64::NAN, || {
+        presets::preset_master(master_model(model), optional(master)).unwrap_or(f64::NAN)
+    })
+}
+
 /// The plan of a preset recall ([`presets::recall_plan`], S252): its
 /// `PRESET_RECALL_` code, with one `PRESET_STEP_` code and one set-volume
 /// flag per stored member, in preset order, and one switch-off flag per
@@ -305,7 +314,7 @@ pub unsafe extern "C" fn asc_preset_recall_plan(
 
 /// Whether the host plays a preset exactly ([`presets::matches`], S253):
 /// `on_now` speakers are on, the reference output included; NaN stands for
-/// no own volume and, in a zone's `volume`, a deleted zone. False for a null
+/// no own volume, no master and, in a zone's `volume`, a deleted zone. False for a null
 /// array with a count above 0, or null gains.
 ///
 /// # Safety
@@ -367,11 +376,11 @@ pub unsafe extern "C" fn asc_preset_matches(
             on_now,
             &zones,
             Levels {
-                master: Some(stored_master),
+                master: optional(stored_master),
                 gains_db: ten(stored_gains),
             },
             Levels {
-                master: Some(master),
+                master: optional(master),
                 gains_db: ten(gains),
             },
         )
@@ -381,6 +390,7 @@ pub unsafe extern "C" fn asc_preset_matches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ffi::system_volume::{MASTER_IN_APP, MASTER_SYSTEM_VOLUME};
 
     fn member(kind: u32) -> AscPresetMember {
         AscPresetMember {
@@ -628,6 +638,10 @@ mod tests {
         assert!(matches(2, 80.0, &gains));
         assert!(!matches(3, 80.0, &gains), "a third speaker on");
         assert!(!matches(2, 81.0, &gains));
+        let left_out = asc_preset_master(MASTER_SYSTEM_VOLUME, 81.0);
+        assert!(left_out.is_nan() && matches(2, left_out, &gains));
+        assert_eq!(asc_preset_master(MASTER_IN_APP, 81.0), 81.0);
+        assert!(asc_preset_master(MASTER_IN_APP, f64::NAN).is_nan());
         assert!(!matches(2, 80.0, &other_gains));
         // SAFETY: null gains answer false without reading.
         let null = unsafe {

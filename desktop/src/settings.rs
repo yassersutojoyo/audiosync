@@ -972,7 +972,7 @@ fn number_or_null<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<f64>, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
-    Ok(Some(value.as_f64().unwrap_or(f64::NAN)))
+    Ok((!value.is_null()).then(|| value.as_f64().unwrap_or(f64::NAN)))
 }
 
 /// The stored gains, NaN for each that isn't a number, which `settings`
@@ -4210,7 +4210,8 @@ mod tests {
         assert!(written["speaker_presets"][0]["master_volume"].is_null());
         let (read, _) = Settings::from_json(&text).expect("read");
         assert_eq!(read.speaker_presets[0].master_volume, None);
-        let older = r#"{"version": 3, "speaker_presets": [
+        let older = r#"{"version": 3, "speaker_zones_migrated": true,
+            "speaker_presets_migrated": true, "speaker_presets": [
             {"id": "p1", "name": "Evening", "gains_db": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}"#;
         let (read, _) = Settings::from_json(older).expect("read");
         assert_eq!(read.speaker_presets[0].master_volume, Some(100.0));

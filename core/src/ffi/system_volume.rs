@@ -144,14 +144,19 @@ impl From<AscSavedMaster> for SavedMaster {
     }
 }
 
+/// The model of a `MASTER_` code; an unknown one is the in-app master.
+pub(super) fn master_model(code: u32) -> MasterModel {
+    match code {
+        MASTER_SYSTEM_VOLUME => MasterModel::SystemVolume,
+        MASTER_STAND_IN_GAIN => MasterModel::StandInGain,
+        _ => MasterModel::InAppMaster,
+    }
+}
+
 impl From<AscMaster> for Master {
     fn from(master: AscMaster) -> Self {
         Master {
-            model: match master.model {
-                MASTER_SYSTEM_VOLUME => MasterModel::SystemVolume,
-                MASTER_STAND_IN_GAIN => MasterModel::StandInGain,
-                _ => MasterModel::InAppMaster,
-            },
+            model: master_model(master.model),
             level: master.level.into(),
             offset: master.offset.into(),
             muted: master.muted,
