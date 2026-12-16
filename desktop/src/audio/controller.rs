@@ -8091,6 +8091,19 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
+    // covers: S469, S477
+    #[test]
+    fn the_switchs_own_change_runs_no_check_though_its_endpoint_is_not_listed() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert!(backend.present.iter().all(|e| e.id != switch_fakes::CABLE));
+        let checked = backend.default_checked;
+        backend.follow_outputs();
+        assert_eq!(backend.default_checked, checked);
+    }
+
     // covers: S470, S480
     #[cfg(windows)]
     #[test]
