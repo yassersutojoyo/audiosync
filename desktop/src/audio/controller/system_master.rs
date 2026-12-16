@@ -881,21 +881,19 @@ impl<D: Driver> Controller<D> {
         {
             state.in_app = state.in_app.min(live.master.level.position * 100.0);
         }
-        // A computer at 0 stays there, so the next step up is a quiet one.
-        let position = if zero && heard.stand_in.is_some() {
-            0.0
-        } else {
-            state.in_app / 100.0
-        };
+        let in_app = state.in_app / 100.0;
         let mut stored = state.stored.take().unwrap_or_default();
         stored.output = Some(heard.output.clone());
         stored.port.clone_from(&state.port);
         stored.system_volume = false;
         state.stored = Some(stored);
+        // A computer at 0 stays there, so the next step up is a quiet one.
+        let shown = if zero { 0.0 } else { in_app };
         let stands_in = heard.stand_in.as_deref().is_some_and(|stand_in| {
             self.driver.endpoint_volume(stand_in).is_ok()
-                && self.write_stand_in(&mut mirror, stand_in, position, muted)
+                && self.write_stand_in(&mut mirror, stand_in, shown, muted)
         });
+        let position = if stands_in { shown } else { in_app };
         held |= position > 0.0 && (zero || (muted && !stands_in));
         Live {
             heard,
@@ -1207,6 +1205,7 @@ impl<D: Driver> Controller<D> {
         };
         live.master = Master {
             muted: self.system_master.asked.map_or(muted, |asked| asked.muted),
+            held: live.master.held,
             ..master
         };
         live.still_muted = muted;
@@ -1317,7 +1316,7 @@ impl<D: Driver> Controller<D> {
                     self.system_master.port_swapped = Some(PortSwapped {
                         at: now,
                         level: kept.silent || !live.is_silent(),
-                        mute: !live.is_silent(),
+                        mute: kept.silent && !live.is_silent(),
                     });
                     SavedMaster {
                         silent: kept.silent || live.is_silent(),
@@ -1510,9 +1509,8 @@ impl<D: Driver> Controller<D> {
     /// takes it at the next check, where it is the master (S505).
     pub(super) fn take_in_app_master(&mut self, position: f64) {
         self.system_master.in_app = position;
-        let takes = |live: &Live| {
-            live.master.model == MasterModel::InAppMaster && !live.heard.streaming
-        };
+        let takes =
+            |live: &Live| live.master.model == MasterModel::InAppMaster && !live.heard.streaming;
         if self.system_master.live.as_ref().is_none_or(takes) {
             self.set_others_master(position);
         }
