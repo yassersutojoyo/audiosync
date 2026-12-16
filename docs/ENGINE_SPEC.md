@@ -2304,6 +2304,7 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | setup: nothing left to ask once both were asked | S363 |
 | setup: a permission already allowed is skipped | S363 |
 | setup: a refused row, or one macOS can't report after asking, offers its Settings link | S363 |
+| setup: the Accessibility row offers it before macOS asks too, since that may never happen | S432, S493 |
 | setup: after Allow, nothing it asked for is explained again; the microphone still is | S363 |
 | zone header routing table: a click on the zone name folds or unfolds the members | S359 |
 | zone header routing table: a click on the speaker count folds or unfolds the members | S359 |

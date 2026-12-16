@@ -185,7 +185,7 @@ struct PermissionSetupView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            if let state, PermissionSetup.offersSettings(state) {
+            if let state, PermissionSetup.offersSettings(permission, state) {
                 Button(t.openSettings) { model.actions.openSettings(permission) }
                     .controlSize(.small)
                     .accessibilityLabel(t.setupOpenSettings(permission))
