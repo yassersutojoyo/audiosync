@@ -222,6 +222,11 @@ class Loop:
                            f"target={'+'.join(t for i in mine for t in targets.get(i, [])) or 'none'}")
         return default, target, found, dump
 
+    def sound(self, recorder, name):
+        """The player's level; by loudness when it is alone, since AudioSync's copy may run at another speed."""
+        level = recorder.level(PITCH[name])
+        return loudness(recorder.held) * math.sqrt(2) if self.options.loudness else level
+
     def check(self, loop, phase):
         """Every player heard on the output that carries it now, else a dump."""
         default, configured, found, dump = self.graph()
@@ -242,19 +247,19 @@ class Loop:
         if self.options.long:
             self.line(f"{now()} loop={loop} phase={phase} quantum={self.quantum()}")
         for name, player in self.players.items():
-            level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
+            level = min(self.sound(self.recorders[sink], name) for sink in carriers)
             if level < HEARD and self.options.long:
                 # A recorder can lose its sound the way a player does: ask new ones.
                 for sink in carriers:
                     self.recorders[sink].stop()
                     self.recorders[sink] = LongRecorder(sink)
                 time.sleep(1.5)
-                level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
-                each = " ".join(f"{sink}={self.recorders[sink].level(PITCH[name]):.4f}/rms{loudness(self.recorders[sink].held):.4f}"
+                level = min(self.sound(self.recorders[sink], name) for sink in carriers)
+                each = " ".join(f"{sink}={self.sound(self.recorders[sink], name):.4f}/rms{loudness(self.recorders[sink].held):.4f}"
                                 for sink in carriers)
                 self.line(f"{now()} loop={loop} phase={phase} player={name} again with new recorders: {each}")
             if phase in ("on", "switched") and "join" in self.options.control and app_source:
-                taken = self.capture.level(PITCH[name])
+                taken = self.sound(self.capture, name)
                 self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} "
                           f"capture={taken:.4f}/rms{loudness(self.capture.held):.4f}")
                 level = min(level, taken)
@@ -265,7 +270,7 @@ class Loop:
             heard = level >= HEARD
             if not heard:
                 quiet.append(name)
-                if player.poll() is None and len(self.silent.get(name, [])) < 3:
+                if player.poll() is None and not self.options.loudness and len(self.silent.get(name, [])) < 3:
                     self.stack(name, f"{loop}-{phase}")
                 self.silent.setdefault(name, []).append(f"{loop}{phase}")
             self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} heard={heard} on={carrier} "
@@ -494,10 +499,11 @@ class Loop:
             time.sleep(settle_on)
             self.check(loop, "on")
             if options.switch_default:
-                self.real = SINKS[2] if self.real == SINKS[0] else SINKS[0]
-                self.set_default(self.real)
-                time.sleep(3)
-                self.check(loop, "switched")
+                for _ in range(options.changes):
+                    self.real = SINKS[2] if self.real == SINKS[0] else SINKS[0]
+                    self.set_default(self.real)
+                    time.sleep(3)
+                    self.check(loop, "switched")
             self.switch(False)
             time.sleep(settle_off)
             self.check(loop, "off")
@@ -546,6 +552,8 @@ def main():
                         help="app: AudioSync takes the one player alone, which plays on in the speaker")
     parser.add_argument("--speaker", action="store_true", help="with --source app, AudioSync plays in the speaker too")
     parser.add_argument("--switch-default", action="store_true", help="another default output in each session")
+    parser.add_argument("--changes", type=int, default=1, help="with --switch-default, how many in each session")
+    parser.add_argument("--loudness", action="store_true", help="judge one lone player by loudness, not by its pitch")
     parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
     parser.add_argument("--short-headphones", action="store_true", help="with --long, a short cycle on the third output")
     parser.add_argument("--player-debug", action="store_true")

@@ -65,15 +65,24 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
+      max-parallel: 9
       matrix:
         include:
-          - { arm: capture-join-1, options: --players gst --source app --switch-default --long --short-headphones --control join }
-          - { arm: capture-join-2, options: --players gst --source app --switch-default --long --short-headphones --control join }
-          - { arm: capture-passive-1, options: --players gst --source app --switch-default --long --short-headphones --control join+passive }
-          - { arm: capture-passive-2, options: --players gst --source app --switch-default --long --short-headphones --control join+passive }
-          - { arm: capture-slow, options: --players gst --source app --switch-default --long --short-headphones --control join+slow }
-          - { arm: one-gst-rms-1, app: true, options: --players gst --source app --switch-default --long --short-headphones }
-          - { arm: one-gst-rms-2, app: true, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: app-1, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: none-1, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: capture-1, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
+          - { arm: app-2, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: none-2, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: capture-2, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
+          - { arm: app-3, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: none-3, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: capture-3, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
+          - { arm: app-4, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: none-4, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: capture-4, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
+          - { arm: app-5, app: true, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: none-5, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones }
+          - { arm: capture-5, options: --players gst --source app --switch-default --changes 3 --loops 40 --loudness --long --short-headphones --control join }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
