@@ -1524,6 +1524,8 @@ struct Walk {
     fake: Option<Shared<Fake>>,
     store: Option<Shared<Store>>,
     disk: Disk,
+    /// The settings file of a launch that couldn't read it yet.
+    file: Option<(StoredMaster, f64)>,
     late: bool,
     /// How long the oldest write may have waited, in ms.
     waited: u64,
@@ -1582,6 +1584,7 @@ impl Walk {
             fake,
             store,
             disk,
+            file: None,
             late,
             waited: 0,
             streams: false,
@@ -1629,11 +1632,11 @@ impl Walk {
     }
 
     fn step(&mut self) {
-        let (left, before) = (self.default, volume(&mut self.backend, self.default));
+        let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
         self.disk.lock().unwrap().take();
-        match self.random.below(16) {
+        match self.random.below(17) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 if self.folding.is_none() {
@@ -1682,26 +1685,41 @@ impl Walk {
                 self.silent &= muted;
             }
             7 if self.default == SPEAKERS => {
-                let (mut to, volume_first) = (self.random.position(), self.random.coin());
+                let (mut to, muted) = (self.random.position(), self.random.coin());
+                // When the jack comes: before its level and mute, between
+                // them, after both or along with them.
+                let order = self.random.below(4);
                 self.steps
-                    .push(format!("another jack at {to}, volume first {volume_first}"));
+                    .push(format!("another jack at {to} muted {muted}, order {order}"));
                 self.lands();
+                let was = level(&mut self.backend, SPEAKERS) as f32;
+                if !self.late && self.random.coin() {
+                    self.moves_the_master();
+                    before = volume(&mut self.backend, SPEAKERS);
+                }
                 self.leaves();
-                // At the same level no change says that its volume came.
-                if (level(&mut self.backend, SPEAKERS) as f32 - to).abs() < ROUNDED {
-                    to = if to > 0.5 { to - 0.1 } else { to + 0.1 };
+                // At a level just left no change says that its volume came.
+                let now = level(&mut self.backend, SPEAKERS) as f32;
+                while [was, now].iter().any(|at| (at - to).abs() < 0.03) {
+                    to = (to + 0.07) % 1.0;
                 }
                 self.jack = 1 - self.jack;
-                if volume_first {
-                    self.backend.set_output_level(SPEAKERS, to);
-                    self.backend.follow_volumes();
+                for part in 0..3 {
+                    if order != 3 {
+                        self.backend.follow_volumes();
+                    }
+                    if part == order % 3 {
+                        plug(&mut self.backend, JACKS[self.jack]);
+                    }
+                    if order != 3 {
+                        self.backend.follow_volumes();
+                    }
+                    match part {
+                        0 => self.backend.set_output_level(SPEAKERS, to),
+                        1 => self.backend.mute_output(SPEAKERS, muted),
+                        _ => self.backend.follow_volumes(),
+                    }
                 }
-                plug(&mut self.backend, JACKS[self.jack]);
-                if !volume_first {
-                    self.backend.follow_volumes();
-                    self.backend.set_output_level(SPEAKERS, to);
-                }
-                self.backend.follow_volumes();
                 // A write sent to the old jack that lands on this one is a
                 // move of the master, after the arrival.
                 let came = volume(&mut self.backend, SPEAKERS);
@@ -1761,6 +1779,11 @@ impl Walk {
                 arrived = true;
             }
             12 if self.streams => self.refuses_writes(),
+            14 if self.streams && self.file.is_some() => {
+                arrived = self.reads_the_file();
+                found = level(&mut self.backend, self.default) as f32;
+                follow_default(&mut self.backend);
+            }
             13 => {
                 self.lands();
                 self.is_killed(None);
@@ -1794,6 +1817,9 @@ impl Walk {
             return;
         }
         self.steps.push("AudioSync is killed".to_owned());
+        let whole = |file: &StoredMaster| file.output.is_some() && file.gain_db.is_some();
+        let file = self.backend.stored_master().filter(whole);
+        self.file = file.map(|file| (file, self.backend.in_app_master()));
         let mut backend = relaunched(&mut self.backend, self.default, saved);
         backend.read_decibels(self.untagged);
         for id in [SPEAKERS, HEADSET] {
@@ -1821,6 +1847,45 @@ impl Walk {
         self.waited = 0;
         self.wanted = volume(&mut self.backend, self.default);
         self.note();
+    }
+
+    /// The user moves the master in AudioSync right before something else.
+    fn moves_the_master(&mut self) {
+        let to = self.random.position();
+        self.steps.push(format!("the master to {to} right before"));
+        self.backend.set_master_volume(f64::from(to) * 100.0);
+        self.backend.follow_volumes();
+        self.wanted = (to, false);
+        self.silent = false;
+        self.check();
+        self.writes = self.backend.volume_record().writes().len();
+    }
+
+    /// The settings file of the last launch can be read only now. Returns
+    /// whether the default output counts as another one than the file's.
+    fn reads_the_file(&mut self) -> bool {
+        self.steps.push("the settings file is read late".to_owned());
+        self.lands();
+        let (file, in_app) = self.file.take().unwrap();
+        let port = self.backend.stored_master().and_then(|stored| stored.port);
+        let another_port = file.port.is_some() && port.is_some() && file.port != port;
+        let another = file.output.as_deref() != Some(self.default) || another_port;
+        let folded = |id: &&str| file.folded.contains(*id);
+        self.folded = [SPEAKERS, HEADSET].into_iter().filter(folded).collect();
+        let saved = file.saved();
+        self.kept = saved.gain_db;
+        if !another {
+            self.offset = saved.offset;
+            let position = level(&mut self.backend, self.default);
+            let waits = saved.silent && (saved.position - position).abs() <= 1e-4;
+            if position > 0.0 && !waits {
+                self.kept = self.law(false);
+            }
+        }
+        self.wanted = volume(&mut self.backend, self.default);
+        self.backend.set_stored_master(Some(file));
+        self.backend.restore_in_app_master(in_app);
+        another
     }
 
     /// The default output is about to go, or its jack to change.
@@ -1853,12 +1918,22 @@ impl Walk {
         self.lands();
         self.leaves();
         self.folding = None;
+        let chosen = level(&mut self.backend, CABLE);
         self.backend.disconnect_output(SPEAKERS);
         follow_default(&mut self.backend);
         self.land_writes();
         self.backend.hold_ui_loop(LATE_WRITE * 2);
         self.backend.follow_volumes();
         self.check_stand_in();
+        // At the others' gain (S505), and never above 0 from there.
+        let gain = master_for_gain(self.kept + 3.0 * STEP_DB) / 100.0;
+        let highest = if chosen > 0.0 { chosen.max(gain) } else { 0.0 };
+        let now = level(&mut self.backend, CABLE);
+        assert!(
+            now <= highest + f64::from(ROUNDED),
+            "the stand-in went from {chosen} to {now}"
+        );
+        self.writes = self.backend.volume_record().writes().len();
         if self.random.coin() {
             let (to, muted) = (self.random.position(), self.random.coin());
             self.steps
@@ -2002,6 +2077,14 @@ impl Walk {
                     if folds {
                         fold = Some(*level);
                     }
+                    // The slider the user sees rises to no other level than
+                    // the default output's own, or its own after a session.
+                    let highest = self.wanted.0.max(before.0).max(now.0);
+                    let given_back = (level - 0.33).abs() < ROUNDED;
+                    assert!(
+                        id != CABLE || given_back || *level <= highest + ROUNDED,
+                        "the stand-in went to {level}, above {highest}"
+                    );
                     let keeps = id == left && (before.0 - level).abs() < ROUNDED;
                     (id, keeps || id == self.default && (users || folds))
                 }
