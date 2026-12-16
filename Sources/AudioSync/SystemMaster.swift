@@ -340,8 +340,6 @@ final class SystemMaster {
         let wasSilent = reading?.isSilent == true || (isJack && recent[.unmute] != nil)
         // Streaming, every move is stored already; a fold on its way has its own position.
         var restedAt = streaming || fold != nil ? nil : reading?.isSilent == true ? reading?.position : silentAt
-        // The jack's volume came before its source.
-        if isJack, restedAt != nil, let beforeSwap, beforeSwap.levels == before { restedAt = beforeSwap.from }
         let restedOn = output
         let isReplugged = sameOutput && next?.device != output?.device
         if !sameOutput, !isJack { recent = [:] }
@@ -369,6 +367,7 @@ final class SystemMaster {
         if isJack { note(.jack) }
         if isJack, let now, now.levels == before {
             if let beforeSwap, beforeSwap.levels == now.levels {
+                if restedAt != nil { restedAt = beforeSwap.from }   // the jack's volume came before its source
                 if !beforeSwap.inFold { undo(beforeSwap, oldKey) }
             } else if streaming {
                 afterSwap = swap(now)
