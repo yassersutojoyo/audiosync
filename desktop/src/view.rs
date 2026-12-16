@@ -964,9 +964,9 @@ pub struct App {
     volume_key_hook: RefCell<Option<crate::volume_keys::KeyHook>>,
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 thread_local! {
-    /// The app the keyboard hook's keys go to.
+    /// The app the keyboard hook's keys and the system's notices go to.
     static VOLUME_KEY_APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
 }
 
@@ -987,30 +987,32 @@ fn deliver_new_session() {
 }
 
 /// How long Windows takes at most to tell of a new default output once per
-/// role; a check between two of them would see half the change.
-#[cfg(all(windows, not(test)))]
+/// role; a check between two of them would see half the change. PipeWire tells
+/// once, and the session manager moves the apps' streams meanwhile.
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
 
 /// How soon a copy that waits for the capture to leave its output is tried
 /// again.
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 const LEAVING_RETRY: Duration = Duration::from_millis(20);
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 thread_local! {
     /// Whether [`follow_outputs_in`] is already due, so a burst of notices
     /// shares one check.
     static FOLLOW_DUE: Cell<bool> = const { Cell::new(false) };
 }
 
-/// Runs on Windows' device notice thread: has the UI thread start and stop
-/// the copies a new default output asks for (S470).
-#[cfg(all(windows, not(test)))]
+/// Runs on Windows' device notice thread or PipeWire's graph thread: has the
+/// UI thread start and stop the copies a new default output asks for (S470,
+/// S473).
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_output_change() {
     let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn follow_outputs_in(wait: Duration) {
     if FOLLOW_DUE.replace(true) {
         return;
@@ -1532,12 +1534,14 @@ impl App {
         app.main.set_instance_label(
             crate::test_instance::label(crate::test_instance::current()).into(),
         );
-        #[cfg(all(windows, not(test)))]
+        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
         VOLUME_KEY_APP.with(|slot| *slot.borrow_mut() = Rc::downgrade(&app));
         #[cfg(all(windows, not(test)))]
         crate::audio::wasapi::on_new_session(deliver_new_session);
         #[cfg(all(windows, not(test)))]
         crate::audio::wasapi::on_outputs_changed(deliver_output_change);
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::audio::pipewire::on_outputs_changed(deliver_output_change);
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main
             .global::<Strings>()

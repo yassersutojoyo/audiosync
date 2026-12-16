@@ -37,6 +37,9 @@ pub mod timing;
 
 #[cfg(target_os = "linux")]
 pub use driver::open;
+#[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(unused_imports))]
+pub use registry::on_outputs_changed;
 
 /// The core's object ID, `PW_ID_CORE`.
 #[cfg(target_os = "linux")]

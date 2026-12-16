@@ -115,6 +115,16 @@ struct Shared {
     configured_sink: Mutex<Option<String>>,
 }
 
+impl Shared {
+    fn note_outputs(&self) {
+        if !self.outputs_changed.swap(true, Ordering::AcqRel)
+            && let Some(wake) = WAKE.get()
+        {
+            wake();
+        }
+    }
+}
+
 static WAKE: OnceLock<fn()> = OnceLock::new();
 
 /// Has `wake` called on the graph thread when the outputs or the default one
@@ -589,7 +599,7 @@ fn connect(
                 let props = owned(props);
                 let class = props.get("media.class").cloned().unwrap_or_default();
                 if locked(&shared.graph).add(global.id, kind, props) {
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
                 if kind == Kind::Client {
                     let id = global.id;
@@ -623,7 +633,7 @@ fn connect(
                 clients.borrow_mut().remove(&id);
                 defaults.borrow_mut().removed(id);
                 if locked(&shared.graph).remove(id) {
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
             }
         })
@@ -649,7 +659,7 @@ fn connect(
                 if bound {
                     shared.synced.store(true, Ordering::Release);
                     shared.failed.store(false, Ordering::Release);
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                     let _ = ready.send(Ok(()));
                 } else if let Ok(next) = core.sync(0) {
                     pending.set((next, true));
@@ -662,7 +672,7 @@ fn connect(
             move |id, _seq, res, _message| {
                 if super::connection_lost(id, res) {
                     // Before `failed`, so whoever sees the failure finds the change too.
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                     shared.failed.store(true, Ordering::Release);
                     lost.set(true);
                 }
@@ -844,7 +854,7 @@ fn bind_node(
                         let props = owned(props);
                         if node.props != props {
                             node.props = props;
-                            shared.outputs_changed.store(true, Ordering::Release);
+                            shared.note_outputs();
                         }
                     }
                 }
@@ -978,7 +988,7 @@ fn follow_defaults(
                 Some("default.audio.sink") => {
                     if graph.default_sink != name {
                         graph.default_sink = name;
-                        shared.outputs_changed.store(true, Ordering::Release);
+                        shared.note_outputs();
                     }
                 }
                 Some("default.audio.source") => graph.default_source = name,
@@ -988,7 +998,7 @@ fn follow_defaults(
                     graph.default_sink = None;
                     *locked(&shared.configured_sink) = None;
                     graph.default_source = None;
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
                 _ => {}
             }
