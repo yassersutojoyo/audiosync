@@ -213,6 +213,21 @@ impl SystemMaster {
         }
     }
 
+    /// The level of the output of the last session, at rest: a start that
+    /// finds it there keeps the others silent, and one that doesn't had a
+    /// move in between (S506).
+    fn note_rest(&mut self) {
+        let Some(live) = self.live.as_ref().filter(|live| !live.heard.streaming) else {
+            return;
+        };
+        if live.master.model == MasterModel::SystemVolume
+            && let Some(stored) = &mut self.stored
+            && stored.output.as_ref() == Some(&live.heard.output)
+        {
+            stored.position = live.master.level.position;
+        }
+    }
+
     fn holds_the_others(&mut self) {
         if let Some(stored) = &mut self.stored
             && stored.output.is_some()
@@ -430,7 +445,16 @@ impl<D: Driver> Controller<D> {
 
     /// Nothing streams: the master only shows the system volume.
     fn master_rests(&mut self, heard: Heard, reading: Result<MasterReading, BackendError>) {
+        let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
+        // Moved while AudioSync was off (S506).
+        if state.live.is_none()
+            && let (Before::Same(saved), Ok(now)) = (before, &reading)
+            && (saved.position - now.level.position).abs() > POSITION_SLACK
+            && let Some(stored) = &mut state.stored
+        {
+            stored.silent = false;
+        }
         let shown = match (&heard.stand_in, &state.live, &reading) {
             (Some(_), Some(live), _) => live.master,
             (_, _, Ok(reading)) => Master {
@@ -456,6 +480,7 @@ impl<D: Driver> Controller<D> {
             owed: false,
             ignored: None,
         });
+        state.note_rest();
         self.follow_device_volumes();
         self.tell_master();
     }
@@ -1047,12 +1072,17 @@ impl<D: Driver> Controller<D> {
         if self.system_master.port.is_some() {
             let kept = self.system_master.left(live);
             let swap = &mut self.system_master.before_swap;
-            if swap.is_none_or(|(_, at)| now.saturating_sub(at) > PORT_SWAP) {
-                *swap = Some((kept, now));
+            match swap {
+                // The output may have gone silent since the first change.
+                Some((first, at)) if now.saturating_sub(*at) <= PORT_SWAP => {
+                    first.silent |= kept.silent;
+                }
+                _ => *swap = Some((kept, now)),
             }
         }
         if !mirrored {
             self.system_master.asked = None;
+            live.late = false;
             live.move_to(reading.level.position, reading.muted);
         }
         true
@@ -1240,6 +1270,7 @@ impl<D: Driver> Controller<D> {
     /// windows.
     fn master_moved(&mut self) {
         let state = &mut self.system_master;
+        state.note_rest();
         let Some(live) = &state.live else {
             return;
         };

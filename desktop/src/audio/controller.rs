@@ -13567,7 +13567,11 @@ mod tests {
         let delays = [SPEAKERS, HEADPHONES].map(|id| delay_frames(&backend, id));
         let captures = backend.driver().capture_attempts();
         backend.set_default_output(HEADPHONES);
-        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
+        // The line under the master names the default output.
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputsChanged, BackendEvent::MasterChanged]
+        );
         poll_quietly(&mut backend, 10);
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
         assert_eq!(starts_of(&backend, SPEAKERS), 1);
