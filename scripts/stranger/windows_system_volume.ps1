@@ -101,7 +101,7 @@ Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyCont
 
 $ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
 if ($ids.Count -ne 3) { throw "$($ids.Count) Scream outputs after the install" }
-$more = if ($NewRules) { @('--new-rules') } else { @() }
+$more = @(if ($NewRules) { '--new-rules' })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {

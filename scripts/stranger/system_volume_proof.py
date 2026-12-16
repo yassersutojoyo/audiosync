@@ -186,6 +186,9 @@ class Host:
             return
         if self.app.poll() is None:
             try:
+                # The stand-in output remembers its slider; left where a row ended, it could pass for the next one's 70%.
+                if self.default() not in self.ids.values():
+                    self.set_volume(self.default(), 0.9)
                 self.stream(False)
                 time.sleep(3)
             except (Exception, SystemExit) as error:  # noqa: BLE001 - the app may be what failed
