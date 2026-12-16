@@ -454,7 +454,10 @@ impl Mirror {
                     && own
                         .volume
                         .zip(value.volume)
-                        .is_some_and(|(own, value)| (own - value).abs() <= ROUNDED)
+                        .is_some_and(|(own, value)| {
+                            // A device rounds nothing to or from 0.
+                            (own > 0.0) == (value > 0.0) && (own - value).abs() <= ROUNDED
+                        })
             })
         };
         let at = self.written.iter().position(own);

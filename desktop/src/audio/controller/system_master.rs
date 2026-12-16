@@ -104,24 +104,9 @@ struct BeforeSwap {
 #[derive(Clone, Copy, Debug)]
 struct PortSwapped {
     at: Duration,
-    /// The port's own level may have come already.
-    level: bool,
     mute: bool,
     /// The others' gain after a level right before, if that was the user's.
     moved: Option<f64>,
-}
-
-impl PortSwapped {
-    /// The others' gain once the level changed by `by` dB, at `kept` before:
-    /// the quieter one where that may be the port's or the user's.
-    fn gain_db(&self, kept: f64, by: f64) -> f64 {
-        let fall = if by.is_finite() { by.min(0.0) } else { 0.0 };
-        match (self.level, self.moved) {
-            (false, _) => kept,
-            (true, None) => kept + fall,
-            (true, Some(moved)) => quieter(moved, kept + fall),
-        }
-    }
 }
 
 /// The lower of two gains in dB, or the one that is known.
@@ -743,11 +728,14 @@ impl<D: Driver> Controller<D> {
         };
         let mut row = self.policy.settings(output).volume;
         let through = self.system_master.fold.map(|fold| fold.target);
+        let live = self.system_master.live.as_ref();
+        let held = live.is_some_and(|live| live.master.held);
         if let Some(settled) = through.and_then(|target| arrival.settle(Some(target))) {
             stored.keep(settled.saved);
             stored.fold_unread = true;
             row = settled.row.unwrap_or(row);
         }
+        stored.silent |= held;
         let Some(saver) = &mut self.system_master.fold_saver else {
             return;
         };
@@ -977,7 +965,8 @@ impl<D: Driver> Controller<D> {
         muted: bool,
     ) -> bool {
         let shown = self.driver.endpoint_volume(stand_in);
-        let written = self.write_volume(stand_in, position, muted);
+        // The last move may still be on its way there.
+        let written = self.write_volume(stand_in, position, muted, true);
         if written.is_ok() {
             self.note_write(mirror, device_volume(shown), position, muted);
         }
@@ -999,7 +988,7 @@ impl<D: Driver> Controller<D> {
         let written = if folds {
             self.driver.set_endpoint_mute(&output, muted)
         } else {
-            self.write_volume(&output, position, muted)
+            self.write_volume(&output, position, muted, false)
         };
         live.owed = written.is_err() && live.heard.stand_in.is_some();
         if written.is_err() {
@@ -1059,13 +1048,20 @@ impl<D: Driver> Controller<D> {
         echo.wrote(written, now);
     }
 
-    /// Writes both parts of output `id`'s own volume that differ. The level
-    /// goes first, so an unmute never plays the old one.
-    fn write_volume(&mut self, id: &str, position: f64, muted: bool) -> Result<(), BackendError> {
+    /// Writes both parts of output `id`'s own volume that differ, or `both`
+    /// in any case. The level goes first, so an unmute never plays the old one.
+    fn write_volume(
+        &mut self,
+        id: &str,
+        position: f64,
+        muted: bool,
+        both: bool,
+    ) -> Result<(), BackendError> {
         // Where a write shows only later, the reading may be older than it.
         let asked = self.system_master.asked;
         let now = match self.driver.level_reads_back(position as f32) {
             Some(_) => None,
+            None if both => None,
             None => self.driver.endpoint_volume(id).ok().filter(|now| {
                 let now = reading_at(f64::from(now.level), now.muted);
                 asked.is_none_or(|asked| same(reading_at(asked.position, asked.muted), now))
@@ -1164,8 +1160,7 @@ impl<D: Driver> Controller<D> {
         }
         let shown = reading_at(reading.level.position, reading.muted);
         let own = own || self.system_master.echo.echoes(shown, now);
-        let was_db = live.master.level.db;
-        let leveled = was_db != reading.level.db;
+        let leveled = live.master.level.db != reading.level.db;
         let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
         if own {
@@ -1187,15 +1182,14 @@ impl<D: Driver> Controller<D> {
         self.system_master.port_swapped = self.system_master.port_swapped.filter(ports);
         if let Some(swapped) = self.system_master.port_swapped {
             self.system_master.port_swapped = Some(PortSwapped {
-                level: swapped.level || leveled,
                 mute: swapped.mute || muted,
                 moved: swapped.moved.filter(|_| !leveled),
                 ..swapped
             });
             if live.heard.streaming {
                 let mut kept = self.system_master.left(live);
-                if leveled {
-                    kept.gain_db = swapped.gain_db(kept.gain_db, reading.level.db - was_db);
+                if let Some(moved) = swapped.moved.filter(|_| leveled) {
+                    kept.gain_db = quieter(moved, kept.gain_db);
                 }
                 return self.port_arrives(live, kept);
             }
@@ -1323,6 +1317,11 @@ impl<D: Driver> Controller<D> {
                     if live.heard.stand_in.is_none() {
                         live.master.level.position = reading.level.position;
                         live.master.muted = reading.muted;
+                    } else if reading.muted && !live.master.muted {
+                        // The user's mute, which read like AudioSync's write.
+                        live.master.muted = true;
+                        live.ignored = None;
+                        self.show_on_stand_in(&mut live);
                     }
                 }
             }
@@ -1374,7 +1373,6 @@ impl<D: Driver> Controller<D> {
             let mut kept = self.system_master.left(&live);
             let mut swapped = PortSwapped {
                 at: now,
-                level: came,
                 mute: false,
                 moved: None,
             };
@@ -1385,7 +1383,6 @@ impl<D: Driver> Controller<D> {
                 swapped.mute = before.kept.silent && !live.is_silent();
                 kept.silent |= before.kept.silent;
                 if before.level {
-                    swapped.level = true;
                     swapped.moved = (!came).then_some(kept.gain_db);
                     kept.gain_db = if came {
                         quieter(before.kept.gain_db, kept.gain_db)
@@ -1516,7 +1513,7 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let shown = self.driver.endpoint_volume(&id);
-        let written = self.write_volume(&id, found.level, found.muted);
+        let written = self.write_volume(&id, found.level, found.muted, false);
         if written.is_ok()
             && let Some(mut live) = self.system_master.live.take()
         {
