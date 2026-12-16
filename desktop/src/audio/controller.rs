@@ -124,6 +124,8 @@ mod pair_no_evidence_tests;
 #[cfg(test)]
 mod sleep_idle_tests;
 #[cfg(test)]
+mod system_master_tests;
+#[cfg(test)]
 mod wake_close_tests;
 
 /// How often the debug log gets a status line while a session runs.
