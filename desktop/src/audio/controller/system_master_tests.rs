@@ -412,6 +412,206 @@ fn a_speaker_that_refuses_the_write_gets_the_stand_ins_slider_as_a_gain_on_every
     assert_eq!(backend.master_view().output, None);
 }
 
+/// The computer as the user leaves it on its slider: muted, or at 0.
+fn silence(backend: &mut MockBackend, id: &str, muted: bool) {
+    if muted {
+        backend.mute_output(id, true);
+    } else {
+        backend.set_output_level(id, 0.0);
+    }
+    backend.follow_volumes();
+}
+
+fn replug_speakers(backend: &mut MockBackend) {
+    backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+    follow_default(backend);
+}
+
+// covers: S505, S506
+#[test]
+fn a_silent_computer_stays_silent_when_its_speaker_is_unplugged_and_comes_back() {
+    for untagged in [false, true] {
+        for muted in [true, false] {
+            let mut backend = backend(untagged);
+            let _fakes = with_stand_in(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            let heard = gain_db(&backend, DESK);
+            silence(&mut backend, CABLE, muted);
+            backend.disconnect_output(SPEAKERS);
+            follow_default(&mut backend);
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "muted {muted}");
+            assert_eq!(volume(&mut backend, CABLE).1, muted);
+            replug_speakers(&mut backend);
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "muted {muted}");
+            assert_eq!(volume(&mut backend, SPEAKERS).1, muted);
+            if muted {
+                backend.mute_output(CABLE, false);
+                backend.follow_volumes();
+                near(gain_db(&backend, DESK), heard);
+            }
+        }
+    }
+}
+
+// covers: S506
+#[test]
+fn a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_once_it_is_back() {
+    for muted in [true, false] {
+        let (mut backend, ..) = started();
+        let heard = gain_db(&backend, DESK);
+        backend.disconnect_output(SPEAKERS);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+        silence(&mut backend, CABLE, muted);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "muted {muted}");
+        replug_speakers(&mut backend);
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.7, false));
+        assert_eq!(volume(&mut backend, CABLE), (0.7, false));
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "muted {muted}");
+        assert_eq!(backend.master_view().silence, MasterSilence::Held);
+        backend.set_output_level(CABLE, 0.4);
+        backend.follow_volumes();
+        near(gain_db(&backend, DESK), heard + position_db(40.0) - position_db(70.0));
+    }
+}
+
+// covers: S499, S506
+#[test]
+fn a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move() {
+    for stand_in in [true, false] {
+        for streams in [true, false] {
+            let mut backend = backend(false);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.5);
+            let fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            let heard = gain_db(&backend, DESK);
+            if !streams {
+                backend.stop();
+            }
+            let shown = if stand_in && streams { CABLE } else { SPEAKERS };
+            silence(&mut backend, shown, true);
+            backend.disconnect_output(SPEAKERS);
+            backend.set_default_output(HEADSET);
+            if let Some((fake, _)) = &fakes {
+                fake.0.borrow_mut().console = Some(HEADSET.to_owned());
+            }
+            follow_default(&mut backend);
+            if !streams {
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+            }
+            let case = format!("stand-in {stand_in}, streams {streams}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            assert_eq!(volume(&mut backend, HEADSET), (0.5, false), "{case}");
+            assert_eq!(backend.master_view().silence, MasterSilence::Held);
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            backend.set_master_volume(40.0);
+            near(gain_db(&backend, DESK), heard + position_db(40.0) - position_db(50.0));
+        }
+    }
+}
+
+// covers: S506
+#[test]
+fn a_move_while_nothing_streams_ends_the_wait_a_muted_output_left() {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.stop();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    backend.set_output_level(HEADSET, 0.4);
+    backend.follow_volumes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert!(gain_of(&backend, DESK).unwrap() > 0.0);
+}
+
+// covers: S506
+#[test]
+fn an_unmuted_jack_on_a_muted_output_keeps_the_others_silent() {
+    for streams in [true, false] {
+        for mute_first in [true, false] {
+            let mut backend = backend(false);
+            plug(&mut backend, form_factor::SPEAKERS);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            if !streams {
+                backend.stop();
+            }
+            silence(&mut backend, SPEAKERS, true);
+            if mute_first {
+                backend.mute_output(SPEAKERS, false);
+                backend.follow_volumes();
+                plug(&mut backend, form_factor::HEADPHONES);
+            } else {
+                plug(&mut backend, form_factor::HEADPHONES);
+                backend.follow_volumes();
+                backend.mute_output(SPEAKERS, false);
+            }
+            backend.follow_volumes();
+            if !streams {
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            let case = format!("streams {streams}, mute first {mute_first}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            assert_eq!(volume(&mut backend, SPEAKERS), (0.7, false), "{case}");
+            backend.set_master_volume(40.0);
+            assert!(gain_of(&backend, DESK).unwrap() > 0.0, "{case}");
+        }
+    }
+}
+
+// covers: S499
+#[test]
+fn a_mute_that_doesnt_read_for_a_moment_still_counts() {
+    let mut backend = backend(false);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, true);
+    backend.hide_mutes(true);
+    backend.set_output_level(SPEAKERS, 0.6);
+    backend.follow_volumes();
+    near(backend.master_volume(), 60.0);
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert_eq!(backend.master_view().silence, MasterSilence::Muted);
+    backend.hide_mutes(false);
+    backend.mute_output(SPEAKERS, false);
+    backend.follow_volumes();
+    assert!(gain_of(&backend, DESK).unwrap() > 0.0);
+}
+
+// covers: S498, S505
+#[test]
+fn a_silent_speaker_that_refuses_the_start_write_keeps_the_others_silent() {
+    for muted in [true, false] {
+        for stand_in_refuses in [false, true] {
+            let mut backend = backend(false);
+            let _fakes = with_stand_in(&mut backend);
+            silence(&mut backend, SPEAKERS, muted);
+            backend.refuse_volume_writes_to(SPEAKERS, true);
+            backend.refuse_volume_writes_to(CABLE, stand_in_refuses);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "muted {muted}");
+            if stand_in_refuses {
+                assert_eq!(backend.master_view().silence, MasterSilence::Held);
+            } else {
+                assert_eq!(volume(&mut backend, CABLE).1, muted);
+            }
+            backend.set_master_volume(30.0);
+            assert!(gain_of(&backend, DESK).unwrap() > 0.0);
+        }
+    }
+}
+
 // covers: S498
 #[test]
 fn a_write_refused_at_the_start_leaves_the_mirror_unused() {
@@ -852,6 +1052,10 @@ struct Walk {
     offset: Offset,
     /// The others' last gain above position 0, in dB.
     kept: f64,
+    /// The last default output went muted or at 0, and the user hasn't moved
+    /// the volume or unmuted since.
+    silent: bool,
+    unplugged: bool,
     writes: usize,
     steps: Vec<String>,
 }
@@ -895,6 +1099,8 @@ impl Walk {
             folding: None,
             offset: Offset::default(),
             kept: position_db(50.0),
+            silent: false,
+            unplugged: false,
             steps: vec![format!(
                 "untagged {untagged}, late {late}, stand-in {mirrored}"
             )],
@@ -932,7 +1138,7 @@ impl Walk {
         let (left, before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        match self.random.below(13) {
+        match self.random.below(14) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 if self.folding.is_none() {
@@ -955,6 +1161,7 @@ impl Walk {
                 self.steps.push(format!("the master to {to}"));
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 self.wanted = (to, false);
+                self.silent = false;
             }
             3 | 4 => {
                 let (id, to) = (self.shown(), self.random.position());
@@ -962,6 +1169,7 @@ impl Walk {
                 self.lands_first(id);
                 self.backend.set_output_level(id, to);
                 self.wanted = volume(&mut self.backend, id);
+                self.silent = false;
             }
             5 => {
                 let (id, muted) = (self.shown(), self.random.coin());
@@ -969,18 +1177,21 @@ impl Walk {
                 self.lands_first(id);
                 self.wanted = (volume(&mut self.backend, id).0, muted);
                 self.backend.mute_output(id, muted);
+                self.silent &= muted;
             }
             6 => {
                 let muted = self.random.coin();
                 self.steps.push(format!("the master's mute {muted}"));
                 self.backend.mute_master(muted);
                 self.wanted = ((self.backend.master_volume() / 100.0) as f32, muted);
+                self.silent &= muted;
             }
             7 if self.default == SPEAKERS => {
                 let (mut to, volume_first) = (self.random.position(), self.random.coin());
                 self.steps
                     .push(format!("another jack at {to}, volume first {volume_first}"));
                 self.lands();
+                self.leaves();
                 // At the same level no change says that its volume came.
                 if (level(&mut self.backend, SPEAKERS) as f32 - to).abs() < ROUNDED {
                     to = if to > 0.5 { to - 0.1 } else { to + 0.1 };
@@ -999,8 +1210,10 @@ impl Walk {
                 // A write sent to the old jack that lands on this one is a
                 // move of the master, after the arrival at `to`.
                 jack = Some(to);
+                let came = volume(&mut self.backend, SPEAKERS);
                 self.land_writes();
                 self.backend.follow_volumes();
+                self.silent &= came == volume(&mut self.backend, SPEAKERS);
                 self.backend.hold_ui_loop(LATE_WRITE * 2);
                 arrived = self.streams;
                 self.wanted = volume(&mut self.backend, SPEAKERS);
@@ -1008,9 +1221,18 @@ impl Walk {
             8 => {
                 self.steps.push("the other default output".to_owned());
                 self.lands();
+                self.leaves();
                 self.default = if self.default == SPEAKERS {
+                    if self.random.coin() {
+                        self.steps.push("the speakers are unplugged".to_owned());
+                        self.unplugged = true;
+                        self.backend.disconnect_output(SPEAKERS);
+                    }
                     HEADSET
                 } else {
+                    if self.unplugged {
+                        self.plug_in();
+                    }
                     SPEAKERS
                 };
                 self.backend.set_default_output(self.default);
@@ -1036,6 +1258,13 @@ impl Walk {
                 self.backend
                     .hold_ui_loop(std::time::Duration::from_millis(span));
             }
+            11 if self.streams && self.default == SPEAKERS && self.shown() == CABLE => {
+                self.unplugs_under_the_stand_in();
+                self.wanted = volume(&mut self.backend, SPEAKERS);
+                found = self.wanted.0;
+                follow_default(&mut self.backend);
+                arrived = true;
+            }
             _ => {
                 self.steps.push("a late write shows".to_owned());
                 self.backend.apply_late_write();
@@ -1050,6 +1279,76 @@ impl Walk {
             self.arrives(fold.or(jack));
         }
         self.check();
+    }
+
+    /// The default output is about to go, or its jack to change.
+    fn leaves(&mut self) {
+        let (position, muted) = volume(&mut self.backend, self.default);
+        if (muted || position == 0.0) && (self.streams || self.last.is_some()) {
+            self.silent = true;
+        }
+    }
+
+    /// The speakers come back, at the volume they had, and at times unmuted.
+    fn plug_in(&mut self) {
+        self.unplugged = false;
+        self.backend
+            .connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+        plug(&mut self.backend, JACKS[self.jack]);
+        let unmuted = self.random.coin();
+        self.steps
+            .push(format!("the speakers are back, unmuted {unmuted}"));
+        if unmuted {
+            self.backend.mute_output(SPEAKERS, false);
+        }
+    }
+
+    /// The speakers go while the stand-in is the default output, which the
+    /// user may move meanwhile, and come back.
+    fn unplugs_under_the_stand_in(&mut self) {
+        self.steps
+            .push("the speakers are unplugged under the stand-in".to_owned());
+        self.lands();
+        self.leaves();
+        self.folding = None;
+        self.backend.disconnect_output(SPEAKERS);
+        follow_default(&mut self.backend);
+        self.land_writes();
+        self.backend.hold_ui_loop(LATE_WRITE * 2);
+        self.backend.follow_volumes();
+        self.check_stand_in();
+        if self.random.coin() {
+            let (to, muted) = (self.random.position(), self.random.coin());
+            self.steps
+                .push(format!("the system's slider to {to}, then muted {muted}"));
+            self.backend.set_output_level(CABLE, to);
+            self.backend.follow_volumes();
+            self.backend.mute_output(CABLE, muted);
+            self.backend.follow_volumes();
+            self.silent = false;
+            self.check_stand_in();
+            self.silent = muted || to == 0.0;
+            if to > 0.0 {
+                self.kept = position_db(f64::from(to) * 100.0);
+            }
+        }
+        self.plug_in();
+    }
+
+    /// The stand-in's slider is a gain on every speaker.
+    fn check_stand_in(&mut self) {
+        let (position, muted) = volume(&mut self.backend, CABLE);
+        let gain = gain_of(&self.backend, DESK).unwrap();
+        if self.silent || muted || position == 0.0 {
+            assert_eq!(gain, 0.0, "the computer is silent");
+            return;
+        }
+        let others = 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0);
+        let law = position_db(f64::from(position) * 100.0);
+        assert!(
+            others <= law + STEP_DB,
+            "the others play at {others} dB where the stand-in gives {law}"
+        );
     }
 
     /// The default output and its jack.
@@ -1075,6 +1374,9 @@ impl Walk {
 
     /// The fold's level may show for a moment only, before a later write.
     fn fold_lands(&mut self) {
+        if self.folding.is_none() {
+            return;
+        }
         let position = level(&mut self.backend, self.default) as f32;
         let shows = |to: f32| (to - position).abs() < ROUNDED;
         if self.folding.is_some_and(shows) {
@@ -1201,6 +1503,10 @@ impl Walk {
         let Some(gain) = gain_of(&self.backend, DESK) else {
             return;
         };
+        assert!(
+            !self.silent || gain == 0.0,
+            "the others play although the last default output went silent"
+        );
         let others = 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0);
         let held = self.backend.master_view().silence == MasterSilence::Held;
         // The device's rounding, at the arrival and now.

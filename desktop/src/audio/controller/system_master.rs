@@ -23,6 +23,8 @@ use std::time::{Duration, Instant};
 pub struct MasterReading {
     pub level: Level,
     pub muted: bool,
+    /// Whether `muted` was read, beside a level that was.
+    pub mute_known: bool,
     /// The lowest level above position 0, in dB.
     pub lowest_db: f64,
 }

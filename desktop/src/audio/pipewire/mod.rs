@@ -206,6 +206,7 @@ mod driver {
             Ok(MasterReading {
                 level: graph::system_level(volume.level),
                 muted: volume.muted,
+                mute_known: true,
                 lowest_db: position_db(1.0),
             })
         }

@@ -4850,6 +4850,14 @@ The Mac (logic suite):
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
+| a_silent_computer_stays_silent_when_its_speaker_is_unplugged_and_comes_back (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
+| a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_once_it_is_back (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
+| a_move_while_nothing_streams_ends_the_wait_a_muted_output_left (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| an_unmuted_jack_on_a_muted_output_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_mute_that_doesnt_read_for_a_moment_still_counts (`desktop/src/audio/controller/system_master_tests.rs`) | S499 |
+| a_silent_speaker_that_refuses_the_start_write_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S498, S505 |
+| a_mute_that_doesnt_read_leaves_the_masters_level_readable (`desktop/src/audio/wasapi/volume.rs`) | S499 |
 | a_level_set_keeps_the_balance_of_the_channels (`desktop/src/audio/pipewire/graph.rs`) | S496 |
 | the_balance_is_learned_from_the_user_and_never_from_a_write_of_ours (`desktop/src/audio/pipewire/graph.rs`) | S496 |
 | a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink (`desktop/src/audio/pipewire/live_tests.rs`) | S495, S496, S497 |

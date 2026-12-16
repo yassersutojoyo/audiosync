@@ -161,6 +161,10 @@ struct DeviceVolumes {
     step_db: BTreeMap<String, f64>,
     /// Writes fail with this error.
     write_error: Option<BackendError>,
+    /// The outputs that refuse every write to their volume.
+    refusing: BTreeSet<String>,
+    /// The mutes don't read beside the levels in dB.
+    hides_mutes: bool,
     /// Calls on the outputs' own volumes (listener registrations, reads and
     /// writes) don't answer in time, as while Windows audio hangs.
     stall: bool,
@@ -742,6 +746,9 @@ impl MockDriver {
         if !self.is_connected(&id) {
             return Err(BackendError::DeviceGone);
         }
+        if self.device_volumes.refusing.contains(&id) {
+            return Err(BackendError::DeviceBusy);
+        }
         let now = self.channel_clock();
         let volumes = &mut self.device_volumes;
         let channels = match (&write, volumes.channels.get_mut(&id)) {
@@ -991,7 +998,8 @@ impl Driver for MockDriver {
                 position,
                 db: position_db(position * 100.0),
             },
-            muted: volume.muted,
+            muted: volume.muted && !self.device_volumes.hides_mutes,
+            mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
         })
     }
@@ -1818,6 +1826,21 @@ impl Controller<MockDriver> {
     /// work again with `None`.
     pub fn refuse_volume_writes(&mut self, error: Option<BackendError>) {
         self.driver_mut().device_volumes.write_error = error;
+    }
+
+    /// Makes the mutes not read beside the levels in dB, or read again.
+    pub fn hide_mutes(&mut self, hide: bool) {
+        self.driver_mut().device_volumes.hides_mutes = hide;
+    }
+
+    /// Has output `id` refuse every write to its own volume, or take them.
+    pub fn refuse_volume_writes_to(&mut self, id: &str, refuse: bool) {
+        let refusing = &mut self.driver_mut().device_volumes.refusing;
+        if refuse {
+            refusing.insert(id.to_owned());
+        } else {
+            refusing.remove(id);
+        }
     }
 
     /// The outputs with a volume listener and the writes to their volumes,

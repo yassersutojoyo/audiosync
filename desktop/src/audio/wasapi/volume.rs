@@ -141,6 +141,7 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
             db,
         },
         muted,
+        mute_known: true,
         lowest_db: lowest,
     })
 }
@@ -1059,6 +1060,22 @@ mod tests {
         let silent = at(0.0).expect("position 0 is enough");
         assert_eq!(silent.level.position, 0.0);
         assert_eq!(at(0.5), Err(BackendError::UnsupportedFormat));
+    }
+
+    // covers: S499
+    #[test]
+    fn a_mute_that_doesnt_read_leaves_the_masters_level_readable() {
+        let failed = BackendError::System {
+            call: "IAudioEndpointVolume::GetMute",
+            code: 0x8000_4005_u32 as i32,
+        };
+        let reading = read_master(&FakeControl {
+            muted: Err(failed),
+            level: Ok(0.0),
+        });
+        let reading = reading.expect("the level reads");
+        assert_eq!(reading.level.position, 0.0);
+        assert!(!reading.mute_known);
     }
 
     // covers: S194
