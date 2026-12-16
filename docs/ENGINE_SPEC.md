@@ -4816,12 +4816,16 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | system master: raising an output found at 0 brings the others in | S506 |
 | system master: at master N every speaker keeps its gain until the output shows the lower volume | S502 |
 | system master: the slider stays where it was put | S493, S500 |
-| system master: an output that shows nothing for a while keeps the rest on its row | S502 |
-| system master: and when the lower volume shows after all, it is AudioSync's own and lowers nothing twice | S502 |
+| system master: an output that shows nothing for a while keeps every gain | S502 |
+| system master: and when the lower volume shows, it is AudioSync's own and lowers nothing twice | S502 |
+| system master: an output that rounds a small fold back to where it was keeps the rest on its row | S502 |
+| system master: and the next volume-down is the user's | S500, S502 |
 | system master: the next move is the user's | S500, S502 |
 | system master: a move before the lower volume shows waits for it | S500, S502 |
 | system master: and then carries the others from there | S500, S502 |
 | system master: a stop before the lower volume shows doesn't lower it again at the next start | S502 |
+| system master: a stop and a start before the lower volume shows raise no speaker | S502, S506 |
+| system master: and once it shows, every speaker is where it was | S502, S506 |
 | system master: nor does a change of the default output before it shows | S502, S506 |
 | system master: a new speaker switched on before the lower volume shows gets the row for the old master's gain | S502, S503 |
 | system master: an output with no lowest dB is lowered like any other | S500, S502 |
@@ -4829,6 +4833,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | system master: the slider keeps the balance of an output with one volume per channel | S493 |
 | system master: also through 0 | S493 |
 | system master: and where the louder channel is at its top | S493 |
+| system master: a drag over an output that shows one channel late keeps the balance | S493 |
+| system master: a balance set in macOS is kept from then on | S493 |
+| system master: a channel that rounds to 0 at a low volume comes back with the next move | S493 |
 | system master: plugging headphones into the jack moves no other speaker, N | S506 |
 | system master: and the next move carries them, N | S506 |
 | system master: nor does unplugging them between sessions, N | S506 |
@@ -4837,6 +4844,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | system master: or else the last one the master had on any output | S493 |
 | system master: a drag down to 0 leaves the last level at 5 or above, also after a restart | S493 |
 | system master: after an old master of 0 unmuting doesn't jump to the level macOS had | S493 |
+| system master: in N random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays | S493, S500, S502, S506 |
 | system master: a new speaker starts as loud as row 60 with no gain on top, on the network and on this Mac | S503 |
 | system master: the default output gets its row from the fold alone | S503 |
 | system master: under a low volume a new speaker's row stops at 100 | S503 |
