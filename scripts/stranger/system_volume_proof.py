@@ -10,7 +10,7 @@ A 1 kHz tone plays to whatever the default output is; each output is recorded
 as 10 ms blocks of what it plays, in dB against the tone.
 
   system_volume_proof.py --a ID --b ID --c ID --app EXE --work DIR
-                         [--receiver COMMAND] [--rows 6,1,4,5] [--new-rules]
+                         [--receiver COMMAND] [--rows 6,1,4,5] [--new-rules] [--only-receiver]
                          [--monitor-before-volume]
 
 Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
@@ -158,6 +158,9 @@ class Host:
     def state(self):
         status, text = self.remote.call("GET", "/api/state")
         return json.loads(text) if status == 200 else None
+
+    def start_recorders(self):
+        """Linux records for the whole run."""
 
     def fresh(self, settings):
         """The app gone and the settings file as an earlier version left it."""
@@ -593,12 +596,22 @@ def make_windows():
             self.data = os.path.join(os.environ["LOCALAPPDATA"], "AudioSync")
             self.log = os.path.join(os.environ["TEMP"], "audiosync-debug.log")
             self.enumerator = devices()
-            self.recorders = {}
-            for name, sink in self.ids.items():
-                self.recorders[start_recorder(self.recordings[name], sink).pid] = f"recorder-{name}"
+            self.recorders = []
+            self.start_recorders()
             self.player = self.starter = None
             self.starter_sink, self.starter_kind = None, "start"
             self.play_again()
+
+        def start_recorders(self):
+            if not self.recorders:
+                self.recorders = [(name, start_recorder(self.recordings[name], sink))
+                                  for name, sink in self.ids.items()]
+
+        def stop_recorders(self):
+            for _, process in self.recorders:
+                process.kill()
+                process.wait(10)
+            self.recorders = []
 
         def play_again(self):
             if not self.player or self.player.poll() is not None:
@@ -646,12 +659,28 @@ def make_windows():
         def label(self, sink):
             return next((name for name, found in self.ids.items() if found == sink), f"other-{(sink or 'none')[-7:-1]}")
 
+        def process_names(self):
+            names = {process.pid: f"recorder-{name}" for name, process in self.recorders}
+            names |= {self.player.pid: "player", self.app.pid: "app"}
+            if self.starter:
+                names[self.starter.pid] = "launcher"
+            return names
+
+        def routes(self, lines):
+            """When and how each of these log lines says the whole system is captured."""
+            names, told = self.process_names(), []
+            for line in lines:
+                if "whole system: captured" in line:
+                    at = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp()
+                    apps = line.split("processes [")[1].split("]")[0].split(", ") if "processes [" in line else []
+                    told.append((at, "+".join(["endpoint" if "from endpoint" in line else "process-loopback-alone",
+                                               *(names.get(int(pid), pid) for pid in apps)])))
+            return told
+
         def playing(self):
             """The processes with an active session on each output and the peak each meter reads, the
             output's own first, as AudioSync tells a player from a recorder by them."""
-            names = {**self.recorders, self.player.pid: "player", self.app.pid: "app"}
-            if self.starter:
-                names[self.starter.pid] = "launcher"
+            names = self.process_names()
 
             def peak(meter):
                 read = c_float()
@@ -784,6 +813,7 @@ class Proof:
     def __init__(self, host, options):
         self.host = host
         self.new_rules = options.new_rules
+        self.only_receiver = options.only_receiver
         self.out = open(os.path.join(options.work, "rows.txt"), "a", encoding="utf-8")
         self.failed = False
         self.names = [name for name in "AB" if name in host.ids]
@@ -838,6 +868,7 @@ class Proof:
         host = self.host
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": master,
                     "outputs": {host.ids[n]: {"enabled": True, "volume": row, "delay_ms": 0} for n in "AB" if n in host.ids}})
+        host.start_recorders()
         for name, level in (("A", volume), ("B", 1.0), ("C", 0.4)):
             if name not in host.ids:
                 continue
@@ -851,6 +882,8 @@ class Proof:
         if volume > 0 and abs(heard - host.volume_db(host.ids["A"])) > 0.5:
             host.save_state("the tone before AudioSync starts")
             raise RuntimeError(f"the tone plays at {heard:.2f} dB on the default output before AudioSync starts")
+        if self.only_receiver:
+            host.stop_recorders()
         host.set_mute(host.ids["A"], mute)
         time.sleep(1)
 
@@ -931,6 +964,7 @@ class Proof:
         steps["launcher_on_default"] = default == launcher
         steps["launcher_plays_on"] = next(name for name, sink in host.ids.items() if sink == launcher)
         self.line(f"PLAYING {host.playing()}")
+        steps["route"] = ",".join(route for _, route in host.routes(host.new_log_lines(0)[1])) or "not-told"
         time.sleep(10)
         steps[f"{heard}_end"] = host.played(heard.upper())
         climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
@@ -1079,7 +1113,8 @@ class Proof:
         host = self.host
         self.set_up(0.7)
         host.launch()
-        seen, _ = host.new_log_lines(0)
+        seen, lines = host.new_log_lines(0)
+        self.line(f"ROUTE at the start: {','.join(route for _, route in host.routes(lines)) or 'not told'}")
         stuck = {f"{who}_{name}": 0 for who in self.names for name in "CA"}
         late, longest = [], dict.fromkeys(stuck, 0.0)
         for number in range(1, 2 * ROUND_TRIPS + 1):
@@ -1102,11 +1137,7 @@ class Proof:
                 told.append(f"{who} gap_ms={gap:.0f} blocks={len(recording.span(began, end))} "
                             f"{'SILENT TO THE END' if silent else 'plays'}")
             seen, lines = host.new_log_lines(seen)
-            routes = []
-            for line in lines:
-                if "whole system: captured" in line:
-                    at = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp()
-                    routes.append(f"{1000 * (at - changed):.0f}:{'endpoint' if 'from endpoint' in line else 'processes'}")
+            routes = [f"{1000 * (at - changed):.0f}:{route}" for at, route in host.routes(lines)]
             self.line(f"SWITCH {number:02} to={name} {'; '.join(told)}; player_ms={follows:.0f} "
                       f"route_ms={','.join(routes) or 'none'}")
             if max(recording.longest_gap(began, end) for recording in map(host.recordings.get, self.names)) > 250:
@@ -1187,6 +1218,8 @@ class Proof:
         self.host.start_receiver()
         if "R" in self.host.recordings:
             self.names.append("R")
+        if self.only_receiver:
+            self.names = ["R"]
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges]],
@@ -1229,6 +1262,8 @@ def main():
     parser.add_argument("--receiver", default="")
     parser.add_argument("--rows", default="6,1,4,5")
     parser.add_argument("--new-rules", action="store_true")
+    # Windows: without this script's recorders beside AudioSync, which it captures as it would an app.
+    parser.add_argument("--only-receiver", action="store_true")
     # Linux: the outputs' monitors carry the sound before the volume, as a real card's do.
     parser.add_argument("--monitor-before-volume", action="store_true")
     options = parser.parse_args()
