@@ -17,6 +17,7 @@ param(
   # The local outputs aren't recorded while AudioSync runs.
   [switch] $OnlyReceiver,
   # With one card: C is VB-CABLE's 16-channel output, since machines with two cards are lost.
+  # Not for row 8: it shares one stream with the output AudioSync moves the default to.
   [switch] $CableAsC
 )
 $ErrorActionPreference = 'Stop'

@@ -674,7 +674,7 @@ def make_windows():
                     at = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp()
                     apps = line.split("processes [")[1].split("]")[0].split(", ") if "processes [" in line else []
                     told.append((at, "+".join(["endpoint" if "from endpoint" in line else "process-loopback-alone",
-                                               *(names.get(int(pid), pid) for pid in apps)])))
+                                               *(names.get(int(pid), pid) for pid in apps if pid)])))
             return told
 
         def playing(self):

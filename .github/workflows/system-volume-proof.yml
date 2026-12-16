@@ -108,7 +108,7 @@ jobs:
         build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49826305761"]') }}
         rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4d"]' || '["6","1","4c,4d","5","8"]') }}
         # More than once, since most machines with two test cards are lost; each prints as it goes.
-        take: ${{ fromJSON(github.event_name == 'push' && '[1,3,4,5,6,7]' || '[1,2,3,4]') }}
+        take: ${{ fromJSON(github.event_name == 'push' && '[1,2,3,4,5,6,7]' || '[1,2,3,4]') }}
         exclude:
           - {rows: '8', take: 1}
           - {rows: '8', take: 3}
@@ -118,9 +118,9 @@ jobs:
       # Three test cards lost most runners. The AirPlay receiver is the second
       # speaker; a second card is an output AudioSync doesn't play on.
       # Row 8 has its launcher there, and beside AudioSync's copy in takes 2 and 4.
-      # Takes 6 and 7 have VB-CABLE's second output there instead of a card.
-      CARDS: ${{ (matrix.take >= 6 || matrix.rows == '8' && (matrix.take == 2 || matrix.take == 4)) && '1' || '2' }}
-      CABLE_AS_C: ${{ matrix.take >= 6 }}
+      # Takes 6 and 7 of the other rows have VB-CABLE's second output there instead of a card.
+      CARDS: ${{ (matrix.rows != '8' && matrix.take >= 6 || matrix.rows == '8' && (matrix.take == 2 || matrix.take == 4)) && '1' || '2' }}
+      CABLE_AS_C: ${{ matrix.rows != '8' && matrix.take >= 6 }}
       # Without the script's recorders, which AudioSync captures as apps.
       ONLY_RECEIVER: ${{ matrix.take == 3 || matrix.take == 4 && matrix.rows == '8' || matrix.take == 7 }}
     permissions:
