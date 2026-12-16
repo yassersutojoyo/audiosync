@@ -2534,6 +2534,15 @@ impl MockBackend {
         };
     }
 
+    /// AudioSync's own master (S505) over the default output `output`.
+    #[cfg(test)]
+    pub fn set_own_master(&mut self, output: &str) {
+        self.state.master = MasterView {
+            own: Some(output.to_owned()),
+            ..MasterView::default()
+        };
+    }
+
     /// How far under their rows the other speakers play under that master.
     #[cfg(test)]
     pub fn set_others_under_db(&mut self, db: i32) {

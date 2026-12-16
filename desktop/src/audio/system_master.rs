@@ -120,9 +120,9 @@ pub struct MasterView {
     pub system: bool,
     /// The output whose own volume the master is.
     pub output: Option<String>,
-    /// The default output's volume can't be read, so the master is
+    /// The default output, while its volume can't be read and the master is
     /// AudioSync's own (S505).
-    pub own: bool,
+    pub own: Option<String>,
     pub silence: MasterSilence,
     /// How far under their rows the other speakers play, in whole dB, while
     /// the master is the system's volume and lets them sound.

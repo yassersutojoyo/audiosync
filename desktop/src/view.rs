@@ -8162,7 +8162,7 @@ fn master_note(
 
 /// Whose volume the master is, empty while the default output isn't listed.
 fn master_line(strings: &Strings<'_>, state: &AppState) -> SharedString {
-    if state.master.own {
+    if state.master.own.is_some() {
         return strings.get_master_own();
     }
     let shown = state.speakers.iter().map(|s| (&s.id, &s.name));
@@ -17814,6 +17814,26 @@ pub(crate) mod tests {
             .collect();
         assert!(!heights.is_empty(), "the speaker rows show");
         assert!(heights.iter().all(|h| *h == 36.0), "{heights:?}");
+    }
+
+    // covers: S493, S505
+    #[test]
+    fn under_its_own_master_the_main_window_says_which_output_has_no_volume() {
+        let mut backend = MockBackend::new();
+        let mut tv = backend.snapshot().speakers[0].clone();
+        tv.id = "lc:tv".to_owned();
+        tv.name = "TV".to_owned();
+        backend.add_speaker(tv);
+        backend.set_own_master("tv");
+        let app = app_over(backend);
+        app.refresh();
+        let why = if cfg!(target_os = "linux") {
+            "AudioSync's own. TV has no system volume."
+        } else {
+            "AudioSync's own. TV has no Windows volume."
+        };
+        assert_eq!(app.main.get_master_line(), why);
+        assert_eq!(app.flyout.get_master_line(), "AudioSync's own");
     }
 
     // covers: S493
