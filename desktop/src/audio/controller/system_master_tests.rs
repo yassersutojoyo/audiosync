@@ -1419,6 +1419,25 @@ fn a_small_step_made_while_closed_ends_the_wait() {
     }
 }
 
+// covers: S499, S506
+#[test]
+fn a_jack_found_muted_right_after_a_move_of_the_master_silences_the_others() {
+    let mut backend = backend(false);
+    plug(&mut backend, form_factor::SPEAKERS);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_master_volume(50.0);
+    let heard = gain_db(&backend, DESK);
+    plug(&mut backend, form_factor::HEADPHONES);
+    backend.set_output_level(SPEAKERS, 0.9);
+    backend.mute_output(SPEAKERS, true);
+    backend.follow_volumes();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert_eq!(backend.master_view().silence, MasterSilence::Muted);
+    backend.mute_master(false);
+    near(gain_db(&backend, DESK), heard);
+}
+
 struct Random(u64);
 
 impl Random {
