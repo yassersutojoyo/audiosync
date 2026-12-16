@@ -2379,6 +2379,10 @@ impl App {
             self.update(|b| b.mute_master(!silent));
             return;
         }
+        if state.master.silence == MasterSilence::Held {
+            self.update(|b| b.mute_master(false));
+            return;
+        }
         self.master_unmute.borrow_mut().muting(master);
         let muted = volume_waves(master) == 0;
         let target = if muted {

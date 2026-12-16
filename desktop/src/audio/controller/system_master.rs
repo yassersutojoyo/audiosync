@@ -79,6 +79,8 @@ const LATE_FOLD: Duration = Duration::from_secs(5);
 struct Asked {
     position: f64,
     muted: bool,
+    /// The output has shown it, so it lands on no other jack.
+    shown: bool,
     at: Duration,
 }
 
@@ -893,7 +895,7 @@ impl<D: Driver> Controller<D> {
             .is_some_and(|stored| stored.system_volume && stored.output.is_some());
         let mut held = false;
         if let Before::Same(saved) | Before::Changed(saved) = before {
-            held = saved.silent && (was_system || state.in_app > 0.0);
+            held = saved.silent;
             if was_system {
                 zero |= saved.silent && saved.position <= 0.0;
                 state.in_app = master_for_gain(saved.gain_db);
@@ -920,6 +922,7 @@ impl<D: Driver> Controller<D> {
                 && self.write_stand_in(&mut mirror, stand_in, position, muted)
         });
         held |= zero || (muted && !stands_in);
+        let position = if held && !stands_in { 0.0 } else { position };
         Live {
             heard,
             master: Master {
@@ -1011,6 +1014,7 @@ impl<D: Driver> Controller<D> {
         state.asked = Some(Asked {
             position,
             muted,
+            shown: false,
             at,
         });
         if let Ok(reading) = self.read_master(&output, muted) {
@@ -1025,6 +1029,9 @@ impl<D: Driver> Controller<D> {
         live.still_muted = reading.muted;
         let position = reading.level.position;
         live.late = self.system_master.awaits_other_than(position);
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.shown |= !live.late && asked.muted == reading.muted;
+        }
         let folding = self
             .system_master
             .fold
@@ -1411,7 +1418,7 @@ impl<D: Driver> Controller<D> {
             before: Before::Changed(kept),
             found: reading.level,
             // The jack's own mute counts, and one AudioSync asked for lands on it.
-            muted: reading.muted || asked.is_some_and(|asked| asked.muted),
+            muted: reading.muted || asked.is_some_and(|asked| asked.muted && !asked.shown),
             lowest_db: reading.lowest_db,
             folded: true,
             row: None,
@@ -1447,7 +1454,9 @@ impl<D: Driver> Controller<D> {
         {
             let last = stored.gain_db;
             stored.keep(master.saved(stored.saved()));
-            if live.late {
+            // Nor has a level the user may have left on the stand-in already.
+            let left = |ignored| !same(ignored, reading_at(master.level.position, master.muted));
+            if live.late || live.ignored.is_some_and(left) {
                 stored.gain_db = last;
             }
         }
@@ -1546,6 +1555,11 @@ impl<D: Driver> Controller<D> {
                 {
                     self.master_moved();
                 } else {
+                    if position > 0.0
+                        && let Some(stored) = &mut self.system_master.stored
+                    {
+                        stored.silent = false;
+                    }
                     self.set_others_master(position);
                 }
             }
@@ -1602,6 +1616,11 @@ impl<D: Driver> Controller<D> {
         };
         let master = live.master;
         if master.model == MasterModel::InAppMaster {
+            // It started at 0 after a silent output.
+            if !muted && master.held {
+                let level = master_for_gain(state.kept().gain_db);
+                self.move_master(system_unmute_to((level > 0.0).then_some(level), None));
+            }
             return;
         }
         // Under half a percent the windows show 0.
@@ -1625,7 +1644,7 @@ impl<D: Driver> Controller<D> {
             MasterSilence::Muted
         } else if system && master.level.position <= 0.0 {
             MasterSilence::Zero
-        } else if master.held && live.heard.streaming {
+        } else if master.held && (live.heard.streaming || !system) {
             MasterSilence::Held
         } else {
             MasterSilence::None
