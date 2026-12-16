@@ -21673,6 +21673,27 @@ do {
               "\(mac.volumeWrites) \(next.others) \(next.rows)")
     }
 
+    // covers: S502, S506 (killed before a fold is read back, the others held silent)
+    for (name, next) in [("", speakers), (", even when another output comes first", headphones)] {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.steps = 16
+        let app = FakeApp(mac, rows: ["built-in": 60], kept: MasterMemory(fresh: true))
+        app.master.start(headphones)
+        mac.change(52) { $0.muted = true }
+        mac.late = true
+        app.master.follow(speakers)
+        let again = app.relaunched()
+        mac.deliver()
+        let writes = mac.volumeWrites
+        again.master.follow(speakers)
+        again.master.follow(next)
+        mac.outputs[52]?.muted = false
+        again.master.start(next)
+        check(writes == 1 && mac.volumeWrites == 1 && again.others == 0,
+              "system master: a fold the output rounded is no move of the user's after a kill, so the others stay silent\(name)",
+              "\(writes) \(mac.volumeWrites) \(again.others)")
+    }
+
     // covers: S502 (a device that refuses the fold)
     do {
         let mac = macWith(0.9)
@@ -22168,8 +22189,12 @@ do {
             }
             /// Nothing streams: an output back at another level than it was left silent at was moved by the user.
             func reread() {
-                guard !streaming, readable, let kept, kept.silent, kept.key == key, abs(kept.position - level) > 1e-4 else { return }
-                endHold()
+                guard !streaming, readable, let last = kept, last.silent, last.key == key, abs(last.position - level) > 1e-4 else { return }
+                if let fold = left[key], isShown(fold) {   // AudioSync's own, as the output rounded it
+                    kept?.position = level
+                } else {
+                    endHold()
+                }
             }
             func moved(endsHold: Bool) {
                 guard !refuses else { return }
@@ -22408,13 +22433,14 @@ do {
                     kept?.gain = nil
                     kept?.silent = true
                 }
-                (streaming, ceiling, left) = (false, nil, [:])
+                (streaming, ceiling) = (false, nil)
                 app = app.relaunched()
                 mac.deliver()
                 ages = []
                 held = kept?.silent ?? false
                 app.master.follow(output)
                 reread()
+                left = [:]
             }
             /// The default output goes, and macOS picks another, in any order of notices.
             func unplug() {

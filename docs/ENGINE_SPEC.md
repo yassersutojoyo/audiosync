@@ -4864,6 +4864,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | system master: an output moved and muted while nothing plays, left for N and back, keeps the others silent | S506 |
 | system master: headphones in the jack of a muted Mac leave the others silent, N | S506 |
 | system master: AudioSync killed before the lower volume shows doesn't lower it again at the next launch | S502 |
+| system master: a fold the output rounded is no move of the user's after a kill, so the others stay silentN | S502, S506 |
 | system master: in N random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays | S493, S500, S502, S506 |
 | system master: a new speaker starts as loud as row 60 with no gain on top, on the network and on this Mac | S503 |
 | system master: the default output gets its row from the fold alone | S503 |
@@ -6060,7 +6061,7 @@ Terms of S493 to S507. The *default output* is the speaker the system sends its 
   1. The target is D_t = D(v) + min(0, g) + 60 log10(r/100).
   2. Only for a device with a row: when D_t is below D(v), the host lowers v once, to the highest level at or below D_t, and never raises it. It stops at the device's lowest level above position 0, which the host passes (`Arrival::lowest_db`), since position 0 would silence the others too; what is left of D_t stays on the row (step 3). Windows writes the dB and reads it back, one step down when the driver rounded up; Linux rounds the slider down to a whole percent, 1 % at the lowest, since 0 is silence, and leaves a slider found under 1 % where it is; the Mac writes the device's dB and waits up to 0.5 s for the device to show it, every speaker keeping the gain it had meanwhile; a level that shows after that is still AudioSync's own write, not a move by the user. A level read back within 0.001 dB of D_t counts as D_t, since the systems keep it as a 32-bit float.
   3. The device's row becomes 100. When the device can't go as low as D_t, the remainder stays on its row, rounded down, so nothing gets louder, and never under 1, since a row at 0 is silent.
-  4. K = min(0, g) - D(v'), v' being the volume after step 2, and the device is marked as folded. The mark is saved right after the write, before the device shows it, so an app killed in between doesn't fold again. The rows of the other speakers stay.
+  4. K = min(0, g) - D(v'), v' being the volume after step 2, and the device is marked as folded. The mark is saved right after the write, before the device shows it, so an app killed in between doesn't fold again, and a level the device rounded the fold to is no move of the user's at the next launch. The rows of the other speakers stay.
 
   At v' each other speaker then has min(0, g), exactly what it had, and the device plays as loud as it did at row r, or up to one step quieter. A device without a row (headphones, a new pick, a device that only played direct) gets row 100 and step 4, with v as found and never written. With g = 0 and r = 100 nothing is folded and K = -D(v).
 
