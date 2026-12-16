@@ -21587,6 +21587,23 @@ do {
         mac.change(41) { $0.position = 0.4 }
         check(app.others > 0, "system master: and the next move after it brings them back", "\(app.others)")
     }
+    for (name, plays) in [("moved", true), ("moved with the output still muted", false), ("left at 0", false),
+                          ("moved, but another output came first", false)] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.change(41) { $0.position = 0 }
+        app.master.stop()
+        let next = app.relaunched()
+        if name != "left at 0" { mac.outputs[41]?.position = 0.3 }
+        mac.outputs[41]?.muted = name == "moved with the output still muted"
+        if name != "moved, but another output came first" { next.master.follow(speakers) }
+        next.master.follow(headphones)
+        next.master.start(headphones)
+        check((next.others > 0) == plays && mac.volumeWrites == 0,
+              "system master: an output silent at the last stop and \(name) while AudioSync was closed counts as it was read, then another output",
+              "\(next.others)")
+    }
     for way in ["another output", "the jack, source first", "the jack, volume first"] {
         let mac = macWith(0.5)
         mac.outputs[41]?.source = 1
@@ -22147,7 +22164,12 @@ do {
             }
             func endHold() {
                 held = false
-                if !streaming, level > 0, kept?.gain?.isFinite == true { kept?.silent = false }
+                if !streaming, !isSilent, kept?.gain?.isFinite == true { kept?.silent = false }
+            }
+            /// Nothing streams: an output back at another level than it was left silent at was moved by the user.
+            func reread() {
+                guard !streaming, readable, let kept, kept.silent, kept.key == key, abs(kept.position - level) > 1e-4 else { return }
+                endHold()
             }
             func moved(endsHold: Bool) {
                 guard !refuses else { return }
@@ -22297,6 +22319,7 @@ do {
                 learn()
                 let wrote = perform("output \(next.uid) \(next.source ?? 0)", streaming ? .fold : .none) { app.master.follow(next) }
                 if streaming || (!readable && kept?.key != nil) { arrived(wrote, row: row) }
+                reread()
             }
             func settle() {
                 for _ in 0..<2 {   // a fold that lands can let a move of the user's go out
@@ -22311,6 +22334,7 @@ do {
                 app = app.relaunched()
                 (pending, left) = (nil, [:])
                 app.master.follow(output)
+                reread()
             }
             func set(_ level: Double, _ source: MasterSource) {
                 guard readable else {
@@ -22390,6 +22414,7 @@ do {
                 ages = []
                 held = kept?.silent ?? false
                 app.master.follow(output)
+                reread()
             }
             /// The default output goes, and macOS picks another, in any order of notices.
             func unplug() {
@@ -22480,6 +22505,7 @@ do {
                 examine()
                 sinceJack = 0
                 if isUnclear || held { pass(0.75) }
+                reread()
             }
 
             func run() -> String? {
