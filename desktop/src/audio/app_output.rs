@@ -11,6 +11,7 @@
 //! which tests drive with fakes.
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +77,16 @@ pub struct Previous {
     /// endpoint still restores it; empty in a record written before it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
+    /// When the move was recorded, in seconds since 1970; 0 in a record
+    /// written before it.
+    #[serde(default)]
+    pub recorded: u64,
+}
+
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
 }
 
 impl Previous {
@@ -293,6 +304,7 @@ impl AppRedirect {
                 read(endpoints, Role::Multimedia),
             ) {
                 (Ok(console), Ok(multimedia)) => Previous {
+                    recorded: now_secs(),
                     exe: exe.clone(),
                     path: process.path.clone(),
                     console,
@@ -699,6 +711,7 @@ pub(crate) mod tests {
         assert_eq!(
             record.apps,
             vec![Previous {
+                recorded: record.apps[0].recorded,
                 exe: "C:/Apps/Spotify.exe".into(),
                 path: String::new(),
                 console: String::new(),
@@ -878,6 +891,62 @@ pub(crate) mod tests {
         );
         assert_eq!(fake.output(&running.path, Role::Console), "");
         assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn a_record_without_paths_tries_the_process_still_on_the_silent_endpoint_first() {
+        let moved = player_at(10, "C:/Apps/player.exe");
+        let other = player_at(20, "C:/Other/player.exe");
+        let (_, mut fake, mut store) = world(&[moved.clone(), other.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        store.record.as_mut().unwrap().apps[0].path.clear();
+        AppRedirect::default().restore_at_launch(&mut fake, &mut store, &[other, moved.clone()]);
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_whose_path_cant_be_read_any_more_is_put_back() {
+        let here = std::env::current_exe().unwrap();
+        let moved = player_at(10, &here.to_string_lossy());
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&moved));
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        redirect.restore(&mut fake, &mut store, &[process(10, "player.exe")]);
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    /// Whether the record of an app moved from `path` is kept once it is
+    /// closed.
+    fn kept_when_closed(path: &str) -> bool {
+        let moved = player_at(10, path);
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&moved));
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, &[moved]);
+        redirect.restore(&mut fake, &mut store, &[]);
+        store.record.is_some()
+    }
+
+    // covers: S471
+    #[test]
+    fn an_uninstalled_app_leaves_the_record() {
+        let here = std::env::current_exe().unwrap();
+        let drive = here.ancestors().last().unwrap().to_string_lossy();
+        assert!(kept_when_closed(&here.to_string_lossy()));
+        assert!(!kept_when_closed(&format!(
+            "{drive}no-such-folder/player.exe"
+        )));
+        let absent = r"\\?\Volume{00000000-0000-0000-0000-000000000000}\player.exe";
+        assert!(kept_when_closed(absent), "its drive isn't there");
+        let store_app = format!(r"{drive}Program Files\WindowsApps\Gone_1.0_x64\player.exe");
+        assert!(
+            kept_when_closed(&store_app),
+            "an update replaced its folder"
+        );
     }
 
     #[test]

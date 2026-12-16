@@ -577,6 +577,18 @@ mod tests {
 
     // covers: S484
     #[test]
+    fn reading_a_record_writes_the_sign_in_entry_anew() {
+        let (log, mut store) = signed_in(false);
+        store.load().unwrap();
+        assert!(log.lock().unwrap().is_empty(), "no record");
+        store.save(Some(&a_record())).unwrap();
+        log.lock().unwrap().clear();
+        store.load().unwrap();
+        assert_eq!(*log.lock().unwrap(), ["entry written"]);
+    }
+
+    // covers: S484
+    #[test]
     fn the_sign_in_entry_stays_while_the_other_record_is_on_disk() {
         let (log, mut store) = signed_in(true);
         store.save(Some(&a_record())).unwrap();

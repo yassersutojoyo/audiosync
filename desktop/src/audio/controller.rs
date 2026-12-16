@@ -8273,6 +8273,7 @@ mod tests {
         let record = AppRecord {
             original,
             calls: vec![Previous {
+                recorded: 0,
                 exe: "call.exe".into(),
                 path: String::new(),
                 console: String::new(),
@@ -8646,6 +8647,7 @@ mod tests {
         let record = AppRecord {
             silent: silent.clone(),
             apps: vec![Previous {
+                recorded: 0,
                 exe: "player.exe".into(),
                 path: String::new(),
                 console: String::new(),
@@ -8686,6 +8688,7 @@ mod tests {
         let record = AppRecord {
             original: headset.clone(),
             calls: vec![Previous {
+                recorded: 0,
                 exe: "call.exe".into(),
                 path: String::new(),
                 console: String::new(),
@@ -8722,6 +8725,7 @@ mod tests {
         with_switch(&mut backend);
         let gone = render_interface("{0.0.0.00000000}.gone-cable");
         let ghost = Previous {
+            recorded: 1,
             exe: "ghost.exe".into(),
             path: String::new(),
             console: String::new(),
@@ -8757,6 +8761,7 @@ mod tests {
         let record = AppRecord {
             silent: silent.clone(),
             apps: vec![Previous {
+                recorded: 0,
                 exe: "player.exe".into(),
                 path: String::new(),
                 console: String::new(),
@@ -8774,6 +8779,60 @@ mod tests {
         backend.add_app(PLAYER_PID, "player.exe");
         assert!(!backend.retry_recorded_apps());
         assert_eq!(player_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guard_stops_waiting_thirty_days_after_the_move_and_keeps_the_record() {
+        let days_ago = |days: u64| {
+            let mut backend = backend();
+            backend.quit_app(PLAYER_PID);
+            let moved = Previous {
+                recorded: crate::audio::app_output::now_secs() - days * 24 * 60 * 60,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: String::new(),
+            };
+            let record = AppRecord {
+                silent: render_interface(switch_fakes::CABLE),
+                apps: vec![moved],
+                ..AppRecord::default()
+            };
+            let (_, store) = with_app_outputs(&mut backend, Some(record));
+            let waits = backend.retry_recorded_apps();
+            let kept = store.0.borrow().record.is_some();
+            (waits, kept)
+        };
+        assert_eq!(days_ago(29), (true, true));
+        assert_eq!(days_ago(31), (false, true));
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guard_stops_waiting_for_an_app_uninstalled_meanwhile() {
+        let name = format!("audiosync-uninstalled-{}.exe", std::process::id());
+        let file = std::env::temp_dir().join(&name);
+        std::fs::write(&file, "").unwrap();
+        let mut backend = backend();
+        let record = AppRecord {
+            silent: render_interface(switch_fakes::CABLE),
+            apps: vec![Previous {
+                recorded: 0,
+                exe: name,
+                path: file.to_string_lossy().into_owned(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: String::new(),
+            }],
+            ..AppRecord::default()
+        };
+        let (_, store) = with_app_outputs(&mut backend, Some(record));
+        assert!(backend.retry_recorded_apps(), "a record with no date waits");
+        std::fs::remove_file(&file).unwrap();
+        assert!(!backend.retry_recorded_apps());
         assert_eq!(store.0.borrow().record, None);
     }
 
