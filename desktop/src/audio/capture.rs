@@ -295,7 +295,8 @@ pub struct SystemRoute {
 /// process loopback of each process that plays on another endpoint. `None`,
 /// process loopback without AudioSync's tree, when that endpoint isn't
 /// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
-/// captured on its own also plays there, or the trees would not fit one mix.
+/// captured on its own also plays there or holds AudioSync, or the trees
+/// would not fit one mix.
 pub fn system_route(
     audio: &[EndpointAudio],
     own_pid: u32,
@@ -325,7 +326,9 @@ pub fn system_route(
             if apps.contains(&pid) {
                 continue;
             }
-            if there.iter().any(|&played| processes.in_tree(played, pid)) {
+            if processes.in_tree(own_pid, pid)
+                || there.iter().any(|&played| processes.in_tree(played, pid))
+            {
                 return None;
             }
             apps.push(pid);
