@@ -297,3 +297,17 @@ fn an_output_change_drops_the_factor_at_once_and_ramps_the_rise_without_a_click(
     processor.process(&mut block);
     assert_eq!(&block[2 * span..], &input[..input.len() - 2 * span]);
 }
+
+// covers: S492, S26
+#[test]
+fn summed_frames_over_full_scale_are_limited_and_the_rest_pass_bit_identical() {
+    let (_, mut summed) = equalizer();
+    summed.set_summed(true);
+    let hot = run(&mut summed, 1000.0, 2.8);
+    let peak = hot.iter().fold(0.0f32, |peak, &x| peak.max(x.abs()));
+    assert!(peak <= 1.0, "summed frames left at {peak}");
+    let (_, mut plain) = equalizer();
+    let (_, mut summed) = equalizer();
+    summed.set_summed(true);
+    assert_eq!(run(&mut plain, 1000.0, 0.9), run(&mut summed, 1000.0, 0.9));
+}

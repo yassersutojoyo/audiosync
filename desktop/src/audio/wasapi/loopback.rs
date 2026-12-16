@@ -1458,7 +1458,7 @@ fn run_mix(
     ready: Ready<CaptureAttempt>,
 ) {
     let mut converter = match CaptureConverter::new(MIX_FORMAT, writer, equalizer, feeds) {
-        Ok(converter) => converter.counting(Arc::clone(counters)),
+        Ok(converter) => converter.summing(true).counting(Arc::clone(counters)),
         Err(error) => return ready.fail(error),
     };
     let mut frequency = 0_i64;

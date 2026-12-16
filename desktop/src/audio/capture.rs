@@ -926,12 +926,21 @@ impl CaptureConverter {
 
     /// The converter folding every channel, placed by speaker mask `mask`,
     /// to stereo (S492), instead of reading a pair; `None` reads the pair.
+    /// A fold's frames all go through the limiter as touched.
     #[cfg_attr(
         all(not(windows), not(test)),
         allow(dead_code, reason = "only the WASAPI loopback folds")
     )]
     pub fn folding(mut self, mask: Option<u32>) -> CaptureConverter {
         self.fold = mask;
+        self.summing(mask.is_some())
+    }
+
+    /// The converter handing on sums of several channels or streams (a
+    /// fold, a mix of apps, PipeWire's port links), every frame of which the
+    /// limiter treats as touched (S492, S26).
+    pub fn summing(mut self, summed: bool) -> CaptureConverter {
+        self.equalizer.set_summed(summed);
         self
     }
 
