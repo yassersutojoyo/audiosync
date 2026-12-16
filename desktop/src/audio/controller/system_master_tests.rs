@@ -1635,13 +1635,17 @@ fn a_level_passed_before_the_stand_ins_own_move_is_known_is_no_gain_to_keep() {
 fn a_move_of_the_stand_in_right_after_the_start_reaches_the_speaker() {
     let mut backend = backend(true);
     let _fakes = with_stand_in(&mut backend);
+    backend.delay_volume_writes();
     backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    // Where it was before AudioSync's write, which may still show.
+    backend.apply_late_writes_to(CABLE);
+    // Back where it was before AudioSync's write was read as shown.
     backend.set_output_level(CABLE, 0.33);
     backend.follow_volumes();
     backend.hold_ui_loop(LATE_WRITE * 2);
     backend.follow_volumes();
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
     near(level(&mut backend, SPEAKERS), 0.33);
 }
 
