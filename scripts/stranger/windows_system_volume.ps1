@@ -4,7 +4,7 @@
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
-#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver]
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver] [-CableAsC]
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
@@ -15,7 +15,9 @@ param(
   [ValidateSet(1, 2, 3)] [int] $Cards = 3,
   [switch] $NewRules,
   # The local outputs aren't recorded while AudioSync runs.
-  [switch] $OnlyReceiver
+  [switch] $OnlyReceiver,
+  # With one card: C is VB-CABLE's 16-channel output, since machines with two cards are lost.
+  [switch] $CableAsC
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs drivers and changes volumes and the default output: CI runners only' }
@@ -123,7 +125,16 @@ Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyCont
 
 $ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
 if ($ids.Count -ne $Cards) { throw "$($ids.Count) Scream outputs after the install" }
-$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] })
+if ($CableAsC) {
+  $description = '{a45c254e-df1c-4efd-8020-67d146a850e0},2'
+  $cable = @(foreach ($key in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render') {
+      $read = Get-ItemProperty (Join-Path $key.PSPath 'Properties') -ErrorAction SilentlyContinue
+      if ($key.GetValue('DeviceState') -eq 1 -and $read.$description -match '16 ?ch') { "{0.0.0.00000000}.$($key.PSChildName)" }
+    })
+  if ($cable.Count -ne 1) { throw "$($cable.Count) outputs of 16 channels after the install" }
+  $cable = $cable[0]
+}
+$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] }; if ($CableAsC) { '--c'; $cable })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {

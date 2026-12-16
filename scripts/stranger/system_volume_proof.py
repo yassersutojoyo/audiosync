@@ -964,7 +964,7 @@ class Proof:
         steps["launcher_on_default"] = default == launcher
         steps["launcher_plays_on"] = next(name for name, sink in host.ids.items() if sink == launcher)
         self.line(f"PLAYING {host.playing()}")
-        steps["route"] = ",".join(route for _, route in host.routes(host.new_log_lines(0)[1])) or "not-told"
+        steps["route"] = ",".join(route for _, route in host.routes(host.new_log_lines(0)[1])) or "process-loopback-alone"
         time.sleep(10)
         steps[f"{heard}_end"] = host.played(heard.upper())
         climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
