@@ -2003,8 +2003,8 @@ mod tests {
     // covers: S480
     #[test]
     fn audiosyncs_tree_and_recorders_do_not_count_as_playing() {
-        let mut cable = render("cable", false, &[200, 777]);
-        cable.mix_pids = vec![777];
+        let mut cable = render("cable", false, &[200, OWN_PID, 777]);
+        cable.mix_pids = vec![OWN_PID, 777];
         let audio = [cable, render("speakers", true, &[OWN_PID, 401])];
         assert_eq!(
             full_route(&audio, &[], Some("speakers")),
@@ -2013,6 +2013,30 @@ mod tests {
                 apps: vec![200],
             }),
         );
+    }
+
+    // covers: S480
+    #[test]
+    fn an_app_playing_alone_or_loudest_on_another_endpoint_is_no_recorder() {
+        // Alone, an app's level is the endpoint's level; beside a quieter
+        // app, the loudest one's is.
+        let processes = desktop();
+        for (players, mix) in [(vec![200], vec![200]), (vec![200, 500], vec![500])] {
+            let mut headphones = render("headphones", false, &players);
+            headphones.mix_pids = mix;
+            let audio = [render("speakers", true, &[]), headphones];
+            assert_eq!(
+                full_route(&audio, &[], None),
+                Some(SystemRoute {
+                    endpoint: "speakers".to_owned(),
+                    apps: players,
+                }),
+            );
+            let playing: Vec<&str> = playing_endpoints(&audio, OWN_PID, &processes)
+                .map(|endpoint| endpoint.id.as_str())
+                .collect();
+            assert_eq!(playing, ["headphones"]);
+        }
     }
 
     // covers: S480
