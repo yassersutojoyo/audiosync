@@ -11,9 +11,10 @@ as 10 ms blocks of what it plays, in dB against the tone.
 
   system_volume_proof.py --a ID --b ID --c ID --app EXE --work DIR
                          [--receiver COMMAND] [--rows 6,1,4,5] [--new-rules]
+                         [--monitor-before-volume]
 
 Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
-writes the same to rows.txt, with every block in blocks.csv. Rows 2 and 3 go
+adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
 on from row 1's session, so 1 runs all three. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
@@ -25,6 +26,7 @@ on Linux.
 import argparse
 import array
 import ctypes
+import faulthandler
 import json
 import math
 import operator
@@ -50,6 +52,8 @@ SILENT = -150.0
 # The quietest level a row expects is about -57 dB.
 SILENT_BELOW = -80.0
 SETTLE = 5.0
+# The longest step takes about 100 s.
+STEP_LIMIT = 240
 now = time.perf_counter
 
 
@@ -101,6 +105,8 @@ class Host:
 
     # Whether a recording of an output falls silent with the output's mute.
     mute_recorded = True
+    # Whether it carries the output's volume; without it the volume is added to the level.
+    volume_recorded = True
 
     def __init__(self, options):
         self.options = options
@@ -116,7 +122,7 @@ class Host:
     def start_receiver(self):
         if not self.options.receiver:
             return
-        log = open(os.path.join(self.options.work, "receiver.log"), "wb")
+        log = open(os.path.join(self.options.work, f"receiver-{self.options.rows}.log"), "wb")
         receiver = subprocess.Popen(self.options.receiver, shell=True, stdout=subprocess.PIPE, stderr=log)
         self.recordings["R"] = Recording("R")
         threading.Thread(target=record_pipe, args=(self.recordings["R"], receiver.stdout, 44100, "h"),
@@ -125,7 +131,10 @@ class Host:
     def played(self, name, seconds=2.0):
         if name in self.ids and not self.mute_recorded and self.muted(self.ids[name]):
             return SILENT
-        return self.recordings[name].level(seconds)
+        level = self.recordings[name].level(seconds)
+        if name in self.ids and not self.volume_recorded:
+            level = max(SILENT, level + self.volume_db(self.ids[name]))
+        return level
 
     def state(self):
         status, text = self.remote.call("GET", "/api/state")
@@ -184,7 +193,7 @@ class Host:
         self.end_app()
         self.app = None
         if os.path.exists(self.log):
-            shutil.copy(self.log, os.path.join(self.options.work, f"app-{self.starts:02}.log"))
+            shutil.copy(self.log, os.path.join(self.options.work, f"app-{self.options.rows}-{self.starts:02}.log"))
 
 
 class Linux(Host):
@@ -192,6 +201,7 @@ class Linux(Host):
 
     def __init__(self, options):
         super().__init__(options)
+        self.volume_recorded = not options.monitor_before_volume
         self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
         self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
         for name, sink in self.ids.items():
@@ -217,11 +227,11 @@ class Linux(Host):
         """A new player per row: one outlived by AudioSync's own sink can stay silent."""
         if self.player:
             self.player.kill()
-            self.player.wait()
+            self.player.wait(10)
         self.player = subprocess.Popen(["pw-play", self.tone])
 
     def pactl(self, *words):
-        return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True).stdout.strip()
+        return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True, timeout=20).stdout.strip()
 
     def default(self):
         return self.pactl("get-default-sink")
@@ -476,7 +486,8 @@ def make_windows():
                 raise RuntimeError("the Streaming switch could not be used")
 
         def end_app(self):
-            subprocess.run(["taskkill", "/PID", str(self.app.pid), "/F"], capture_output=True, check=False)
+            subprocess.run(["taskkill", "/PID", str(self.app.pid), "/F"], capture_output=True, check=False,
+                           timeout=30)
             self.app.wait(15)
 
     return Windows
@@ -486,9 +497,25 @@ class Proof:
     def __init__(self, host, options):
         self.host = host
         self.new_rules = options.new_rules
-        self.out = open(os.path.join(options.work, "rows.txt"), "w", encoding="utf-8")
+        self.out = open(os.path.join(options.work, "rows.txt"), "a", encoding="utf-8")
         self.failed = False
         self.names = ["A", "B"]
+        self.step = ("", math.inf)
+        threading.Thread(target=self.watch, daemon=True).start()
+
+    def begin(self, step):
+        self.step = (step, now() + STEP_LIMIT)
+        print(f"{time.strftime('%H:%M:%S')} {step}", flush=True)
+
+    def watch(self):
+        """Ends the process when a step hangs, in a sound system call for one; the wrapper runs the next rows."""
+        while now() < self.step[1]:
+            time.sleep(1)
+        self.line(f"ROW row={self.step[0]} verdict=NOT_MEASURED why=hung for {STEP_LIMIT} s")
+        faulthandler.dump_traceback(all_threads=True)
+        if self.host.app:
+            self.host.app.kill()
+        os._exit(3)
 
     def line(self, text):
         print(text, flush=True)
@@ -566,7 +593,8 @@ class Proof:
         seen["follows_c"], seen["left_a"] = host.recordings["C"].level(1.0), host.recordings["A"].level(1.0)
         self.line("CALIBRATION " + " ".join(f"{k}={v:.2f}" for k, v in seen.items())
                   + f" mute_recorded={host.mute_recorded}")
-        off = [t for t in ("100", "70", "30") if abs(seen[t] - seen[f"{t}_says"]) > 0.5]
+        off = [t for t in ("100", "70", "30")
+               if abs(seen[t] - (seen[f"{t}_says"] if host.volume_recorded else 0)) > 0.5]
         if off or abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW:
             raise SystemExit(f"the recordings don't show what the outputs play: {off or 'the default move'}")
 
@@ -702,6 +730,7 @@ class Proof:
                     for s in ["a", *self.others()] for tag in ("unmuted", "back"))], **steps)
 
     def run(self, rows):
+        self.begin("calibrate")
         self.calibrate()
         self.host.start_receiver()
         if "R" in self.host.recordings:
@@ -713,14 +742,16 @@ class Proof:
                  "5": [[self.update]]}
         for steps in (steps for row in rows for steps in plans[row]):
             for step in steps:
+                self.begin(step.__name__)
                 try:
                     step()
                 except (Exception, SystemExit) as error:  # noqa: BLE001 - the other rows still count
                     self.failed = True
                     self.line(f"ROW row={step.__name__} verdict=NOT_MEASURED why={type(error).__name__}: {error}")
                     break
+        self.begin("quit")
         self.host.quit()
-        with open(os.path.join(self.host.options.work, "blocks.csv"), "w", encoding="ascii") as out:
+        with open(os.path.join(self.host.options.work, f"blocks-{self.host.options.rows}.csv"), "w", encoding="ascii") as out:
             for recording in self.host.recordings.values():
                 out.writelines(f"{recording.name},{at:.4f},{db:.2f}\n" for at, db in list(recording.blocks))
         return 1 if self.failed else 0
@@ -736,6 +767,8 @@ def main():
     parser.add_argument("--receiver", default="")
     parser.add_argument("--rows", default="6,1,4,5")
     parser.add_argument("--new-rules", action="store_true")
+    # Linux: the outputs' monitors carry the sound before the volume, as a real card's do.
+    parser.add_argument("--monitor-before-volume", action="store_true")
     options = parser.parse_args()
     host = (make_windows() if WINDOWS else Linux)(options)
     return Proof(host, options).run(options.rows.split(","))

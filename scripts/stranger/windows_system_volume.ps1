@@ -23,6 +23,17 @@ function Wait-For([scriptblock] $Test, [int] $Seconds) {
   for ($i = 0; $i -lt $Seconds; $i++) { if (& $Test) { return $true }; Start-Sleep -Seconds 1 }
   [bool](& $Test)
 }
+# A program with a deadline, its output in setup.txt.
+function Invoke-Bounded([int] $Seconds, [string] $File, [string[]] $Arguments) {
+  Note "$File $($Arguments -join ' ')"
+  $run = Start-Process -FilePath $File -ArgumentList $Arguments -PassThru -NoNewWindow `
+    -RedirectStandardOutput "$Work/bounded.out" -RedirectStandardError "$Work/bounded.err"
+  $null = $run.Handle
+  $ended = $run.WaitForExit($Seconds * 1000)
+  Get-Content "$Work/bounded.out", "$Work/bounded.err" | Out-File -Append "$Work/setup.txt"
+  if (-not $ended) { $run.Kill(); throw "$File did not end within $Seconds s" }
+  $run.ExitCode
+}
 $enumerator = '{a45c254e-df1c-4efd-8020-67d146a850e0},24'
 $adapter = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
 # The active Scream endpoints as AudioSync and Windows name them.
@@ -56,13 +67,14 @@ foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $c
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
 & $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat')
 if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
-pnputil /add-driver (Join-Path $driver 'Scream.inf') /install | Out-File -Append "$Work/setup.txt"
+Note "pnputil exit $(Invoke-Bounded 120 'pnputil' '/add-driver', "`"$(Join-Path $driver 'Scream.inf')`"", '/install')"
 # windows_silent_output.ps1's devnode under its own enumerator: a ROOT card reads
 # as virtual, and AudioSync would take a spare one as its stand-in.
 $source = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
 if ($source -notmatch '(?s)public static class NamedDevnode \{.*?\n\}\n') { throw 'no NamedDevnode class in windows_silent_output.ps1' }
 Add-Type -TypeDefinition "using System;`nusing System.Runtime.InteropServices;`n$($Matches[0])"
 foreach ($card in 1..3) {
+  Note "Scream card ${card}: creating"
   $made = [NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$card", (Join-Path $driver 'Scream.inf'))
   Note "Scream card ${card}: $made"
   if (-not (Wait-For { @(Get-Scream).Count -eq $card } 60)) { throw "$(@(Get-Scream).Count) Scream outputs after installing $card" }
@@ -71,11 +83,13 @@ Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
 if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
 
 $rxDir = Split-Path -Parent $Rx
-docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2025 cmd | Out-Null
-if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
-$rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
-Note "receiver: stranger_rx in a container at $rxIp"
+$image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+$code = Invoke-Bounded 300 'docker' 'pull', '-q', $image
+if ($code -ne 0) { throw "the receiver's image could not be pulled (docker exit $code)" }
+$code = Invoke-Bounded 120 'docker' 'run', '-d', '--name', 'stranger-rx', '--isolation', 'process', '-v', "`"${rxDir}:C:\rx`"", '-i', $image, 'cmd'
+if ($code -ne 0) { throw "the receiver's container did not start (docker exit $code)" }
 
+Note 'installing AudioSync'
 $install = Start-Process -FilePath (Resolve-Path $Setup).Path -PassThru `
   -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$Work\install.log`""
 $null = $install.Handle
@@ -88,6 +102,15 @@ Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyCont
 $ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
 if ($ids.Count -ne 3) { throw "$($ids.Count) Scream outputs after the install" }
 $more = if ($NewRules) { @('--new-rules') } else { @() }
-python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --b $ids[1] --c $ids[2] --app $exe --work $Work `
-  --receiver "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"" --rows $Rows @more
-exit $LASTEXITCODE
+# One process per row, so one that hangs costs its own row only.
+$failed = 0
+foreach ($row in $Rows -split ',') {
+  # The restart ends the last row's receiver.
+  $null = Invoke-Bounded 90 'docker' 'restart', '-t', '5', 'stranger-rx'
+  $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+  Note "row ${row}: stranger_rx in a container at $rxIp"
+  python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --b $ids[1] --c $ids[2] --app $exe --work $Work `
+    --receiver "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"" --rows $row @more
+  if ($LASTEXITCODE -ne 0) { $failed = 1 }
+}
+exit $failed

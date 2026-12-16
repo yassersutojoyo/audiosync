@@ -72,17 +72,18 @@ jobs:
           cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
 
       - name: Measure
+        timeout-minutes: 30
         run: |
           if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
           scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
-            airplay/target/release/examples/stranger_rx --rows "$ROWS" "$@"
+            airplay/target/release/examples/stranger_rx "$ROWS" "$@"
 
       - name: Rows in the summary
-        if: ${{ !cancelled() }}
+        if: always()
         run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: system-volume-linux
           path: |
@@ -121,18 +122,20 @@ jobs:
           cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
 
       - name: Measure
+        timeout-minutes: 30
         shell: pwsh
         run: |
-          ./scripts/stranger/windows_system_volume.ps1 -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe `
-            -Work system-volume -Rows $env:ROWS -NewRules:($env:NEW_RULES -eq 'true')
+          $more = if ($env:NEW_RULES -eq 'true') { @('-NewRules') } else { @() }
+          ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe -Rows $env:ROWS @more
 
       - name: Rows in the summary
-        if: ${{ !cancelled() }}
+        if: always()
         shell: bash
         run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
+        if: always()
         with:
           name: system-volume-windows
           path: system-volume

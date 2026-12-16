@@ -2,11 +2,12 @@
 # The Linux half of .github/workflows/system-volume-proof.yml: headless
 # PipeWire, WirePlumber and its PulseAudio server with three null sinks as the
 # outputs, whose monitors carry the sink's own volume so a recording is what
-# the speaker plays, the fake AirPlay receiver in a network namespace as
-# linux_receiver.sh has it, Xvfb, the tray stand-in and the accessibility bus,
+# the speaker plays (the default-change row uses three with a real card's
+# monitors, before the volume, since AudioSync captures one there), the fake
+# AirPlay receiver in a network namespace as linux_receiver.sh has it, Xvfb, the tray stand-in and the accessibility bus,
 # then system_volume_proof.py on the installed audiosync.
 #
-#   scripts/stranger/linux_system_volume.sh <work folder> <sni_watcher_stub> <stranger_rx> [--new-rules] [--rows ...]
+#   scripts/stranger/linux_system_volume.sh <work folder> <sni_watcher_stub> <stranger_rx> [rows, 6,1,4,5] [--new-rules]
 set -euo pipefail
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "$0 changes volumes and the default output: CI runners only" >&2; exit 2; }
 
@@ -19,7 +20,9 @@ if [ "${1:-}" != --inside ]; then
 fi
 shift
 work=$(realpath "$1") stub=$2 rx=$(realpath "$3")
+rows=${4:-6,1,4,5}
 shift 3
+[ $# -eq 0 ] || shift
 
 export XDG_RUNTIME_DIR="$work/xdg-runtime" TMPDIR="$RUNNER_TEMP/system-volume" XDG_STATE_HOME="$work/state" \
   XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" DISPLAY=:73 \
@@ -41,7 +44,9 @@ pipewire-pulse > "$work/pipewire-pulse.out" 2>&1 &
 pids+=($!)
 sleep 1
 for name in speakers second headphones; do
-  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=proof-$name node.description=\"Proof $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=true audio.position=[FL FR] }" > /dev/null
+  for kind in proof:true plain:false; do
+    pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} audio.position=[FL FR] }" > /dev/null
+  done
 done
 sleep 1
 
@@ -59,9 +64,14 @@ sudo ip -n stranger-rx addr add 198.51.100.2/24 dev stranger-rx1
 sudo ip -n stranger-rx link set stranger-rx1 up
 sudo ip -n stranger-rx link set lo up
 
+# One process per row, so one that hangs costs its own row only.
 status=0
-python3 -I -u "$here/system_volume_proof.py" --a proof-speakers --b proof-second --c proof-headphones \
-  --app "$(command -v audiosync)" --work "$work" \
-  --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=$?
-sudo pkill -f "$rx" || true
+for row in ${rows//,/ }; do
+  kind=proof monitor=()
+  [ "$row" != 4 ] || { kind=plain monitor=(--monitor-before-volume); }
+  timeout -k 10 900 python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
+    --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
+    --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1
+  sudo pkill -f "$rx" || true
+done
 exit "$status"
