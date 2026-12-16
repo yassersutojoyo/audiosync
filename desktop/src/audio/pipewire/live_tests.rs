@@ -644,9 +644,8 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
 }
 
 // covers: S477
-// On PipeWire 1.0.5 a player from an output with a short quantum goes silent,
-// or crashes, once the capture shortens the long one it had alone in the own
-// sink.
+// On PipeWire 1.0.5 a player goes silent, or crashes, when the capture joining
+// and leaving the own sink changes its quantum and it then moves away.
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_player_plays_on_after_each_session_in_the_own_sink() {
@@ -664,7 +663,7 @@ fn a_player_plays_on_after_each_session_in_the_own_sink() {
     ));
     wait();
     let mut peaks = Vec::new();
-    for round in 0..8 {
+    for round in 0..10 {
         defaults
             .set_default(graph::OWN_SINK, Role::Console)
             .unwrap();
@@ -684,6 +683,8 @@ fn a_player_plays_on_after_each_session_in_the_own_sink() {
         .unwrap();
         wait();
         drop(capture);
+        // The app moves the default about 20 ms after the capture ends.
+        std::thread::sleep(Duration::from_millis(10 * round));
         defaults.set_default("as-a", Role::Console).unwrap();
         wait();
         let recorder = Recorder::start(&format!("session-{round}"));
