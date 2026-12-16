@@ -17,7 +17,7 @@ Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
 adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
 on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
 tone in every channel of the captured output, and row 8 starts AudioSync from an
-app that plays on another output. Row 4c, Windows only, prints the default's move
+app that plays on another output. Rows 4c and 4d, Windows only: 4c prints the default's move
 to C and back second by second. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
@@ -56,8 +56,10 @@ SILENT = -150.0
 # The quietest level a row expects is about -57 dB.
 SILENT_BELOW = -80.0
 SETTLE = 5.0
-# The longest step takes about 100 s.
-STEP_LIMIT = 240
+# The longest step, the 20 switches, takes about 220 s.
+STEP_LIMIT = 330
+SWITCH_SECONDS = 8
+ROUND_TRIPS = 10
 now = time.perf_counter
 
 
@@ -467,7 +469,7 @@ def make_windows():
                 call(client, 4, byref(size))
                 call(client, 10)
                 if tells:
-                    print(f"player: plays on {sink} since {clock()}", flush=True)
+                    print(f"moved {time.time():.3f} {sink}", flush=True)
                 wrote, told = 0, now()
                 while (fixed or default_id(enumerator)) == sink:
                     if tells and now() - told >= 1:
@@ -602,11 +604,15 @@ def make_windows():
             if not self.player or self.player.poll() is not None:
                 self.player = player = start_helper("play")
                 self.player_status = (0.0, "")
+                self.player_moved = (0.0, "")
 
                 def read():
                     for line in player.stdout:
                         if line.startswith("status "):
                             self.player_status = (now(), line[7:].strip())
+                        elif line.startswith("moved "):
+                            at, sink = line.split()[1:]
+                            self.player_moved = (float(at), sink)
                         else:
                             print(line.strip(), flush=True)
 
@@ -1033,7 +1039,7 @@ class Proof:
         seen, _ = host.new_log_lines(0)
         silent, gaps = {}, {}
         for tag, name, seconds in (("before", None, 5), ("other", "C", 30), ("back", "A", 30)):
-            began, at = now(), clock()
+            began, at, changed = now(), clock(), time.time()
             if name:
                 host.set_default(host.ids[name])
             print(f"TL default set to {name or 'nothing new'} at {at}", flush=True)
@@ -1051,6 +1057,10 @@ class Proof:
                         silent.setdefault(f"{who.lower()}_silent_s_{tag}", []).append(second)
                 at, status = host.player_status
                 wrote = status.split("wrote=")[-1] if now() - at < 3 else "STOPPED"
+                moved, sink = host.player_moved
+                if name and second == 1:
+                    print(f"TL the player moved to {host.label(sink)} {1000 * (moved - changed):.0f} ms after the change",
+                          flush=True)
                 print(f"TL {tag} +{second:02} {clock()} {'; '.join(told)}; "
                       f"default={host.label(host.default())} player_wrote={wrote} on {host.playing()}", flush=True)
                 seen, lines = host.new_log_lines(seen)
@@ -1061,6 +1071,53 @@ class Proof:
         self.row("4c-default-changed-second-by-second",
                  [("no_speaker_silent", not silent)],
                  **gaps, **({key: ",".join(map(str, found)) for key, found in silent.items()} or {"silent_s": "none"}))
+
+    def switches(self):
+        """The default moved to C and back again and again, since a fault can hang on the moment. Per switch:
+        each speaker's longest gap and whether it stayed silent to the end, and when the player and the app's
+        capture moved, in ms after the change."""
+        host = self.host
+        self.set_up(0.7)
+        host.launch()
+        seen, _ = host.new_log_lines(0)
+        stuck = {f"{who}_{name}": 0 for who in self.names for name in "CA"}
+        late, longest = [], dict.fromkeys(stuck, 0.0)
+        for number in range(1, 2 * ROUND_TRIPS + 1):
+            name = "C" if number % 2 else "A"
+            began, changed = now(), time.time()
+            host.set_default(host.ids[name])
+            time.sleep(max(0, began + SWITCH_SECONDS + 0.3 - now()))
+            end, told = began + SWITCH_SECONDS, []
+            moved, sink = host.player_moved
+            follows = 1000 * (moved - changed) if sink == host.ids[name] and moved > changed else math.nan
+            for who in self.names:
+                recording, key = host.recordings[who], f"{who}_{name}"
+                gap, last = recording.longest_gap(began, end), recording.span(end - 2, end)
+                silent = not last or statistics.median(last) < SILENT_BELOW
+                stuck[key] += silent
+                longest[key] = max(longest[key], gap)
+                # The player's own move is silence no app can fill.
+                if not gap <= follows + 500:
+                    late.append(f"{number}{who}")
+                told.append(f"{who} gap_ms={gap:.0f} blocks={len(recording.span(began, end))} "
+                            f"{'SILENT TO THE END' if silent else 'plays'}")
+            seen, lines = host.new_log_lines(seen)
+            routes = []
+            for line in lines:
+                if "whole system: captured" in line:
+                    at = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp()
+                    routes.append(f"{1000 * (at - changed):.0f}:{'endpoint' if 'from endpoint' in line else 'processes'}")
+            self.line(f"SWITCH {number:02} to={name} {'; '.join(told)}; player_ms={follows:.0f} "
+                      f"route_ms={','.join(routes) or 'none'}")
+            if "SILENT" in " ".join(told):
+                print(f"PLAYING {host.playing()}", flush=True)
+                for line in lines:
+                    print(f"SWITCH app {line[:330]}", flush=True)
+        self.row("4d-default-changed-again-and-again",
+                 [("none_silent_to_the_end", not any(stuck.values())), ("no_gap_past_the_move", not late)],
+                 each_way=ROUND_TRIPS, **{f"{key.lower()}_silent_to_the_end": n for key, n in stuck.items()},
+                 **{f"{key.lower()}_longest_gap_ms": gap for key, gap in longest.items()},
+                 gaps_500ms_past_the_players=",".join(late) or "none")
 
     def change_between_sessions(self):
         self.default_change(False)
@@ -1135,6 +1192,7 @@ class Proof:
                  "1": [[self.start_at_70, self.sweep, self.edges]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
                  "4c": [[self.timeline]],
+                 "4d": [[self.switches]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],

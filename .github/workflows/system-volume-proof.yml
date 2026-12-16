@@ -23,8 +23,8 @@ on:
         type: boolean
         default: false
       rows:
-        description: Rows to run
-        default: 6,1,4,5
+        description: Rows to run, on one machine; all of them when empty
+        default: ''
 
 concurrency:
   group: system-volume-proof.yml-${{ github.ref }}
@@ -35,13 +35,15 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49815034827' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49816824750' }}
   NEW_RULES: ${{ inputs.new_rules || 'false' }}
   ROWS: ${{ inputs.rows || '6,1,4,5' }}
 
 jobs:
   linux:
     name: Linux
+    # A push measures Windows only for now: the silent player on Linux has a branch of its own.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -95,7 +97,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows row ${{ matrix.row }}, ${{ matrix.cards }} card
+    name: Windows rows ${{ matrix.rows }}, build ${{ matrix.build }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -103,12 +105,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three test cards lost most runners, two leave the AirPlay receiver as the second speaker.
-        row: ${{ fromJSON(format('[{0}]', inputs.rows || '8')) }}
-        cards: [1]
-        include:
-          # The second card is the output AudioSync doesn't play on.
-          - {row: 4c, cards: 2}
+        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49753215369"]') }}
+        rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4c,4d"]' || '["6","1","4c,4d","5","8"]') }}
+    env:
+      # Three test cards lost most runners. The AirPlay receiver is the second
+      # speaker; a second card is an output AudioSync doesn't play on.
+      CARDS: ${{ contains(matrix.rows, '4') && '2' || '1' }}
     permissions:
       actions: read
       contents: read
@@ -122,11 +124,10 @@ jobs:
         with:
           name: stranger-windows-setup
           path: pkg
-          run-id: ${{ env.PACKAGE_RUN }}
+          run-id: ${{ matrix.build }}
           github-token: ${{ github.token }}
 
       - name: The fake AirPlay receiver
-        if: matrix.cards < 3
         shell: bash
         # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
         env:
@@ -143,11 +144,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEARTBEAT_LINES: 200
-          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }}, ${{ matrix.cards }} card, build ${{ env.PACKAGE_RUN }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, build ${{ matrix.build }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if (${{ matrix.cards }} -lt 3) { '-Cards'; '${{ matrix.cards }}'; '-Rx'; 'bin/stranger_rx.exe' })
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup pkg/AudioSync-Setup.exe -Rows '${{ matrix.row }}' @more
+            -Setup pkg/AudioSync-Setup.exe -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
 
       - name: Rows in the summary
         if: always()
@@ -157,7 +158,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows-${{ matrix.row }}
+          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.build }}
           path: system-volume
           retention-days: 14
 
