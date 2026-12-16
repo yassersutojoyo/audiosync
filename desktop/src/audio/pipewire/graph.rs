@@ -567,9 +567,8 @@ impl Graph {
     }
 
     /// `wanted` while the session manager may still move streams to a new
-    /// default output: a stream it has yet to move gets no link of its own,
-    /// since on PipeWire 1.0.5 a link from a player into the capture can
-    /// silence the player. The monitors already linked (`made`) keep taking
+    /// default output: no stream gets a link of its own, since on PipeWire
+    /// 1.0.5 a link from a player into the capture can silence the player. The monitors already linked (`made`) keep taking
     /// it, one that now holds a stream of AudioSync's excepted.
     pub fn settling_links(
         &self,
@@ -577,19 +576,10 @@ impl Graph {
         made: &BTreeSet<Link>,
         takes: impl Fn(u32) -> bool,
     ) -> BTreeSet<Link> {
-        let default = self
-            .default_sink
-            .as_deref()
-            .and_then(|name| self.named(name))
-            .map(|(id, _)| id);
         let monitor = |link: &Link| self.sinks().any(|(id, _)| id == link.output_node);
         let mut links: BTreeSet<Link> = wanted
             .into_iter()
-            .filter(|link| {
-                monitor(link)
-                    || made.contains(link)
-                    || default.is_some_and(|sink| self.linked_into(link.output_node, sink))
-            })
+            .filter(|link| monitor(link) || made.contains(link))
             .collect();
         links.extend(made.iter().filter(|link| {
             monitor(link)
