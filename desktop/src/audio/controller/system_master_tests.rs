@@ -1370,6 +1370,10 @@ fn a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider() {
             backend.set_master_volume(40.0);
             assert!(gain_of(&backend, DESK).unwrap() > 0.0, "{case}");
         } else {
+            if muted {
+                assert_eq!(backend.master_volume(), 0.0);
+                backend.mute_master(false);
+            }
             near(backend.master_volume(), master_for_gain(-20.0));
             near(backend.stored_master().unwrap().gain_db.unwrap(), -20.0);
         }
@@ -1484,6 +1488,246 @@ fn a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent() {
     }
 }
 
+// covers: S506
+#[test]
+fn a_move_right_before_another_jack_is_the_level_the_others_keep() {
+    for order in 0..3 {
+        let mut backend = backend(false);
+        plug(&mut backend, JACKS[0]);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(SPEAKERS, 0.3);
+        backend.follow_volumes();
+        let heard = gain_db(&backend, DESK);
+        // The jack before its level, along with it, or after it.
+        if order != 2 {
+            plug(&mut backend, JACKS[1]);
+        }
+        if order == 0 {
+            backend.follow_volumes();
+        }
+        backend.set_output_level(SPEAKERS, 0.9);
+        backend.follow_volumes();
+        if order == 2 {
+            plug(&mut backend, JACKS[1]);
+            backend.follow_volumes();
+        }
+        let now = gain_db(&backend, DESK);
+        assert!(
+            (now - heard).abs() < 0.02,
+            "order {order}: {now} and {heard}"
+        );
+    }
+}
+
+// covers: S506
+#[test]
+fn a_jack_whose_channels_come_one_by_one_raises_no_other_speaker() {
+    for order in 0..3 {
+        for muted in [false, true] {
+            let mut backend = backend(false);
+            plug(&mut backend, JACKS[0]);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            let heard = gain_db(&backend, DESK);
+            if muted {
+                silence(&mut backend, SPEAKERS, true);
+            }
+            backend.hold_ui_loop(LATE_WRITE * 2);
+            for (part, level) in [0.8, 0.9].into_iter().enumerate() {
+                if part == order {
+                    plug(&mut backend, JACKS[1]);
+                    backend.follow_volumes();
+                }
+                backend.set_output_level(SPEAKERS, level);
+                backend.follow_volumes();
+            }
+            if order == 2 {
+                plug(&mut backend, JACKS[1]);
+                backend.follow_volumes();
+            }
+            backend.mute_output(SPEAKERS, false);
+            backend.follow_volumes();
+            let case = format!("order {order}, muted {muted}");
+            if muted {
+                assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            } else {
+                let now = gain_db(&backend, DESK);
+                assert!(now < heard + 0.02, "{case}: {now} over {heard}");
+            }
+        }
+    }
+}
+
+// covers: S506
+#[test]
+fn an_output_back_under_a_new_id_keeps_the_others_waiting() {
+    const AGAIN: &str = "{0.0.0.00000000}.again";
+    for stand_in in [true, false] {
+        for streams in [true, false] {
+            let mut backend = backend(false);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_default_output(HEADSET);
+            let fakes = stand_in.then(|| with_stand_in(&mut backend));
+            let console = |id: &str| {
+                if let Some((fake, _)) = &fakes {
+                    fake.0.borrow_mut().console = Some(id.to_owned());
+                }
+            };
+            console(HEADSET);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            silence(&mut backend, if stand_in { CABLE } else { HEADSET }, true);
+            backend.set_default_output(SPEAKERS);
+            console(SPEAKERS);
+            follow_default(&mut backend);
+            assert_eq!(gain_of(&backend, DESK), Some(0.0));
+            if !streams {
+                backend.stop();
+            }
+            backend.disconnect_output(SPEAKERS);
+            follow_default(&mut backend);
+            backend.connect_output_as(AGAIN, "Speakers", OutputKind::BuiltIn);
+            backend.set_output_level(AGAIN, 0.4);
+            backend.set_default_output(AGAIN);
+            console(AGAIN);
+            follow_default(&mut backend);
+            if !streams {
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+            }
+            let case = format!("stand-in {stand_in}, streams {streams}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+        }
+    }
+}
+
+// covers: S496, S506
+#[test]
+fn a_level_passed_before_the_stand_ins_own_move_is_known_is_no_gain_to_keep() {
+    let mut backend = backend(true);
+    let _fakes = with_stand_in(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.delay_volume_writes();
+    let kept = |backend: &mut MockBackend| backend.stored_master().unwrap().gain_db.unwrap();
+    let heard = kept(&mut backend);
+    backend.set_master_volume(0.0);
+    backend.set_master_volume(21.0);
+    backend.apply_late_writes_to(CABLE);
+    // It reads as the write of 0 before it until that had its time.
+    backend.set_output_level(CABLE, 0.0);
+    backend.follow_volumes();
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
+    assert_eq!(level(&mut backend, SPEAKERS), 0.0);
+    near(kept(&mut backend), heard);
+}
+
+// covers: S496, S506
+#[test]
+fn a_mute_the_last_jack_took_mutes_no_other_jack() {
+    let mut backend = backend(false);
+    let _fakes = with_stand_in(&mut backend);
+    plug(&mut backend, JACKS[0]);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.mute_output(CABLE, true);
+    backend.follow_volumes();
+    assert!(volume(&mut backend, SPEAKERS).1);
+    plug(&mut backend, JACKS[1]);
+    backend.set_output_level(SPEAKERS, 0.5);
+    backend.mute_output(SPEAKERS, false);
+    backend.follow_volumes();
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+    assert!(!volume(&mut backend, CABLE).1);
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+}
+
+// covers: S505, S506
+#[test]
+fn a_silent_computer_starts_at_0_on_an_output_without_a_volume_and_unmutes_to_the_old_level() {
+    for silenced in ["at 0", "muted", "held"] {
+        for restarts in [None, Some(false), Some(true)] {
+            let mut backend = backend(false);
+            backend.connect_output(HEADSET, "Headset");
+            backend.connect_output("bare", "Bare");
+            backend.hide_output_volume("bare");
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            let heard = gain_db(&backend, DESK);
+            silence(&mut backend, SPEAKERS, silenced != "at 0");
+            if silenced == "held" {
+                backend.set_default_output(HEADSET);
+                follow_default(&mut backend);
+                assert_eq!(backend.master_view().silence, MasterSilence::Held);
+            }
+            backend.set_default_output("bare");
+            follow_default(&mut backend);
+            // With the unmute before the next start, or after it.
+            if let Some(unmutes) = restarts {
+                backend.stop();
+                if unmutes {
+                    backend.mute_master(false);
+                }
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+            }
+            let case = format!("{silenced}, restarts {restarts:?}");
+            if restarts == Some(true) {
+                near(gain_db(&backend, DESK), heard);
+                continue;
+            }
+            assert_eq!(backend.master_volume(), 0.0, "{case}");
+            assert_eq!(backend.master_view().silence, MasterSilence::Held, "{case}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            backend.mute_master(false);
+            near(gain_db(&backend, DESK), heard);
+            assert_eq!(backend.master_view().silence, MasterSilence::None, "{case}");
+        }
+    }
+}
+
+// covers: S505, S506
+#[test]
+fn a_computer_at_0_starts_the_master_at_0_on_an_output_without_a_volume() {
+    for stand_in in [true, false] {
+        for streams in [true, false] {
+            let mut backend = backend(false);
+            backend.connect_output(HEADSET, "Headset");
+            backend.hide_output_volume(HEADSET);
+            let fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            if !streams {
+                backend.stop();
+            }
+            let shown = if stand_in && streams { CABLE } else { SPEAKERS };
+            silence(&mut backend, shown, false);
+            backend.set_default_output(HEADSET);
+            if let Some((fake, _)) = &fakes {
+                fake.0.borrow_mut().console = Some(HEADSET.to_owned());
+            }
+            follow_default(&mut backend);
+            if !streams {
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+            }
+            let case = format!("stand-in {stand_in}, streams {streams}");
+            assert!(backend.master_volume() < 0.02, "{case}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            backend.set_master_volume(2.0);
+            near(gain_db(&backend, DESK), row_db(60.0, position_db(2.0)));
+        }
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -1547,6 +1791,11 @@ struct Walk {
     /// the volume or unmuted since.
     silent: bool,
     unplugged: bool,
+    /// The stand-in's level when the last session took it, which a write of
+    /// the one before may not have left yet.
+    taken: f32,
+    /// The highest level of another jack's channel in this step.
+    passed: f32,
     writes: usize,
     steps: Vec<String>,
 }
@@ -1598,6 +1847,8 @@ impl Walk {
             kept: position_db(50.0),
             silent: false,
             unplugged: false,
+            taken: 0.33,
+            passed: 0.0,
             steps: vec![format!(
                 "untagged {untagged}, late {late}, stand-in {mirrored}"
             )],
@@ -1617,6 +1868,10 @@ impl Walk {
     /// The others' gain in dB by the law, for what the default output reads.
     fn law(&mut self, muted: bool) -> f64 {
         let position = level(&mut self.backend, self.default);
+        self.law_at(position, muted)
+    }
+
+    fn law_at(&self, position: f64, muted: bool) -> f64 {
         let gains = Master {
             model: MasterModel::SystemVolume,
             level: Level {
@@ -1635,6 +1890,7 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
+        self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
             0 | 1 if !self.streams => {
@@ -1644,6 +1900,7 @@ impl Walk {
                     self.backend.follow_volumes();
                 }
                 found = level(&mut self.backend, self.default) as f32;
+                self.taken = level(&mut self.backend, CABLE) as f32;
                 self.backend.start(&SourceId::WholeSystem).unwrap();
                 self.streams = true;
                 arrived = self.last != Some(self.place());
@@ -1686,38 +1943,83 @@ impl Walk {
             }
             7 if self.default == SPEAKERS => {
                 let (mut to, muted) = (self.random.position(), self.random.coin());
-                // When the jack comes: before its level and mute, between
-                // them, after both or along with them.
-                let order = self.random.below(4);
-                self.steps
-                    .push(format!("another jack at {to} muted {muted}, order {order}"));
+                let mut channel = self.random.coin().then(|| self.random.position());
+                // When the jack comes: before a channel's level, the whole
+                // level or the mute, after them all, or along with them.
+                let order = self.random.below(5);
+                self.steps.push(format!(
+                    "another jack at {channel:?}, then {to}, muted {muted}, order {order}"
+                ));
                 self.lands();
+                self.written((left, before), None);
+                // The others' gain by the law, and at least.
                 let was = level(&mut self.backend, SPEAKERS) as f32;
+                let mut gains = [self.kept, self.kept];
                 if !self.late && self.random.coin() {
-                    self.moves_the_master();
-                    before = volume(&mut self.backend, SPEAKERS);
+                    let own = self.moves_the_master();
+                    gains = if own {
+                        [self.kept; 2]
+                    } else {
+                        [gains[0].min(self.kept), self.kept]
+                    };
                 }
+                before = volume(&mut self.backend, SPEAKERS);
                 self.leaves();
                 // At a level just left no change says that its volume came.
-                let now = level(&mut self.backend, SPEAKERS) as f32;
-                while [was, now].iter().any(|at| (at - to).abs() < 0.03) {
+                let now = before.0;
+                let near = |to: f32, at: f32| (at - to).abs() < 0.03;
+                while near(to, was) || near(to, now) {
                     to = (to + 0.07) % 1.0;
                 }
+                while channel.is_some_and(|at| near(at, was) || near(at, now) || near(at, to)) {
+                    channel = channel.map(|at| (at + 0.07) % 1.0);
+                }
+                self.passed = channel.unwrap_or(0.0);
+                let mut least = gains[0];
+                let mut last = now;
+                for at in channel.into_iter().chain([to]) {
+                    let by =
+                        position_db(f64::from(at) * 100.0) - position_db(f64::from(last) * 100.0);
+                    if by.is_finite() {
+                        least += by.min(0.0);
+                    }
+                    // Up from 0 it may be the user's quiet first step.
+                    if last == 0.0 {
+                        least = least.min(self.law_at(f64::from(at), false));
+                    }
+                    last = at;
+                }
                 self.jack = 1 - self.jack;
-                for part in 0..3 {
-                    if order != 3 {
+                let alone = order < 4;
+                for part in 0..4 {
+                    if alone {
                         self.backend.follow_volumes();
                     }
-                    if part == order % 3 {
+                    if part == order % 4 {
                         plug(&mut self.backend, JACKS[self.jack]);
                     }
-                    if order != 3 {
+                    if alone {
                         self.backend.follow_volumes();
                     }
-                    match part {
-                        0 => self.backend.set_output_level(SPEAKERS, to),
-                        1 => self.backend.mute_output(SPEAKERS, muted),
-                        _ => self.backend.follow_volumes(),
+                    match (part, channel) {
+                        (0, Some(at)) => self.backend.set_output_level(SPEAKERS, at),
+                        (1, _) => self.backend.set_output_level(SPEAKERS, to),
+                        (2, _) => self.backend.mute_output(SPEAKERS, muted),
+                        _ => {}
+                    }
+                }
+                self.backend.follow_volumes();
+                if self.streams {
+                    let stored = self.backend.stored_master().unwrap();
+                    let gain = stored.gain_db.unwrap_or(f64::NEG_INFINITY).min(0.0);
+                    let slack = 3.0 * STEP_DB;
+                    assert!(
+                        gain <= gains[0] + slack && gain >= least - slack,
+                        "the others keep {gain} dB where the law gives {least} to {gains:?}"
+                    );
+                    // Which came first may not show, and then the quieter counts.
+                    if channel.is_some() || gains[0] != gains[1] {
+                        self.kept = gain;
                     }
                 }
                 // A write sent to the old jack that lands on this one is a
@@ -1734,6 +2036,8 @@ impl Walk {
             8 => {
                 self.steps.push("the other default output".to_owned());
                 self.lands();
+                self.written((left, before), None);
+                before = volume(&mut self.backend, left);
                 self.leaves();
                 self.default = if self.default == SPEAKERS {
                     if self.random.coin() {
@@ -1849,16 +2153,24 @@ impl Walk {
         self.note();
     }
 
-    /// The user moves the master in AudioSync right before something else.
-    fn moves_the_master(&mut self) {
-        let to = self.random.position();
-        self.steps.push(format!("the master to {to} right before"));
-        self.backend.set_master_volume(f64::from(to) * 100.0);
+    /// The user moves the volume right before something else. Returns whether
+    /// AudioSync wrote it to the default output.
+    fn moves_the_master(&mut self) -> bool {
+        let (to, id) = (self.random.position(), self.shown());
+        let system = self.random.coin();
+        self.steps
+            .push(format!("to {to} right before, in the system {system}"));
+        if system {
+            self.backend.set_output_level(id, to);
+        } else {
+            self.backend.set_master_volume(f64::from(to) * 100.0);
+        }
         self.backend.follow_volumes();
-        self.wanted = (to, false);
+        self.wanted = volume(&mut self.backend, id);
         self.silent = false;
         self.check();
         self.writes = self.backend.volume_record().writes().len();
+        !system || id == CABLE
     }
 
     /// The settings file of the last launch can be read only now. Returns
@@ -1873,7 +2185,7 @@ impl Walk {
         let folded = |id: &&str| file.folded.contains(*id);
         self.folded = [SPEAKERS, HEADSET].into_iter().filter(folded).collect();
         let saved = file.saved();
-        self.kept = saved.gain_db;
+        self.kept = saved.gain_db.min(0.0);
         if !another {
             self.offset = saved.offset;
             let position = level(&mut self.backend, self.default);
@@ -2052,6 +2364,8 @@ impl Walk {
         self.backend.follow_volumes();
         self.backend.hold_ui_loop(LATE_WRITE * 2);
         self.backend.follow_volumes();
+        // A move taken for AudioSync's own is copied only now.
+        self.land_writes();
         self.check();
     }
 
@@ -2079,8 +2393,9 @@ impl Walk {
                     }
                     // The slider the user sees rises to no other level than
                     // the default output's own, or its own after a session.
-                    let highest = self.wanted.0.max(before.0).max(now.0);
-                    let given_back = (level - 0.33).abs() < ROUNDED;
+                    let highest = self.wanted.0.max(before.0).max(now.0).max(self.passed);
+                    let mut given = [0.33, self.taken].into_iter();
+                    let given_back = given.any(|given| (given - level).abs() < ROUNDED);
                     assert!(
                         id != CABLE || given_back || *level <= highest + ROUNDED,
                         "the stand-in went to {level}, above {highest}"
@@ -2143,7 +2458,7 @@ impl Walk {
         let (position, muted) = volume(&mut self.backend, self.default);
         let state = format!(
             "; {} at {position:.3} muted {muted}, others {:?}, master {:.1} {:?}, {:?}, kept {:.2}, \
-             wanted {:?}, folding {:?}",
+             wanted {:?}, folding {:?}, stored {:?}",
             self.default,
             gain_of(&self.backend, DESK),
             self.backend.master_volume(),
@@ -2152,6 +2467,9 @@ impl Walk {
             self.kept,
             self.wanted,
             self.folding,
+            self.backend
+                .stored_master()
+                .map(|stored| (stored.gain_db, stored.k_db, stored.silent)),
         );
         if let Some(step) = self.steps.last_mut() {
             step.push_str(&state);

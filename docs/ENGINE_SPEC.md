@@ -4873,6 +4873,13 @@ The Mac (logic suite):
 | audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_level_set_on_a_muted_output_before_a_kill_is_the_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_move_right_before_another_jack_is_the_level_the_others_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_jack_whose_channels_come_one_by_one_raises_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| an_output_back_under_a_new_id_keeps_the_others_waiting (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_computer_at_0_starts_the_master_at_0_on_an_output_without_a_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
+| a_silent_computer_starts_at_0_on_an_output_without_a_volume_and_unmutes_to_the_old_level (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
+| a_level_passed_before_the_stand_ins_own_move_is_known_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
+| a_mute_the_last_jack_took_mutes_no_other_jack (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
 | a_jack_found_muted_right_after_a_move_of_the_master_silences_the_others (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_small_step_made_while_closed_ends_the_wait (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S505, S506 |
