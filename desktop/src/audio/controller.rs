@@ -6223,6 +6223,33 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.retime();
     }
 
+    fn follow_outputs(&mut self) -> bool {
+        if !matches!(self.running_source(), Some(SourceId::WholeSystem)) {
+            return false;
+        }
+        self.refresh_if_needed(false);
+        // The switch's own change is told here too and needs no check.
+        let moved_away = self.default_switch.record().is_some_and(|record| {
+            !self
+                .present
+                .iter()
+                .any(|endpoint| endpoint.is_default && endpoint.id == record.silent)
+        });
+        if moved_away {
+            self.default_checked = None;
+        }
+        self.sync_default_output(true);
+        let failures = self.sync_outputs();
+        self.report_failures(failures);
+        self.release_held_leads(false);
+        self.retime();
+        self.routing.leaving.is_some()
+            && self
+                .routing
+                .default_moved_until
+                .is_some_and(|until| Instant::now() < until)
+    }
+
     fn poll(&mut self) -> Vec<BackendEvent> {
         self.polls += 1;
         self.follow_power();

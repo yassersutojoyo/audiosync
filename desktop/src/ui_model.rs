@@ -1989,6 +1989,14 @@ pub trait Backend {
     #[cfg_attr(any(test, not(windows)), allow(dead_code))]
     fn follow_new_sessions(&mut self) {}
 
+    /// Starts and stops the copies a new default output asks for while the
+    /// whole system streams (S470); the UI calls it when Windows reports a
+    /// change of the outputs, and again soon while it returns true.
+    #[cfg_attr(any(test, not(windows)), allow(dead_code))]
+    fn follow_outputs(&mut self) -> bool {
+        false
+    }
+
     /// While an input device is captured, the largest sample magnitude
     /// since the last call (1 is full scale), for the level meter; `None`
     /// for any other source and while stopped. The UI calls it every

@@ -986,6 +986,39 @@ fn deliver_new_session() {
     });
 }
 
+/// How long Windows takes at most to tell of a new default output once per
+/// role; a check between two of them would see half the change.
+#[cfg(all(windows, not(test)))]
+const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
+
+/// How soon a copy that waits for the capture to leave its output is tried
+/// again.
+#[cfg(all(windows, not(test)))]
+const LEAVING_RETRY: Duration = Duration::from_millis(20);
+
+/// Runs on Windows' device notice thread: has the UI thread start and stop
+/// the copies a new default output asks for (S470).
+#[cfg(all(windows, not(test)))]
+fn deliver_output_change() {
+    let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
+}
+
+#[cfg(all(windows, not(test)))]
+fn follow_outputs_in(wait: Duration) {
+    Timer::single_shot(wait, || {
+        VOLUME_KEY_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                // Busy only inside a nested loop; the next poll takes it then.
+                if let Some(mut backend) = app.backend.try_borrow_mut()
+                    && backend.follow_outputs()
+                {
+                    follow_outputs_in(LEAVING_RETRY);
+                }
+            });
+        });
+    });
+}
+
 /// Runs on the keyboard hook's thread: hands the key to the UI thread.
 #[cfg(all(windows, not(test)))]
 fn deliver_volume_key(key: VolumeKey) {
@@ -1492,6 +1525,8 @@ impl App {
         VOLUME_KEY_APP.with(|slot| *slot.borrow_mut() = Rc::downgrade(&app));
         #[cfg(all(windows, not(test)))]
         crate::audio::wasapi::on_new_session(deliver_new_session);
+        #[cfg(all(windows, not(test)))]
+        crate::audio::wasapi::on_outputs_changed(deliver_output_change);
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main
             .global::<Strings>()

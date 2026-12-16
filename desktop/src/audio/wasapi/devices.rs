@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use windows::Win32::Devices::FunctionDiscovery::{
@@ -381,6 +381,15 @@ impl Drop for Registration {
     }
 }
 
+static WAKE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `wake` called on Windows' thread when the outputs or the default one
+/// change and no change was waiting to be taken (S470). The first call wins.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_outputs_changed(wake: fn()) {
+    let _ = WAKE.set(wake);
+}
+
 /// Raises a flag when endpoints change, and notes the ID of a device whose
 /// format changed. Windows calls it on its own threads and asks it not to
 /// wait or call back into the enumerator, so it only stores what it was
@@ -393,7 +402,11 @@ struct DeviceListener {
 
 impl DeviceListener {
     fn note(&self) {
-        self.notes.changed.store(true, Ordering::Release);
+        if !self.notes.changed.swap(true, Ordering::AcqRel)
+            && let Some(wake) = WAKE.get()
+        {
+            wake();
+        }
     }
 }
 
