@@ -13,43 +13,84 @@ fn driver_rounds(db: f64) -> f64 {
     ((db - LOWEST) / STEP).round().max(0.0) * STEP + LOWEST
 }
 
+/// The output's levels in dB, lowest first.
+fn levels() -> Vec<f64> {
+    (0..=87).map(|n| LOWEST + STEP * f64::from(n)).collect()
+}
+
 fn near(a: f64, b: f64, within: f64) -> bool {
     (a - b).abs() <= within
 }
 
-fn arrival(gain_db: f64, found_db: f64, row: Option<f64>) -> Arrival {
-    Arrival {
-        before: Before::Gain(gain_db),
-        found_db,
-        folded: false,
-        row,
-        played_direct: false,
+/// A level above position 0.
+fn at(db: f64) -> Level {
+    Level { position: 0.5, db }
+}
+
+/// Position 0, with the finite dB Windows and the Mac report there.
+const ZERO: Level = Level {
+    position: 0.0,
+    db: LOWEST,
+};
+
+/// What is kept of others at `gain_db`.
+fn kept(gain_db: f64) -> SavedMaster {
+    SavedMaster {
+        gain_db,
+        position: 0.5,
+        ..SavedMaster::default()
     }
 }
 
-fn system(level_db: f64, k_db: f64) -> Master {
+fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
+    Arrival {
+        before: Before::Update { master },
+        found: at(found_db),
+        folded: false,
+        row,
+    }
+}
+
+fn change(gain_db: f64, found_db: f64, row: Option<f64>) -> Arrival {
+    Arrival {
+        before: Before::Changed(kept(gain_db)),
+        ..update(0.0, found_db, row)
+    }
+}
+
+fn system(db: f64, offset: Offset) -> Master {
     Master {
         model: MasterModel::SystemVolume,
-        level_db,
-        k_db,
+        level: at(db),
+        offset,
         muted: false,
+        held: false,
     }
+}
+
+fn offset(k_db: f64, anchor_db: f64) -> Offset {
+    Offset { k_db, anchor_db }
 }
 
 fn others_db(master: Master) -> f64 {
     20.0 * master.gains().others.log10()
 }
 
+fn target(arrival: Arrival) -> f64 {
+    match arrival.lower() {
+        Some(Lower::To(db)) => db,
+        other => panic!("{other:?}"),
+    }
+}
+
 /// Writes the fold as a Windows host does and gives the level and the result.
 fn fold(arrival: Arrival) -> (f64, Settled) {
-    let Some(target) = arrival.lower_to_db() else {
-        return (arrival.found_db, arrival.settle(None).unwrap());
-    };
+    let target = target(arrival);
     let mut level = driver_rounds(target);
     if let Some(lower) = fold_step_down(target, level, STEP, LOWEST) {
         level = driver_rounds(lower);
     }
-    (level, arrival.settle(Some(level)).unwrap())
+    (level, arrival.settle(Some(at(level))).unwrap())
 }
 
 // covers: S502, S507
@@ -58,18 +99,18 @@ fn the_first_start_after_the_update_keeps_every_level() {
     // The old master, the level after the fold, K.
     for (master, level, k) in [(27.0, -53.25, 19.13), (100.0, -18.75, 18.75)] {
         let old = position_db(master);
-        let (got, settled) = fold(arrival(old, -5.33, Some(60.0)));
+        let (got, settled) = fold(update(master, -5.33, Some(60.0)));
         assert_eq!(got, level);
-        assert!(near(settled.k_db, k, 0.005), "{}", settled.k_db);
+        assert!(near(settled.offset.k_db, k, 0.005), "{settled:?}");
         assert_eq!(settled.row, Some(100.0));
-        assert!(settled.notice);
-        assert!(near(others_db(system(got, settled.k_db)), old, 1e-9));
+        assert!(settled.notice && !settled.held);
+        assert!(near(others_db(system(got, settled.offset)), old, 1e-9));
         // The output itself: at most a driver step quieter, never louder.
         let before = -5.33 + old + position_db(60.0);
         assert!(got <= before && got > before - STEP);
-        let ten_down = others_db(system(got - 10.0, settled.k_db));
+        let ten_down = others_db(system(got - 10.0, settled.offset));
         assert!(near(ten_down, old - 10.0, 1e-9));
-        let ten_up = others_db(system(got + 10.0, settled.k_db));
+        let ten_up = others_db(system(got + 10.0, settled.offset));
         assert!(near(ten_up, (old + 10.0).min(0.0), 1e-9));
     }
 }
@@ -78,133 +119,277 @@ fn the_first_start_after_the_update_keeps_every_level() {
 #[test]
 fn a_linux_fold_rounds_the_slider_down_to_a_percent() {
     for (master, slider, k) in [(27.0, 0.11, 23.40), (100.0, 0.42, 22.61)] {
-        let arrival = arrival(position_db(master), position_db(70.0), Some(60.0));
-        let got = slider_at_or_below(arrival.lower_to_db().unwrap());
+        let arrival = update(master, position_db(70.0), Some(60.0));
+        let got = slider_at_or_below(target(arrival), 0.7);
         assert_eq!(got, slider);
-        let settled = arrival.settle(Some(position_db(got * 100.0))).unwrap();
-        assert!(near(settled.k_db, k, 0.005), "{}", settled.k_db);
+        let settled = arrival.settle(Some(at(position_db(got * 100.0)))).unwrap();
+        assert!(near(settled.offset.k_db, k, 0.005), "{settled:?}");
     }
-    assert_eq!(slider_at_or_below(f64::NEG_INFINITY), 0.01);
+    assert_eq!(slider_at_or_below(-150.0, 0.7), 0.01);
+}
+
+// covers: S502
+#[test]
+fn a_linux_slider_under_a_percent_is_never_raised() {
+    let found = 0.005;
+    let arrival = update(100.0, position_db(0.5), Some(60.0));
+    assert_eq!(slider_at_or_below(target(arrival), found), found);
+    let settled = arrival.settle(Some(arrival.found)).unwrap();
+    assert_eq!((settled.row, settled.notice), (Some(60.0), false));
 }
 
 // covers: S502, S507
 #[test]
 fn what_the_output_cannot_go_down_to_stays_on_its_row() {
     let target = -60.0 + position_db(60.0);
-    let (level, settled) = fold(arrival(0.0, -60.0, Some(60.0)));
+    let (level, settled) = fold(update(100.0, -60.0, Some(60.0)));
     assert_eq!(level, LOWEST);
     let row = settled.row.unwrap();
     assert_eq!(row, row.floor());
     assert!(level + position_db(row) <= target);
     assert!(level + position_db(row + 1.0) > target);
-    assert_eq!(settled.k_db, -LOWEST);
+    assert_eq!(settled.offset.k_db, -LOWEST);
 
     // A device that refuses the write: the whole fold stays on the row.
-    let refused = arrival(0.0, -5.0, Some(60.0)).settle(Some(-5.0)).unwrap();
-    assert_eq!(refused.row, Some(60.0));
-    assert!(!refused.notice);
+    let refused = update(100.0, -5.0, Some(60.0))
+        .settle(Some(at(-5.0)))
+        .unwrap();
+    assert_eq!((refused.row, refused.notice), (Some(60.0), false));
+}
+
+// covers: S502
+#[test]
+fn a_float32_read_back_at_the_target_leaves_row_100() {
+    let folding = update(100.0, -5.0, Some(60.0));
+    let target = target(folding);
+    let settled = folding.settle(Some(at(target + 2e-6))).unwrap();
+    assert_eq!(settled.row, Some(100.0));
+    assert_eq!(fold_step_down(target, target + 2e-6, STEP, LOWEST), None);
 }
 
 // covers: S502, S507
 #[test]
 fn nothing_to_fold_writes_nothing() {
-    let full = arrival(0.0, -5.33, Some(100.0));
-    assert_eq!(full.lower_to_db(), None);
+    let full = update(100.0, -5.33, Some(100.0));
+    assert_eq!(full.lower(), None);
     let settled = full.settle(None).unwrap();
-    assert_eq!((settled.k_db, settled.notice), (5.33, false));
+    assert_eq!((settled.offset.k_db, settled.notice), (5.33, false));
 
-    // Already folded, or heard direct so far: K alone.
     let folded = Arrival {
         folded: true,
-        ..arrival(-20.0, -5.0, Some(60.0))
+        ..change(-20.0, -5.0, Some(60.0))
     };
-    let direct = Arrival {
-        played_direct: true,
-        ..arrival(-20.0, -5.0, Some(60.0))
-    };
-    for arrival in [folded, direct] {
-        assert_eq!(arrival.lower_to_db(), None);
-        let settled = arrival.settle(None).unwrap();
-        assert_eq!((settled.k_db, settled.row), (-15.0, None));
-        assert!(!settled.notice);
-    }
+    assert_eq!(folded.lower(), None);
+    let settled = folded.settle(None).unwrap();
+    assert_eq!((settled.offset.k_db, settled.row), (-15.0, None));
+    assert!(!settled.notice);
 }
 
 // covers: S506, S502, S507
 #[test]
-fn headphones_met_for_the_first_time_are_never_written() {
-    let met = arrival(-12.0, -30.0, None);
-    assert_eq!(met.lower_to_db(), None);
+fn an_output_never_heard_through_its_row_is_not_written_and_gets_row_100() {
+    let met = change(-12.0, -30.0, None);
+    assert_eq!(met.lower(), None);
     let settled = met.settle(None).unwrap();
-    assert_eq!((settled.k_db, settled.row), (18.0, Some(100.0)));
+    assert_eq!((settled.offset.k_db, settled.row), (18.0, Some(100.0)));
     assert!(!settled.notice);
+}
+
+// covers: S502
+#[test]
+fn an_output_at_row_0_is_left_as_it_is() {
+    let silent = update(50.0, -5.0, Some(0.0));
+    assert_eq!(silent.lower(), None);
+    let settled = silent.settle(None).unwrap();
+    assert_eq!((settled.row, settled.notice), (None, false));
+    assert!(near(settled.offset.k_db, position_db(50.0) + 5.0, 1e-9));
+}
+
+// covers: S502, S500
+#[test]
+fn an_old_master_at_0_takes_the_slider_to_0() {
+    let muted = update(0.0, -5.0, Some(60.0));
+    assert_eq!(muted.lower(), Some(Lower::Zero));
+    let settled = muted.settle(Some(ZERO)).unwrap();
+    assert_eq!((settled.row, settled.notice), (Some(100.0), true));
+    assert!(near(settled.offset.k_db, 5.0 - position_db(60.0), 1e-9));
+    let master = Master {
+        level: ZERO,
+        ..system(0.0, settled.offset)
+    };
+    assert_eq!(master.gains().others, 0.0);
+    // Raised to where the fold of an old master at 100 would have left it.
+    let full = others_db(system(-5.0 + position_db(60.0), settled.offset));
+    assert!(near(full, 0.0, 1e-9));
+
+    // At row 0 too, the slider goes to 0 and the row stays.
+    let both = update(0.0, -5.0, Some(0.0));
+    assert_eq!(both.lower(), Some(Lower::Zero));
+    let settled = both.settle(Some(ZERO)).unwrap();
+    assert_eq!((settled.offset.k_db, settled.row), (5.0, None));
+
+    // Headphones aren't written: the others wait for the user instead.
+    let headphones = update(0.0, -5.0, None);
+    assert_eq!(headphones.lower(), None);
+    assert!(headphones.settle(None).unwrap().held);
 }
 
 // covers: S506
 #[test]
 fn a_default_change_between_outputs_15_db_apart_moves_no_other_speaker() {
-    let mut master = system(-25.0, 12.0);
+    let mut master = system(-25.0, offset(12.0, -30.0));
     for level in [-10.0, -25.0, -10.0] {
         let before = others_db(master);
         let arrival = Arrival {
-            before: master.saved().before(false),
+            before: Before::Changed(master.saved(SavedMaster::default())),
             folded: true,
-            ..arrival(0.0, level, Some(100.0))
+            ..change(0.0, level, Some(100.0))
         };
-        master = system(level, arrival.settle(None).unwrap().k_db);
+        master = system(level, arrival.settle(None).unwrap().offset);
         assert!(near(others_db(master), before, 0.5));
     }
+}
+
+// covers: S500, S506
+#[test]
+fn a_change_that_leaves_the_others_low_lets_them_reach_0_db_at_the_top() {
+    let anchor = -5.0;
+    let line = change(-60.0, anchor, None).settle(None).unwrap().offset;
+    let gain = |db: f64| others_db(system(db, line));
+    assert!(near(gain(anchor), -60.0, 0.5));
+    assert!(near(gain(0.0), 0.0, 1e-9));
+    // Equal steps below the anchor.
+    for db in [-5.0, -20.0, -44.0] {
+        assert!(near(gain(db) - gain(db - STEP), STEP, 1e-9));
+    }
+    // Louder at every step up, and the same at each position on the way down.
+    let up: Vec<f64> = levels().into_iter().map(gain).collect();
+    assert!(up.windows(2).all(|pair| pair[0] < pair[1]));
+    for (db, up) in levels().into_iter().zip(&up).rev() {
+        assert!(near(gain(db), *up, 0.1));
+    }
+    // The line is kept over a stop and a start.
+    let saved = system(-2.0, line).saved(SavedMaster::default());
+    assert!(near(saved.gain_db, -24.0, 1e-9));
+    let same = Arrival {
+        before: Before::Same(saved),
+        ..change(0.0, -1.0, None)
+    };
+    assert_eq!(same.settle(None).unwrap().offset, line);
+}
+
+// covers: S500
+#[test]
+fn a_new_default_at_its_top_leaves_the_others_where_they_were() {
+    let line = change(-20.0, 0.0, None).settle(None).unwrap().offset;
+    assert!(near(others_db(system(0.0, line)), -20.0, 1e-9));
+    assert!(near(others_db(system(-6.0, line)), -26.0, 1e-9));
 }
 
 // covers: S506, S500
 #[test]
 fn a_muted_old_or_new_default_changes_no_offset() {
-    let heard = system(-25.0, 12.0);
+    let heard = system(-25.0, offset(12.0, -30.0));
     let muted = Master {
         muted: true,
         ..heard
     };
     assert_eq!(muted.gains().others, 0.0);
     assert_eq!(muted.gains().default_output, 1.0);
-    assert_eq!(muted.saved(), heard.saved());
-    // Unmuting is the same master without the flag.
-    let unmuted = Master {
-        muted: false,
-        ..muted
-    };
-    assert_eq!(unmuted.gains(), heard.gains());
+    let last = SavedMaster::default();
+    assert_eq!(muted.saved(last), heard.saved(last));
+}
+
+// covers: S500, S506
+#[test]
+fn position_0_is_a_flag_and_its_db_counts_nowhere() {
+    let heard = system(-25.0, offset(12.0, -30.0));
+    let last = heard.saved(SavedMaster::default());
+    for db in [LOWEST, f64::NEG_INFINITY] {
+        let zero = Master {
+            level: Level { position: 0.0, db },
+            ..heard
+        };
+        assert_eq!(zero.gains().others, 0.0);
+        let saved = zero.saved(last);
+        assert_eq!((saved.gain_db, saved.silent), (-13.0, true));
+
+        // Headphones: the gain from before, silent until the user acts.
+        let arrival = Arrival {
+            before: Before::Changed(saved),
+            ..change(0.0, -20.0, None)
+        };
+        let settled = arrival.settle(None).unwrap();
+        assert!(settled.held);
+        let held = Master {
+            held: true,
+            ..system(-20.0, settled.offset)
+        };
+        assert_eq!(held.gains().others, 0.0);
+        assert_eq!(held.gains().default_output, 1.0);
+        let released = Master {
+            held: false,
+            ..held
+        };
+        assert!(near(others_db(released), -13.0, 1e-9));
+
+        // Stopped while held, the hold lasts unless v moved meanwhile.
+        let again = Arrival {
+            before: Before::Same(held.saved(saved)),
+            ..arrival
+        };
+        assert!(again.settle(None).unwrap().held);
+        let moved = Arrival {
+            found: Level {
+                position: 0.6,
+                db: -15.0,
+            },
+            ..again
+        };
+        assert!(!moved.settle(None).unwrap().held);
+    }
+}
+
+// covers: S506
+#[test]
+fn a_new_default_found_at_0_starts_without_an_offset() {
+    for db in [LOWEST, f64::NEG_INFINITY] {
+        let arrival = Arrival {
+            found: Level { position: 0.0, db },
+            ..change(-20.0, 0.0, Some(60.0))
+        };
+        assert_eq!(arrival.lower(), None);
+        let settled = arrival.settle(None).unwrap();
+        assert_eq!((settled.offset, settled.row), (Offset::default(), None));
+    }
 }
 
 // covers: S506
 #[test]
 fn between_sessions_the_same_output_keeps_k_and_another_takes_the_last_gain() {
-    let saved = system(-25.0, 12.0).saved();
+    let saved = system(-25.0, offset(12.0, -30.0)).saved(SavedMaster::default());
     let same = Arrival {
-        before: saved.before(true),
+        before: Before::Same(saved),
         folded: true,
-        ..arrival(0.0, -40.0, Some(60.0))
+        ..change(0.0, -40.0, Some(60.0))
     };
-    assert_eq!(same.lower_to_db(), None);
+    assert_eq!(same.lower(), None);
     let settled = same.settle(None).unwrap();
-    assert_eq!((settled.k_db, settled.row), (12.0, None));
+    assert_eq!((settled.offset.k_db, settled.row), (12.0, None));
     let other = Arrival {
-        before: saved.before(false),
+        before: Before::Changed(saved),
         ..same
     };
-    assert_eq!(other.settle(None).unwrap().k_db, 27.0);
+    assert_eq!(other.settle(None).unwrap().offset.k_db, 27.0);
 }
 
 // covers: S500, S494
 #[test]
 fn past_the_ceiling_and_back_restores_every_gain_exactly() {
-    let k = 19.13;
-    let levels: Vec<f64> = (0..=87).map(|n| LOWEST + STEP * f64::from(n)).collect();
-    let up: Vec<MasterGains> = levels.iter().map(|&db| system(db, k).gains()).collect();
-    let mut down: Vec<MasterGains> = levels
-        .iter()
-        .rev()
-        .map(|&db| system(db, k).gains())
-        .collect();
+    let line = offset(19.13, -53.25);
+    let gains = |db: f64| system(db, line).gains();
+    let up: Vec<MasterGains> = levels().into_iter().map(gains).collect();
+    let mut down: Vec<MasterGains> = levels().into_iter().rev().map(gains).collect();
     down.reverse();
     assert_eq!(up, down);
     assert!(up.iter().all(|gains| gains.others <= 1.0));
@@ -221,30 +406,49 @@ fn the_model_follows_the_readable_volume_and_the_stand_in() {
     assert_eq!(model(false, false), MasterModel::InAppMaster);
 }
 
+/// The master at `position`, 0 to 1, as a gain; the dB and the offset don't
+/// count in these models.
+fn gain_master(model: MasterModel, position: f64) -> Master {
+    Master {
+        model,
+        level: Level {
+            position,
+            db: -99.0,
+        },
+        ..system(0.0, offset(10.0, -5.0))
+    }
+}
+
 // covers: S505, S506
 #[test]
 fn a_change_to_an_unreadable_output_and_back_moves_no_speaker() {
-    let start = system(-30.0, 10.0);
+    let start = system(-30.0, offset(10.0, -40.0)).saved(SavedMaster::default());
     for model in [MasterModel::StandInGain, MasterModel::InAppMaster] {
-        let position = master_for_gain(start.gain_db());
-        let gain = Master {
-            model,
-            level_db: position_db(position),
-            // Left over; these models have no K.
-            k_db: 10.0,
-            muted: false,
-        };
+        let gain = gain_master(model, master_for_gain(start.gain_db) / 100.0);
         assert!(near(others_db(gain), -20.0, 1e-9));
         assert_eq!(gain.gains().default_output, gain.gains().others);
         let back = Arrival {
-            before: gain.saved().before(false),
-            folded: true,
-            ..arrival(0.0, -5.0, None)
+            before: Before::Changed(gain.saved(start)),
+            ..change(0.0, -5.0, None)
         };
-        let k = back.settle(None).unwrap().k_db;
-        assert!(near(others_db(system(-5.0, k)), -20.0, 1e-9));
+        let line = back.settle(None).unwrap().offset;
+        assert!(near(others_db(system(-5.0, line)), -20.0, 1e-9));
     }
     assert_eq!(master_for_gain(6.0), 100.0);
+}
+
+// covers: S505
+#[test]
+fn a_stand_in_muted_or_at_0_silences_every_speaker() {
+    let silence = MasterGains::default();
+    let muted = Master {
+        muted: true,
+        ..gain_master(MasterModel::StandInGain, 0.5)
+    };
+    assert_eq!(muted.gains(), silence);
+    for model in [MasterModel::StandInGain, MasterModel::InAppMaster] {
+        assert_eq!(gain_master(model, 0.0).gains(), silence);
+    }
 }
 
 // covers: S503
@@ -252,13 +456,14 @@ fn a_change_to_an_unreadable_output_and_back_moves_no_speaker() {
 fn a_fresh_install_starts_at_row_100_and_no_offset() {
     let fresh = Arrival {
         before: Before::FreshInstall,
-        ..arrival(0.0, -20.0, Some(60.0))
+        ..change(0.0, -20.0, Some(60.0))
     };
-    assert_eq!(fresh.lower_to_db(), None);
+    assert_eq!(fresh.lower(), None);
     assert_eq!(
         fresh.settle(None),
         Some(Settled {
-            k_db: 0.0,
+            offset: Offset::default(),
+            held: false,
             row: Some(100.0),
             notice: false
         })
@@ -292,80 +497,53 @@ fn slider(volume: f64, muted: bool) -> DeviceVolume {
 #[test]
 fn each_move_of_the_stand_in_is_copied_once_and_our_own_write_never() {
     let start = slider(0.7, false);
-    // Windows marks its own writes, Linux knows the value it wrote.
-    assert_eq!(mirror(start, true, None), None);
-    assert_eq!(mirror(start, false, Some(start)), None);
+    let mut windows = Mirror::default();
+    assert_eq!(windows.seen(start, true), None);
+    let mut linux = Mirror::default();
+    linux.wrote(start);
+    assert_eq!(linux.seen(start, false), None);
     for percent in 1..=50 {
         let seen = slider(f64::from(percent) / 100.0, false);
-        assert_eq!(mirror(seen, false, None), Some(seen));
-        assert_eq!(mirror(seen, false, Some(start)), Some(seen));
+        assert_eq!(windows.seen(seen, false), Some(seen));
+        assert_eq!(linux.seen(seen, false), Some(seen));
     }
+    // Back to the value AudioSync once wrote: the user's move now.
+    assert_eq!(linux.seen(start, false), Some(start));
     // Only the mute moved.
+    linux.wrote(start);
     let muted = slider(0.7, true);
-    assert_eq!(mirror(muted, false, Some(start)), Some(muted));
+    assert_eq!(linux.seen(muted, false), Some(muted));
 }
 
-// covers: S506
+// covers: S496
 #[test]
-fn silence_gives_no_offset() {
+fn our_write_between_two_user_moves_is_the_only_one_not_copied() {
+    let first = slider(0.3, false);
+    let ours = slider(0.5, false);
+    let second = slider(0.6, false);
+    let mut mirror = Mirror::default();
+    assert_eq!(mirror.seen(first, false), Some(first));
+    mirror.wrote(ours);
+    assert_eq!(mirror.seen(ours, false), None);
+    assert_eq!(mirror.seen(second, false), Some(second));
+    assert_eq!(mirror.seen(ours, false), Some(ours));
+}
+
+// covers: S500, S505, S506
+#[test]
+fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     for arrival in [
-        arrival(f64::NEG_INFINITY, -5.0, Some(60.0)),
-        arrival(-5.0, f64::NEG_INFINITY, None),
-        arrival(f64::NAN, -5.0, Some(60.0)),
+        change(f64::NAN, -5.0, Some(60.0)),
+        change(-5.0, f64::NEG_INFINITY, None),
+        update(50.0, f64::NAN, Some(60.0)),
     ] {
-        assert_eq!(arrival.lower_to_db(), None);
+        assert_eq!(arrival.lower(), None);
         assert_eq!(arrival.settle(None), None);
     }
-    assert_eq!(system(f64::NEG_INFINITY, 12.0).gains().others, 0.0);
-    assert_eq!(system(f64::NAN, 12.0).gains().others, 0.0);
-}
-
-// covers: S502
-#[test]
-fn an_output_at_row_0_is_left_as_it_is() {
-    let silent = arrival(position_db(50.0), -5.0, Some(0.0));
-    assert_eq!(silent.lower_to_db(), None);
-    let settled = silent.settle(None).unwrap();
-    assert_eq!(settled.row, None);
-    assert!(near(settled.k_db, position_db(50.0) + 5.0, 1e-9));
-}
-
-// covers: S502
-#[test]
-fn a_float32_read_back_at_the_target_leaves_row_100() {
-    let folding = arrival(0.0, -5.0, Some(60.0));
-    let target = folding.lower_to_db().unwrap();
-    let settled = folding.settle(Some(target + 2e-6)).unwrap();
-    assert_eq!(settled.row, Some(100.0));
-    assert_eq!(fold_step_down(target, target + 2e-6, STEP, LOWEST), None);
-}
-
-// covers: S505
-#[test]
-fn a_gain_that_is_not_a_number_is_silence() {
+    let line = offset(12.0, -30.0);
+    assert_eq!(system(f64::NEG_INFINITY, line).gains().others, 0.0);
+    assert_eq!(system(f64::NAN, line).gains().others, 0.0);
     assert_eq!(master_for_gain(f64::NAN), 0.0);
-}
-
-// covers: S502
-#[test]
-fn a_linux_slider_under_a_percent_is_never_raised() {
-    let found = 0.005;
-    assert!(slider_at_or_below(position_db(0.3)) <= found);
-}
-
-// covers: S502
-#[test]
-fn an_output_that_only_played_direct_gets_row_100() {
-    let direct = Arrival {
-        played_direct: true,
-        ..arrival(-20.0, -5.0, Some(60.0))
-    };
-    assert_eq!(direct.settle(None).unwrap().row, Some(100.0));
-}
-
-// covers: S500
-#[test]
-fn a_default_change_that_leaves_the_others_low_still_reaches_0_db_at_the_top() {
-    let k = arrival(-60.0, -5.0, None).settle(None).unwrap().k_db;
-    assert!(near(others_db(system(0.0, k)), 0.0, 1e-9));
+    let lost = gain_master(MasterModel::StandInGain, f64::NAN);
+    assert_eq!(lost.gains(), MasterGains::default());
 }

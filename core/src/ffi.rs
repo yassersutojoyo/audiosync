@@ -1560,6 +1560,10 @@ mod tests {
                 "ASC_MASTER_ARRIVAL_FRESH_INSTALL",
                 MASTER_ARRIVAL_FRESH_INSTALL.to_string(),
             ),
+            (
+                "ASC_MASTER_ARRIVAL_UPDATE",
+                MASTER_ARRIVAL_UPDATE.to_string(),
+            ),
             ("ASC_MASTER_ARRIVAL_SAME", MASTER_ARRIVAL_SAME.to_string()),
             (
                 "ASC_MASTER_ARRIVAL_CHANGED",

@@ -2,10 +2,13 @@
 //!
 //! The host reads and writes the system's volumes; this module decides. D(v)
 //! is the default output's slider position in dB as the system applies it,
-//! mute left out. K is the one offset between D(v) and every other speaker's
-//! gain: it changes only in [`settle`], never on a move of v.
+//! mute left out. An [`Offset`] ties every other speaker's gain to D(v): it
+//! changes only in [`Arrival::settle`], never on a move of v. Position 0 is a
+//! flag like the mute and never enters a dB value, whatever dB the system
+//! reports there.
 
 use super::device_volume::DeviceVolume;
+use crate::volume::{DEFAULT_LOCAL_POSITION, clamp_position};
 
 /// What the master is while a default output plays (S493, S505).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -29,15 +32,15 @@ pub fn model(readable: bool, stand_in: bool) -> MasterModel {
     }
 }
 
-/// G_m, the dB of a master or row position, 0 to 100, on the S70 curve; 0 is −∞.
+/// The dB of a master or row position, 0 to 100, on the S70 curve; 0 is −∞.
 pub fn position_db(position: f64) -> f64 {
-    60.0 * (crate::volume::clamp_position(position) / 100.0).log10()
+    60.0 * (clamp_position(position) / 100.0).log10()
 }
 
 /// The master position, 0 to 100, that gives min(0, `gain_db`): what a change
 /// into S505 writes.
 pub fn master_for_gain(gain_db: f64) -> f64 {
-    crate::volume::clamp_position(100.0 * 10f64.powf(gain_db.min(0.0) / 60.0))
+    clamp_position(100.0 * 10f64.powf(capped(gain_db) / 60.0))
 }
 
 /// min(0, `gain_db`), keeping a value that isn't a number.
@@ -45,15 +48,51 @@ fn capped(gain_db: f64) -> f64 {
     if gain_db > 0.0 { 0.0 } else { gain_db }
 }
 
-/// The master as it stands: `level_db` is D(v) in the system volume model and
-/// [`position_db`] of the master in the other two, which have no K.
+/// A slider as the host reads it: its position, 0 to 1, and D(v) in dB.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Level {
+    pub position: f64,
+    pub db: f64,
+}
+
+impl Level {
+    fn is_zero(&self) -> bool {
+        self.position.is_nan() || self.position <= 0.0
+    }
+}
+
+/// The line from D(v) to the other speakers' gain (S500).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Offset {
+    /// K.
+    pub k_db: f64,
+    /// D_a, D(v) as the offset was set.
+    pub anchor_db: f64,
+}
+
+impl Offset {
+    /// g at D(v) = `db`, before its ceiling: D(v) + K, and above the anchor
+    /// of a negative K the line that reaches 0 dB at D(v) = 0.
+    fn gain_db(&self, db: f64) -> f64 {
+        if self.k_db < 0.0 && self.anchor_db < 0.0 && db > self.anchor_db {
+            (self.anchor_db + self.k_db) * db / self.anchor_db
+        } else {
+            db + self.k_db
+        }
+    }
+}
+
+/// The master as it stands. In the two gain models the level is the master's
+/// position alone, and the dB and the offset aren't used.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Master {
     pub model: MasterModel,
-    pub level_db: f64,
-    pub k_db: f64,
-    /// The default output is muted; never part of a dB value.
+    pub level: Level,
+    pub offset: Offset,
+    /// The default output, or the stand-in, is muted.
     pub muted: bool,
+    /// [`Settled::held`], until the user's next volume move or unmute.
+    pub held: bool,
 }
 
 /// The linear gains the master puts on top of the rows.
@@ -64,11 +103,12 @@ pub struct MasterGains {
 }
 
 impl Master {
-    /// g before its ceiling, in dB, the mute left out.
-    pub fn gain_db(&self) -> f64 {
+    fn gain_db(&self) -> f64 {
         match self.model {
-            MasterModel::SystemVolume => self.level_db + self.k_db,
-            MasterModel::StandInGain | MasterModel::InAppMaster => self.level_db,
+            MasterModel::SystemVolume => self.offset.gain_db(self.level.db),
+            MasterModel::StandInGain | MasterModel::InAppMaster => {
+                position_db(self.level.position * 100.0)
+            }
         }
     }
 
@@ -76,78 +116,86 @@ impl Master {
     /// number is silence.
     pub fn gains(&self) -> MasterGains {
         let gain = 10f64.powf(capped(self.gain_db()) / 20.0);
-        let gain = if gain.is_nan() { 0.0 } else { gain };
+        let silent = self.muted || self.level.is_zero();
+        let heard = |silent: bool| {
+            if silent || gain.is_nan() { 0.0 } else { gain }
+        };
         MasterGains {
             default_output: match self.model {
                 MasterModel::SystemVolume => 1.0,
-                MasterModel::StandInGain | MasterModel::InAppMaster => gain,
+                MasterModel::StandInGain => heard(silent),
+                MasterModel::InAppMaster => heard(self.level.is_zero()),
             },
-            others: if self.muted { 0.0 } else { gain },
+            others: heard(silent || self.held),
         }
     }
 
-    /// What the host saves at a stop, and keeps as the default output changes.
-    pub fn saved(&self) -> SavedMaster {
+    /// What the host keeps after every move, given what it kept before, and
+    /// stores at a stop (S506): at position 0, g stays the last one above it.
+    pub fn saved(&self, last: SavedMaster) -> SavedMaster {
+        let zero = self.level.is_zero();
         SavedMaster {
-            k_db: self.k_db,
-            gain_db: self.gain_db(),
+            offset: self.offset,
+            gain_db: if zero { last.gain_db } else { self.gain_db() },
+            position: self.level.position,
+            silent: zero || self.held,
         }
     }
 }
 
 /// What the host stores, as plain numbers, beside the ID of the default
 /// output it belongs to and the IDs of the outputs already folded (S506).
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct SavedMaster {
-    pub k_db: f64,
-    /// g at the last stop.
+    pub offset: Offset,
+    /// g at the last position above 0.
     pub gain_db: f64,
+    pub position: f64,
+    /// The other speakers were silent at position 0, or still held so.
+    pub silent: bool,
 }
 
-impl SavedMaster {
-    /// What an arriving default output starts from: K itself when it is the
-    /// same output under the system volume model as when this was saved,
-    /// else g.
-    pub fn before(&self, same_output_and_model: bool) -> Before {
-        if same_output_and_model {
-            Before::Offset(self.k_db)
-        } else {
-            Before::Gain(self.gain_db)
-        }
-    }
-}
-
-/// What the other speakers had before a default output arrives.
+/// Where an arriving default output comes from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Before {
     /// A fresh install (S503).
     FreshInstall,
-    /// Nothing changed since K was set.
-    Offset(f64),
-    /// g in dB: [`SavedMaster::gain_db`], or [`position_db`] of the old master
-    /// at the first start after the update.
-    Gain(f64),
+    /// The first start after the update, with the old master, 0 to 100.
+    Update { master: f64 },
+    /// The same output, under the system volume model, as at the last stop.
+    Same(SavedMaster),
+    /// Another output, or another model before.
+    Changed(SavedMaster),
 }
 
 /// A default output with a readable volume, at a start or a change (S502, S506).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Arrival {
     pub before: Before,
-    /// D(v) as found.
-    pub found_db: f64,
-    /// This output went through [`settle`] before.
+    pub found: Level,
+    /// This output went through [`settle`](Arrival::settle) before.
     pub folded: bool,
-    /// The output's own row, when it had one before the update or was heard
-    /// as an AudioSync speaker.
+    /// The output's own row, 0 to 100, when it was ever heard through it;
+    /// none for one met for the first time or that only played direct.
     pub row: Option<f64>,
-    /// The output played the original sound itself, with no stand-in.
-    pub played_direct: bool,
+}
+
+/// A volume for the host to write.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Lower {
+    /// The highest level at or below this dB.
+    To(f64),
+    /// Slider position 0.
+    Zero,
 }
 
 /// What an arrival leaves. The output counts as folded from here on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settled {
-    pub k_db: f64,
+    pub offset: Offset,
+    /// The other speakers stay silent until the user's next volume move or
+    /// unmute (S506).
+    pub held: bool,
     /// The output's new row, or `None` to leave it.
     pub row: Option<f64>,
     /// Show the one-time notice (S507).
@@ -157,47 +205,99 @@ pub struct Settled {
 /// Slack for float error when a position is rounded down.
 const ROUND_SLACK: f64 = 1e-6;
 
+/// Slack in dB for a level read back as a float32.
+const DB_SLACK: f64 = 1e-3;
+
+/// Slack for a slider position stored and read again.
+const POSITION_SLACK: f64 = 1e-4;
+
 impl Arrival {
-    /// D_t, for an output whose row is folded.
-    fn target_db(&self) -> Option<f64> {
-        let (Before::Gain(gain), Some(row)) = (self.before, self.row) else {
-            return None;
-        };
-        let folds = !self.folded && !self.played_direct;
-        folds.then(|| self.found_db + capped(gain) + position_db(row))
+    /// min(0, g); −∞ for an old master at 0.
+    fn gain_db(&self) -> f64 {
+        match self.before {
+            Before::FreshInstall | Before::Same(_) => 0.0,
+            Before::Update { master } => position_db(master),
+            Before::Changed(saved) => capped(saved.gain_db),
+        }
     }
 
-    /// The dB the host lowers the output's volume to, at or below it, before
-    /// [`settle`](Arrival::settle); `None` writes nothing (S502 step 2). A row
-    /// at 0 gives −∞, the device's lowest level.
-    pub fn lower_to_db(&self) -> Option<f64> {
+    /// The row to fold, for an output whose row is folded now. At row 0 only
+    /// that output was silent, so it has none, unless the old master was 0
+    /// and everything was.
+    fn folding_row(&self) -> Option<f64> {
+        let arrives = matches!(self.before, Before::Update { .. } | Before::Changed(_));
+        self.row.filter(|row| {
+            arrives
+                && !self.folded
+                && !self.found.is_zero()
+                && (*row > 0.0 || self.gain_db() == f64::NEG_INFINITY)
+        })
+    }
+
+    /// D_t; −∞ is slider position 0.
+    fn target_db(&self) -> Option<f64> {
+        self.folding_row()
+            .map(|row| self.found.db + self.gain_db() + position_db(row))
+    }
+
+    /// What the host lowers the output's volume to before
+    /// [`settle`](Arrival::settle); `None` writes nothing (S502 step 2).
+    pub fn lower(&self) -> Option<Lower> {
         // Without an offset to settle on, nothing may be written either.
         self.settle(None)?;
-        self.target_db().filter(|target| *target < self.found_db)
+        match self.target_db()? {
+            f64::NEG_INFINITY => Some(Lower::Zero),
+            target => (target < self.found.db - DB_SLACK).then_some(Lower::To(target)),
+        }
     }
 
-    /// K, the row and the notice, from D(v) read back after a write of
-    /// [`lower_to_db`](Arrival::lower_to_db), `None` without one. `None` when
-    /// a level is silence (−∞) or not a number: no offset fits one.
-    pub fn settle(&self, read_back_db: Option<f64>) -> Option<Settled> {
-        let level = read_back_db.unwrap_or(self.found_db);
-        let k_db = match self.before {
-            Before::FreshInstall => 0.0,
-            Before::Offset(k) => k,
-            Before::Gain(gain) => capped(gain) - level,
+    /// The offset, the row and the notice, from the level read back after a
+    /// write of [`lower`](Arrival::lower), `None` without one. `None` when a
+    /// level above position 0 isn't a finite dB: no offset fits one.
+    pub fn settle(&self, read_back: Option<Level>) -> Option<Settled> {
+        let level = read_back.unwrap_or(self.found);
+        let gain = self.gain_db();
+        let at = |gain: f64, db: f64| Offset {
+            k_db: gain - db,
+            anchor_db: db,
+        };
+        let offset = match self.before {
+            Before::FreshInstall => Offset::default(),
+            Before::Same(saved) => saved.offset,
+            _ if self.found.is_zero() => Offset::default(),
+            Before::Update { .. } if gain == f64::NEG_INFINITY => at(
+                0.0,
+                self.found.db
+                    + self
+                        .folding_row()
+                        .filter(|row| *row > 0.0)
+                        .map_or(0.0, position_db),
+            ),
+            _ => at(gain, level.db),
+        };
+        let held = match self.before {
+            Before::FreshInstall => false,
+            Before::Update { .. } => gain == f64::NEG_INFINITY && !level.is_zero(),
+            Before::Same(saved) => {
+                saved.silent && (saved.position - level.position).abs() <= POSITION_SLACK
+            }
+            Before::Changed(saved) => saved.silent,
         };
         let row = match (self.before, self.target_db()) {
-            (Before::Offset(_), _) => None,
-            (_, Some(target)) if target < level => {
-                Some((master_for_gain(target - level) + ROUND_SLACK).floor())
+            (Before::Same(_), _) => None,
+            (Before::FreshInstall, _) => Some(100.0),
+            (_, Some(target)) if !level.is_zero() && target < level.db - DB_SLACK => {
+                Some((master_for_gain(target - level.db) + ROUND_SLACK).floor())
             }
-            (Before::FreshInstall, _) | (_, Some(_)) => Some(100.0),
-            _ => (!self.folded && self.row.is_none() && !self.played_direct).then_some(100.0),
+            (_, Some(_)) => (self.row != Some(0.0)).then_some(100.0),
+            _ => (!self.folded && self.row.is_none()).then_some(100.0),
         };
-        k_db.is_finite().then_some(Settled {
-            k_db,
+        (offset.k_db.is_finite() && offset.anchor_db.is_finite()).then_some(Settled {
+            offset,
+            held,
             row,
-            notice: level < self.found_db && self.target_db().is_some(),
+            notice: self.target_db().is_some()
+                && (level.is_zero() || level.db < self.found.db - DB_SLACK),
         })
     }
 }
@@ -211,36 +311,53 @@ pub fn fold_step_down(
     step_db: f64,
     lowest_db: f64,
 ) -> Option<f64> {
-    (read_back_db > target_db && read_back_db > lowest_db)
+    (read_back_db > target_db + DB_SLACK && read_back_db > lowest_db)
         .then(|| (read_back_db - step_db).max(lowest_db))
 }
 
 /// The slider position, 0 to 1, at or below `target_db` in whole percents, on
-/// Linux (S502 step 2). It stops at 1 %: 0 is silence, and no offset fits it.
-pub fn slider_at_or_below(target_db: f64) -> f64 {
-    (master_for_gain(target_db) + ROUND_SLACK).floor().max(1.0) / 100.0
+/// Linux (S502 step 2). It stops at 1 %, since 0 is silence, and never goes
+/// over `found`.
+pub fn slider_at_or_below(target_db: f64, found: f64) -> f64 {
+    let percent = (master_for_gain(target_db) + ROUND_SLACK).floor().max(1.0);
+    (percent / 100.0).min(found)
 }
 
-/// What the host copies to the replaced speaker when the stand-in reads
-/// `seen` (S496), or `None` for AudioSync's own write: one `tagged` as its own
-/// (Windows), or one that equals `last_written` (Linux).
-pub fn mirror(
-    seen: DeviceVolume,
-    tagged: bool,
+/// Which of the stand-in's readings are the user's moves, to copy to the
+/// replaced speaker (S496). A master moved in AudioSync is written to both by
+/// the host.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Mirror {
     last_written: Option<DeviceVolume>,
-) -> Option<DeviceVolume> {
-    (!tagged && last_written != Some(seen)).then_some(seen)
+}
+
+impl Mirror {
+    /// AudioSync wrote `value` to the stand-in (Linux, whose events carry no
+    /// tag).
+    pub fn wrote(&mut self, value: DeviceVolume) {
+        self.last_written = Some(value);
+    }
+
+    /// The stand-in reads `value`: what to copy, or `None` for AudioSync's
+    /// own write, `tagged` so on Windows or equal to the last one written on
+    /// Linux. The first other value forgets that one, so the user can come
+    /// back to it.
+    pub fn seen(&mut self, value: DeviceVolume, tagged: bool) -> Option<DeviceVolume> {
+        if tagged || self.last_written == Some(value) {
+            return None;
+        }
+        self.last_written = None;
+        Some(value)
+    }
 }
 
 /// A new network speaker's row (S503): 12 dB under full on the −30 + 0.3 × s
-/// line, with `gain_db` = min(0, D(v) + K) on top.
+/// line, with `gain_db`, the others' gain now, on top.
 pub fn first_network_row(gain_db: f64) -> f64 {
-    crate::volume::clamp_position(60.0 - gain_db.min(0.0) / 0.3)
+    clamp_position(DEFAULT_LOCAL_POSITION - capped(gain_db) / 0.3)
 }
 
 /// A new local output's row (S503): as loud as row 60 with no gain on top.
 pub fn first_local_row(gain_db: f64) -> f64 {
-    crate::volume::clamp_position(
-        crate::volume::DEFAULT_LOCAL_POSITION * 10f64.powf(-gain_db.min(0.0) / 60.0),
-    )
+    clamp_position(DEFAULT_LOCAL_POSITION * 10f64.powf(-capped(gain_db) / 60.0))
 }

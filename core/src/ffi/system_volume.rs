@@ -6,7 +6,9 @@
 //! slider rounding stay out of it: the Mac has neither.
 
 use super::guard;
-use crate::policy::system_volume::{self, Arrival, Before, Master, MasterModel, SavedMaster};
+use crate::policy::system_volume::{
+    self, Arrival, Before, Level, Lower, Master, MasterModel, Offset, SavedMaster,
+};
 
 /// [`MasterModel::SystemVolume`].
 pub const MASTER_SYSTEM_VOLUME: u32 = 0;
@@ -17,19 +19,38 @@ pub const MASTER_IN_APP: u32 = 2;
 
 /// [`Before::FreshInstall`]: `saved` is ignored.
 pub const MASTER_ARRIVAL_FRESH_INSTALL: u32 = 0;
-/// The same output under the system volume model as when `saved` was made.
-pub const MASTER_ARRIVAL_SAME: u32 = 1;
-/// Another output or another model than when `saved` was made.
-pub const MASTER_ARRIVAL_CHANGED: u32 = 2;
+/// [`Before::Update`]: from `old_master`, `saved` is ignored.
+pub const MASTER_ARRIVAL_UPDATE: u32 = 1;
+/// [`Before::Same`]
+pub const MASTER_ARRIVAL_SAME: u32 = 2;
+/// [`Before::Changed`]
+pub const MASTER_ARRIVAL_CHANGED: u32 = 3;
+
+/// [`Level`]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AscMasterLevel {
+    pub position: f64,
+    pub db: f64,
+}
+
+/// [`Offset`]
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct AscMasterOffset {
+    pub k_db: f64,
+    pub anchor_db: f64,
+}
 
 /// [`Master`]
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AscMaster {
     pub model: u32,
-    pub level_db: f64,
-    pub k_db: f64,
+    pub level: AscMasterLevel,
+    pub offset: AscMasterOffset,
     pub muted: bool,
+    pub held: bool,
 }
 
 /// [`system_volume::MasterGains`]
@@ -44,8 +65,10 @@ pub struct AscMasterGains {
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AscSavedMaster {
-    pub k_db: f64,
+    pub offset: AscMasterOffset,
     pub gain_db: f64,
+    pub position: f64,
+    pub silent: bool,
 }
 
 /// [`Arrival`]
@@ -53,19 +76,21 @@ pub struct AscSavedMaster {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AscMasterArrival {
     pub arrival: u32,
+    pub old_master: f64,
     pub saved: AscSavedMaster,
-    pub found_db: f64,
+    pub found: AscMasterLevel,
     pub folded: bool,
     pub has_row: bool,
     pub row: f64,
-    pub played_direct: bool,
 }
 
-/// A level for the host to write, when `writes`.
+/// A volume for the host to write, when `writes`: slider position 0 when
+/// `to_zero`, else `level_db`.
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AscMasterWrite {
     pub writes: bool,
+    pub to_zero: bool,
     pub level_db: f64,
 }
 
@@ -74,10 +99,49 @@ pub struct AscMasterWrite {
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct AscMasterSettled {
     pub settled: bool,
-    pub k_db: f64,
+    pub offset: AscMasterOffset,
+    pub held: bool,
     pub has_row: bool,
     pub row: f64,
     pub notice: bool,
+}
+
+impl From<AscMasterLevel> for Level {
+    fn from(level: AscMasterLevel) -> Self {
+        Level {
+            position: level.position,
+            db: level.db,
+        }
+    }
+}
+
+impl From<AscMasterOffset> for Offset {
+    fn from(offset: AscMasterOffset) -> Self {
+        Offset {
+            k_db: offset.k_db,
+            anchor_db: offset.anchor_db,
+        }
+    }
+}
+
+impl From<Offset> for AscMasterOffset {
+    fn from(offset: Offset) -> Self {
+        AscMasterOffset {
+            k_db: offset.k_db,
+            anchor_db: offset.anchor_db,
+        }
+    }
+}
+
+impl From<AscSavedMaster> for SavedMaster {
+    fn from(saved: AscSavedMaster) -> Self {
+        SavedMaster {
+            offset: saved.offset.into(),
+            gain_db: saved.gain_db,
+            position: saved.position,
+            silent: saved.silent,
+        }
+    }
 }
 
 impl From<AscMaster> for Master {
@@ -88,39 +152,42 @@ impl From<AscMaster> for Master {
                 MASTER_STAND_IN_GAIN => MasterModel::StandInGain,
                 _ => MasterModel::InAppMaster,
             },
-            level_db: master.level_db,
-            k_db: master.k_db,
+            level: master.level.into(),
+            offset: master.offset.into(),
             muted: master.muted,
+            held: master.held,
         }
     }
 }
 
-impl From<Option<f64>> for AscMasterWrite {
-    fn from(level: Option<f64>) -> Self {
+impl From<Option<Lower>> for AscMasterWrite {
+    fn from(lower: Option<Lower>) -> Self {
         AscMasterWrite {
-            writes: level.is_some(),
-            level_db: level.unwrap_or(0.0),
+            writes: lower.is_some(),
+            to_zero: lower == Some(Lower::Zero),
+            level_db: match lower {
+                Some(Lower::To(db)) => db,
+                _ => 0.0,
+            },
         }
     }
 }
 
 /// The arrival, or `None` for an unknown arrival code.
 fn arrival(from: AscMasterArrival) -> Option<Arrival> {
-    let saved = SavedMaster {
-        k_db: from.saved.k_db,
-        gain_db: from.saved.gain_db,
-    };
     Some(Arrival {
         before: match from.arrival {
             MASTER_ARRIVAL_FRESH_INSTALL => Before::FreshInstall,
-            MASTER_ARRIVAL_SAME => saved.before(true),
-            MASTER_ARRIVAL_CHANGED => saved.before(false),
+            MASTER_ARRIVAL_UPDATE => Before::Update {
+                master: from.old_master,
+            },
+            MASTER_ARRIVAL_SAME => Before::Same(from.saved.into()),
+            MASTER_ARRIVAL_CHANGED => Before::Changed(from.saved.into()),
             _ => return None,
         },
-        found_db: from.found_db,
+        found: from.found.into(),
         folded: from.folded,
         row: from.has_row.then_some(from.row),
-        played_direct: from.played_direct,
     })
 }
 
@@ -150,12 +217,14 @@ pub extern "C" fn asc_master_gains(master: AscMaster) -> AscMasterGains {
 
 /// [`Master::saved`]
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_saved(master: AscMaster) -> AscSavedMaster {
-    guard(AscSavedMaster::default(), || {
-        let saved = Master::from(master).saved();
+pub extern "C" fn asc_master_saved(master: AscMaster, last: AscSavedMaster) -> AscSavedMaster {
+    guard(last, || {
+        let saved = Master::from(master).saved(last.into());
         AscSavedMaster {
-            k_db: saved.k_db,
+            offset: saved.offset.into(),
             gain_db: saved.gain_db,
+            position: saved.position,
+            silent: saved.silent,
         }
     })
 }
@@ -172,13 +241,11 @@ pub extern "C" fn asc_master_for_gain(gain_db: f64) -> f64 {
     guard(0.0, || system_volume::master_for_gain(gain_db))
 }
 
-/// [`Arrival::lower_to_db`]
+/// [`Arrival::lower`]
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_lower_to(from: AscMasterArrival) -> AscMasterWrite {
+pub extern "C" fn asc_master_lower(from: AscMasterArrival) -> AscMasterWrite {
     guard(AscMasterWrite::default(), || {
-        arrival(from)
-            .and_then(|arrival| arrival.lower_to_db())
-            .into()
+        arrival(from).and_then(|arrival| arrival.lower()).into()
     })
 }
 
@@ -191,23 +258,26 @@ pub extern "C" fn asc_master_fold_step_down(
     lowest_db: f64,
 ) -> AscMasterWrite {
     guard(AscMasterWrite::default(), || {
-        system_volume::fold_step_down(target_db, read_back_db, step_db, lowest_db).into()
+        system_volume::fold_step_down(target_db, read_back_db, step_db, lowest_db)
+            .map(Lower::To)
+            .into()
     })
 }
 
-/// [`Arrival::settle`]; `wrote` says `read_back_db` follows a write.
+/// [`Arrival::settle`]; `wrote` says `read_back` follows a write.
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_settle(
     from: AscMasterArrival,
     wrote: bool,
-    read_back_db: f64,
+    read_back: AscMasterLevel,
 ) -> AscMasterSettled {
     guard(AscMasterSettled::default(), || {
         arrival(from)
-            .and_then(|arrival| arrival.settle(wrote.then_some(read_back_db)))
+            .and_then(|arrival| arrival.settle(wrote.then(|| read_back.into())))
             .map_or(AscMasterSettled::default(), |settled| AscMasterSettled {
                 settled: true,
-                k_db: settled.k_db,
+                offset: settled.offset.into(),
+                held: settled.held,
                 has_row: settled.row.is_some(),
                 row: settled.row.unwrap_or(0.0),
                 notice: settled.notice,
@@ -232,62 +302,98 @@ pub extern "C" fn asc_master_first_row(network: bool, gain_db: f64) -> f64 {
 mod tests {
     use super::*;
 
-    // covers: S500, S502, S506, S507
-    #[test]
-    fn an_update_then_a_default_change_cross_the_boundary() {
-        let after_update = AscMasterArrival {
-            arrival: MASTER_ARRIVAL_CHANGED,
-            saved: AscSavedMaster {
-                k_db: 0.0,
-                gain_db: asc_master_position_db(27.0),
-            },
-            found_db: -5.33,
+    fn level(db: f64) -> AscMasterLevel {
+        AscMasterLevel { position: 0.5, db }
+    }
+
+    fn update() -> AscMasterArrival {
+        AscMasterArrival {
+            arrival: MASTER_ARRIVAL_UPDATE,
+            old_master: 27.0,
+            saved: AscSavedMaster::default(),
+            found: level(-5.33),
             folded: false,
             has_row: true,
             row: 60.0,
-            played_direct: false,
-        };
-        let write = asc_master_lower_to(after_update);
-        assert!(write.writes && (write.level_db + 52.76).abs() < 0.01);
+        }
+    }
+
+    // covers: S500, S502, S506, S507
+    #[test]
+    fn an_update_then_a_default_change_cross_the_boundary() {
+        let write = asc_master_lower(update());
+        assert!(write.writes && !write.to_zero && (write.level_db + 52.76).abs() < 0.01);
         let again = asc_master_fold_step_down(write.level_db, -52.5, 0.75, -65.25);
         assert_eq!(again.level_db, -53.25);
-        let settled = asc_master_settle(after_update, true, -53.25);
-        assert!(settled.settled && settled.notice && settled.has_row);
+        let settled = asc_master_settle(update(), true, level(-53.25));
+        assert!(settled.settled && settled.notice && settled.has_row && !settled.held);
         assert_eq!(settled.row, 100.0);
-        assert!((settled.k_db - 19.13).abs() < 0.01);
+        assert!((settled.offset.k_db - 19.13).abs() < 0.01);
+        assert_eq!(settled.offset.anchor_db, -53.25);
 
         let master = AscMaster {
             model: asc_master_model(true, false),
-            level_db: -53.25,
-            k_db: settled.k_db,
+            level: level(-53.25),
+            offset: settled.offset,
             muted: false,
+            held: false,
         };
         let gains = asc_master_gains(master);
         assert_eq!(gains.default_output, 1.0);
         assert!((gains.others - 0.27f64.powi(3)).abs() < 1e-9);
 
-        let headphones = AscMasterArrival {
-            saved: asc_master_saved(master),
-            found_db: -20.0,
-            has_row: false,
-            ..after_update
-        };
-        assert!(!asc_master_lower_to(headphones).writes);
-        let moved = asc_master_settle(headphones, false, 0.0);
-        assert!(!moved.notice);
-        let after = asc_master_gains(AscMaster {
-            level_db: -20.0,
-            k_db: moved.k_db,
+        // Dragged to 0 and then headphones: the gain from before, held.
+        let heard = asc_master_saved(master, AscSavedMaster::default());
+        let zero = AscMaster {
+            level: AscMasterLevel {
+                position: 0.0,
+                db: -65.25,
+            },
             ..master
+        };
+        assert_eq!(asc_master_gains(zero).others, 0.0);
+        let headphones = AscMasterArrival {
+            arrival: MASTER_ARRIVAL_CHANGED,
+            saved: asc_master_saved(zero, heard),
+            found: level(-20.0),
+            has_row: false,
+            ..update()
+        };
+        assert!(!asc_master_lower(headphones).writes);
+        let moved = asc_master_settle(headphones, false, level(0.0));
+        assert!(moved.held && !moved.notice);
+        let after = AscMaster {
+            level: level(-20.0),
+            offset: moved.offset,
+            held: moved.held,
+            ..master
+        };
+        assert_eq!(asc_master_gains(after).others, 0.0);
+        let released = asc_master_gains(AscMaster {
+            held: false,
+            ..after
         });
-        assert!((after.others - gains.others).abs() < 1e-9);
+        assert!((released.others - gains.others).abs() < 1e-9);
 
         let relaunch = AscMasterArrival {
             arrival: MASTER_ARRIVAL_SAME,
+            saved: heard,
             folded: true,
-            ..after_update
+            ..update()
         };
-        assert_eq!(asc_master_settle(relaunch, false, 0.0).k_db, 0.0);
+        let same = asc_master_settle(relaunch, false, level(0.0));
+        assert_eq!(same.offset, settled.offset);
+        let old_zero = AscMasterArrival {
+            old_master: 0.0,
+            ..update()
+        };
+        assert!(asc_master_lower(old_zero).to_zero);
+        let fresh = AscMasterArrival {
+            arrival: MASTER_ARRIVAL_FRESH_INSTALL,
+            ..update()
+        };
+        let fresh = asc_master_settle(fresh, false, level(0.0));
+        assert_eq!(fresh.offset, AscMasterOffset::default());
     }
 
     // covers: S503, S505
@@ -300,14 +406,9 @@ mod tests {
         assert!((asc_master_first_row(false, -13.31) - 100.0).abs() < 0.01);
         let unknown = AscMasterArrival {
             arrival: 9,
-            saved: AscSavedMaster::default(),
-            found_db: -5.0,
-            folded: false,
-            has_row: true,
-            row: 60.0,
-            played_direct: false,
+            ..update()
         };
-        assert!(!asc_master_settle(unknown, false, 0.0).settled);
-        assert!(!asc_master_lower_to(unknown).writes);
+        assert!(!asc_master_settle(unknown, false, level(0.0)).settled);
+        assert!(!asc_master_lower(unknown).writes);
     }
 }
