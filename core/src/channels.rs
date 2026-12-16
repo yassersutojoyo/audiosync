@@ -45,6 +45,50 @@ pub fn pair_to_stereo(
     frames
 }
 
+/// Folds an interleaved block with `channels` channels, placed by the Windows
+/// speaker mask `mask` (its set bits in order), to interleaved stereo at full
+/// level (S492): front, side and back left go to L, the right ones to R, front
+/// centre to both, and every other channel (LFE, a channel the mask doesn't
+/// place) is left out, the rule Linux's port links follow.
+///
+/// Converts as many whole frames as both buffers hold and returns that count.
+/// Nothing is written when `channels` is 0.
+pub fn fold_to_stereo(input: &[f32], channels: usize, mask: u32, stereo: &mut [f32]) -> usize {
+    if channels == 0 {
+        return 0;
+    }
+    let mut frames = 0;
+    for (source, target) in input.chunks_exact(channels).zip(stereo.chunks_exact_mut(2)) {
+        let (mut left, mut right) = (0.0, 0.0);
+        let mut bits = mask;
+        for &sample in source {
+            let position = bits.isolate_lowest_one();
+            bits &= !position;
+            match position {
+                FRONT_LEFT | BACK_LEFT | SIDE_LEFT => left += sample,
+                FRONT_RIGHT | BACK_RIGHT | SIDE_RIGHT => right += sample,
+                FRONT_CENTER => {
+                    left += sample;
+                    right += sample;
+                }
+                _ => {}
+            }
+        }
+        target[0] = left;
+        target[1] = right;
+        frames += 1;
+    }
+    frames
+}
+
+const FRONT_LEFT: u32 = 0x1;
+const FRONT_RIGHT: u32 = 0x2;
+const FRONT_CENTER: u32 = 0x4;
+const BACK_LEFT: u32 = 0x10;
+const BACK_RIGHT: u32 = 0x20;
+const SIDE_LEFT: u32 = 0x200;
+const SIDE_RIGHT: u32 = 0x400;
+
 /// A pair of an input device's channels that plays as L and R (S14). A device
 /// with more than two channels offers them two by two, an odd last channel
 /// alone; the choice is kept per device and is 1-2 unless changed.
@@ -162,6 +206,34 @@ mod tests {
         assert_eq!(input_to_stereo(&[1.0, 2.0, 3.0, 4.0], 4, &mut stereo), 1);
         assert_eq!(stereo, [1.0, 2.0]);
         assert_eq!(input_to_stereo(&[1.0], 0, &mut stereo), 0);
+    }
+
+    // covers: S492
+    #[test]
+    fn stereo_on_a_surround_layout_folds_back_at_its_own_level() {
+        // 7.1 (FL FR FC LFE BL BR SL SR) and 5.1 (FL FR FC LFE BL BR) holding only the front pair.
+        for (channels, mask) in [(8, 0x63F), (6, 0x3F), (2, 0x3)] {
+            let mut input = vec![0.0f32; channels * 2];
+            input[..2].copy_from_slice(&[0.5, -0.25]);
+            input[channels..channels + 2].copy_from_slice(&[-0.5, 0.25]);
+            let mut stereo = [0.0; 4];
+            assert_eq!(fold_to_stereo(&input, channels, mask, &mut stereo), 2);
+            assert_eq!(stereo, [0.5, -0.25, -0.5, 0.25], "{channels} channels");
+        }
+    }
+
+    // covers: S492
+    #[test]
+    fn sides_and_backs_go_to_their_side_the_centre_to_both_and_lfe_nowhere() {
+        let input = [0.1, 0.2, 0.3, 0.9, 0.01, 0.02, 0.001, 0.002];
+        let mut stereo = [0.0; 2];
+        assert_eq!(fold_to_stereo(&input, 8, 0x63F, &mut stereo), 1);
+        assert!((stereo[0] - (0.1 + 0.3 + 0.01 + 0.001)).abs() < 1e-6);
+        assert!((stereo[1] - (0.2 + 0.3 + 0.02 + 0.002)).abs() < 1e-6);
+        // A channel the mask doesn't place is left out.
+        assert_eq!(fold_to_stereo(&[0.5, 0.25, 1.0], 3, 0x3, &mut stereo), 1);
+        assert_eq!(stereo, [0.5, 0.25]);
+        assert_eq!(fold_to_stereo(&[1.0], 0, 0x3, &mut stereo), 0);
     }
 
     #[test]

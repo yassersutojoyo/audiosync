@@ -47,7 +47,7 @@ use windows::Win32::Media::Audio::{
     IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
     PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE,
     PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-    WAVEFORMATEX,
+    WAVEFORMATEX, eConsole, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::Com::{BLOB, CLSCTX_ALL};
@@ -69,7 +69,7 @@ use crate::audio::backend::{BackendError, TIMED_OUT};
 use crate::audio::capture::{
     Activation, CAPTURE_ATTEMPTS, CaptureAttempt, CaptureConverter, CaptureCounters,
     CaptureGlitches, CaptureTarget, GapFill, LoopbackMode, MAX_MIX_APPS, SampleType, StreamFormat,
-    SystemRoute, pair_attempts,
+    SystemRoute, fold_attempts, pair_attempts,
 };
 use crate::audio::controller::{CaptureHandle, CaptureState};
 use crate::audio::mix::{LaneInput, LaneStream, MixLanes, MixPlan, Opened, as_bytes};
@@ -393,6 +393,7 @@ fn run(
     let mut converter = match CaptureConverter::new(stream.format, writer, equalizer, feeds) {
         Ok(converter) => converter
             .reading(stream.pair)
+            .folding(stream.fold)
             .counting(Arc::clone(counters)),
         Err(error) => return ready.fail(error),
     };
@@ -438,6 +439,9 @@ struct CaptureStream {
     autoconvert: bool,
     /// The channels that play as L and R.
     pair: InputPair,
+    /// The speaker mask of a loopback captured at its output's own channels,
+    /// which AudioSync folds (S492).
+    fold: Option<u32>,
 }
 
 /// Activates and initializes a capture, trying each format of
@@ -459,6 +463,7 @@ fn open_stream_from(
         CaptureTarget::Input { endpoint_id, pair } if *pair != 0 => {
             input_pair_attempts(endpoint_id, *pair)?
         }
+        CaptureTarget::Loopback(_) => heard_layout(endpoint),
         _ => (Vec::new(), 0),
     };
     attempts.extend(CAPTURE_ATTEMPTS);
@@ -508,7 +513,11 @@ fn open_stream_from(
             )
         };
         match initialized {
-            Ok(()) => return finish_stream(target, client, attempt),
+            Ok(()) => {
+                let folded =
+                    attempt.format.channels > 2 && matches!(target, CaptureTarget::Loopback(_));
+                return finish_stream(target, client, attempt, folded.then_some(channel_mask));
+            }
             Err(error) => match capture_error(target, "IAudioClient::Initialize", error.code()) {
                 // No other format gets past the privacy settings, or a
                 // device another app holds (S333).
@@ -540,6 +549,7 @@ fn finish_stream(
     target: &CaptureTarget,
     client: IAudioClient,
     attempt: CaptureAttempt,
+    fold: Option<u32>,
 ) -> Result<CaptureStream, BackendError> {
     let event = Event::auto_reset()?;
     // SAFETY: calls on an initialized client; the event outlives the stream.
@@ -555,6 +565,7 @@ fn finish_stream(
         format: attempt.format,
         autoconvert: attempt.autoconvert,
         pair: attempt.pair,
+        fold,
     })
 }
 
@@ -587,6 +598,37 @@ fn input_pair_attempts(
         pair_attempts(saved, mix.channels, mix.rate),
         mix.channel_mask,
     ))
+}
+
+/// The attempt that captures every channel of the output a loopback hears,
+/// `endpoint` or else the default output, and its speaker mask (S492). None,
+/// and the stereo attempts alone, up to two channels or when the mix format
+/// or its speaker mask can't be read.
+fn heard_layout(endpoint: Option<&str>) -> (Vec<CaptureAttempt>, u32) {
+    let client = match endpoint {
+        Some(id) => activate_render(id).ok(),
+        // SAFETY: calls on a live enumerator and the device it gives.
+        None => enumerator().ok().and_then(|enumerator| unsafe {
+            enumerator
+                .GetDefaultAudioEndpoint(eRender, eConsole)
+                .and_then(|device| device.Activate::<IAudioClient>(CLSCTX_ALL, None))
+                .ok()
+        }),
+    };
+    // SAFETY: a call on a live client; the mix format is freed by ComMemory
+    // after `read_mix_format` copied what it needs.
+    let mix = client
+        .and_then(|client| unsafe { client.GetMixFormat() }.ok())
+        .map(|format| {
+            let memory = ComMemory::new(format);
+            // SAFETY: GetMixFormat gives a readable format with its extra bytes.
+            unsafe { read_mix_format(memory.as_ptr()) }
+        });
+    match mix {
+        // Without a speaker mask the fold would place no channel.
+        Some(mix) if mix.channel_mask != 0 => (fold_attempts(mix.channels), mix.channel_mask),
+        _ => (Vec::new(), 0),
+    }
 }
 
 /// An `IAudioClient` for the input device of capture endpoint `endpoint_id`:
@@ -1032,7 +1074,7 @@ impl LoopbackLane {
         });
         let stream = open_stream_from(&target, endpoint)?;
         let format = stream.format;
-        let input = LaneInput::new(format)?;
+        let input = LaneInput::new(format)?.folding(stream.fold);
         // SAFETY: starts the stream initialized above; dropping the lane
         // stops it.
         unsafe { stream.client.Start() }

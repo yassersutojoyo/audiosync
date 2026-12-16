@@ -12,7 +12,7 @@
 
 use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering, fence};
 
-use audiosync_core::channels::input_to_stereo;
+use audiosync_core::channels::{fold_to_stereo, input_to_stereo};
 use audiosync_core::resample::Resampler;
 use audiosync_core::ring::is_supported_rate;
 
@@ -705,6 +705,9 @@ pub struct LaneInput {
     decoded: Box<[f32]>,
     stereo: Box<[f32]>,
     resampled: Box<[f32]>,
+    /// The speaker mask of a lane folded here instead of read by its first
+    /// two channels (S492).
+    fold: Option<u32>,
 }
 
 impl LaneInput {
@@ -730,7 +733,19 @@ impl LaneInput {
             decoded: vec![0.0; CONVERT_CHUNK * usize::from(format.channels)].into_boxed_slice(),
             stereo: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             resampled: vec![0.0; resampled_frames * 2].into_boxed_slice(),
+            fold: None,
         })
+    }
+
+    /// The converter folding every channel, placed by speaker mask `mask`,
+    /// to stereo (S492), instead of reading the first two; `None` reads them.
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only the WASAPI loopback folds")
+    )]
+    pub fn folding(mut self, mask: Option<u32>) -> LaneInput {
+        self.fold = mask;
+        self
     }
 
     /// Converts a packet of `frames` frames in the lane's format (silence
@@ -760,11 +775,13 @@ impl LaneInput {
             } else {
                 let bytes = &data[done * block..(done + n) * block];
                 decode(self.format.sample, bytes, &mut self.decoded[..n * channels]);
-                input_to_stereo(
-                    &self.decoded[..n * channels],
-                    channels,
-                    &mut self.stereo[..n * 2],
-                );
+                let decoded = &self.decoded[..n * channels];
+                match self.fold {
+                    Some(mask) => {
+                        fold_to_stereo(decoded, channels, mask, &mut self.stereo[..n * 2])
+                    }
+                    None => input_to_stereo(decoded, channels, &mut self.stereo[..n * 2]),
+                };
             }
             match self.resampler.as_mut() {
                 None => out(&self.stereo[..n * 2], silent),
