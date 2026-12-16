@@ -86,23 +86,48 @@ struct Asked {
 /// order and within this time (S506).
 const PORT_SWAP: Duration = Duration::from_millis(500);
 
-/// The port changed, and its level and its mute may still follow, one by one.
+/// A volume change that may have been the user's or a port's whose change
+/// is still to come.
+#[derive(Clone, Copy, Debug)]
+struct BeforeSwap {
+    /// What was kept before it.
+    kept: SavedMaster,
+    /// The level changed, not the mute alone.
+    level: bool,
+    at: Duration,
+}
+
+/// The port changed, and its level and its mute may still follow, one by one
+/// and the level a channel at a time.
 #[derive(Clone, Copy, Debug)]
 struct PortSwapped {
     at: Duration,
-    /// The port's own came already.
+    /// The port's own level may have come already.
     level: bool,
     mute: bool,
+    /// The others' gain after a level right before, if that was the user's.
+    moved: Option<f64>,
 }
 
 impl PortSwapped {
-    /// Whether a change of `level` and `mute` is the port's rather than the
-    /// user's.
-    fn brings(&mut self, level: bool, mute: bool, now: Duration) -> bool {
-        let came = (level && self.level) || (mute && self.mute);
-        self.level |= level;
-        self.mute |= mute;
-        !came && now.saturating_sub(self.at) <= PORT_SWAP
+    /// The others' gain once the level changed by `by` dB, at `kept` before:
+    /// the quieter one where that may be the port's or the user's.
+    fn gain_db(&self, kept: f64, by: f64) -> f64 {
+        let fall = if by.is_finite() { by.min(0.0) } else { 0.0 };
+        match (self.level, self.moved) {
+            (false, _) => kept,
+            (true, None) => kept + fall,
+            (true, Some(moved)) => quieter(moved, kept + fall),
+        }
+    }
+}
+
+/// The lower of two gains in dB, or the one that is known.
+fn quieter(a: f64, b: f64) -> f64 {
+    match (a.is_finite(), b.is_finite()) {
+        (false, _) => b,
+        (_, false) => a,
+        _ => a.min(b),
     }
 }
 
@@ -131,8 +156,7 @@ pub(super) struct SystemMaster {
     echo: Mirror,
     /// The jack or port the output heard plays through.
     port: Option<String>,
-    /// What was kept before a volume change the port's may still follow.
-    before_swap: Option<(SavedMaster, Duration)>,
+    before_swap: Option<BeforeSwap>,
     port_swapped: Option<PortSwapped>,
     /// Keeps a fold on disk at once, so an app killed before the next save
     /// doesn't fold again (S502).
@@ -860,7 +884,7 @@ impl<D: Driver> Controller<D> {
     /// or AudioSync's own.
     fn gain_master(&mut self, heard: Heard) -> Live {
         let before = self.came_from(&heard.output);
-        let (muted, zero) = self.last_silence(&heard.output);
+        let (muted, mut zero) = self.last_silence(&heard.output);
         let mut mirror = self.mirror_so_far();
         let state = &mut self.system_master;
         let was_system = state
@@ -871,6 +895,7 @@ impl<D: Driver> Controller<D> {
         if let Before::Same(saved) | Before::Changed(saved) = before {
             held = saved.silent && (was_system || state.in_app > 0.0);
             if was_system {
+                zero |= saved.silent && saved.position <= 0.0;
                 state.in_app = master_for_gain(saved.gain_db);
             }
         }
@@ -881,20 +906,20 @@ impl<D: Driver> Controller<D> {
         {
             state.in_app = state.in_app.min(live.master.level.position * 100.0);
         }
-        let in_app = state.in_app / 100.0;
+        // A computer at 0 stays there, so the next step up is a quiet one.
+        let left_at_0 = |live: &Live| live.master.level.position <= 0.0;
+        zero |= state.live.as_ref().is_some_and(left_at_0);
+        let position = if zero { 0.0 } else { state.in_app / 100.0 };
         let mut stored = state.stored.take().unwrap_or_default();
         stored.output = Some(heard.output.clone());
         stored.port.clone_from(&state.port);
         stored.system_volume = false;
         state.stored = Some(stored);
-        // A computer at 0 stays there, so the next step up is a quiet one.
-        let shown = if zero { 0.0 } else { in_app };
         let stands_in = heard.stand_in.as_deref().is_some_and(|stand_in| {
             self.driver.endpoint_volume(stand_in).is_ok()
-                && self.write_stand_in(&mut mirror, stand_in, shown, muted)
+                && self.write_stand_in(&mut mirror, stand_in, position, muted)
         });
-        let position = if stands_in { shown } else { in_app };
-        held |= position > 0.0 && (zero || (muted && !stands_in));
+        held |= zero || (muted && !stands_in);
         Live {
             heard,
             master: Master {
@@ -1132,7 +1157,8 @@ impl<D: Driver> Controller<D> {
         }
         let shown = reading_at(reading.level.position, reading.muted);
         let own = own || self.system_master.echo.echoes(shown, now);
-        let leveled = live.master.level.db != reading.level.db;
+        let was_db = live.master.level.db;
+        let leveled = was_db != reading.level.db;
         let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
         if own {
@@ -1148,10 +1174,22 @@ impl<D: Driver> Controller<D> {
         if !leveled && !muted {
             return false;
         }
-        let swapped = self.system_master.port_swapped.as_mut();
-        if swapped.is_some_and(|swapped| swapped.brings(leveled, muted, now)) {
+        let ports = |swapped: &PortSwapped| {
+            now.saturating_sub(swapped.at) <= PORT_SWAP && !(muted && swapped.mute)
+        };
+        self.system_master.port_swapped = self.system_master.port_swapped.filter(ports);
+        if let Some(swapped) = self.system_master.port_swapped {
+            self.system_master.port_swapped = Some(PortSwapped {
+                level: swapped.level || leveled,
+                mute: swapped.mute || muted,
+                moved: swapped.moved.filter(|_| !leveled),
+                ..swapped
+            });
             if live.heard.streaming {
-                let kept = self.system_master.left(live);
+                let mut kept = self.system_master.left(live);
+                if leveled {
+                    kept.gain_db = swapped.gain_db(kept.gain_db, reading.level.db - was_db);
+                }
                 return self.port_arrives(live, kept);
             }
             self.system_master.asked = None;
@@ -1159,16 +1197,26 @@ impl<D: Driver> Controller<D> {
             live.master.muted = reading.muted;
             return true;
         }
-        self.system_master.port_swapped = None;
         if self.system_master.port.is_some() {
             let kept = self.system_master.left(live);
             let swap = &mut self.system_master.before_swap;
             match swap {
-                // The output may have gone silent since the first change.
-                Some((first, at)) if now.saturating_sub(*at) <= PORT_SWAP => {
-                    first.silent |= kept.silent;
+                // The user's move and the port's level and mute may all come
+                // before the port.
+                Some(first) if now.saturating_sub(first.at) <= PORT_SWAP => {
+                    first.kept.silent |= kept.silent;
+                    if leveled {
+                        first.kept.gain_db = quieter(first.kept.gain_db, kept.gain_db);
+                        first.level = true;
+                    }
                 }
-                _ => *swap = Some((kept, now)),
+                _ => {
+                    *swap = Some(BeforeSwap {
+                        kept,
+                        level: leveled,
+                        at: now,
+                    });
+                }
             }
         }
         if !mirrored {
@@ -1309,29 +1357,32 @@ impl<D: Driver> Controller<D> {
         let mut arrived = false;
         if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
-            let kept = match self.system_master.before_swap.take() {
-                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => {
-                    // Silent only since that change, it was the user's, and
-                    // the port's level may still follow.
-                    self.system_master.port_swapped = Some(PortSwapped {
-                        at: now,
-                        level: kept.silent || !live.is_silent(),
-                        mute: kept.silent && !live.is_silent(),
-                    });
-                    SavedMaster {
-                        silent: kept.silent || live.is_silent(),
-                        ..kept
-                    }
-                }
-                _ => {
-                    self.system_master.port_swapped = Some(PortSwapped {
-                        at: now,
-                        level: false,
-                        mute: false,
-                    });
-                    self.system_master.left(&live)
-                }
+            let reads = self.driver.master_reading(&live.heard.output);
+            let came = reads.is_ok_and(|reads| reads.level.db != live.master.level.db);
+            let mut kept = self.system_master.left(&live);
+            let mut swapped = PortSwapped {
+                at: now,
+                level: came,
+                mute: false,
+                moved: None,
             };
+            let before = self.system_master.before_swap.take();
+            if let Some(before) = before
+                && now.saturating_sub(before.at) <= PORT_SWAP
+            {
+                swapped.mute = before.kept.silent && !live.is_silent();
+                kept.silent |= before.kept.silent;
+                if before.level {
+                    swapped.level = true;
+                    swapped.moved = (!came).then_some(kept.gain_db);
+                    kept.gain_db = if came {
+                        quieter(before.kept.gain_db, kept.gain_db)
+                    } else {
+                        before.kept.gain_db
+                    };
+                }
+            }
+            self.system_master.port_swapped = Some(swapped);
             if live.heard.streaming {
                 arrived = self.port_arrives(&mut live, kept);
             } else if kept.silent {
