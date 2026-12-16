@@ -1745,6 +1745,8 @@ struct MenuBarView: View {
     @StateObject private var slide = TrackSlideState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let rowHeight: CGFloat = 36
+    /// A row whose note on the master takes two lines.
+    private let notedRowHeight: CGFloat = 42
     @FocusState private var masterFocused: Bool
     @FocusState private var masterUnmuteFocused: Bool
 
@@ -1936,7 +1938,7 @@ struct MenuBarView: View {
                 .foregroundStyle(Brand.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 2)
-        } else if CGFloat(count) * rowHeight > maxListHeight {
+        } else if CGFloat(count) * (model.masterOutput == nil ? rowHeight : notedRowHeight) > maxListHeight {
             ScrollView { speakerRows }
                 .frame(height: maxListHeight)
                 .padding(.horizontal, -6)
@@ -2124,7 +2126,9 @@ private struct CompactRow: View {
                     ScrollingTitle(text: name)
                         .font(.body)
                         .help(text.panelNameHelp(name: name, renamedFrom: renamedFrom))
-                    if let masterNote { MasterNoteText(note: masterNote, text: text).lineLimit(1) }
+                    if let masterNote {
+                        MasterNoteText(note: masterNote, text: text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
                 }
                 .layoutPriority(2)
                 // The button's own label reads the name; the tooltip would repeat it.
@@ -2151,7 +2155,7 @@ private struct CompactRow: View {
                 if let deviceVolume { DeviceVolumeBadge(glyph: deviceVolume) }
             }
             .padding(.horizontal, 6)
-            .frame(height: height)
+            .frame(minHeight: height)
             .contentShape(Rectangle())
             .background(RoundedRectangle(cornerRadius: BrandTokens.Radius.row)
                 .fill(hover.isHovered && isEnabled ? Color.primary.opacity(0.05) : Color.clear))
@@ -3144,6 +3148,7 @@ struct MasterSlider: View {
         .accessibilityLabel(text.masterVolume)
         .layarKey(text.masterVolume)
         .accessibilityValue(text.volumeValue(model.master))
+        .accessibilityHint(model.masterSilence.map(text.masterSilence) ?? "")
     }
 }
 

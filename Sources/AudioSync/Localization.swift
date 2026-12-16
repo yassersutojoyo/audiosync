@@ -1353,6 +1353,11 @@ struct UIStrings {
         case .held: return "Other speakers are silent until you move Master."
         }
     }
+    /// The line that takes the place of the old one, for VoiceOver, when the silence changed.
+    func masterAnnouncement(from old: MasterSilence?, to new: MasterSilence?, line: MasterLine?) -> String? {
+        guard new != old else { return nil }
+        return new.map(masterSilence) ?? line.map { masterLine($0, panel: false) }
+    }
     let unmuteMac = "Unmute"
     /// On the row of each speaker that is silent for it.
     func rowSilence(_ silence: MasterSilence) -> String {

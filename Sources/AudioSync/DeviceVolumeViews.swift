@@ -92,9 +92,15 @@ struct MasterSilenceLine: View {
                     Text(text.unmuteMac)
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.primary)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .fixedSize()
+                // The larger target leaves the line as it was.
+                .padding(.vertical, -4)
+                .padding(.horizontal, -6)
                 .focused(unmuteFocused)
                 .layarKey(text.unmuteMac)
             }

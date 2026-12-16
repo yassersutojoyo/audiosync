@@ -4854,6 +4854,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | new speakers: one that comes back under another ID isn't new | S503 |
 | volume keys: Settings says why the switch has nothing to do on an output with its own volume | S493 |
 | master line: it names the output whose volume Master is, or says that Master is AudioSync's own | S493 |
+| master line: VoiceOver hears the new line once when the silence starts, changes or ends | S493 |
 | master row notes: each row says what Master does to it | S493 |
 | master row notes: none on a row that is off or while AudioSync's own master counts | S493 |
 

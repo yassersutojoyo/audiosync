@@ -33,7 +33,7 @@ struct PanelZoneHeader: View {
                     .frame(width: 12)
                     .padding(.leading, 6)
                     .padding(.trailing, 5)
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -66,7 +66,9 @@ struct PanelZoneHeader: View {
                         ScrollingTitle(text: zone.name)
                             .font(.body)
                             .opacity(nonePresent ? 0.45 : 1)
-                        if let masterNote { MasterNoteText(note: masterNote, text: t).lineLimit(1) }
+                        if let masterNote {
+                            MasterNoteText(note: masterNote, text: t).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     .layoutPriority(1)
                     Spacer(minLength: 4)
@@ -81,7 +83,7 @@ struct PanelZoneHeader: View {
                 }
                 .padding(.leading, 9)
                 .padding(.trailing, 6)
-                .frame(maxHeight: .infinity)
+                .frame(minHeight: height)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -90,7 +92,7 @@ struct PanelZoneHeader: View {
             .help(foldTitle)
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { arrowKey($0) }
         }
-        .frame(height: height)
+        .frame(minHeight: height)
         .background(RoundedRectangle(cornerRadius: BrandTokens.Radius.control)
             .fill(hover.isHovered ? Color.primary.opacity(0.07) : Color.clear))
         .onHover { hover.isHovered = $0 }

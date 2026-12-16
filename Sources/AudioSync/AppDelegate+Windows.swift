@@ -641,6 +641,11 @@ extension AppDelegate {
         publish(\.inputPair, currentInputPair)
         publish(\.masterOutput, systemMaster.systemOutputUID)   // before `master`, which asks whose it is
         publish(\.master, systemMaster.shown)
+        // In another app macOS itself tells of the mute.
+        if NSApp.isActive, let words = text.masterAnnouncement(from: appModel.masterSilence, to: systemMaster.silence,
+                                                               line: masterLine()) {
+            AccessibilityNotification.Announcement(words).post()
+        }
         publish(\.masterSilence, systemMaster.silence)
         publish(\.othersUnderDb, systemMaster.othersUnderDb)
         publish(\.masterLine, masterLine())
