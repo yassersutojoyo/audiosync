@@ -10,7 +10,7 @@ name: Linux stop loop
 on:
   push:
     branches: [wip/linux-stop-loop-1216]
-    paths: [scripts/stranger/linux_stop_loop.*, .github/workflows/linux-stop-loop.yml]
+    paths: [desktop/src/audio/pipewire/**, scripts/stranger/linux_stop_loop.*, .github/workflows/linux-stop-loop.yml]
   workflow_dispatch:
     inputs:
       package_run:
