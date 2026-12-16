@@ -461,7 +461,10 @@ final class SystemMaster {
 
     /// The last change was the jack's, so what was learned from it goes back.
     private func undo(_ swap: Swap, _ key: String?) {
-        let gain = { (last: MasterMemory.Last?) in last?.silent == false ? last?.gainDb ?? -.infinity : -.infinity }
+        let gain = { (last: MasterMemory.Last?) -> Double in
+            guard let last, !last.silent, let gain = last.gainDb else { return -.infinity }
+            return gain
+        }
         // Where it can't be told from the user's own move, the quieter one counts.
         if streaming, !swap.mayBeOwn || gain(swap.last) < gain(memory.last) { memory.last = swap.last }
         if let key { memory.balances[key] = swap.balance }

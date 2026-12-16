@@ -21611,7 +21611,8 @@ do {
         app.timeOut()
         _ = app.master.set(45, by: .slider)
         let channels = mac.outputs[41]?.channels ?? [:]
-        check(channels == [1: 38.0 / 64, 2: 19.0 / 64],
+        let balanced: [AudioObjectPropertyElement: Double] = [1: 0.59375, 2: 0.296875]
+        check(channels == balanced,
               "system master: a channel that rounds to 0 at a low volume comes back with the next move", "\(channels)")
     }
 
@@ -21867,11 +21868,17 @@ do {
             var levels: [Double] { mac.outputs[output.device].map(channels) ?? [] }
             func channels(_ real: FakeMac.Output) -> [Double] {
                 guard real.hasVolume else { return [] }
-                return real.channels.isEmpty ? [real.position] : [real.channels[1] ?? 0, real.channels[2] ?? 0]
+                guard !real.channels.isEmpty else { return [real.position] }
+                let (left, right): (Double, Double) = (real.channels[1] ?? 0, real.channels[2] ?? 0)
+                return [left, right]
             }
             var readable: Bool { !levels.isEmpty }
             var muted: Bool { mac.outputs[output.device]?.muted == true }
-            var level: Double { levels.reduce(0, +) / Double(max(1, levels.count)) }
+            func mean(_ levels: [Double]) -> Double {
+                let sum: Double = levels.reduce(0, +)
+                return sum / Double(max(1, levels.count))
+            }
+            var level: Double { mean(levels) }
             var levelDb: Double { mac.db(at: level, output.device, 1) ?? -.infinity }
             func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
 
@@ -21900,9 +21907,12 @@ do {
             func isShown(_ fold: Pending, at levels: [Double]? = nil) -> Bool {
                 let levels = levels ?? self.levels
                 if fold.wanted.allSatisfy({ $0 == 0 }) { return levels.allSatisfy { $0 <= 1e-4 } }
-                return zip(levels, zip(fold.wanted, fold.found)).allSatisfy {
-                    abs($0 - $1.0) < 0.032 && (abs($0 - $1.0) < abs($0 - $1.1) || $1.1 <= 0)
+                for (level, (wanted, found)) in zip(levels, zip(fold.wanted, fold.found)) {
+                    let off: Double = abs(level - wanted)
+                    let isNearer = off < abs(level - found) || found <= 0
+                    guard off < 0.032, isNearer else { return false }
                 }
+                return true
             }
             /// The fold is through, or had its time.
             /// A queued move goes out at once, so the fold landed at `position` rather than at the level now.
@@ -21927,7 +21937,7 @@ do {
                 guard let fold = pending else { return }
                 left[key] = fold
                 pending = nil
-                let position = fold.wanted.reduce(0, +) / Double(fold.wanted.count)
+                let position = mean(fold.wanted)
                 if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
@@ -21972,8 +21982,8 @@ do {
                 if !wrote.isEmpty {
                     let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
                     if before.isFinite, mac.waiting <= wrote.count {   // no move of the user's is still on its way
-                        ceiling = (mac.db(at: fold.found.reduce(0, +) / Double(fold.found.count), output.device, 1) ?? 0)
-                            + before + 60 * log10((row ?? 100) / 100)
+                        let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
+                        ceiling = foundDb + before + rowDb
                     }
                     if !isShown(fold) {
                         held = fold.held
@@ -22012,7 +22022,8 @@ do {
                 if others > allowed + 0.02 { fail("the others at \(others) dB, the law gives \(allowed)") }
                 if others < allowed - 0.02 { fail("the others only at \(others) dB, the law gives \(allowed)") }
                 if let ceiling, !muted, level > 0 {
-                    let here = levelDb + 60 * log10((app.rows[output.uid] ?? 100) / 100 * app.master.position(for: output.uid) / 100)
+                    let row: Double = app.rows[output.uid] ?? 100
+                    let here: Double = levelDb + 60 * log10(row / 100 * app.master.position(for: output.uid) / 100)
                     // Row 1 is the lowest there is; under -100 dB nothing is heard.
                     if here > max(ceiling, -100) + 0.02 { fail("the default output at \(here) dB, it was at \(ceiling)") }
                 }
@@ -22033,7 +22044,7 @@ do {
                     ages.removeFirst()
                     _ = perform("a write shows", queued == nil ? .none : .user) { mac.deliver(1) }
                     // One channel of two at 0 is a move to 0 half done.
-                    let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { $0 == $1 || $0 == 0 }
+                    let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
                     if !waited, (abs(level - before) > 1e-4 && !isHalf) || (wasMuted && !muted) { held = false }
                     changed()
                 }
@@ -22124,7 +22135,7 @@ do {
                 ceiling = nil
                 if !waits, abs(level - before) > 1e-4 || (wasMuted && !muted) { held = false }
                 if let fold = pending, isShown(fold, at: between) {
-                    landed(fold, at: between.reduce(0, +) / Double(between.count))
+                    landed(fold, at: mean(between))
                     examine()
                 } else {
                     changed()
@@ -22158,10 +22169,10 @@ do {
                     return parked.channels == real.channels && (!real.channels.isEmpty || parked.position == real.position)
                 }
                 // Nor can one on its way to the new source's volume; the app then takes the quieter of the two.
-                let next = real.channels.isEmpty ? parked.position : parked.channels.values.reduce(0, +) / 2
-                let wanted = pending.map { $0.wanted.reduce(0, +) / Double($0.wanted.count) }
-                let looksAsked = mac.waiting > 0 && next < level && abs(app.master.shown / 100 - next) < 0.04
-                    || wanted.map { abs($0 - next) < 0.04 } ?? false
+                let next = real.channels.isEmpty ? parked.position : mean(Array(parked.channels.values))
+                let isNear = { (position: Double) -> Bool in abs(position - next) < 0.04 }
+                var looksAsked = mac.waiting > 0 && next < level && isNear(app.master.shown / 100)
+                if let pending, isNear(mean(pending.wanted)) { looksAsked = true }
                 if order == 3 || same() || looksAsked {
                     land(.max)
                     pass(0.75)
@@ -22234,7 +22245,7 @@ do {
                     land(.max)
                     let share = 0.9 / (balance[0] + balance[1])
                     // Half of the coarsest step off where it rounds, and as much where the balance changed by less than that.
-                    if zip(levels, balance).contains(where: { abs($0 - $1 * share) > 0.065 }) {
+                    if zip(levels, balance).contains(where: { (level: Double, part: Double) in abs(level - part * share) > 0.065 }) {
                         fail("the channels at \(levels), the user's balance was \(balance)")
                     }
                 }
