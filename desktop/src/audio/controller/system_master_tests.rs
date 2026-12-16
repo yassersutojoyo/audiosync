@@ -827,6 +827,29 @@ fn another_jack_between_sessions_keeps_the_others_at_their_last_gain() {
 
 // covers: S496
 #[test]
+fn a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check() {
+    let (mut backend, ..) = started();
+    backend.refuse_volume_writes_to(SPEAKERS, true);
+    backend.mute_output(CABLE, true);
+    backend.follow_volumes();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.7, false));
+    backend.refuse_volume_writes_to(SPEAKERS, false);
+    follow_default(&mut backend);
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.7, true));
+
+    backend.refuse_volume_writes_to(SPEAKERS, true);
+    backend.set_master_volume(30.0);
+    near(backend.master_volume(), 30.0);
+    near(level(&mut backend, CABLE), 0.3);
+    backend.refuse_volume_writes_to(SPEAKERS, false);
+    follow_default(&mut backend);
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.3, false));
+    near(gain_db(&backend, DESK), row_db(60.0, position_db(30.0)));
+}
+
+// covers: S496
+#[test]
 fn a_stand_in_the_listing_leaves_out_is_followed_too() {
     let mut backend = backend(true);
     let _fakes = with_stand_in(&mut backend);
@@ -1138,7 +1161,7 @@ impl Walk {
         let (left, before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        match self.random.below(14) {
+        match self.random.below(15) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 if self.folding.is_none() {
@@ -1265,6 +1288,7 @@ impl Walk {
                 follow_default(&mut self.backend);
                 arrived = true;
             }
+            12 if self.streams => self.refuses_writes(),
             _ => {
                 self.steps.push("a late write shows".to_owned());
                 self.backend.apply_late_write();
@@ -1333,6 +1357,42 @@ impl Walk {
             }
         }
         self.plug_in();
+    }
+
+    /// The default output refuses every write for a while: a move of the
+    /// stand-in reaches it once it takes them again, and without one the
+    /// master doesn't move.
+    fn refuses_writes(&mut self) {
+        self.lands();
+        let found = volume(&mut self.backend, self.default);
+        let (to, muted) = (self.random.position(), self.random.coin());
+        self.steps.push(format!(
+            "the default output refuses the master at {to}, then muted {muted}"
+        ));
+        self.backend.refuse_volume_writes_to(self.default, true);
+        self.backend.set_master_volume(f64::from(to) * 100.0);
+        self.backend.follow_volumes();
+        self.backend.mute_master(muted);
+        self.backend.follow_volumes();
+        self.land_writes();
+        assert_eq!(volume(&mut self.backend, self.default), found);
+        let master = (self.backend.master_volume() / 100.0) as f32;
+        if self.shown() == CABLE {
+            self.wanted = (master, muted);
+            self.silent = false;
+            let silent = muted || master == 0.0;
+            assert_eq!(gain_of(&self.backend, DESK) == Some(0.0), silent);
+        } else {
+            assert!((master - found.0).abs() < ROUNDED, "moved to {master}");
+            self.wanted = found;
+        }
+        self.writes = self.backend.volume_record().writes().len();
+        self.backend.refuse_volume_writes_to(self.default, false);
+        follow_default(&mut self.backend);
+        self.lands();
+        let now = volume(&mut self.backend, self.default);
+        let takes = (now.0 - self.wanted.0).abs() < ROUNDED && now.1 == self.wanted.1;
+        assert!(takes, "the default output is at {now:?}");
     }
 
     /// The stand-in's slider is a gain on every speaker.
