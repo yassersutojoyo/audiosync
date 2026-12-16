@@ -394,11 +394,7 @@ extension AppDelegate {
         a.setMixMode = { [weak self] mode in self?.setMixMode(mode) }
         a.setMaster = { [weak self] position, source in self?.setMasterVolume(position, by: source) }
         a.unmuteMac = { [weak self] in self?.systemMaster.unmute() }
-        a.saveMasterUnmute = { [weak self] level in
-            // macOS keeps the mute of its own volume (S489).
-            guard let self, !self.systemMaster.isSystemVolume else { return }
-            self.store.save(masterUnmute: level)
-        }
+        a.saveMasterUnmute = { [weak self] level in self?.store.save(masterUnmute: level) }
         a.setAirPlayEnabled = { [weak self] id, on, origin in self?.setNativeAirPlayEnabled(id, on, origin: origin) }
         a.setAirPlayVolume = { [weak self] id, volume in self?.setNativeAirPlayVolume(id, volume) }
         a.setAirPlayVolumeDragging = { [weak self] id, dragging in self?.setNativeAirPlayVolumeDragging(id, dragging) }
@@ -643,9 +639,9 @@ extension AppDelegate {
             streaming: engine.isRunning, enabledAirPlay: playableAirPlay.union(castSwitchedOn), enabledLocal: enabledLocal))
         publish(\.sourceID, audioSource.defaultsValue)
         publish(\.inputPair, currentInputPair)
+        publish(\.masterOutput, systemMaster.systemOutputUID)   // before `master`, which asks whose it is
         publish(\.master, systemMaster.shown)
         publish(\.masterSilence, systemMaster.silence)
-        publish(\.masterOutput, systemMaster.systemOutputUID)
         publish(\.othersUnderDb, systemMaster.othersUnderDb)
         publish(\.masterLine, masterLine())
         // Hidden speakers leave the rows here, so every list built from them loses them.

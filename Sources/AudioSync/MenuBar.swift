@@ -288,7 +288,7 @@ final class AppModel: ObservableObject {
     @Published var mixMode: AppMixMode = .only
     @Published var mixChecked: [String] = []
     @Published var master: Double = 100 {
-        didSet { masterUnmute.moved(master) }
+        didSet { if masterOutput == nil { masterUnmute.moved(master) } }
     }
     /// Why every speaker but `masterOutput` is silent; nil while they play.
     @Published var masterSilence: MasterSilence?
@@ -326,7 +326,9 @@ final class AppModel: ObservableObject {
         actions.setMaster(VolumeKeys.master(after: key, level: master, remembered: masterUnmute.unmuteTo), .key)
     }
     func toggleMasterMute() {
-        if masterSilence == .muted { return actions.unmuteMac() }
+        if masterOutput != nil {
+            return masterSilence == .muted || MasterMute.isMuted(master) ? actions.unmuteMac() : actions.setMaster(0, .mute)
+        }
         // The level the app started at never passed through didSet.
         masterUnmute.muting(master)
         actions.setMaster(MasterMute.toggled(level: master, remembered: masterUnmute.unmuteTo), .mute)

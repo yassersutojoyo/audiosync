@@ -26,6 +26,9 @@ struct MasterMemory: Codable, Equatable {
     /// A fresh install that has never streamed (S503).
     var fresh = false
     var noticeShown = false
+    /// The level unmuting at 0 brings back, 0 to 100, by output and data source.
+    var heard: [String: Double] = [:]
+    var lastHeard: Double?
 }
 
 /// Why every other speaker is silent, the first that applies: the default
@@ -118,6 +121,8 @@ final class SystemMaster {
         /// macOS keeps a volume for each data source, so each is an output of its own here.
         var source: UInt32?
 
+        fileprivate var key: String { source.map { "\(uid)/\($0)" } ?? uid }
+
         func isSame(as other: Output?) -> Bool { uid == other?.uid && source == other?.source }
     }
 
@@ -147,7 +152,12 @@ final class SystemMaster {
     private(set) var memory: MasterMemory
     private(set) var output: Output?
     /// nil while the default output has no volume to be the master.
-    private(set) var reading: Reading?
+    private(set) var reading: Reading? {
+        didSet {
+            // A drag down to 0 passes every level, so only 5 or above counts (S429).
+            if let reading, reading.position >= 0.05 { heard(reading.position * 100) }
+        }
+    }
     /// A session plays.
     private(set) var streaming = false
 
@@ -285,6 +295,7 @@ final class SystemMaster {
         guard memory.folded.remove(old) != nil || memory.last?.output == old else { return }
         memory.folded.insert(new)
         if memory.last?.output == old { memory.last?.output = new }
+        if let level = memory.heard.removeValue(forKey: old) { memory.heard[new] = level }
         host.save(memory)
     }
 
@@ -351,6 +362,7 @@ final class SystemMaster {
         if source == .mute, level == 0, !controls.mute.isEmpty {
             wrote = write(mute: true, device)
         } else {
+            if source == .mute, level == 0, now.position > 0 { heard(now.position * 100) }
             if now.muted, level > 0 { wrote = write(mute: false, device) }
             let results = channelLevels(level / 100).map {
                 access.write(device, DeviceVolumeControl(part: .volume, element: $0.element), $0.level)
@@ -373,11 +385,25 @@ final class SystemMaster {
         return zip(controls.volume, shares).map { ($0, $1 * factor) }
     }
 
-    /// The user's unmute: the mute alone goes, so the level stays.
+    /// The user's unmute: the mute alone goes, so the level stays. At 0
+    /// without a mute it goes to a level the master really had here.
     func unmute() {
-        guard let device = output?.device, let now = reading, now.muted else { return }
+        guard let output, let now = reading else { return }
+        let device = output.device
+        guard now.muted else {
+            if MasterMute.isMuted(shown) {
+                _ = set(memory.heard[output.key] ?? memory.lastHeard ?? VolumeKeys.step, by: .mute)
+            }
+            return
+        }
         if write(mute: false, device) { held = false }
         wroteByUser(now)
+    }
+
+    private func heard(_ level: Double) {
+        guard let output else { return }
+        memory.heard[output.key] = level
+        memory.lastHeard = level
     }
 
     private func wroteByUser(_ before: Reading) {
@@ -412,6 +438,10 @@ final class SystemMaster {
         let asked = asc_master_lower(arrival)
         var readBack: Reading?
         if asked.writes {
+            if asked.to_zero {   // the old master was at 0, so nobody heard the level found
+                memory.heard[output.key] = nil
+                memory.lastHeard = nil
+            }
             lower(asked, from: found, output.device)
             readBack = read()
         }
