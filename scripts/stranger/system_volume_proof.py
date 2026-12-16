@@ -114,8 +114,8 @@ class Host:
         self.options = options
         self.app = None
         self.remote = None
-        self.recordings = {name: Recording(name) for name in "ABC"}
-        self.ids = {"A": options.a, "B": options.b, "C": options.c}
+        self.ids = {name: sink for name, sink in (("A", options.a), ("B", options.b), ("C", options.c)) if sink}
+        self.recordings = {name: Recording(name) for name in self.ids}
         self.starts = 0
 
     def play_again(self):
@@ -667,7 +667,7 @@ class Proof:
         self.new_rules = options.new_rules
         self.out = open(os.path.join(options.work, "rows.txt"), "a", encoding="utf-8")
         self.failed = False
-        self.names = ["A", "B"]
+        self.names = [name for name in "AB" if name in host.ids]
         self.step = ("", math.inf)
         threading.Thread(target=self.watch, daemon=True).start()
 
@@ -718,8 +718,10 @@ class Proof:
     def set_up(self, volume, mute=False, master=100, row=100):
         host = self.host
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": master,
-                    "outputs": {host.ids[n]: {"enabled": True, "volume": row, "delay_ms": 0} for n in "AB"}})
+                    "outputs": {host.ids[n]: {"enabled": True, "volume": row, "delay_ms": 0} for n in "AB" if n in host.ids}})
         for name, level in (("A", volume), ("B", 1.0), ("C", 0.4)):
+            if name not in host.ids:
+                continue
             host.set_mute(host.ids[name], False)
             host.set_volume(host.ids[name], level)
         host.set_default(host.ids["A"])
@@ -746,7 +748,7 @@ class Proof:
 
     def calibrate(self):
         """What the recordings show of an output's own volume and mute."""
-        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        host, a, c = self.host, self.host.ids["A"], self.host.ids.get("C")
         host.set_default(a)
         seen = {}
         for tag, level, mute in (("100", 1.0, False), ("70", 0.7, False), ("30", 0.3, False), ("0", 0.0, False),
@@ -758,15 +760,16 @@ class Proof:
             seen[f"{tag}_says"] = host.volume_db(a)
         host.set_mute(a, False)
         host.mute_recorded = seen["muted"] < SILENT_BELOW
-        host.set_default(c)
-        host.set_volume(c, 1.0)
-        time.sleep(2)
-        seen["follows_c"], seen["left_a"] = host.recordings["C"].level(1.0), host.recordings["A"].level(1.0)
+        if c:
+            host.set_default(c)
+            host.set_volume(c, 1.0)
+            time.sleep(2)
+            seen["follows_c"], seen["left_a"] = host.recordings["C"].level(1.0), host.recordings["A"].level(1.0)
         self.line("CALIBRATION " + " ".join(f"{k}={v:.2f}" for k, v in seen.items())
                   + f" mute_recorded={host.mute_recorded}")
         off = [t for t in ("100", "70", "30")
                if abs(seen[t] - (seen[f"{t}_says"] if host.volume_recorded else 0)) > 0.5]
-        if off or abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW:
+        if off or c and (abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW):
             host.save_state("the calibration")
             raise SystemExit(f"the recordings don't show what the outputs play: {off or 'the default move'}")
 
@@ -798,16 +801,17 @@ class Proof:
         host = self.host
         self.set_up(0.7)
         host.silence()
-        host.starter_sink = host.ids["C"]
+        host.starter_sink = host.ids.get("C", host.ids["A"])
+        heard = self.others()[0]
         began = now()
         host.launch()
         steps = self.levels("on")
         time.sleep(10)
-        climb = [statistics.median(host.recordings["B"].span(began + s, began + s + 1) or [SILENT])
+        climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
                  for s in range(round(now() - began) - 1)]
-        self.line("CLIMB b_per_second=" + ",".join(f"{db:.2f}" for db in climb))
+        self.line(f"CLIMB {heard}_per_second=" + ",".join(f"{db:.2f}" for db in climb))
         self.row("8-started-by-an-app-playing-on-another-output",
-                 [("b_at_the_tone_1dB", abs(steps["b_on"]) <= 1)], **steps)
+                 [(f"{heard}_at_the_tone_1dB", abs(steps[f"{heard}_on"]) <= 1)], **steps)
         host.quit()
         host.starter.kill()
         host.starter_sink = None
@@ -983,8 +987,11 @@ def main():
     if sys.argv[1:2] == ["--helper"]:
         make_windows()[1](*sys.argv[2:])
     parser = argparse.ArgumentParser()
-    for name in ("a", "b", "c", "app", "work"):
+    for name in ("a", "app", "work"):
         parser.add_argument(f"--{name}", required=True)
+    # One output alone has the receiver as its second speaker.
+    for name in ("b", "c"):
+        parser.add_argument(f"--{name}", default="")
     parser.add_argument("--receiver", default="")
     parser.add_argument("--rows", default="6,1,4,5")
     parser.add_argument("--new-rules", action="store_true")

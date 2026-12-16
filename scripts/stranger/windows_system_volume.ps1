@@ -4,13 +4,15 @@
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
-#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-NewRules]
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules]
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
   # Without it the AirPlay speaker isn't measured.
   [string] $Rx = '',
   [string] $Rows = '6,1,4,5',
+  # With one card the AirPlay receiver is the second speaker.
+  [ValidateSet(1, 3)] [int] $Cards = 3,
   [switch] $NewRules
 )
 $ErrorActionPreference = 'Stop'
@@ -83,7 +85,7 @@ Note "pnputil exit $code"
 $source = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
 if ($source -notmatch '(?s)public static class NamedDevnode \{.*?\n\}\n') { throw 'no NamedDevnode class in windows_silent_output.ps1' }
 Add-Type -TypeDefinition "using System;`nusing System.Runtime.InteropServices;`n$($Matches[0])"
-foreach ($card in 1..3) {
+foreach ($card in 1..$Cards) {
   Note "Scream card ${card}: creating"
   $made = [NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$card", (Join-Path $driver 'Scream.inf'))
   Note "Scream card ${card}: $made"
@@ -118,8 +120,8 @@ Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyCont
   Format-Table -AutoSize Status, Class, FriendlyName, InstanceId | Out-String -Width 200 | Tee-Object -FilePath "$Work/setup.txt" -Append
 
 $ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
-if ($ids.Count -ne 3) { throw "$($ids.Count) Scream outputs after the install" }
-$more = @(if ($NewRules) { '--new-rules' })
+if ($ids.Count -ne $Cards) { throw "$($ids.Count) Scream outputs after the install" }
+$more = @(if ($NewRules) { '--new-rules' }; if ($Cards -eq 3) { '--b'; $ids[1]; '--c'; $ids[2] })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {
@@ -131,7 +133,7 @@ foreach ($row in $Rows -split ',') {
     Note "row ${row}: stranger_rx in a container at $rxIp"
     $with = @('--receiver', "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"")
   }
-  python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --b $ids[1] --c $ids[2] --app $exe --work $Work `
+  python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --app $exe --work $Work `
     --rows $row @with @more
   if ($LASTEXITCODE -ne 0) { $failed = 1 }
 }
