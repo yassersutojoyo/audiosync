@@ -94,10 +94,19 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows
+    name: Windows row ${{ matrix.row }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 20
+    # A machine per row: a run on 16 Dec 2026 lost the whole runner, log included.
+    strategy:
+      fail-fast: false
+      matrix:
+        row: ${{ fromJSON(format('[{0}]', inputs.rows || '6,1,4,5')) }}
+    permissions:
+      actions: read
+      contents: read
+      checks: write
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -122,12 +131,15 @@ jobs:
           cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
 
       - name: Measure
-        timeout-minutes: 30
+        timeout-minutes: 14
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' })
-          ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe -Rows $env:ROWS @more
+          ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe -Rows '${{ matrix.row }}' @more
 
       - name: Rows in the summary
         if: always()
@@ -137,6 +149,31 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows
+          name: system-volume-windows-${{ matrix.row }}
           path: system-volume
           retention-days: 14
+
+  windows-heartbeats:
+    # Prints each Windows row's last heartbeat, which outlives a lost runner,
+    # and closes the check runs a lost runner left open.
+    name: Windows, last heartbeats
+    needs: [windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Print and close the heartbeats
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN: (run ${{ github.run_id }}.${{ github.run_attempt }})
+        run: |
+          gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \
+            --jq '.check_runs[] | select((.name | startswith("System volume heartbeat")) and (.name | endswith(env.RUN))) | "\(.id) \(.status)"' |
+            while read -r id status; do
+              gh api "repos/$REPO/check-runs/$id" --jq '"\(.name): \(.status) \(.conclusion // "")\n\(.output.title)\n\(.output.summary)\n\(.output.text // "")"'
+              [ "$status" = completed ] || gh api -X PATCH "repos/$REPO/check-runs/$id" -f status=completed -f conclusion=failure --silent
+            done
