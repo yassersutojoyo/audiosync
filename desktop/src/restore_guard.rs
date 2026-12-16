@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::OnceLock;
-use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
@@ -348,8 +348,10 @@ impl Records for SettingsRecords {
 }
 
 /// Waits for a notice, or `every` when none comes.
-fn wait_for_notice(_notices: &Receiver<()>, every: Duration) {
-    std::thread::sleep(every);
+fn wait_for_notice(notices: &Receiver<()>, every: Duration) {
+    if notices.recv_timeout(every) == Err(RecvTimeoutError::Disconnected) {
+        std::thread::sleep(every);
+    }
 }
 
 /// Told on Windows' thread of a new audio session, which it only passes on.

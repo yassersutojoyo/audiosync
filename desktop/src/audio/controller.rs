@@ -1553,6 +1553,9 @@ impl<D: Driver> Controller<D> {
     /// For S474's guard: puts the recorded apps back once one runs and drops
     /// an uninstalled one; true while one is still worth waiting for.
     pub fn retry_recorded_apps(&mut self) -> bool {
+        // Taken before the look: Windows' notice wakes the guard only when
+        // none is waiting.
+        self.driver.new_audio_sessions();
         let Some(record) = self.app_redirect.record() else {
             return false;
         };
