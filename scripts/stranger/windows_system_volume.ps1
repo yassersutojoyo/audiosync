@@ -4,7 +4,7 @@
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
-#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver] [-CableAsC]
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver] [-CableAsC] [-Update <AudioSync-Setup.exe>]
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
@@ -18,13 +18,16 @@ param(
   [switch] $OnlyReceiver,
   # With one card: C is VB-CABLE's 16-channel output, since machines with two cards are lost.
   # Not for row 8: it shares one stream with the output AudioSync moves the default to.
-  [switch] $CableAsC
+  [switch] $CableAsC,
+  # Row 9u: the installer that updates the one in -Setup.
+  [string] $Update = ''
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs drivers and changes volumes and the default output: CI runners only' }
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $Work = (Resolve-Path $Work).Path
 if ($Rx) { $Rx = (Resolve-Path $Rx).Path }
+if ($Update) { $Update = (Resolve-Path $Update).Path }
 
 function Note([string] $Line) { "$(Get-Date -Format HH:mm:ss) $Line" | Tee-Object -FilePath "$Work/setup.txt" -Append }
 function Wait-For([scriptblock] $Test, [int] $Seconds) {
@@ -135,7 +138,7 @@ if ($CableAsC) {
   if ($cable.Count -ne 1) { throw "$($cable.Count) outputs of 16 channels after the install" }
   $cable = $cable[0]
 }
-$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] }; if ($CableAsC) { '--c'; $cable })
+$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] }; if ($CableAsC) { '--c'; $cable }; if ($Update) { '--update-to'; $Update })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {

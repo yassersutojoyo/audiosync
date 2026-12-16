@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49843733065' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49872621277' }}
   NEW_RULES: ${{ inputs.new_rules || 'false' }}
   ROWS: ${{ inputs.rows || '6,1,4,5' }}
 
@@ -100,7 +100,7 @@ jobs:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 34
     # A machine per row: a run on 16 Dec 2026 lost the whole runner, log included.
     strategy:
       fail-fast: false
@@ -114,14 +114,17 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"10","take":1,"cards":1,"old":true},{"rows":"10","take":2,"cards":1,"old":true},
-          {"rows":"10","take":3,"cards":1,"old":true},{"rows":"10","take":4,"cards":1},
-          {"rows":"10","take":5,"cards":1},{"rows":"10","take":6,"cards":1}]') }}
+          {"rows":"9","take":1,"cards":1},{"rows":"9","take":2,"cards":1},{"rows":"9","take":3,"cards":1},
+          {"rows":"9","take":4,"cards":1},{"rows":"9","take":5,"cards":1},{"rows":"9p","take":1,"cards":1},
+          {"rows":"9p","take":2,"cards":1},{"rows":"9p","take":3,"cards":1},{"rows":"9o","take":1,"cards":1,"cable":true},
+          {"rows":"9o","take":2,"cards":1,"cable":true},{"rows":"9u","take":1,"cards":1,"update":true},{"rows":"9u","take":2,"cards":1,"update":true},
+          {"rows":"9u","take":3,"cards":1,"update":true},{"rows":"9u","take":4,"cards":1,"update":true}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}
       ONLY_RECEIVER: ${{ matrix.only || false }}
       OLD_FRONT: ${{ matrix.old || false }}
+      FROM_RELEASE: ${{ matrix.update || false }}
     permissions:
       actions: read
       contents: read
@@ -149,17 +152,27 @@ jobs:
           mkdir -p bin
           cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
 
+      - name: The released 0.9.4, which the package updates
+        if: matrix.update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D released
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
+
       - name: Measure
-        timeout-minutes: 14
+        timeout-minutes: 28
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           HEARTBEAT_LINES: 200
           HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' })
-          ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup pkg/AudioSync-Setup.exe -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
+          $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
+          ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
 
       - name: Rows in the summary
         if: always()

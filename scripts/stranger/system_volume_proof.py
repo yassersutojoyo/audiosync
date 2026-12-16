@@ -18,7 +18,9 @@ adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 g
 on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
 tone in every channel of the captured output, and row 8 starts AudioSync from an
 app that plays on another output. Rows 4c and 4d, Windows only: 4c prints the default's move
-to C and back second by second. Without --new-rules a row only
+to C and back second by second. Rows 9, 9o, 9p and 9u, Windows only: a streamed
+app closed before AudioSync and opened again, on an output of its own, paused or
+silent meanwhile, and recorded by the version before (--update-to). Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -144,7 +146,7 @@ class Host:
         self.recordings = {name: Recording(name) for name in self.ids}
         self.starts = 0
 
-    def play_again(self):
+    def play_again(self, wanted="play"):
         """Only Linux needs a new player per row."""
 
     def save_state(self, why):
@@ -182,7 +184,8 @@ class Host:
         with open(os.path.join(self.data, "settings.json"), "w", encoding="utf-8") as out:
             json.dump(settings, out)
 
-    def launch(self, receiver_row=100):
+    def start(self):
+        """AudioSync open, as a person has it, with nothing pressed."""
         # A dump of the app may be uploaded; the job's tokens stay out of it.
         mine = {key: value for key, value in os.environ.items() if not key.startswith(("GH_", "ACTIONS_"))}
         env = dict(mine, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
@@ -201,6 +204,9 @@ class Host:
 
         wait("the pairing", 60, paired)
         wait("the first state", 30, self.state)
+
+    def launch(self, receiver_row=100):
+        self.start()
         if "R" in self.recordings:
             speaker = wait("the receiver", 60, lambda: self.speaker(RECEIVER))
             path = "/api/speakers/" + urllib.parse.quote(speaker["id"], safe="")
@@ -470,6 +476,8 @@ def make_windows():
                 time.sleep(0.5)
 
     every_channel = threading.Event()
+    # "play", "pause" with the stream kept, or "close" with none open.
+    wanted = ["play"]
 
     def play(fixed=None, tells=False, peak=TONE_PEAK):
         """The tone on the default output, moving with it as apps do: in front left and right as
@@ -477,6 +485,8 @@ def make_windows():
         output `fixed` when given."""
         cycle, phase, enumerator = [peak * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
         while True:
+            while wanted[0] == "close":
+                time.sleep(0.005)
             try:
                 sink = fixed or default_id(enumerator)
                 client, rate, channels = open_stream(sink, 0)
@@ -484,11 +494,16 @@ def make_windows():
                     raise OSError(f"{sink} runs at {rate} Hz")
                 render, size = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
                 call(client, 4, byref(size))
-                call(client, 10)
-                if tells:
-                    print(f"moved {time.time():.3f} {sink}", flush=True)
-                wrote, told = 0, now()
-                while (fixed or default_id(enumerator)) == sink:
+                wrote, told, total, started = 0, now(), 0, False
+                while (fixed or default_id(enumerator)) == sink and wanted[0] != "close":
+                    if started != (wanted[0] == "play"):
+                        started = not started
+                        call(client, 10 if started else 11)
+                        if tells and started:
+                            print(f"moved {time.time():.3f} {sink}", flush=True)
+                    if not started:
+                        time.sleep(0.005)
+                        continue
                     if tells and now() - told >= 1:
                         print(f"status sink={sink} wrote={wrote}", flush=True)
                         wrote, told = 0, now()
@@ -504,7 +519,10 @@ def make_windows():
                         call(render, 4, c_uint(frames), c_ulong(0))
                         phase = (phase + frames) % 48
                         wrote += frames
+                        total += frames
                     time.sleep(0.005)
+                if tells:
+                    print(f"left {sink} {total}", flush=True)
                 call(client, 11)
                 release(render)
                 release(client)
@@ -523,8 +541,11 @@ def make_windows():
             os._exit(0)
 
         def obey():
-            for word in sys.stdin:
-                (every_channel.set if word.strip() == "every" else every_channel.clear)()
+            for word in map(str.strip, sys.stdin):
+                if word in ("play", "pause", "close"):
+                    wanted[0] = word
+                else:
+                    (every_channel.set if word == "every" else every_channel.clear)()
             os._exit(0)
 
         threading.Thread(target=obey, daemon=True).start()
@@ -550,6 +571,7 @@ def make_windows():
                 print(start(), flush=True)
             while True:
                 time.sleep(60)
+        wanted[0] = sink or "play"
         play(tells=True)
 
     def start_helper(*words, env=None, python=sys.executable):
@@ -628,10 +650,11 @@ def make_windows():
                 process.wait(10)
             self.recorders = []
 
-        def play_again(self):
+        def play_again(self, wanted="play"):
             if not self.player or self.player.poll() is not None:
-                self.player = player = start_helper("play", python=self.player_python)
+                self.player = player = start_helper("play", wanted, python=self.player_python)
                 self.player_moves = []
+                self.player_left = []
                 self.player_status = (0.0, "")
                 self.player_moved = (0.0, "")
 
@@ -643,6 +666,9 @@ def make_windows():
                             at, sink = line.split()[1:]
                             self.player_moved = (float(at), sink)
                             self.player_moves.append(self.player_moved)
+                        elif line.startswith("left "):
+                            sink, frames = line.split()[1:]
+                            self.player_left.append((sink, int(frames)))
                         else:
                             print(line.strip(), flush=True)
 
@@ -650,6 +676,10 @@ def make_windows():
 
         def silence(self):
             self.player.kill()
+
+        def tell_player(self, word):
+            self.player.stdin.write(word + "\n")
+            self.player.stdin.flush()
 
         def player_of_its_own(self, exe):
             """The player under an executable no other process runs: Windows keeps an app's output by it."""
@@ -670,10 +700,85 @@ def make_windows():
             self.app = None
             return "killed" if done.returncode else "ctrl-q"
 
-        def audiosync_processes(self):
+        def audiosync_pids(self):
             listed = subprocess.run(["tasklist", "/NH", "/FO", "CSV", "/FI", "IMAGENAME eq audiosync.exe"],
                                     capture_output=True, text=True, timeout=30).stdout
-            return listed.count('"audiosync.exe"')
+            return [int(line.split('","')[1]) for line in listed.splitlines() if line.startswith('"audiosync.exe"')]
+
+        def audiosync_processes(self):
+            return len(self.audiosync_pids())
+
+        def wait_and_weigh(self, seconds):
+            """Waits while the guard does: the CPU time it took, in ms, or -1 with no guard there."""
+            kernel32, pids = ctypes.windll.kernel32, self.audiosync_pids()
+            kernel32.OpenProcess.restype = c_void_p
+
+            def spent(process):
+                times = [c_longlong() for _ in range(4)]
+                if not kernel32.GetProcessTimes(c_void_p(process), *map(byref, times)):
+                    raise ctypes.WinError()
+                return (times[2].value + times[3].value) / 10_000
+
+            guards = [kernel32.OpenProcess(0x1000, False, pid) for pid in pids]
+            before = [spent(guard) for guard in guards if guard]
+            time.sleep(seconds)
+            return sum(spent(guard) for guard in guards if guard) - sum(before) if before else -1.0
+
+        def policy(self):
+            """Windows' undocumented per-app output, as the app's wasapi/app_output.rs declares it."""
+            ole32.CoInitializeEx(None, 0)
+            combase, name, factory = ctypes.windll.combase, c_void_p(), c_void_p()
+            text = "Windows.Media.Internal.AudioPolicyConfig"
+            combase.WindowsCreateString(c_wchar_p(text), c_uint(len(text)), byref(name))
+            result = combase.RoGetActivationFactory(name, byref(guid("{AB3D4648-E242-459F-B02F-541C70306324}")),
+                                                    byref(factory))
+            combase.WindowsDeleteString(name)
+            if result < 0:
+                raise OSError(f"the per-app output: 0x{result & 0xFFFFFFFF:08X}")
+            return factory
+
+        def set_app_output(self, sink):
+            combase, name = ctypes.windll.combase, c_void_p()
+            text = rf"\\?\SWD#MMDEVAPI#{sink}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}"
+            combase.WindowsCreateString(c_wchar_p(text), c_uint(len(text)), byref(name))
+            for role in (0, 1):
+                call(self.policy(), 25, c_uint(self.player.pid), c_int(0), c_int(role), name)
+            combase.WindowsDeleteString(name)
+
+        def app_output(self):
+            """What the player is set to, per role: an output's label, or "default"."""
+            combase, told = ctypes.windll.combase, []
+            combase.WindowsGetStringRawBuffer.restype = c_wchar_p
+            for role in (0, 1):
+                name = c_void_p()
+                if call(self.policy(), 26, c_uint(self.player.pid), c_int(0), c_int(role), byref(name), check=False) < 0:
+                    told.append("unread")
+                    continue
+                text = combase.WindowsGetStringRawBuffer(name, None) or ""
+                told.append(self.label(text.split("#")[2]) if text.count("#") > 2 else text or "default")
+                combase.WindowsDeleteString(name)
+            return "+".join(told)
+
+        def sign_in_entry(self):
+            import winreg
+
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Run") as key:
+                try:
+                    return bool(winreg.QueryValueEx(key, "AudioSync Restore Outputs")[0])
+                except FileNotFoundError:
+                    return False
+
+        def update(self, setup):
+            log = os.path.join(self.options.work, "update.log")
+            done = subprocess.run([setup, "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/ALLUSERS", f"/LOG={log}"],
+                                  timeout=240)
+            if done.returncode:
+                raise RuntimeError(f"the update ended with {done.returncode}")
+
+        def version(self):
+            asked = f"(Get-Item '{self.options.app}').VersionInfo.ProductVersion + ' ' + (Get-FileHash '{self.options.app}').Hash"
+            return "-".join(subprocess.run(["pwsh", "-NoProfile", "-Command", asked], capture_output=True, text=True,
+                                           timeout=60).stdout.split())[:24]
 
         def open_app(self, env):
             if not self.starter_sink:
@@ -805,8 +910,7 @@ def make_windows():
             print(f"double-audio check failed: {failed} times in the log so far", flush=True)
 
         def all_channels(self, on):
-            self.player.stdin.write("every\n" if on else "stereo\n")
-            self.player.stdin.flush()
+            self.tell_player("every" if on else "stereo")
 
         def endpoint(self, sink):
             return activate(sink, "{5CDF2C82-841E-4546-9722-0CF74078229A}")
@@ -1211,16 +1315,16 @@ class Proof:
     def change_between_sessions(self):
         self.default_change(False)
 
-    def opened(self):
-        """The player opened: from its first open output, and from its start, to sound on A, in ms."""
+    def opened(self, press=None):
+        """The player opened, or `press`ed: to its first sound, and from there to sound on A, in ms."""
         host, started, offset = self.host, now(), time.time() - now()
-        host.play_again()
+        (press or host.play_again)()
         try:
             wait("the player on A", 20, lambda: host.recordings["A"].first_sound(started) < math.inf)
         except (Exception, SystemExit) as error:  # noqa: BLE001 - silence is the fault looked for
             print(f"opened: {error}", flush=True)
         heard = host.recordings["A"].first_sound(started)
-        first = host.player_moves[0][0] - offset if host.player_moves else math.nan
+        first = next((at - offset for at, _ in host.player_moves if at - offset >= started), math.nan)
         return {"open_to_sound_ms": 1000 * (heard - first), "start_to_sound_ms": 1000 * (heard - started)}
 
     def stream_one_app(self, exe):
@@ -1253,49 +1357,114 @@ class Proof:
         shutil.copy(host.log, os.path.join(host.options.work, f"app-10-quit-{self.round:02}.log"))
         self.row(f"10-quit-{self.round:02}", [("by_the_key", ended == "ctrl-q")], ended_by=ended)
 
-    def closed_before_audiosync(self):
-        """One app streams; it is closed, AudioSync is quit, and the app is opened again."""
+    def left_on_the_silent_output(self):
+        """The recorded apps and the sign-in entry AudioSync still has."""
+        with open(os.path.join(self.host.data, "settings.json"), encoding="utf-8") as file:
+            record = json.load(file).get("app_output") or {}
+        return "+".join([app["exe"] for app in record.get("apps", [])] + ["entry"] * self.host.sign_in_entry()) or "none"
+
+    def closed_before_audiosync(self, way="closed", own_output=False, update=False):
+        """One app streams; it is closed, AudioSync is quit, and the app is opened again. `way` is what
+        the app does meanwhile: `silent` opens long before it plays, `held` too with its stream open,
+        `paused` plays half a second and pauses, and `kept-paused` and `kept-silent` never close."""
         host, a = self.host, self.host.ids["A"]
         self.round += 1
         exe = f"proofplayer{self.round}.exe"
         host.player_of_its_own(exe)
         self.set_up(0.7)
+        steps = {"version": host.version()}
+        if own_output:
+            host.set_default(host.ids["C"])
+            wait("the player on C", 10, lambda: host.player_moved[1] == host.ids["C"])
+            host.set_app_output(a)
+            wait("the player on A", 10, lambda: host.player_moved[1] == a)
+        steps.update(default=host.label(host.default()), app_set_to=host.app_output())
         host.player.kill()
         host.player.wait(10)
         time.sleep(1)
-        steps = {f"usual_{key}": ms for key, ms in self.opened().items()}
-        path = self.stream_one_app(exe)
+        steps.update({f"usual_{key}": ms for key, ms in self.opened().items()})
+        self.stream_one_app(exe)
         steps.update(self.levels("on"))
         steps["app_plays_on"] = host.label(host.player_moved[1])
         self.line(f"PLAYING {host.playing()}")
-        host.player.kill()
-        host.player.wait(10)
+        kept = way.startswith("kept")
+        if kept:
+            host.tell_player("pause" if way == "kept-paused" else "close")
+        else:
+            host.player.kill()
+            host.player.wait(10)
         time.sleep(3)
         steps["ended_by"] = host.quit_as_a_person()
+        time.sleep(4)
+        if update:
+            shutil.copy(host.log, os.path.join(host.options.work, "app-9u-before.log"))
+            steps.update(guards_of_the_old=host.audiosync_processes(), record_of_the_old=self.left_on_the_silent_output())
+            self.begin("the update")
+            host.update(host.options.update_to)
+            steps.update(new_version=host.version(), record_after_update=self.left_on_the_silent_output())
+            host.start()
+            time.sleep(SETTLE)
+            steps["new_ended_by"] = host.quit_as_a_person()
+            time.sleep(4)
+        steps.update(default_back=host.default() == (host.ids["C"] if own_output else a),
+                     guards_waiting=host.audiosync_processes(), record_waiting=self.left_on_the_silent_output())
+        if way in ("silent", "held"):
+            host.play_again("close" if way == "silent" else "pause")
         # A different point of the guard's look each round.
-        time.sleep(4 + 0.6 * self.round)
-        steps.update(default_back=host.default() == a, guards_waiting=host.audiosync_processes())
-        steps.update(self.opened())
+        steps["guard_cpu_ms_in_60_s"] = host.wait_and_weigh(60)
+        time.sleep(0.6 * self.round)
+        steps["guards_before_play"] = host.audiosync_processes()
+        host.player_left = []
+        if way == "paused":
+            steps.update({f"first_{key}": ms for key, ms in self.opened(
+                lambda: (host.play_again(), time.sleep(1.5), host.tell_player("pause"))).items()})
+            time.sleep(10)
+        steps.update(self.opened(None if way == "closed" else lambda: host.tell_player("play")))
         sounding = now()
         while host.audiosync_processes() and now() - sounding < 15:
             time.sleep(0.2)
         steps["guard_gone_ms"] = 1000 * (now() - sounding)
         steps["guards_left"] = host.audiosync_processes()
         time.sleep(3)
+        steps["lost_ms"] = sum(frames for sink, frames in host.player_left if sink != a) / 48
         steps["a_end"] = host.played("A")
+        steps["app_set_to_end"] = host.app_output()
         steps["outputs_opened"] = ",".join(host.label(sink) for _, sink in host.player_moves) or "none"
-        with open(path, encoding="utf-8") as file:
-            steps["record_left"] = bool(json.load(file).get("app_output"))
+        steps["record_left"] = self.left_on_the_silent_output()
         with open(host.log, encoding="utf-8", errors="replace") as log:
             for line in log:
                 if any(word in line for word in ("app output", "guard", "source", "default output")):
                     print(f"CLOSED app {line[:300].rstrip()}", flush=True)
-        shutil.copy(host.log, os.path.join(host.options.work, f"app-9-closed-{self.round}.log"))
-        self.row(f"9-app-closed-before-audiosync-{self.round}",
+        name = f"9-{way}{'-own-output' * own_output}{'-record-of-0.9.4' * update}-{self.round}"
+        shutil.copy(host.log, os.path.join(host.options.work, f"app-{name}.log"))
+        self.row(name,
                  [("streamed_app_was_moved", steps["app_plays_on"] != "A"),
-                  ("heard_within_1_s", steps["open_to_sound_ms"] <= 1000),
+                  ("heard_within_0.3_s", steps["open_to_sound_ms"] <= 300),
                   ("at_its_level", abs(steps["a_end"] - host.volume_db(a)) <= 0.5),
-                  ("guard_gone", not steps["guards_left"]), ("default_back", steps["default_back"])], **steps)
+                  ("its_own_setting_back", steps["app_set_to_end"] == steps["app_set_to"]),
+                  ("guard_gone", not steps["guards_left"]), ("record_empty", steps["record_left"] == "none"),
+                  ("default_back", steps["default_back"])], **steps)
+
+    def opened_silent(self):
+        self.closed_before_audiosync("silent")
+
+    def opened_with_its_stream_held(self):
+        self.closed_before_audiosync("held")
+
+    def opened_and_paused(self):
+        self.closed_before_audiosync("paused")
+
+    def kept_paused(self):
+        self.closed_before_audiosync("kept-paused")
+
+    def kept_silent(self):
+        self.closed_before_audiosync("kept-silent")
+
+    def closed_with_an_output_of_its_own(self):
+        self.closed_before_audiosync(own_output=True)
+
+    def closed_under_the_version_before(self):
+        self.closed_before_audiosync(update=True)
 
     def update(self):
         host = self.host
@@ -1375,6 +1544,10 @@ class Proof:
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
                  "9": [[self.closed_before_audiosync]] * 5,
+                 "9o": [[self.closed_with_an_output_of_its_own]] * 4,
+                 "9p": [[self.opened_silent], [self.opened_with_its_stream_held], [self.opened_and_paused],
+                        [self.kept_paused], [self.kept_silent]],
+                 "9u": [[self.closed_under_the_version_before]],
                  "10": [[self.quit_round]] * 12,
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],
                        [self.started_by_a_player], [self.started_through_another]]}
@@ -1410,6 +1583,8 @@ def main():
     parser.add_argument("--receiver", default="")
     parser.add_argument("--rows", default="6,1,4,5")
     parser.add_argument("--new-rules", action="store_true")
+    # Windows, row 9u: the installer of the version that takes over the record.
+    parser.add_argument("--update-to", default="")
     # Windows: without this script's recorders beside AudioSync, which it captures as it would an app.
     parser.add_argument("--only-receiver", action="store_true")
     # Linux: the outputs' monitors carry the sound before the volume, as a real card's do.
