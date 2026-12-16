@@ -94,7 +94,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows row ${{ matrix.row }}
+    name: Windows row ${{ matrix.row }}${{ matrix.receiver && ' with AirPlay' || '' }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -103,6 +103,11 @@ jobs:
       fail-fast: false
       matrix:
         row: ${{ fromJSON(format('[{0}]', inputs.rows || '6,1,4,5,7')) }}
+        receiver: [false]
+        include:
+          # Runners with the receiver's container were lost often, so the rows above go without.
+          - {row: 6, receiver: true}
+          - {row: 4, receiver: true}
     permissions:
       actions: read
       contents: read
@@ -120,6 +125,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: The fake AirPlay receiver
+        if: matrix.receiver
         shell: bash
         # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
         env:
@@ -135,11 +141,11 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }}${{ matrix.receiver && ' with AirPlay' || '' }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' })
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ('${{ matrix.receiver }}' -eq 'true') { '-Rx'; 'bin/stranger_rx.exe' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
-            -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe -Rows '${{ matrix.row }}' @more
+            -Setup pkg/AudioSync-Setup.exe -Rows '${{ matrix.row }}' @more
 
       - name: Rows in the summary
         if: always()
@@ -149,7 +155,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows-${{ matrix.row }}
+          name: system-volume-windows-${{ matrix.row }}${{ matrix.receiver && '-airplay' || '' }}
           path: system-volume
           retention-days: 14
 

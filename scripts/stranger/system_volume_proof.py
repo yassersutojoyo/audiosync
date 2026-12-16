@@ -479,10 +479,11 @@ def make_windows():
 
         def facts(self, sink):
             """What decides how AudioSync treats a capture of this output."""
-            hardware, (client, rate, channels) = c_ulong(), open_stream(sink, 0)
-            release(client)
+            hardware, form = c_ulong(), c_void_p()
+            call(activate(sink, "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"), 8, byref(form))
+            head = ctypes.string_at(form, 8)
             call(self.endpoint(sink), 19, byref(hardware))
-            return (f"channels={channels} rate={rate} hardware_support={hardware.value} "
+            return (f"channels={head[2]} rate={int.from_bytes(head[4:8], 'little')} hardware_support={hardware.value} "
                     f"hardware_volume={bool(hardware.value & 1)} at={100 * self.volume(sink):.0f} "
                     f"db={self.volume_db(sink):.2f} muted={self.muted(sink)}")
 

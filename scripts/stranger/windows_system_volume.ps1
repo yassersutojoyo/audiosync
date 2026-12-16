@@ -4,11 +4,12 @@
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
-#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Rx <stranger_rx.exe> -Work <folder> [-Rows 6,1,4,5] [-NewRules]
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-NewRules]
 param(
   [Parameter(Mandatory)] [string] $Setup,
-  [Parameter(Mandatory)] [string] $Rx,
   [Parameter(Mandatory)] [string] $Work,
+  # Without it the AirPlay speaker isn't measured.
+  [string] $Rx = '',
   [string] $Rows = '6,1,4,5',
   [switch] $NewRules
 )
@@ -16,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs drivers and changes volumes and the default output: CI runners only' }
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
 $Work = (Resolve-Path $Work).Path
-$Rx = (Resolve-Path $Rx).Path
+if ($Rx) { $Rx = (Resolve-Path $Rx).Path }
 
 function Note([string] $Line) { "$(Get-Date -Format HH:mm:ss) $Line" | Tee-Object -FilePath "$Work/setup.txt" -Append }
 function Wait-For([scriptblock] $Test, [int] $Seconds) {
@@ -91,17 +92,20 @@ foreach ($card in 1..3) {
 Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
 if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
 
-$rxDir = Split-Path -Parent $Rx
-$image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
-for ($try = 1; $try -le 4; $try++) {
-  $code = Invoke-Bounded 120 'docker' 'pull', '-q', $image
-  if ($code -eq 0) { break }
-  Note "docker pull failed: $(Get-Content "$Work/bounded.err")"
-  Start-Sleep -Seconds 10
+if ($Rx) {
+  $rxDir = Split-Path -Parent $Rx
+  $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+  for ($try = 1; $try -le 4; $try++) {
+    Start-Service docker -ErrorAction SilentlyContinue
+    $code = Invoke-Bounded 120 'docker' 'pull', '-q', $image
+    if ($code -eq 0) { break }
+    Note "docker pull failed: $(Get-Content "$Work/bounded.err")"
+    Start-Sleep -Seconds 10
+  }
+  if ($code -ne 0) { throw "the receiver's image could not be pulled (docker exit $code)" }
+  $code = Invoke-Bounded 120 'docker' 'run', '-d', '--name', 'stranger-rx', '--isolation', 'process', '-v', "`"${rxDir}:C:\rx`"", '-i', $image, 'cmd'
+  if ($code -ne 0) { throw "the receiver's container did not start (docker exit $code)" }
 }
-if ($code -ne 0) { throw "the receiver's image could not be pulled (docker exit $code)" }
-$code = Invoke-Bounded 120 'docker' 'run', '-d', '--name', 'stranger-rx', '--isolation', 'process', '-v', "`"${rxDir}:C:\rx`"", '-i', $image, 'cmd'
-if ($code -ne 0) { throw "the receiver's container did not start (docker exit $code)" }
 
 Note 'installing AudioSync'
 $install = Start-Process -FilePath (Resolve-Path $Setup).Path -PassThru `
@@ -119,12 +123,16 @@ $more = @(if ($NewRules) { '--new-rules' })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {
-  # The restart ends the last row's receiver.
-  $null = Invoke-Bounded 90 'docker' 'restart', '-t', '5', 'stranger-rx'
-  $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
-  Note "row ${row}: stranger_rx in a container at $rxIp"
+  $with = @()
+  if ($Rx) {
+    # The restart ends the last row's receiver.
+    $null = Invoke-Bounded 90 'docker' 'restart', '-t', '5', 'stranger-rx'
+    $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+    Note "row ${row}: stranger_rx in a container at $rxIp"
+    $with = @('--receiver', "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"")
+  }
   python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --b $ids[1] --c $ids[2] --app $exe --work $Work `
-    --receiver "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"" --rows $row @more
+    --rows $row @with @more
   if ($LASTEXITCODE -ne 0) { $failed = 1 }
 }
 exit $failed
