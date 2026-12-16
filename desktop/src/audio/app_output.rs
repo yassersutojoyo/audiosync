@@ -10,6 +10,9 @@
 //! decisions run over the [`AppEndpoints`] and [`AppRecordStore`] seams,
 //! which tests drive with fakes.
 
+use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use serde::{Deserialize, Serialize};
 
 use super::default_output::{ROLES, Role};
@@ -64,15 +67,56 @@ fn moved(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Previous {
     pub exe: String,
+    /// The executable's full path; empty in a record written before it, or
+    /// where it couldn't be read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     pub console: String,
     pub multimedia: String,
     /// The endpoint this app was moved to, so a later stream with another
     /// endpoint still restores it; empty in a record written before it.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub target: String,
+    /// When the move was recorded, in seconds since 1970; 0 in a record
+    /// written before it.
+    #[serde(default)]
+    pub recorded: u64,
 }
 
+pub fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |since| since.as_secs())
+}
+
+/// How long S474's guard waits for a closed app after its move.
+const WAIT_SECS: u64 = 30 * 24 * 60 * 60;
+
 impl Previous {
+    pub fn awaited(&self) -> bool {
+        now_secs().saturating_sub(self.recorded) < WAIT_SECS
+    }
+
+    /// Whether the app was uninstalled: its file is gone from a drive that
+    /// is there. A Store app's update replaces its folder, so it never counts.
+    pub fn uninstalled(&self) -> bool {
+        let path = Path::new(&self.path);
+        matches!(path.try_exists(), Ok(false))
+            && path.ancestors().last().is_some_and(Path::exists)
+            && !self.path.to_ascii_lowercase().contains(r"\windowsapps\")
+    }
+
+    /// Whether `process` runs this app: the recorded executable, or where
+    /// either path isn't known or an update replaced it, one with its file
+    /// name.
+    pub fn runs_as(&self, process: &Process) -> bool {
+        self.exe == process.exe
+            && (self.path.is_empty()
+                || process.path.is_empty()
+                || self.path.eq_ignore_ascii_case(&process.path)
+                || !Path::new(&self.path).exists())
+    }
+
     fn moved_to<'a>(&'a self, shared: &'a str) -> &'a str {
         if self.target.is_empty() {
             shared
@@ -127,6 +171,8 @@ impl AppRecord {
 pub struct Process {
     pub pid: u32,
     pub exe: String,
+    /// Its full path, empty where it can't be read.
+    pub path: String,
 }
 
 /// Windows' per-app output, reached through one of the app's processes.
@@ -258,7 +304,7 @@ impl AppRedirect {
         let mut lines = Vec::new();
         for process in processes {
             let apps = &record.list(list).1;
-            if let Some(at) = apps.iter().position(|app| app.exe == process.exe) {
+            if let Some(at) = apps.iter().position(|app| app.runs_as(process)) {
                 // Recorded by an earlier stream with another endpoint: put
                 // back from there, then moved to this stream's endpoint.
                 let app = apps[at].clone();
@@ -276,7 +322,9 @@ impl AppRedirect {
                 read(endpoints, Role::Multimedia),
             ) {
                 (Ok(console), Ok(multimedia)) => Previous {
+                    recorded: now_secs(),
                     exe: exe.clone(),
+                    path: process.path.clone(),
                     console,
                     multimedia,
                     target: target.clone(),
@@ -347,6 +395,11 @@ impl AppRedirect {
             return Vec::new();
         };
         let mut lines = Vec::new();
+        for app in record.apps.iter_mut().chain(&mut record.calls) {
+            if app.recorded == 0 {
+                app.recorded = now_secs();
+            }
+        }
         let silent = record.silent.clone();
         record
             .apps
@@ -355,6 +408,40 @@ impl AppRedirect {
         record
             .calls
             .retain(|app| put_back(endpoints, app, app.moved_to(&original), running, &mut lines));
+        // An app that stays closed is looked for every few seconds.
+        if self.record.as_ref() != Some(&record)
+            && let Err(error) = self.save(store, &record)
+        {
+            lines.push(format!(
+                "app output: the restore record couldn't be written: {error}"
+            ));
+        }
+        lines
+    }
+
+    /// Puts back each recorded app but `own`, the one captured now, that one
+    /// of `running` runs as (S471).
+    pub fn put_back_others(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        store: &mut dyn AppRecordStore,
+        own: &Process,
+        running: &[Process],
+    ) -> Vec<String> {
+        let Some(mut record) = self.record.clone() else {
+            return Vec::new();
+        };
+        let others = |app: &Previous| {
+            !app.runs_as(own) && running.iter().any(|process| app.runs_as(process))
+        };
+        if !record.apps.iter().any(others) {
+            return Vec::new();
+        }
+        let silent = record.silent.clone();
+        let mut lines = Vec::new();
+        record.apps.retain(|app| {
+            !others(app) || put_back(endpoints, app, app.moved_to(&silent), running, &mut lines)
+        });
         if let Err(error) = self.save(store, &record) {
             lines.push(format!(
                 "app output: the restore record couldn't be written: {error}"
@@ -407,9 +494,10 @@ impl AppRedirect {
     }
 }
 
-/// Puts `app` back through its `running` processes, trying them in order
-/// until one answers, for each role still reading `target`; true keeps it
-/// in the record.
+/// Puts `app` back through one of its `running` processes, for each role
+/// still reading `target`; true keeps it in the record. One that reads
+/// `target` goes first, since another program may have the same file name,
+/// then the first that answers.
 fn put_back(
     endpoints: &mut dyn AppEndpoints,
     app: &Previous,
@@ -417,20 +505,28 @@ fn put_back(
     running: &[Process],
     lines: &mut Vec<String>,
 ) -> bool {
-    let mut tried = running.iter().filter(|process| process.exe == app.exe);
-    let Some(mut process) = tried.next() else {
+    let matching = || running.iter().filter(|process| app.runs_as(process));
+    let Some(first) = matching().next() else {
+        if app.uninstalled() {
+            lines.push(format!("app output: {} was uninstalled", app.exe));
+            return false;
+        }
         lines.push(format!(
             "app output: {} isn't running, it is put back when it runs again",
             app.exe
         ));
         return true;
     };
-    while endpoints.app_default(process.pid, Role::Console).is_err() {
-        match tried.next() {
-            Some(next) => process = next,
-            None => break,
-        }
-    }
+    let on_target = matching().find(|process| {
+        ROLES.iter().any(|&role| {
+            endpoints
+                .app_default(process.pid, role)
+                .is_ok_and(|now| now == target)
+        })
+    });
+    let process = on_target
+        .or_else(|| matching().find(|p| endpoints.app_default(p.pid, Role::Console).is_ok()))
+        .unwrap_or(first);
     let mut kept = false;
     for role in ROLES {
         match endpoints.app_default(process.pid, role) {
@@ -496,7 +592,11 @@ pub(crate) mod tests {
         pub(crate) fn new(calls: &Calls, processes: &[Process]) -> Fake {
             Fake {
                 calls: Arc::clone(calls),
-                exes: processes.iter().map(|p| (p.pid, p.exe.clone())).collect(),
+                exes: processes
+                    .iter()
+                    .map(|p| (p.pid, if p.path.is_empty() { &p.exe } else { &p.path }))
+                    .map(|(pid, app)| (pid, app.clone()))
+                    .collect(),
                 outputs: BTreeMap::new(),
                 failing: None,
                 ignored: None,
@@ -571,6 +671,15 @@ pub(crate) mod tests {
         Process {
             pid,
             exe: exe.to_owned(),
+            path: String::new(),
+        }
+    }
+
+    /// A process of the executable at `path`, named `player.exe`.
+    fn player_at(pid: u32, path: &str) -> Process {
+        Process {
+            path: path.to_owned(),
+            ..process(pid, "player.exe")
         }
     }
 
@@ -634,7 +743,9 @@ pub(crate) mod tests {
         assert_eq!(
             record.apps,
             vec![Previous {
+                recorded: record.apps[0].recorded,
                 exe: "C:/Apps/Spotify.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: silent.clone(),
@@ -765,6 +876,109 @@ pub(crate) mod tests {
         redirect.restore(&mut fake, &mut store, &spotify());
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Console), "");
         assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn another_program_with_the_same_file_name_leaves_the_record_alone() {
+        let here = std::env::current_exe().unwrap();
+        let moved = player_at(10, &here.to_string_lossy());
+        let other = player_at(20, "C:/Other/player.exe");
+        let (_, mut fake, mut store) = world(&[moved.clone(), other.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        redirect.restore(&mut fake, &mut store, &[other]);
+        assert!(store.record.is_some(), "the moved app isn't running");
+        redirect.restore(&mut fake, &mut store, std::slice::from_ref(&moved));
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_updated_into_another_folder_is_still_put_back() {
+        let old = player_at(10, "C:/Apps/player-1/player.exe");
+        let new = player_at(20, "C:/Apps/player-2/player.exe");
+        let (_, mut fake, mut store) = world(&[old.clone(), new.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, &[old]);
+        redirect.restore(&mut fake, &mut store, &[new]);
+        assert_eq!(store.record, None);
+    }
+
+    #[test]
+    fn a_record_without_paths_is_read_and_matched_by_name() {
+        let record: AppRecord = serde_json::from_str(
+            r#"{"silent":"s","apps":[{"exe":"player.exe","console":"","multimedia":""}]}"#,
+        )
+        .unwrap();
+        let running = player_at(10, "C:/Apps/player.exe");
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&running));
+        fake.put(&running.path, Role::Console, "s");
+        store.record = Some(record);
+        AppRedirect::default().restore_at_launch(
+            &mut fake,
+            &mut store,
+            std::slice::from_ref(&running),
+        );
+        assert_eq!(fake.output(&running.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn a_record_without_paths_tries_the_process_still_on_the_silent_endpoint_first() {
+        let moved = player_at(10, "C:/Apps/player.exe");
+        let other = player_at(20, "C:/Other/player.exe");
+        let (_, mut fake, mut store) = world(&[moved.clone(), other.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        store.record.as_mut().unwrap().apps[0].path.clear();
+        AppRedirect::default().restore_at_launch(&mut fake, &mut store, &[other, moved.clone()]);
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_whose_path_cant_be_read_any_more_is_put_back() {
+        let here = std::env::current_exe().unwrap();
+        let moved = player_at(10, &here.to_string_lossy());
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&moved));
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        redirect.restore(&mut fake, &mut store, &[process(10, "player.exe")]);
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    /// Whether the record of an app moved from `path` is kept once it is
+    /// closed.
+    fn kept_when_closed(path: &str) -> bool {
+        let moved = player_at(10, path);
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&moved));
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, &[moved]);
+        redirect.restore(&mut fake, &mut store, &[]);
+        store.record.is_some()
+    }
+
+    // covers: S471
+    #[test]
+    fn an_uninstalled_app_leaves_the_record() {
+        let here = std::env::current_exe().unwrap();
+        let drive = here.ancestors().last().unwrap().to_string_lossy();
+        assert!(kept_when_closed(&here.to_string_lossy()));
+        assert!(!kept_when_closed(&format!(
+            "{drive}no-such-folder/player.exe"
+        )));
+        let absent = r"\\?\Volume{00000000-0000-0000-0000-000000000000}\player.exe";
+        assert!(kept_when_closed(absent), "its drive isn't there");
+        let store_app = format!(r"{drive}Program Files\WindowsApps\Gone_1.0_x64\player.exe");
+        assert!(
+            kept_when_closed(&store_app),
+            "an update replaced its folder"
+        );
     }
 
     #[test]

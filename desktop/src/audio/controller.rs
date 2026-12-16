@@ -408,6 +408,11 @@ pub trait Driver: Send {
         Arc::new(|_| None)
     }
 
+    /// Reads the full path of a process's executable; `None` where it can't.
+    fn app_path_reader(&self) -> NameReader {
+        Arc::new(|_| None)
+    }
+
     /// The connected render endpoints, and notes for the log on the ones
     /// left out or listed without their properties.
     fn outputs(&mut self) -> Result<Listing, BackendError>;
@@ -1545,12 +1550,35 @@ impl<D: Driver> Controller<D> {
         self.restore_guard = Some(keep);
     }
 
+    /// For S474's guard: puts the recorded apps back once one runs and drops
+    /// an uninstalled one; true while one is still worth waiting for.
+    pub fn retry_recorded_apps(&mut self) -> bool {
+        // Taken before the look: Windows' notice wakes the guard only when
+        // none is waiting.
+        self.driver.new_audio_sessions();
+        let Some(record) = self.app_redirect.record() else {
+            return false;
+        };
+        let opened = self.driver.processes().is_ok_and(|table| {
+            let mut recorded = record.apps.iter().chain(&record.calls);
+            recorded.any(|app| table.running(&app.exe).next().is_some() || app.uninstalled())
+        });
+        if opened {
+            self.restore_apps("");
+        }
+        self.app_redirect.record().is_some_and(|record| {
+            let mut recorded = record.apps.iter().chain(&record.calls);
+            recorded.any(|app| app.awaited())
+        })
+    }
+
     /// The running processes of each executable `record` holds, those with
     /// an audio session first.
     fn recorded_running(&mut self, record: &AppRecord) -> Vec<Process> {
         let Ok(table) = self.driver.processes() else {
             return Vec::new();
         };
+        let path = self.driver.app_path_reader();
         let sessions: Vec<u32> = self
             .driver
             .endpoint_audio()
@@ -1574,6 +1602,7 @@ impl<D: Driver> Controller<D> {
                 table.running(&app.exe).map(|pid| Process {
                     pid,
                     exe: app.exe.clone(),
+                    path: path(pid).unwrap_or_default(),
                 })
             })
             .collect();
@@ -1712,6 +1741,7 @@ impl<D: Driver> Controller<D> {
             .record()
             .map(|record| record.apps.iter().map(|app| app.exe.clone()).collect())
             .unwrap_or_default();
+        let path = self.driver.app_path_reader();
         let playing: Vec<Process> = table
             .tree(root)
             .into_iter()
@@ -1724,6 +1754,7 @@ impl<D: Driver> Controller<D> {
                 Some(Process {
                     pid,
                     exe: table.get(pid)?.executable.clone(),
+                    path: path(pid).unwrap_or_default(),
                 })
             })
             .collect();
@@ -1731,6 +1762,29 @@ impl<D: Driver> Controller<D> {
         // another executable (a shared web view host) would move every app
         // that uses it.
         let own = table.get(root).map(|entry| entry.executable.clone());
+        // Nothing captures the app the source switched away from any more.
+        if let (Some(exe), Some(record)) = (&own, self.app_redirect.record().cloned()) {
+            let own = Process {
+                pid: root,
+                exe: exe.clone(),
+                path: path(root).unwrap_or_default(),
+            };
+            // Windows refuses a process with no audio session.
+            let mut running = self.recorded_running(&record);
+            running.retain(|process| {
+                audio
+                    .iter()
+                    .any(|endpoint| endpoint.active_pids.contains(&process.pid))
+            });
+            if let Some((endpoints, store)) = self.app_output.as_mut() {
+                let (endpoints, store) = (endpoints.as_mut(), store.as_mut());
+                let redirect = &mut self.app_redirect;
+                let lines = redirect.put_back_others(endpoints, store, &own, &running);
+                for line in lines {
+                    self.log.log(|| line);
+                }
+            }
+        }
         // The move reaches every process of the executable, and one outside
         // the captured tree would then play nowhere.
         let tree = table.tree(root);
@@ -1764,7 +1818,11 @@ impl<D: Driver> Controller<D> {
         // listens; Windows refuses a process with no audio session at all.
         let idle_root = own
             .filter(|_| !playing.iter().any(|process| process.pid == root))
-            .map(|exe| Process { pid: root, exe });
+            .map(|exe| Process {
+                pid: root,
+                exe,
+                path: path(root).unwrap_or_default(),
+            });
         if let Some(helper) = shared.first() {
             let exe = helper.exe.clone();
             self.say_once("shared", || {
@@ -1893,12 +1951,14 @@ impl<D: Driver> Controller<D> {
             .iter()
             .flat_map(|endpoint| endpoint.active_pids.iter().copied())
             .collect();
+        let path = self.driver.app_path_reader();
         let running = |exe: &str| -> Vec<Process> {
             let mut running: Vec<Process> = table
                 .running(exe)
                 .map(|pid| Process {
                     pid,
                     exe: exe.to_owned(),
+                    path: path(pid).unwrap_or_default(),
                 })
                 .collect();
             running.sort_by_key(|process| !sessions.contains(&process.pid));
@@ -8219,7 +8279,9 @@ mod tests {
         let record = AppRecord {
             original,
             calls: vec![Previous {
+                recorded: 0,
                 exe: "call.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: String::new(),
@@ -8591,7 +8653,9 @@ mod tests {
         let record = AppRecord {
             silent: silent.clone(),
             apps: vec![Previous {
+                recorded: 0,
                 exe: "player.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: String::new(),
@@ -8630,7 +8694,9 @@ mod tests {
         let record = AppRecord {
             original: headset.clone(),
             calls: vec![Previous {
+                recorded: 0,
                 exe: "call.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: headset.clone(),
@@ -8665,7 +8731,9 @@ mod tests {
         with_switch(&mut backend);
         let gone = render_interface("{0.0.0.00000000}.gone-cable");
         let ghost = Previous {
+            recorded: 1,
             exe: "ghost.exe".into(),
+            path: String::new(),
             console: String::new(),
             multimedia: String::new(),
             target: gone.clone(),
@@ -8688,6 +8756,130 @@ mod tests {
         assert_eq!(player_output(&apps), "");
         let kept = store.0.borrow().record.clone().map(|record| record.apps);
         assert_eq!(kept, Some(vec![ghost]));
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guards_retry_puts_a_closed_app_back_once_it_opens() {
+        let mut backend = backend();
+        backend.quit_app(PLAYER_PID);
+        let silent = render_interface(switch_fakes::CABLE);
+        let record = AppRecord {
+            silent: silent.clone(),
+            apps: vec![Previous {
+                recorded: 0,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: silent.clone(),
+            }],
+            ..AppRecord::default()
+        };
+        let (apps, store) = with_app_outputs(&mut backend, Some(record));
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &silent);
+        }
+        assert!(backend.retry_recorded_apps(), "it isn't running");
+        assert_eq!(player_output(&apps), silent);
+        backend.add_app(PLAYER_PID, "player.exe");
+        assert!(!backend.retry_recorded_apps());
+        assert_eq!(player_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guards_retry_takes_the_notice_so_the_next_one_wakes_it() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (_, store) = with_app_outputs(&mut backend, None);
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        assert!(store.0.borrow().record.is_some());
+        backend.open_session(PLAYER_PID, SPEAKERS);
+        backend.retry_recorded_apps();
+        assert!(!backend.driver_mut().new_audio_sessions());
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guard_stops_waiting_thirty_days_after_the_move_and_keeps_the_record() {
+        let days_ago = |days: u64| {
+            let mut backend = backend();
+            backend.quit_app(PLAYER_PID);
+            let moved = Previous {
+                recorded: crate::audio::app_output::now_secs() - days * 24 * 60 * 60,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: String::new(),
+            };
+            let record = AppRecord {
+                silent: render_interface(switch_fakes::CABLE),
+                apps: vec![moved],
+                ..AppRecord::default()
+            };
+            let (_, store) = with_app_outputs(&mut backend, Some(record));
+            let waits = backend.retry_recorded_apps();
+            let kept = store.0.borrow().record.is_some();
+            (waits, kept)
+        };
+        assert_eq!(days_ago(29), (true, true));
+        assert_eq!(days_ago(31), (false, true));
+    }
+
+    // covers: S474
+    #[test]
+    fn the_guard_stops_waiting_for_an_app_uninstalled_meanwhile() {
+        let name = format!("audiosync-uninstalled-{}.exe", std::process::id());
+        let file = std::env::temp_dir().join(&name);
+        std::fs::write(&file, "").unwrap();
+        let mut backend = backend();
+        let record = AppRecord {
+            silent: render_interface(switch_fakes::CABLE),
+            apps: vec![Previous {
+                recorded: 0,
+                exe: name,
+                path: file.to_string_lossy().into_owned(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: String::new(),
+            }],
+            ..AppRecord::default()
+        };
+        let (_, store) = with_app_outputs(&mut backend, Some(record));
+        assert!(backend.retry_recorded_apps(), "a record with no date waits");
+        std::fs::remove_file(&file).unwrap();
+        assert!(!backend.retry_recorded_apps());
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn a_switch_to_another_app_puts_the_first_ones_output_back() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        backend.stop();
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.play_on(CALL_PID, SPEAKERS);
+        let app = |root_pid| SourceId::App { root_pid };
+        backend.start(&app(PLAYER_PID)).unwrap();
+        let silent = render_interface(switch_fakes::CABLE);
+        assert_eq!(player_output(&apps), silent);
+        backend.driver().hold_fades(true);
+        backend.start(&app(CALL_PID)).unwrap();
+        backend.driver().hold_fades(false);
+        backend.poll();
+        assert_eq!(call_output(&apps), silent);
+        assert_eq!(player_output(&apps), "", "nobody captures it now");
+        backend.stop();
+        assert_eq!(call_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
     }
 
     // covers: S471

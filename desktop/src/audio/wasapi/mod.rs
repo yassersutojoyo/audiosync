@@ -50,6 +50,7 @@ pub use default_output::WasapiDefaults;
 #[cfg_attr(test, allow(unused_imports))]
 pub use devices::on_outputs_changed;
 pub use media_sessions::read_media_sessions;
+pub use processes::parent_executable;
 #[cfg_attr(test, allow(unused_imports))]
 pub use sessions::on_new_session;
 pub use vb_cable::{
@@ -106,6 +107,10 @@ impl Driver for WasapiDriver {
 
     fn app_name_reader(&self) -> NameReader {
         Arc::new(processes::app_name)
+    }
+
+    fn app_path_reader(&self) -> NameReader {
+        Arc::new(processes::app_path)
     }
 
     fn outputs(&mut self) -> Result<Listing, BackendError> {

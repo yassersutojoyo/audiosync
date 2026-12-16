@@ -2246,7 +2246,9 @@ mod tests {
             app_output: Some(AppRecord {
                 silent: crate::audio::app_output::render_interface("{0.0.0.00000000}.cable"),
                 apps: vec![crate::audio::app_output::Previous {
+                    recorded: 0,
                     exe: "C:/Apps/Player.exe".to_owned(),
+                    path: String::new(),
                     console: String::new(),
                     multimedia: String::new(),
                     target: String::new(),

@@ -163,8 +163,29 @@ pub(super) fn app_name(pid: u32) -> Option<String> {
     {
         return Some(name);
     }
+    file_description(&image_path(&process)?)
+}
+
+/// The file name of the executable that started this process.
+pub fn parent_executable() -> Option<String> {
+    let table = snapshot().ok()?;
+    let parent = table.parent(std::process::id())?;
+    Some(table.get(parent)?.executable.clone())
+}
+
+/// The full path of process `pid`'s executable.
+pub(super) fn app_path(pid: u32) -> Option<String> {
+    // SAFETY: opens the process for limited queries; the handle is owned
+    // below.
+    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+    image_path(&Handle::new(process))
+}
+
+fn image_path(process: &Handle) -> Option<String> {
+    let mut wide = [0u16; 1024];
     let mut length = wide.len() as u32;
-    // SAFETY: as above.
+    // SAFETY: a handle with query access and a writable buffer of `length`
+    // units.
     unsafe {
         QueryFullProcessImageNameW(
             process.raw(),
@@ -174,7 +195,7 @@ pub(super) fn app_name(pid: u32) -> Option<String> {
         )
     }
     .ok()?;
-    file_description(&executable_name(&wide[..length as usize]))
+    Some(executable_name(&wide[..length as usize]))
 }
 
 /// The Start menu's name for the packaged app `app_id`.
