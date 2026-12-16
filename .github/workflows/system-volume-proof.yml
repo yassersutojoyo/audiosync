@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49814276827' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49815034827' }}
   NEW_RULES: ${{ inputs.new_rules || 'false' }}
   ROWS: ${{ inputs.rows || '6,1,4,5' }}
 

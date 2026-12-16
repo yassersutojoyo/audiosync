@@ -29,6 +29,7 @@ on Linux.
 import argparse
 import array
 import ctypes
+import datetime
 import faulthandler
 import json
 import math
@@ -58,6 +59,11 @@ SETTLE = 5.0
 # The longest step takes about 100 s.
 STEP_LIMIT = 240
 now = time.perf_counter
+
+
+def clock():
+    """UTC to the millisecond, as the app's log has it."""
+    return datetime.datetime.now(datetime.timezone.utc).strftime("%H:%M:%S.%f")[:-3] + "Z"
 
 
 def gain_db(percent):
@@ -460,6 +466,8 @@ def make_windows():
                 render, size = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
                 call(client, 4, byref(size))
                 call(client, 10)
+                if tells:
+                    print(f"player: plays on {sink} since {clock()}", flush=True)
                 wrote, told = 0, now()
                 while (fixed or default_id(enumerator)) == sink:
                     if tells and now() - told >= 1:
@@ -670,7 +678,7 @@ def make_windows():
             with open(self.log, encoding="utf-8", errors="replace") as log:
                 lines = log.read().splitlines()
             words = ("captur", "default", "whole system", "silent", "endpoint", "sound", "level:", "started", "stopped",
-                     "session", "error", "failed", "muted")
+                     "session", "error", "failed", "muted", "double")
             return len(lines), [line for line in lines[seen:] if any(word in line for word in words)]
 
         def facts(self, sink):
@@ -704,7 +712,10 @@ def make_windows():
             with open(self.log, encoding="utf-8", errors="replace") as log:
                 told = [line[:300].rstrip() for line in log
                         if any(word in line for word in ("captur", "moved to", " dB", "gain", "channels", "limit"))]
+                log.seek(0)
+                failed = sum("the double-audio check failed" in line for line in log)
             print("app log: " + "\napp log: ".join(told[-12:]), flush=True)
+            print(f"double-audio check failed: {failed} times in the log so far", flush=True)
 
         def all_channels(self, on):
             self.player.stdin.write("every\n" if on else "stereo\n")
@@ -1018,10 +1029,10 @@ class Proof:
         seen, _ = host.new_log_lines(0)
         silent, gaps = {}, {}
         for tag, name, seconds in (("before", None, 5), ("other", "C", 30), ("back", "A", 30)):
+            began, at = now(), clock()
             if name:
                 host.set_default(host.ids[name])
-            began = now()
-            print(f"TL default set to {name or 'nothing new'}", flush=True)
+            print(f"TL default set to {name or 'nothing new'} at {at}", flush=True)
             for second in range(seconds):
                 time.sleep(max(0, began + second + 1.15 - now()))
                 told = []
@@ -1036,7 +1047,7 @@ class Proof:
                         silent.setdefault(f"{who.lower()}_silent_s_{tag}", []).append(second)
                 at, status = host.player_status
                 wrote = status.split("wrote=")[-1] if now() - at < 3 else "STOPPED"
-                print(f"TL {tag} +{second:02} {time.strftime('%H:%M:%S', time.gmtime())}Z {'; '.join(told)}; "
+                print(f"TL {tag} +{second:02} {clock()} {'; '.join(told)}; "
                       f"default={host.label(host.default())} player_wrote={wrote} on {host.playing()}", flush=True)
                 seen, lines = host.new_log_lines(seen)
                 for line in lines:
