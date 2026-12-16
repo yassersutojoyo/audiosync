@@ -21,6 +21,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows and Linux, the Presets and Equalizer rows stay tall enough for their second line when the left column scrolls, so the curve or preset name no longer runs into the next row, and the dot under Shuffle and Repeat slides with its icon on hover, as on the Mac.
 - On the Mac, Windows and Linux, when another device takes over an AirPlay speaker, AudioSync lets it keep the speaker whichever of the speaker's connections closes first, instead of sometimes taking it back after a second.
 - On Windows, AudioSync picks VB-CABLE's two-channel speakers output as the silent output, never its 16-channel one, which played nothing.
+- On Linux, switching streaming on or off, or changing the default output while the whole system streams, no longer leaves some music players silent or makes them quit.
 
 ### Security
 

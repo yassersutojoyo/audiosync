@@ -566,6 +566,49 @@ impl Graph {
         Some(links)
     }
 
+    /// `wanted` while the session manager may still move streams to a new
+    /// default output: a stream it has yet to move gets no link of its own,
+    /// since on PipeWire 1.0.5 a link from a player into the capture can
+    /// silence the player. The monitors already linked (`made`) keep taking
+    /// it, one that now holds a stream of AudioSync's excepted.
+    pub fn settling_links(
+        &self,
+        wanted: BTreeSet<Link>,
+        made: &BTreeSet<Link>,
+        takes: impl Fn(u32) -> bool,
+    ) -> BTreeSet<Link> {
+        let default = self
+            .default_sink
+            .as_deref()
+            .and_then(|name| self.named(name))
+            .map(|(id, _)| id);
+        let monitor = |link: &Link| self.sinks().any(|(id, _)| id == link.output_node);
+        let mut links: BTreeSet<Link> = wanted
+            .into_iter()
+            .filter(|link| {
+                monitor(link)
+                    || made.contains(link)
+                    || default.is_some_and(|sink| self.linked_into(link.output_node, sink))
+            })
+            .collect();
+        links.extend(made.iter().filter(|link| {
+            monitor(link)
+                && !self
+                    .streams()
+                    .any(|id| !takes(id) && self.plays_into(id, link.output_node))
+        }));
+        links
+    }
+
+    /// Whether stream `id` is linked into node `sink` or names it by
+    /// `target.object`.
+    fn plays_into(&self, id: u32, sink: u32) -> bool {
+        let prop = |node: u32, key: &str| self.nodes.get(&node)?.prop(key).map(str::to_owned);
+        self.linked_into(id, sink)
+            || prop(id, "target.object")
+                .is_some_and(|target| Some(target) == prop(sink, "object.serial"))
+    }
+
     /// The links that bring every stream `takes` accepts into `capture`'s
     /// input ports, channel to channel ([`input_channels`]).
     pub fn wanted_links(&self, capture: u32, takes: impl Fn(u32) -> bool) -> BTreeSet<Link> {
@@ -1083,6 +1126,59 @@ mod tests {
             .insert("target.object".to_owned(), "202".to_owned());
         graph.links.retain(|_, link| link.output_node != 21);
         assert_eq!(routed(&graph, &processes, &filter), BTreeSet::from([1]));
+    }
+
+    // covers: S479
+    #[test]
+    fn a_stream_not_yet_moved_to_a_new_default_stays_with_the_monitor_that_has_it() {
+        let filter = Filter::Except(50);
+        let (mut graph, processes) = monitored_graph();
+        let takes = |graph: &Graph, id| filter.takes(graph.owner_pid(id, &processes), &processes);
+        let sources = |graph: &Graph, made: &BTreeSet<Link>| -> BTreeSet<u32> {
+            let wanted = graph.capture_links(90, true, |id| takes(graph, id));
+            graph
+                .settling_links(wanted, made, |id| takes(graph, id))
+                .into_iter()
+                .map(|link| link.output_node)
+                .collect()
+        };
+        let held = graph.capture_links(90, true, |id| takes(&graph, id));
+        // The default moves to `as-c`; both apps still play in `as-a`.
+        sink(&mut graph, 3, &[("node.name", "as-c")]);
+        for (port, channel) in [(30, "FL"), (31, "FR")] {
+            graph.add(
+                port,
+                Kind::Port,
+                props(&[
+                    ("node.id", "3"),
+                    ("port.direction", "out"),
+                    ("port.monitor", "true"),
+                    ("audio.channel", channel),
+                ]),
+            );
+        }
+        graph.default_sink = Some("as-c".to_owned());
+        assert_eq!(sources(&graph, &held), BTreeSet::from([1, 3]));
+        // A capture just started holds nothing, and links no app either.
+        assert_eq!(sources(&graph, &BTreeSet::new()), BTreeSet::from([3]));
+        // AudioSync starts playing into `as-a`, so its monitor goes.
+        for link in graph.links.values_mut() {
+            if link.output_node == 20 {
+                link.input_node = 1;
+            }
+        }
+        assert_eq!(sources(&graph, &held), BTreeSet::from([3]));
+        // The new default holds AudioSync's output: only the app already in
+        // it is linked.
+        for link in graph.links.values_mut() {
+            if matches!(link.output_node, 21 | 22) {
+                link.input_node = 3;
+            }
+        }
+        assert_eq!(sources(&graph, &held), BTreeSet::from([22]));
+        // Before the default is known no app is linked.
+        graph.default_sink = None;
+        assert!(sources(&graph, &BTreeSet::new()).is_empty());
     }
 
     // covers: S479

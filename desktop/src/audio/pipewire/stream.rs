@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audiosync_core::eq::EqProcessor;
 use audiosync_core::ring::RingWriter;
@@ -73,6 +73,10 @@ const SOURCE_QUIT: u8 = 4;
 
 /// How often a linked capture looks for streams to link.
 const RELINK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How long the session manager gets to move the streams to a new default
+/// output before one still elsewhere is linked by itself.
+const SETTLE: Duration = Duration::from_millis(500);
 
 /// How often a capture of apps checks that they still run.
 const QUIT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -808,6 +812,8 @@ struct Linker {
     dirty: bool,
     /// The sync whose reply relinks, once the daemon's burst of changes is in.
     relink_sync: Option<spa::utils::result::AsyncSeq>,
+    /// While set and not past, streams may still be moving to a new default.
+    settles: Option<Instant>,
 }
 
 /// A link the linker made, and whether the daemon put it in its error
@@ -954,6 +960,7 @@ impl Linker {
             status: Arc::clone(status),
             dirty: true,
             relink_sync: None,
+            settles: Some(Instant::now() + SETTLE),
         }));
         let clients: Rc<RefCell<HashMap<u32, registry::FollowedClient>>> = Rc::default();
         let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
@@ -1063,6 +1070,13 @@ impl Linker {
 
     /// Relinks after the graph changed.
     fn tick(&mut self) {
+        if self
+            .settles
+            .is_some_and(|settles| Instant::now() >= settles)
+        {
+            self.settles = None;
+            self.dirty = true;
+        }
         if !self.dirty {
             return;
         }
@@ -1077,9 +1091,12 @@ impl Linker {
         let capture = self.stream.node_id();
         let (graph, filter) = (&self.graph, &self.filter);
         let whole_system = matches!(filter, Filter::Except(_));
-        let wanted = graph.capture_links(capture, whole_system, |id| {
-            filter.takes(graph.owner_pid(id, processes), processes)
-        });
+        let takes = |id| filter.takes(graph.owner_pid(id, processes), processes);
+        let mut wanted = graph.capture_links(capture, whole_system, takes);
+        if whole_system && self.settles.is_some() {
+            let made = self.links.keys().copied().collect();
+            wanted = graph.settling_links(wanted, &made, takes);
+        }
         let mut missing = false;
         // The new links go out before the old ones go, so a change of route
         // lands in one graph cycle rather than leaving a gap.
@@ -1133,6 +1150,7 @@ fn follow_default_sink(
                 && let Ok(mut linker) = linker.try_borrow_mut()
             {
                 linker.graph.default_sink = value.and_then(registry::default_name);
+                linker.settles = Some(Instant::now() + SETTLE);
                 linker.relink_soon();
             }
             0
