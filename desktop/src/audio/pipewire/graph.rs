@@ -1168,14 +1168,15 @@ mod tests {
             }
         }
         assert_eq!(sources(&graph, &held), BTreeSet::from([3]));
-        // The new default holds AudioSync's output: only the app already in
-        // it is linked.
+        // The new default holds AudioSync's output, as it seems to at a start
+        // while the outputs have no link yet: not even the app already in it
+        // is linked.
         for link in graph.links.values_mut() {
             if matches!(link.output_node, 21 | 22) {
                 link.input_node = 3;
             }
         }
-        assert_eq!(sources(&graph, &held), BTreeSet::from([22]));
+        assert!(sources(&graph, &held).is_empty());
         // Before the default is known no app is linked.
         graph.default_sink = None;
         assert!(sources(&graph, &BTreeSet::new()).is_empty());
