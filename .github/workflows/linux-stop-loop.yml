@@ -67,15 +67,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: control-none-gst-1, options: --players gst --source app --switch-default --long --short-headphones }
-          - { arm: control-none-gst-2, options: --players gst --source app --switch-default --long --short-headphones }
-          - { arm: control-join-gst, options: --players gst --source app --switch-default --long --short-headphones --control join }
-          - { arm: control-none-pwplay-1, options: --players pw-play --source app --switch-default --long --short-headphones }
-          - { arm: control-none-pwplay-2, options: --players pw-play --source app --switch-default --long --short-headphones }
-          - { arm: control-join-pwplay, options: --players pw-play --source app --switch-default --long --short-headphones --control join }
-          - { arm: control-slow-gst, options: --players gst --source app --switch-default --long --short-headphones --control join+slow }
-          - { arm: one-gst-again, app: true, options: --players gst --source app --switch-default --long --short-headphones }
-          - { arm: system-again, app: true, options: --players pw-play --switch-default --long --short-headphones }
+          - { arm: capture-join-1, options: --players gst --source app --switch-default --long --short-headphones --control join }
+          - { arm: capture-join-2, options: --players gst --source app --switch-default --long --short-headphones --control join }
+          - { arm: capture-passive-1, options: --players gst --source app --switch-default --long --short-headphones --control join+passive }
+          - { arm: capture-passive-2, options: --players gst --source app --switch-default --long --short-headphones --control join+passive }
+          - { arm: capture-slow, options: --players gst --source app --switch-default --long --short-headphones --control join+slow }
+          - { arm: one-gst-rms-1, app: true, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: one-gst-rms-2, app: true, options: --players gst --source app --switch-default --long --short-headphones }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

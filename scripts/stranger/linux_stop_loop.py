@@ -79,6 +79,30 @@ class Recorder:
         return 2 * math.hypot(real, imaginary) / count / 32768
 
 
+class Capture(Recorder):
+    """The left channel of what the control's capture wrote, judged the same way."""
+
+    def __init__(self, path):
+        self.path = path
+
+    def level(self, pitch):
+        try:
+            with open(self.path, "rb") as file:
+                size = os.fstat(file.fileno()).st_size - 44
+                file.seek(44 + max(0, size - RATE * 4) // 4 * 4)
+                both = array.array("h", file.read(RATE * 4)[:max(0, min(size, RATE * 4)) // 4 * 4])
+            self.held = both[::2].tobytes()
+        except FileNotFoundError:
+            self.held = b""
+        return super().level(pitch)
+
+
+def loudness(held):
+    """The RMS of the last 0.4 s: above zero without the pitch means the wrong sound, not silence."""
+    samples = array.array("h", held[-RATE * 4 // 5:])
+    return math.sqrt(sum(s * s for s in samples) / len(samples)) / 32768 if samples else 0.0
+
+
 class LongRecorder(Recorder):
     """The same through a file, asking for a long cycle: the 20 ms one would keep every player's cycle short."""
 
@@ -226,8 +250,14 @@ class Loop:
                     self.recorders[sink] = LongRecorder(sink)
                 time.sleep(1.5)
                 level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
-                each = " ".join(f"{sink}={self.recorders[sink].level(PITCH[name]):.4f}" for sink in carriers)
+                each = " ".join(f"{sink}={self.recorders[sink].level(PITCH[name]):.4f}/rms{loudness(self.recorders[sink].held):.4f}"
+                                for sink in carriers)
                 self.line(f"{now()} loop={loop} phase={phase} player={name} again with new recorders: {each}")
+            if phase in ("on", "switched") and "join" in self.options.control and app_source:
+                taken = self.capture.level(PITCH[name])
+                self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} "
+                          f"capture={taken:.4f}/rms{loudness(self.capture.held):.4f}")
+                level = min(level, taken)
             if phase == "on" and not self.options.app and not app_source:
                 # The control sink has no recorder; a running link is all it can show.
                 level = PEAK if f"links={CONTROL_SINK}:active" in found[name] else 0.0
@@ -367,9 +397,14 @@ class Loop:
         if self.options.source == "app":
             # The default stays; with join, a capture of AudioSync's cycle takes the player's own ports.
             if on and "join" in parts:
+                path = os.path.join(os.environ["TMPDIR"], "capture.wav")
+                if os.path.exists(path):
+                    os.remove(path)
+                self.capture = Capture(path)
+                passive = "node.passive=true " if "passive" in parts else ""
                 self.parts.append(subprocess.Popen(
-                    ["pw-record", "--target", "0", "--latency", "8192" if "slow" in parts else "1024", "--channels", "2", "--rate", "48000", "-P",
-                     "{ node.name=control-capture }", os.path.join(os.environ["TMPDIR"], "capture.wav")]))
+                    ["pw-record", "--target", "0", "--latency", "8192" if "slow" in parts else "1024", "--format", "s16",
+                     "--channels", "2", "--rate", str(RATE), "-P", "{ node.name=control-capture " + passive + "}", path]))
                 time.sleep(0.5)
                 name = next(iter(self.players))
                 for side in ("FL", "FR"):
