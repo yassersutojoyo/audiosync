@@ -93,7 +93,7 @@ use super::capture::{
 use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
 use super::clock_probe::{ClockQueue, describe_clock_queue};
-use super::default_output::{DefaultEndpoints, DefaultSwitch, Record, RecordStore};
+use super::default_output::{DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role};
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
@@ -6283,12 +6283,14 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         self.refresh_if_needed(false);
         // The switch's own change is told here too and needs no check.
-        let moved_away = self.default_switch.record().is_some_and(|record| {
-            !self
-                .present
-                .iter()
-                .any(|endpoint| endpoint.is_default && endpoint.id == record.silent)
-        });
+        let default = self
+            .default_output
+            .as_mut()
+            .and_then(|(endpoints, _)| endpoints.default_id(Role::Console).ok().flatten());
+        let moved_away = self
+            .default_switch
+            .record()
+            .is_some_and(|record| default.as_ref() != Some(&record.silent));
         if moved_away {
             self.default_checked = None;
         }
@@ -7306,7 +7308,6 @@ mod tests {
     use crate::audio::app_output::{Previous, render_interface};
     use crate::audio::backend::OutputKind;
     use crate::audio::capture::Activation;
-    use crate::audio::default_output::Role;
     use crate::audio::default_output::tests as switch_fakes;
     use crate::audio::mock::{MOCK_OWN_PID, MockBackend};
     use crate::audio::now_playing::DROP_AFTER;
