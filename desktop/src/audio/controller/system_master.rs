@@ -49,6 +49,9 @@ struct Live {
     /// The level last read isn't the one asked for yet, so the gain at it is
     /// none to keep (S506).
     late: bool,
+    /// The speaker refused the stand-in's last move, which the next check
+    /// writes again (S496).
+    owed: bool,
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
     ignored: Option<DeviceVolume>,
@@ -326,6 +329,7 @@ impl<D: Driver> Controller<D> {
             .as_ref()
             .is_some_and(|live| live.heard == heard)
         {
+            self.write_owed();
             return;
         }
         self.leave_written_output(&heard.output);
@@ -355,6 +359,16 @@ impl<D: Driver> Controller<D> {
         self.master_moved();
         self.follow_device_volumes();
         self.mirror_shows();
+    }
+
+    fn write_owed(&mut self) {
+        let Some(mut live) = self.system_master.live.take_if(|live| live.owed) else {
+            return;
+        };
+        let Master { level, muted, .. } = live.master;
+        self.write_heard(&mut live, level.position, muted);
+        self.system_master.live = Some(live);
+        self.master_moved();
     }
 
     /// The stand-in may read as written before anything listens to it.
@@ -424,6 +438,7 @@ impl<D: Driver> Controller<D> {
             mirror: mirror.unwrap_or_default(),
             still_muted: master.muted,
             late: false,
+            owed: false,
             ignored: None,
         });
         self.follow_device_volumes();
@@ -530,6 +545,7 @@ impl<D: Driver> Controller<D> {
             mirror: self.mirror_so_far(),
             still_muted: found.muted,
             late: self.system_master.awaits_other_than(master.level.position),
+            owed: false,
             ignored: None,
         })
     }
@@ -596,6 +612,7 @@ impl<D: Driver> Controller<D> {
             mirror: self.mirror_so_far(),
             still_muted: found.muted,
             late: self.system_master.awaits_other_than(master.level.position),
+            owed: false,
             ignored: None,
         })
     }
@@ -742,6 +759,7 @@ impl<D: Driver> Controller<D> {
             mirror,
             still_muted: false,
             late: false,
+            owed: false,
             ignored: None,
         }
     }
@@ -804,6 +822,7 @@ impl<D: Driver> Controller<D> {
         } else {
             self.write_volume(&output, position, muted)
         };
+        live.owed = written.is_err() && live.heard.stand_in.is_some();
         if written.is_err() {
             return false;
         }
@@ -900,7 +919,7 @@ impl<D: Driver> Controller<D> {
             taken = self.write_stand_in(&mut live.mirror, stand_in, position, muted);
         }
         if live.master.model == MasterModel::SystemVolume {
-            taken = self.write_heard(&mut live, position, muted);
+            taken = self.write_heard(&mut live, position, muted) || (taken && live.owed);
         }
         if taken {
             live.move_to(position, muted);
