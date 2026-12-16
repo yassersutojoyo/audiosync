@@ -13,6 +13,8 @@ struct MasterMemory: Codable, Equatable {
         var silent: Bool
         /// The default output's UID; nil when the Mac had none.
         var output: String?
+        /// That output's data source, which the headphone jack can change while the UID stays.
+        var source: UInt32?
         /// The master was that output's volume, not AudioSync's own.
         var systemVolume: Bool
     }
@@ -99,6 +101,7 @@ enum MasterNotice: Equatable {
 protocol SystemVolumeAccess: DeviceVolumeAccess {
     func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double?
     func writeDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement, _ db: Double) -> OSStatus
+    func dataSource(_ device: AudioDeviceID) -> UInt32?
     /// The dB of slider position `scalar`; sets nothing.
     func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double?
 }
@@ -112,6 +115,10 @@ final class SystemMaster {
         let device: AudioDeviceID
         /// macOS's name for it.
         var name = ""
+        /// macOS keeps a volume for each data source, so each is an output of its own here.
+        var source: UInt32?
+
+        func isSame(as other: Output?) -> Bool { uid == other?.uid && source == other?.source }
     }
 
     struct Reading: Equatable {
@@ -147,7 +154,12 @@ final class SystemMaster {
     private let access: SystemVolumeAccess
     private let host: Host
     private let schedule: (@escaping () -> Void) -> Void
+    private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
+    /// `memory.last` before a volume change that the data source's own change may still follow.
+    private var beforeSwap: MasterMemory.Last?
+    /// How long Core Audio may take, in seconds, to report one change after another.
+    private static let settleTime = 0.5
     private var controls = DeviceVolumeControls()
     /// Each channel's last volume while one was above 0, on an output with one per channel.
     private var balance: [AudioObjectPropertyElement: Double] = [:]
@@ -156,11 +168,15 @@ final class SystemMaster {
 
     init(memory: MasterMemory, access: SystemVolumeAccess, host: Host,
          schedule: @escaping (@escaping () -> Void) -> Void = { DispatchQueue.main.async(execute: $0) },
+         after: @escaping (Double, @escaping () -> Void) -> Void = {
+             DispatchQueue.main.asyncAfter(deadline: .now() + $0, execute: $1)
+         },
          log: @escaping (() -> String) -> Void = { DebugTrace.log($0()) }) {
         self.memory = memory
         self.access = access
         self.host = host
         self.schedule = schedule
+        self.after = after
         self.log = log
         offset = AscMasterOffset(k_db: memory.last?.kDb ?? 0, anchor_db: memory.last?.anchorDb ?? 0)
         held = memory.last?.silent ?? false
@@ -233,7 +249,9 @@ final class SystemMaster {
                 }
             }
         }
-        let sameOutput = next?.uid == output?.uid
+        let sameOutput = next?.isSame(as: output) ?? (output == nil)
+        if !sameOutput, next?.uid == output?.uid, let beforeSwap { memory.last = beforeSwap }
+        if !sameOutput { beforeSwap = nil }
         let wasReadable = reading != nil
         output = next
         let now = read()
@@ -276,8 +294,13 @@ final class SystemMaster {
     }
 
     private func volumeChanged() {
+        guard reading != nil, var swapped = output else { return }
+        if let source = access.dataSource(swapped.device), source != swapped.source {
+            swapped.source = source
+            return follow(swapped)
+        }
         // A device that doesn't answer for a moment keeps its level; one that is gone stops being the default.
-        guard reading != nil, let now = read() else { return }
+        guard let now = read() else { return }
         take(now)
     }
 
@@ -285,7 +308,13 @@ final class SystemMaster {
         guard let before = reading, now != before else { return }
         reading = now
         if abs(now.position - before.position) > 1e-4 || (before.muted && !now.muted) { held = false }
-        if streaming { remember() }
+        if streaming {
+            if output?.source != nil, beforeSwap == nil {
+                beforeSwap = memory.last
+                after(Self.settleTime) { [weak self] in self?.beforeSwap = nil }
+            }
+            remember()
+        }
         host.changed()
     }
 
@@ -377,7 +406,7 @@ final class SystemMaster {
         let last = memory.last
         let row = host.row(output.uid)
         let arrival = AscMasterArrival(
-            arrival: arrivalKind(output.uid), old_master: host.inAppMaster(), saved: Self.saved(last),
+            arrival: arrivalKind(output), old_master: host.inAppMaster(), saved: Self.saved(last),
             found: found.level, muted: found.muted, lowest_db: lowestDb(output.device) ?? found.db,
             folded: memory.folded.contains(output.uid), has_row: row != nil, row: row ?? 0)
         let asked = asc_master_lower(arrival)
@@ -399,7 +428,7 @@ final class SystemMaster {
         memory.fresh = false
         let notice = memory.noticeShown ? nil : self.notice(settled.notice, level, before: found, last)
         if notice != nil { memory.noticeShown = true }
-        keep(settled.saved, output.uid)
+        keep(settled.saved, output)
         if settled.has_row { host.setRow(output.uid, settled.row) }
         log {
             let db = { (value: Double) in String(format: "%.2f dB", value) }
@@ -430,11 +459,12 @@ final class SystemMaster {
         }
     }
 
-    private func arrivalKind(_ uid: String) -> UInt32 {
+    private func arrivalKind(_ output: Output) -> UInt32 {
         guard let last = memory.last else {
             return UInt32(memory.fresh ? ASC_MASTER_ARRIVAL_FRESH_INSTALL : ASC_MASTER_ARRIVAL_UPDATE)
         }
-        return UInt32(last.systemVolume && last.output == uid ? ASC_MASTER_ARRIVAL_SAME : ASC_MASTER_ARRIVAL_CHANGED)
+        let same = last.systemVolume && last.output == output.uid && last.source == output.source
+        return UInt32(same ? ASC_MASTER_ARRIVAL_SAME : ASC_MASTER_ARRIVAL_CHANGED)
     }
 
     /// The default output has no volume: AudioSync's own master takes over at
@@ -474,15 +504,15 @@ final class SystemMaster {
     // MARK: What is kept
 
     private func remember() {
-        keep(asc_master_saved(master(), Self.saved(memory.last)), output?.uid)
+        keep(asc_master_saved(master(), Self.saved(memory.last)), output)
     }
 
-    private func keep(_ saved: AscSavedMaster, _ uid: String?) {
+    private func keep(_ saved: AscSavedMaster, _ output: Output?) {
         let finite = { (value: Double) in value.isFinite ? value : 0 }   // JSON holds no infinity
         memory.last = MasterMemory.Last(
             kDb: finite(saved.offset.k_db), anchorDb: finite(saved.offset.anchor_db),
             gainDb: saved.gain_db.isFinite ? saved.gain_db : nil, position: finite(saved.position),
-            silent: saved.silent, output: uid, systemVolume: isSystemVolume)
+            silent: saved.silent, output: output?.uid, source: output?.source, systemVolume: isSystemVolume)
         host.save(memory)
     }
 
@@ -498,6 +528,8 @@ extension CoreAudioDeviceVolumeAccess: SystemVolumeAccess {
                                 _ element: AudioObjectPropertyElement) -> AudioObjectPropertyAddress {
         AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: element)
     }
+
+    func dataSource(_ device: AudioDeviceID) -> UInt32? { AudioDevices.outputDataSource(of: device) }
 
     func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
         read(0, kAudioDevicePropertyVolumeDecibels, device, element)

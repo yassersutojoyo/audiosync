@@ -171,7 +171,8 @@ extension AppDelegate {
     /// macOS's default output, whose volume is the master where it has one.
     func defaultOutput() -> SystemMaster.Output? {
         guard let device = devices.defaultOutputDevice(), !device.uid.isEmpty else { return nil }
-        return SystemMaster.Output(uid: device.uid, device: device.id, name: device.name)
+        return SystemMaster.Output(uid: device.uid, device: device.id, name: device.name,
+                                   source: AudioDevices.outputDataSource(of: device.id))
     }
 
     /// The speakers in `ids` are about to play: each new one gets its first row (S503).
@@ -363,7 +364,10 @@ extension AppDelegate {
         if briefLoss.held != heldBefore {   // a speaker lost, or back and soon playing again
             DispatchQueue.main.async { [weak self] in self?.checkBriefLosses() }
         }
-        dataSourceWatch.onChange = { [weak self] in self?.pushModel() }
+        dataSourceWatch.onChange = { [weak self] in
+            self?.defaultOutputChanged()
+            self?.pushModel()
+        }
         dataSourceWatch.follow(devices)
         nameWatch.onChange = { [weak self] in self?.devicesChanged() }
         nameWatch.follow(devices)
