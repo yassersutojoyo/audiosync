@@ -104,7 +104,7 @@ jobs:
       fail-fast: false
       matrix:
         # Three test cards lost most runners, two leave the AirPlay receiver as the second speaker.
-        row: ${{ fromJSON(format('[{0}]', inputs.rows || '8,6')) }}
+        row: ${{ fromJSON(format('[{0}]', inputs.rows || '8')) }}
         cards: [1]
         package: [0]
         include:

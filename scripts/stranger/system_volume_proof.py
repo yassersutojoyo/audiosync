@@ -441,11 +441,11 @@ def make_windows():
 
     every_channel = threading.Event()
 
-    def play(fixed=None, tells=False):
+    def play(fixed=None, tells=False, peak=TONE_PEAK):
         """The tone on the default output, moving with it as apps do: in front left and right as
         Windows places a stereo app, or in every channel while `every_channel` is set. On the
         output `fixed` when given."""
-        cycle, phase, enumerator = [TONE_PEAK * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
+        cycle, phase, enumerator = [peak * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
         while True:
             try:
                 sink = fixed or default_id(enumerator)
@@ -505,11 +505,14 @@ def make_windows():
             recording.blocks = Printed()
             record(recording, sink)
         if app:
-            threading.Thread(target=play, args=(sink,), daemon=True).start()
+            # 30 dB down the launcher adds 0.3 dB at most to the app that plays on the default.
+            peak = TONE_PEAK / 10 ** 1.5 if kind.endswith("-beside-another") else TONE_PEAK
+            threading.Thread(target=play, args=(sink, False, peak), daemon=True).start()
             time.sleep(3)
-            if kind == "start-through":
+            if kind.startswith("start-through"):
                 middle = [sys.executable, "-I", os.path.abspath(__file__), "--helper", "middle", "", app]
-                print(int(subprocess.run(middle, stdout=subprocess.PIPE, timeout=60, check=True).stdout), flush=True)
+                # One line: AudioSync keeps the pipe open after the middle process has ended.
+                print(int(subprocess.Popen(middle, stdout=subprocess.PIPE).stdout.readline()), flush=True)
             else:
                 print(start(), flush=True)
             while True:
@@ -539,6 +542,13 @@ def make_windows():
         threading.Thread(target=read, daemon=True).start()
         return process
 
+    METER = "{C02216F6-8C67-4B5B-9D00-D008E73E0064}"
+
+    def service_of(session, iid):
+        face = c_void_p()
+        call(session, 0, byref(guid(iid)), byref(face))
+        return face
+
     class Started:
         """An app another process started, by its ID."""
 
@@ -567,8 +577,9 @@ def make_windows():
             self.data = os.path.join(os.environ["LOCALAPPDATA"], "AudioSync")
             self.log = os.path.join(os.environ["TEMP"], "audiosync-debug.log")
             self.enumerator = devices()
+            self.recorders = {}
             for name, sink in self.ids.items():
-                start_recorder(self.recordings[name], sink)
+                self.recorders[start_recorder(self.recordings[name], sink).pid] = f"recorder-{name}"
             self.player = self.starter = None
             self.starter_sink, self.starter_kind = None, "start"
             self.play_again()
@@ -616,8 +627,18 @@ def make_windows():
             return next((name for name, found in self.ids.items() if found == sink), f"other-{(sink or 'none')[-7:-1]}")
 
         def playing(self):
-            """The processes with an active session on each output, as Windows lists them."""
-            names = {self.player.pid: "player", self.app.pid: "app"}
+            """The processes with an active session on each output and the peak each meter reads, the
+            output's own first, as AudioSync tells a player from a recorder by them."""
+            names = {**self.recorders, self.player.pid: "player", self.app.pid: "app"}
+            if self.starter:
+                names[self.starter.pid] = "launcher"
+
+            def peak(meter):
+                read = c_float()
+                call(meter, 3, byref(read))
+                release(meter)
+                return f"{read.value:.3f}"
+
             told = []
             for sink in [*self.ids.values(), *self.others()]:
                 manager, sessions, count = activate(sink, "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}"), c_void_p(), c_int()
@@ -625,18 +646,18 @@ def make_windows():
                 call(sessions, 3, byref(count))
                 found = []
                 for i in range(count.value):
-                    session, control, state, pid = c_void_p(), c_void_p(), c_int(), c_ulong()
+                    session, state, pid = c_void_p(), c_int(), c_ulong()
                     call(sessions, 4, c_int(i), byref(session))
                     call(session, 3, byref(state))
-                    call(session, 0, byref(guid("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")), byref(control))
+                    control = service_of(session, "{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")
                     call(control, 14, byref(pid))
                     release(control)
-                    release(session)
                     if state.value == 1:
-                        found.append(names.get(pid.value, str(pid.value)))
+                        found.append(f"{names.get(pid.value, 'process')}-{pid.value}={peak(service_of(session, METER))}")
+                    release(session)
                 release(sessions)
                 release(manager)
-                told.append(f"{self.label(sink)}:{'+'.join(sorted(found)) or '-'}")
+                told.append(f"{self.label(sink)}={peak(activate(sink, METER))}:{'+'.join(sorted(found)) or '-'}")
             return " ".join(told)
 
         def new_log_lines(self, seen):
@@ -876,7 +897,8 @@ class Proof:
         host = self.host
         host.starter_kind = kind
         self.set_up(0.7)
-        host.silence()
+        if not kind.endswith("-beside-another"):
+            host.silence()
         host.starter_sink = host.ids.get("C", host.ids["A"])
         heard = self.others()[0]
         began = now()
@@ -885,13 +907,16 @@ class Proof:
         default, launcher = host.default(), host.starter_sink
         steps["launcher_on_default"] = default == launcher
         steps["launcher_plays_on"] = next(name for name, sink in host.ids.items() if sink == launcher)
+        self.line(f"PLAYING {host.playing()}")
         time.sleep(10)
         steps[f"{heard}_end"] = host.played(heard.upper())
         climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
                  for s in range(round(now() - began) - 1)]
         self.line(f"CLIMB {heard}_per_second=" + ",".join(f"{db:.2f}" for db in climb))
-        self.row("8a-started-by-an-app-playing-on-another-output" if kind == "start" else
-                 "8b-started-by-it-through-a-process-that-ended",
+        self.row({"start": "8a-started-by-an-app-playing-on-another-output",
+                  "start-through": "8b-started-by-it-through-a-process-that-ended",
+                  "start-beside-another": "8c-started-by-it-while-another-app-plays-on-the-default",
+                  "start-through-beside-another": "8d-the-same-through-a-process-that-ended"}[kind],
                  [(f"{heard}_at_the_tone_{tag}_0.5dB", abs(steps[f"{heard}_{tag}"]) <= 0.5) for tag in ("on", "end")]
                  + [("launcher_not_on_default", default != launcher)], **steps)
         host.quit()
@@ -900,6 +925,12 @@ class Proof:
 
     def started_through_another(self):
         self.started_by_a_player("start-through")
+
+    def started_beside_another(self):
+        self.started_by_a_player("start-beside-another")
+
+    def started_through_another_beside_one(self):
+        self.started_by_a_player("start-through-beside-another")
 
     def start_at_70(self):
         self.set_up(0.7)
@@ -1084,7 +1115,8 @@ class Proof:
                  "4c": [[self.timeline]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
-                 "8": [[self.started_by_a_player], [self.started_through_another]]}
+                 "8": [[self.started_beside_another], [self.started_through_another_beside_one],
+                       [self.started_by_a_player], [self.started_through_another]]}
         for steps in (steps for row in rows for steps in plans[row]):
             for step in steps:
                 self.begin(step.__name__)
