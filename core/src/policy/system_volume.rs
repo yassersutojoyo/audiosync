@@ -451,13 +451,10 @@ impl Mirror {
         let own = |own: &Option<(DeviceVolume, _)>| {
             own.is_some_and(|(own, _)| {
                 own.muted == value.muted
-                    && own
-                        .volume
-                        .zip(value.volume)
-                        .is_some_and(|(own, value)| {
-                            // A device rounds nothing to or from 0.
-                            (own > 0.0) == (value > 0.0) && (own - value).abs() <= ROUNDED
-                        })
+                    && own.volume.zip(value.volume).is_some_and(|(own, value)| {
+                        // A device rounds nothing to or from 0.
+                        (own > 0.0) == (value > 0.0) && (own - value).abs() <= ROUNDED
+                    })
             })
         };
         let at = self.written.iter().position(own);
