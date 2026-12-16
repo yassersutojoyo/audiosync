@@ -214,6 +214,8 @@ class Loop:
             carriers = (self.real, SINKS[1])
         carrier = "+".join(carriers)
         quiet = []
+        if self.options.long:
+            self.line(f"{now()} loop={loop} phase={phase} quantum={self.quantum()}")
         for name, player in self.players.items():
             level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
             if level < HEARD and self.options.long:
@@ -248,6 +250,15 @@ class Loop:
                 self.players[name] = self.play(name)
                 time.sleep(1)
         return quiet
+
+    def quantum(self):
+        """The cycle of each output that runs, from pw-top's fullest reading."""
+        found = {}
+        for row in run("pw-top", "-b", "-n", "3").splitlines():
+            words = row.split()
+            if len(words) > 3 and words[-1] in (*SINKS, "audiosync-silent") and words[2].isdigit():
+                found[words[-1]] = max(found.get(words[-1], 0), int(words[2]))
+        return ",".join(f"{name}:{value}" for name, value in sorted(found.items()) if value) or "none"
 
     def stack(self, name, tag):
         with open(os.path.join(self.options.work, f"stack-{name}-{tag}.txt"), "w", encoding="utf-8") as out:
