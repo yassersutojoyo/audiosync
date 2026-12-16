@@ -4785,6 +4785,7 @@ The Mac (logic suite):
 | an_output_never_heard_through_its_row_is_not_written_and_gets_row_100 (`core/tests/policy_system_volume.rs`) | S506, S502, S507 |
 | an_output_at_row_0_is_left_as_it_is (`core/tests/policy_system_volume.rs`) | S502 |
 | an_old_master_at_0_takes_the_slider_to_0 (`core/tests/policy_system_volume.rs`) | S502, S500 |
+| after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_level (`core/tests/policy_system_volume.rs`) | S502, S506 |
 | a_default_change_between_outputs_15_db_apart_moves_no_other_speaker (`core/tests/policy_system_volume.rs`) | S506 |
 | a_change_that_leaves_the_others_low_lets_them_reach_0_db_at_the_top (`core/tests/policy_system_volume.rs`) | S500, S506 |
 | a_new_default_at_its_top_leaves_the_others_where_they_were (`core/tests/policy_system_volume.rs`) | S500 |
@@ -5944,7 +5945,7 @@ Terms of S493 to S507. The *default output* is the speaker the system sends its 
 
   At v' each other speaker then has min(0, g), exactly what it had, and the device plays as loud as it did at row r, or up to one step quieter. A device without a row (headphones, a new pick, a device that only played direct) gets row 100 and step 4, with v as found and never written. With g = 0 and r = 100 nothing is folded and K = -D(v).
 
-  Two zeros are no level and follow their own rule. At row 0 only that device was silent: nothing is written, its row stays 0, and K = min(0, g) - D(v). An old master of 0 silenced everything: v goes to position 0, on Linux too, the one exception to its 1 % floor; the row becomes 100 with no remainder (a row already at 0 stays), and K = -(D(v) + 60 log10(r/100)) with v as found, so raising the volume to where an old master of 100 would have folded it plays every speaker at its row. A device without a row isn't written then either; the others are held silent as S506 says. A g or a D(v) above position 0 that is no finite number fits no K: the core settles nothing and asks for no write.
+  Two zeros are no level and follow their own rule. At row 0 only that device was silent: nothing is written, its row stays 0, and K = min(0, g) - D(v). An old master of 0 silenced everything: v goes to position 0, on Linux too, the one exception to its 1 % floor; the row becomes 100 with no remainder (a row already at 0 stays), and K = -(D(v) + 60 log10(r/100)) with v as found, so raising the volume to where an old master of 100 would have folded it plays every speaker at its row. Where v stays above 0 instead, since a device without a row isn't written and another may refuse the write, K = 0 as on a fresh install (S503): the others are held silent as S506 says, and the user's first move or unmute brings them in at D(v), never above it. A g or a D(v) above position 0 that is no finite number fits no K: the core settles nothing and asks for no write.
 
   Worked example, the first start after the update on a Windows output with a range of -65.25 to 0 dB in 0.75 dB steps, found at -5.33 dB, with its row at 60 (-13.31 dB):
 

@@ -265,6 +265,11 @@ impl Arrival {
             Before::FreshInstall => Offset::default(),
             Before::Same(saved) => saved.offset,
             _ if self.found.is_zero() => Offset::default(),
+            // Left up after an old master of 0: K = 0, so the others never come
+            // in above the slider's own level.
+            Before::Update { .. } if gain == f64::NEG_INFINITY && !level.is_zero() => {
+                Offset::default()
+            }
             Before::Update { .. } if gain == f64::NEG_INFINITY => at(
                 0.0,
                 self.found.db
