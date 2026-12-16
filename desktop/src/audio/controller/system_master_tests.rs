@@ -760,6 +760,29 @@ fn a_mute_before_the_fold_shows_leaves_the_fold_alone() {
     }
 }
 
+// covers: S506
+#[test]
+fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        backend.delay_volume_writes();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let others = gain_db(&backend, DESK);
+        backend.set_master_volume(90.0);
+        backend.set_master_volume(20.0);
+        backend.apply_late_write();
+        backend.follow_volumes();
+        near(level(&mut backend, SPEAKERS), 0.9);
+        backend.stop();
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.set_default_output(HEADSET);
+        backend.list_outputs().unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(gain_db(&backend, DESK), others);
+    }
+}
+
 struct Random(u64);
 
 impl Random {
@@ -889,8 +912,8 @@ impl Walk {
 
     fn step(&mut self) {
         let (left, before) = (self.default, volume(&mut self.backend, self.default));
-        // The level the output an arrival finds has.
-        let (mut arrived, mut found) = (false, 0.0);
+        // The level the output an arrival finds has, and another jack's.
+        let (mut arrived, mut found, mut jack) = (false, 0.0, None);
         match self.random.below(13) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
@@ -936,10 +959,14 @@ impl Walk {
                 self.wanted = ((self.backend.master_volume() / 100.0) as f32, muted);
             }
             7 if self.default == SPEAKERS => {
-                let (to, volume_first) = (self.random.position(), self.random.coin());
+                let (mut to, volume_first) = (self.random.position(), self.random.coin());
                 self.steps
                     .push(format!("another jack at {to}, volume first {volume_first}"));
                 self.lands();
+                // At the same level no change says that its volume came.
+                if (level(&mut self.backend, SPEAKERS) as f32 - to).abs() < ROUNDED {
+                    to = if to > 0.5 { to - 0.1 } else { to + 0.1 };
+                }
                 self.jack = 1 - self.jack;
                 if volume_first {
                     self.backend.set_output_level(SPEAKERS, to);
@@ -950,8 +977,10 @@ impl Walk {
                     self.backend.follow_volumes();
                     self.backend.set_output_level(SPEAKERS, to);
                 }
-                // A move right after a swap counts as the new jack's.
                 self.backend.follow_volumes();
+                // A write sent to the old jack that lands on this one is a
+                // move of the master, after the arrival at `to`.
+                jack = Some(to);
                 self.land_writes();
                 self.backend.follow_volumes();
                 self.backend.hold_ui_loop(LATE_WRITE * 2);
@@ -1000,7 +1029,7 @@ impl Walk {
         }
         let fold = self.written((left, before), arrived.then_some(found));
         if arrived {
-            self.arrives(fold);
+            self.arrives(fold.or(jack));
         }
         self.check();
     }
@@ -1124,7 +1153,28 @@ impl Walk {
         assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
     }
 
+    /// What the last step left, for the log of a failure.
+    fn note(&mut self) {
+        let (position, muted) = volume(&mut self.backend, self.default);
+        let state = format!(
+            "; {} at {position:.3} muted {muted}, others {:?}, master {:.1} {:?}, {:?}, kept {:.2}, \
+             wanted {:?}, folding {:?}",
+            self.default,
+            gain_of(&self.backend, DESK),
+            self.backend.master_volume(),
+            self.backend.master_view().silence,
+            self.offset,
+            self.kept,
+            self.wanted,
+            self.folding,
+        );
+        if let Some(step) = self.steps.last_mut() {
+            step.push_str(&state);
+        }
+    }
+
     fn check(&mut self) {
+        self.note();
         let (position, muted) = volume(&mut self.backend, self.default);
         self.fold_lands();
         if !self.streams {
@@ -1179,24 +1229,32 @@ impl Walk {
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
+    let failed = std::sync::Mutex::new(Vec::new());
     let seeds = |first: u64| {
         for seed in (first..1000).step_by(4) {
             let mut walk = Walk::new(seed);
-            for count in 0..=40 {
-                let step = std::panic::AssertUnwindSafe(|| match count {
-                    40 => walk.ends(),
-                    _ => walk.step(),
-                });
-                if let Err(panic) = std::panic::catch_unwind(step) {
-                    eprintln!("seed {seed}: {:#?}", walk.steps);
-                    std::panic::resume_unwind(panic);
+            let steps = std::panic::AssertUnwindSafe(|| {
+                for _ in 0..40 {
+                    walk.step();
                 }
+                walk.ends();
+            });
+            if let Err(panic) = std::panic::catch_unwind(steps) {
+                let why = panic.downcast_ref::<String>().cloned();
+                failed.lock().unwrap().push((walk.steps, seed, why));
             }
         }
     };
     std::thread::scope(|scope| {
         for first in 0..4 {
+            let seeds = &seeds;
             scope.spawn(move || seeds(first));
         }
     });
+    let mut failed = failed.into_inner().unwrap();
+    failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
+    for (steps, seed, why) in failed.iter().take(5) {
+        eprintln!("seed {seed}: {why:?} after {steps:#?}");
+    }
+    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
 }
