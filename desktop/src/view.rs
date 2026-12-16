@@ -21404,6 +21404,24 @@ pub(crate) mod tests {
         }
     }
 
+    // covers: S429, S493
+    #[test]
+    fn the_speaker_button_at_0_brings_back_the_computers_own_level_and_never_an_old_master() {
+        let mut backend = MockBackend::new();
+        backend.keep_master_unmute(100.0);
+        Backend::set_master_volume(&mut backend, 0.0);
+        backend.set_system_master(Some("speakers"), MasterSilence::Zero);
+        let app = app_over(backend);
+        app.refresh();
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 5.0, "one step");
+        app.update(|b| b.set_master_volume(64.0));
+        app.update(|b| b.set_master_volume(0.0));
+        app.main.invoke_master_mute_toggled();
+        assert_eq!(app.snapshot().master_volume, 64.0, "the last one heard");
+        assert_eq!(app.snapshot().master_unmute, Some(100.0), "AudioSync's own");
+    }
+
     // covers: S503
     #[test]
     fn a_preset_without_a_master_leaves_it_out_of_its_summary() {

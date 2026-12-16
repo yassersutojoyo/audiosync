@@ -142,6 +142,9 @@ struct DeviceVolumes {
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
     ignore_writes: bool,
+    /// Writes wait here until a test applies them, as PipeWire's and a slow
+    /// driver's do.
+    late: Option<Vec<VolumeWrite>>,
     /// Writes fail with this error.
     write_error: Option<BackendError>,
     /// Calls on the outputs' own volumes (listener registrations, reads and
@@ -709,17 +712,13 @@ impl MockDriver {
 
     /// Records a write to output `id`'s own volume, and makes it unless the
     /// writes fail or are ignored.
-    fn write_volume(
-        &mut self,
-        write: VolumeWrite,
-        change: impl FnOnce(Option<EndpointVolume>) -> EndpointVolume,
-    ) -> Result<(), BackendError> {
+    fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
         let id = match &write {
             VolumeWrite::Level { id, .. }
             | VolumeWrite::Unmute { id }
             | VolumeWrite::Mute { id } => id.clone(),
         };
-        self.device_volumes.record.lock().writes.push(write);
+        self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
         }
@@ -729,12 +728,27 @@ impl MockDriver {
         if !self.is_connected(&id) {
             return Err(BackendError::DeviceGone);
         }
-        if !self.device_volumes.ignore_writes {
-            let volume = change(self.volume_of(&id));
-            self.volumes.insert(id.clone(), Some(volume));
-            self.notify_volume(&id, true);
+        if let Some(late) = &mut self.device_volumes.late {
+            late.push(write);
+        } else if !self.device_volumes.ignore_writes {
+            self.apply_write(&write);
         }
         Ok(())
+    }
+
+    fn apply_write(&mut self, write: &VolumeWrite) {
+        let (id, level, muted) = match write {
+            VolumeWrite::Level { id, level } => (id, Some(*level), None),
+            VolumeWrite::Mute { id } => (id, None, Some(true)),
+            VolumeWrite::Unmute { id } => (id, None, Some(false)),
+        };
+        let now = self.volume_of(id);
+        let volume = EndpointVolume {
+            muted: muted.unwrap_or(now.is_some_and(|now| now.muted)),
+            level: level.unwrap_or(now.map_or(1.0, |now| now.level)),
+        };
+        self.volumes.insert(id.clone(), Some(volume));
+        self.notify_volume(id, true);
     }
 }
 
@@ -901,10 +915,7 @@ impl Driver for MockDriver {
             id: id.to_owned(),
             level,
         };
-        self.write_volume(write, |volume| EndpointVolume {
-            muted: volume.is_some_and(|volume| volume.muted),
-            level,
-        })
+        self.write_volume(write)
     }
 
     fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
@@ -914,10 +925,7 @@ impl Driver for MockDriver {
         } else {
             VolumeWrite::Unmute { id }
         };
-        self.write_volume(write, |volume| EndpointVolume {
-            muted,
-            level: volume.map_or(1.0, |volume| volume.level),
-        })
+        self.write_volume(write)
     }
 
     fn master_reading(&mut self, id: &str) -> Result<MasterReading, BackendError> {
@@ -947,6 +955,13 @@ impl Driver for MockDriver {
             Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
         };
         self.set_endpoint_level(id, level as f32)?;
+        if self.device_volumes.untagged {
+            let position = f64::from(level as f32);
+            return Ok(Level {
+                position,
+                db: position_db(position * 100.0),
+            });
+        }
         self.master_reading(id).map(|reading| reading.level)
     }
 
@@ -1653,6 +1668,26 @@ impl Controller<MockDriver> {
     /// anything (`true`), as on a device that ignores them, or work again.
     pub fn ignore_volume_writes(&mut self, ignore: bool) {
         self.driver_mut().device_volumes.ignore_writes = ignore;
+    }
+
+    /// Makes later writes to the outputs' own volumes wait until
+    /// [`apply_late_write`](Self::apply_late_write).
+    pub fn delay_volume_writes(&mut self) {
+        self.driver_mut().device_volumes.late = Some(Vec::new());
+    }
+
+    /// Applies the oldest waiting write; false without one.
+    pub fn apply_late_write(&mut self) -> bool {
+        let driver = self.driver_mut();
+        let late = driver.device_volumes.late.as_mut();
+        let Some(write) = late
+            .filter(|late| !late.is_empty())
+            .map(|late| late.remove(0))
+        else {
+            return false;
+        };
+        driver.apply_write(&write);
+        true
     }
 
     /// Holds the volume notifications back (`true`) until this is called

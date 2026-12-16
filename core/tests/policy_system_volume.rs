@@ -649,6 +649,21 @@ fn our_write_between_two_user_moves_is_the_only_one_not_copied() {
     assert_eq!(mirror.seen(ours, false), Some(ours));
 }
 
+// covers: S496
+#[test]
+fn a_write_that_shows_after_the_next_one_is_still_ours() {
+    let [first, second, third] = [0.3, 0.4, 0.5].map(|position| slider(position, false));
+    let mut mirror = Mirror::default();
+    for ours in [first, second, third] {
+        mirror.wrote(ours);
+    }
+    for ours in [first, third, third] {
+        assert_eq!(mirror.seen(ours, false), None);
+    }
+    assert_eq!(mirror.seen(second, false), Some(second));
+    assert_eq!(mirror.seen(third, false), Some(third));
+}
+
 // covers: S500, S505, S506
 #[test]
 fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
