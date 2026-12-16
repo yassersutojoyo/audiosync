@@ -149,6 +149,8 @@ final class SystemMaster {
     private let schedule: (@escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
     private var controls = DeviceVolumeControls()
+    /// Each channel's last volume while one was above 0, on an output with one per channel.
+    private var balance: [AudioObjectPropertyElement: Double] = [:]
     private var offset: AscMasterOffset
     private var held: Bool
 
@@ -222,6 +224,7 @@ final class SystemMaster {
         if next != output || found != controls {
             stopListening()
             controls = found
+            balance = [:]
             if let next {
                 for control in found.all {
                     _ = access.listen(next.device, control) { [weak self] in
@@ -289,6 +292,11 @@ final class SystemMaster {
     private func read() -> Reading? {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
+        if controls.volume.count > 1, volume.volume ?? 0 > 0 {
+            for element in controls.volume {
+                balance[element] = access.read(device, DeviceVolumeControl(part: .volume, element: element))
+            }
+        }
         guard let position = volume.volume, let db = meanDb({ access.readDb(device, $0) }),
               position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted == true)
@@ -315,8 +323,8 @@ final class SystemMaster {
             wrote = write(mute: true, device)
         } else {
             if now.muted, level > 0 { wrote = write(mute: false, device) }
-            let results = controls.volume.map {
-                access.write(device, DeviceVolumeControl(part: .volume, element: $0), level / 100)
+            let results = channelLevels(level / 100).map {
+                access.write(device, DeviceVolumeControl(part: .volume, element: $0.element), $0.level)
             }
             wrote = results.contains(noErr) || wrote
         }
@@ -324,6 +332,16 @@ final class SystemMaster {
         if wrote, level > 0 || source != .mute { held = false }
         wroteByUser(now)
         return true
+    }
+
+    /// What to write to each volume control for a mean of `position`: the
+    /// channels move together and stop when the louder one is at its top.
+    private func channelLevels(_ position: Double) -> [(element: AudioObjectPropertyElement, level: Double)] {
+        let shares = controls.volume.map { balance[$0] ?? 1 }
+        let mean = shares.reduce(0, +) / Double(max(1, shares.count))
+        guard mean > 0, let top = shares.max() else { return controls.volume.map { ($0, position) } }
+        let factor = min(position / mean, 1 / top)
+        return zip(controls.volume, shares).map { ($0, $1 * factor) }
     }
 
     /// The user's unmute: the mute alone goes, so the level stays.
