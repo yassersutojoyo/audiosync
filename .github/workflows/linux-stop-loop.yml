@@ -97,5 +97,10 @@ jobs:
             done
             sleep 1
             wpctl status
-            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests::a_player_plays_on_after_each_session_in_the_own_sink
+            cargo test --locked --no-run
+            (while sleep 1; do date +%T; pw-top -b -n 2; done) > "$RUNNER_TEMP/top.txt" 2>&1 &
+            status=0
+            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests::a_player_plays_on_after_each_session_in_the_own_sink || status=$?
+            head -n 700 "$RUNNER_TEMP/top.txt"
+            exit $status
           '

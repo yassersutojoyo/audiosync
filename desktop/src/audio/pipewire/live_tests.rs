@@ -644,8 +644,9 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
 }
 
 // covers: S477
-// On PipeWire 1.0.5 a player alone in the own sink goes silent, or crashes,
-// once the capture joins it with a shorter quantum.
+// On PipeWire 1.0.5 a player from an output with a short quantum goes silent,
+// or crashes, once the capture shortens the long one it had alone in the own
+// sink.
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_player_plays_on_after_each_session_in_the_own_sink() {
@@ -657,6 +658,11 @@ fn a_player_plays_on_after_each_session_in_the_own_sink() {
     if let Err(failure) = wait_until_in(app.0, "as-a") {
         panic!("{failure}");
     }
+    let short = Player(detached(
+        "pw-record --target as-a --latency 960 \
+         -P '{ stream.capture.sink = true node.dont-reconnect = true }' /dev/null",
+    ));
+    wait();
     let mut peaks = Vec::new();
     for round in 0..8 {
         defaults
@@ -686,6 +692,7 @@ fn a_player_plays_on_after_each_session_in_the_own_sink() {
         peaks.push(heard.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())));
     }
     let alive = Path::new(&format!("/proc/{}", app.0)).exists();
+    drop(short);
     assert!(
         alive && peaks.iter().all(|&peak| peak > 0.1),
         "after each session: {peaks:?}; the player still runs: {alive}"
