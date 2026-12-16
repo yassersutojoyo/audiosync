@@ -6,6 +6,7 @@
 //! slider rounding stay out of it: the Mac has neither.
 
 use super::guard;
+use crate::policy::master_mute;
 use crate::policy::system_volume::{
     self, Arrival, Before, Level, Lower, Master, MasterModel, Notice, Offset, SavedMaster,
 };
@@ -323,6 +324,21 @@ pub extern "C" fn asc_master_first_row(network: bool, gain_db: f64) -> f64 {
     })
 }
 
+/// [`master_mute::system_unmute_keeps`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_unmute_keeps(level: f64, muting: bool) -> bool {
+    guard(false, || master_mute::system_unmute_keeps(level, muting))
+}
+
+/// [`master_mute::system_unmute_to`]; a level that isn't known is below 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_unmute_to(this_output: f64, master: f64) -> f64 {
+    let known = |level: f64| (level >= 0.0).then_some(level);
+    guard(master_mute::SYSTEM_UNMUTE_STEP, || {
+        master_mute::system_unmute_to(known(this_output), known(master))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -439,6 +455,11 @@ mod tests {
         assert!((asc_master_for_gain(asc_master_position_db(27.0)) - 27.0).abs() < 1e-9);
         assert!((asc_master_first_row(true, -6.0) - 80.0).abs() < 1e-9);
         assert!((asc_master_first_row(false, -13.31) - 100.0).abs() < 0.01);
+        assert!(asc_master_unmute_keeps(5.0, false) && !asc_master_unmute_keeps(4.0, false));
+        assert!(asc_master_unmute_keeps(4.0, true));
+        assert_eq!(asc_master_unmute_to(64.0, 30.0), 64.0);
+        assert_eq!(asc_master_unmute_to(-1.0, 30.0), 30.0);
+        assert_eq!(asc_master_unmute_to(-1.0, f64::NAN), 3.0);
         let unknown = AscMasterArrival {
             arrival: 9,
             ..update()

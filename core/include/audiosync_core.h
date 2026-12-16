@@ -1425,6 +1425,14 @@ AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterL
 /* The row of a speaker added for the first time, network or local, under gain_db, the others' gain now. */
 double asc_master_first_row(bool network, double gain_db);
 
+/* Whether unmuting may bring back `level`, 0 to 100, reached by the system's volume or, with `muting`,
+   had at a mute press that takes it to 0. The host keeps the last such level of each output and of the master. */
+bool asc_master_unmute_keeps(double level, bool muting);
+
+/* Where unmuting takes a system volume at 0, 0 to 100, from the last levels kept of this output and of
+   the master on any output, each below 0 when none is known. */
+double asc_master_unmute_to(double this_output, double master);
+
 /* ---- When the source app quits ------------------------------------------ */
 
 /*
