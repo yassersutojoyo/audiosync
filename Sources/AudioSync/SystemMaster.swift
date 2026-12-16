@@ -289,15 +289,18 @@ final class SystemMaster {
     private func read() -> Reading? {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
-        guard let position = volume.volume, let db = meanDb({ access.readDb(device, $0) }) else { return nil }
+        guard let position = volume.volume, let db = meanDb({ access.readDb(device, $0) }),
+              position <= 0 || db.isFinite else { return nil }
         return Reading(position: position, db: db, muted: volume.muted == true)
     }
 
-    /// The mean over the volume's controls; nil when one gives no finite dB.
+    /// The mean over the volume's controls, without a channel that is fully
+    /// down; minus infinity when all are, nil when one gives no dB.
     private func meanDb(_ of: (AudioObjectPropertyElement) -> Double?) -> Double? {
-        let values = controls.volume.compactMap(of).filter(\.isFinite)
+        let values = controls.volume.compactMap(of).filter { !$0.isNaN }
         guard !values.isEmpty, values.count == controls.volume.count else { return nil }
-        return values.reduce(0, +) / Double(values.count)
+        let heard = values.filter(\.isFinite)
+        return heard.isEmpty ? -.infinity : heard.reduce(0, +) / Double(heard.count)
     }
 
     // MARK: The user's moves
@@ -433,7 +436,7 @@ final class SystemMaster {
         for element in controls.volume {
             if asked.to_zero {
                 _ = access.write(device, DeviceVolumeControl(part: .volume, element: element), 0)
-            } else if let db = access.readDb(device, element) {
+            } else if let db = access.readDb(device, element), db.isFinite {
                 // The same step on each channel keeps their balance.
                 _ = access.writeDb(device, element, db + asked.level_db - found.db)
             }
