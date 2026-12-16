@@ -7969,6 +7969,62 @@ mod tests {
         assert!(speakers.enabled && speakers.plays_original);
     }
 
+    /// With no silent endpoint, streaming the whole system from the speakers,
+    /// the default output, to the headphones.
+    fn with_the_default_held_out() -> MockBackend {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        fake.0
+            .borrow_mut()
+            .endpoints
+            .retain(|candidate| candidate.kind != OutputKind::Virtual);
+        backend.set_default_output(SPEAKERS);
+        backend.list_outputs().unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend
+    }
+
+    // covers: S470
+    #[test]
+    fn a_new_default_output_swaps_the_held_out_copy_before_the_next_poll() {
+        let mut backend = with_the_default_held_out();
+        backend.set_default_output(HEADPHONES);
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [SPEAKERS]);
+    }
+
+    // covers: S469, S470
+    #[test]
+    fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        fake.0.borrow_mut().console = Some(switch_fakes::SPEAKERS.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::SPEAKERS.to_owned());
+        backend.set_default_output(SPEAKERS);
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+    }
+
+    // covers: S470, S480
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_waits_for_the_capture_to_leave_its_output_asks_to_be_called_again() {
+        let mut backend = with_the_default_held_out();
+        backend.driver().hold_capture_move(true);
+        backend.set_default_output(HEADPHONES);
+        assert!(backend.follow_outputs());
+        assert!(backend.follow_outputs(), "the capture is still there");
+        assert!(playing(&backend).is_empty());
+        backend.driver().hold_capture_move(false);
+        assert!(!backend.follow_outputs());
+        assert_eq!(playing(&backend), [SPEAKERS]);
+    }
+
     // The adapter redraws only on a poll with events, so each flip of a
     // row's held-out state must come with one.
     // covers: S470
