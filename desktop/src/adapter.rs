@@ -17617,6 +17617,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // covers: S212, S493
+    #[test]
+    fn a_late_read_never_moves_or_unmutes_the_computers_volume() {
+        use crate::audio::mock::VolumeWrite;
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        for streams in [false, true] {
+            let (mut adapter, dir, path) =
+                launch_with_settings_held(&format!("adapter-settings-held-volume-{streams}"));
+            adapter.audio.read_decibels(false);
+            adapter.audio.set_default_output(SPEAKERS);
+            adapter.audio.set_output_level(SPEAKERS, 0.3);
+            adapter.audio.mute_output(SPEAKERS, true);
+            if streams {
+                turn_on(&mut adapter, SPEAKERS);
+            }
+            adapter.poll();
+            std::fs::remove_dir(&path).expect("the folder is removed");
+            std::fs::rename(dir.join("held"), &path).expect("moved back");
+            for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+                adapter.poll();
+            }
+            assert!(matches!(adapter.chosen, Chosen::App { .. }), "read");
+            assert!((adapter.snapshot().master_volume - 30.0).abs() < 0.01);
+            for write in adapter.audio.volume_record().writes() {
+                let moves = match &write {
+                    VolumeWrite::Level { level, .. } => (level - 0.3).abs() > 1e-6,
+                    VolumeWrite::Unmute { .. } => true,
+                    VolumeWrite::Mute { .. } => false,
+                };
+                assert!(!moves, "streams {streams}: {write:?}");
+            }
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
     // covers: S212
     #[test]
     fn a_session_running_when_held_settings_are_read_moves_to_their_source() {
