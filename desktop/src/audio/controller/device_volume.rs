@@ -100,7 +100,7 @@ impl<D: Driver> Controller<D> {
         // The reference is followed while off too, for its System value
         // only (S192, S197).
         let reference = self.policy.reference();
-        let wanted: Vec<String> = self
+        let mut wanted: Vec<String> = self
             .present
             .iter()
             .filter(|endpoint| {
@@ -110,6 +110,12 @@ impl<D: Driver> Controller<D> {
             })
             .map(|endpoint| endpoint.id.clone())
             .collect();
+        // PipeWire's listing leaves AudioSync's own sink out.
+        if let Some(stand_in) = self.system_master.stand_in()
+            && !wanted.iter().any(|id| id == stand_in)
+        {
+            wanted.push(stand_in.to_owned());
+        }
         let dropped: Vec<String> = self
             .device_volumes
             .readings

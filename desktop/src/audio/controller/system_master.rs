@@ -138,6 +138,10 @@ impl SystemMaster {
         })
     }
 
+    pub(super) fn stand_in(&self) -> Option<&str> {
+        self.live.as_ref()?.heard.stand_in.as_deref()
+    }
+
     /// Whether output `id`'s own volume is the master (S493).
     pub(super) fn drives(&self, id: &str) -> bool {
         self.live.as_ref().is_some_and(|live| {
