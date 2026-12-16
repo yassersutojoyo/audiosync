@@ -24,6 +24,7 @@ permissions:
 jobs:
   package:
     name: package-${{ matrix.build }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -70,13 +71,21 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 9
+      max-parallel: 12
       matrix:
         include:
-          - { arm: before-pwplay, build: before, app: true, options: --follow --long --loops 30 --players pw-play }
-          - { arm: before-mpv, build: before, app: true, options: --follow --long --loops 30 --players mpv }
-          - { arm: after-pwplay, build: after, app: true, options: --follow --long --loops 30 --players pw-play }
-          - { arm: after-mpv, build: after, app: true, options: --follow --long --loops 30 --players mpv }
+          - { arm: before-pwplay-1, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: after-pwplay-1, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: before-pwplay-2, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: after-pwplay-2, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: before-pwplay-3, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: after-pwplay-3, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
+          - { arm: before-mpv, build: before, app: true, options: --follow --long --loops 60 --players mpv }
+          - { arm: after-mpv, build: after, app: true, options: --follow --long --loops 60 --players mpv }
+          - { arm: before-gst, build: before, app: true, options: --follow --long --loops 60 --players gst }
+          - { arm: after-gst, build: after, app: true, options: --follow --long --loops 60 --players gst }
+          - { arm: none-pwplay-1, build: after, options: --follow --long --loops 60 --players pw-play }
+          - { arm: none-pwplay-2, build: after, options: --follow --long --loops 60 --players pw-play }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -86,6 +95,8 @@ jobs:
         with:
           name: stranger-linux-package-${{ matrix.build }}
           path: pkg
+          run-id: 49845724694
+          github-token: ${{ github.token }}
 
       - name: System packages and the installed package
         run: |
@@ -132,6 +143,7 @@ jobs:
 
   live:
     name: live-${{ matrix.build }}
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
