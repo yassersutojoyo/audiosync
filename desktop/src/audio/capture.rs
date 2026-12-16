@@ -326,7 +326,8 @@ pub fn system_route(
             if apps.contains(&pid) {
                 continue;
             }
-            if processes.in_tree(own_pid, pid)
+            if !processes.contains(own_pid)
+                || processes.in_tree(own_pid, pid)
                 || there.iter().any(|&played| processes.in_tree(played, pid))
             {
                 return None;
@@ -1976,6 +1977,15 @@ mod tests {
             render("cable", false, &[200, 300]),
         ];
         assert_eq!(full_route(&both, &[], None), None);
+        // A list without AudioSync can't show that a tree leaves it out.
+        let browser = [
+            render("speakers", true, &[]),
+            render("cable", false, &[200]),
+        ];
+        assert_eq!(
+            system_route(&browser, OWN_PID, &ProcessTable::default(), &[], None),
+            None,
+        );
         // On the endpoint itself only the endpoint is captured, with no tree.
         let there = [
             render("speakers", true, &[300]),
