@@ -1312,6 +1312,26 @@ fn a_level_set_on_a_muted_output_before_a_kill_is_the_gain_to_keep() {
     near(killed, stays);
 }
 
+// covers: S505, S506
+#[test]
+fn a_computer_at_0_stays_at_0_when_its_speaker_is_unplugged_and_comes_up_from_quiet() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        let _fakes = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        silence(&mut backend, CABLE, false);
+        backend.disconnect_output(SPEAKERS);
+        follow_default(&mut backend);
+        assert_eq!(volume(&mut backend, CABLE), (0.0, false));
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        backend.set_output_level(CABLE, 0.02);
+        backend.follow_volumes();
+        near(backend.master_volume(), 2.0);
+        near(gain_db(&backend, DESK), row_db(60.0, position_db(2.0)));
+    }
+}
+
 struct Random(u64);
 
 impl Random {
