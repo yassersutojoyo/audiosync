@@ -67,17 +67,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: one-pwplay, app: true, options: --players pw-play --source app --long }
-          - { arm: one-paplay, app: true, options: --players paplay --source app --long }
-          - { arm: one-mpv, app: true, options: --players mpv --source app --long }
-          - { arm: one-aplay, app: true, options: --players aplay --source app --long }
-          - { arm: one-gst, app: true, options: --players gst --source app --long }
-          - { arm: one-speaker-too, app: true, options: --players pw-play --source app --speaker --long }
-          - { arm: one-switched, app: true, options: --players pw-play --source app --switch-default --long }
-          - { arm: system-long, app: true, options: --players pw-play --long }
-          - { arm: switched, app: true, options: --players pw-play --switch-default --long }
-          - { arm: control-idle, options: --players pw-play --source app --long }
-          - { arm: control-join, options: --players pw-play --source app --long --control join }
+          - { arm: unfixed-system-long, app: true, package: '49753215369', options: --players pw-play --long }
+          - { arm: unfixed-system-mixed, app: true, package: '49753215369', options: --players pw-play --switch-default --long --short-headphones }
+          - { arm: switched-mixed, app: true, options: --players pw-play --switch-default --long --short-headphones }
+          - { arm: one-switched-mixed, app: true, options: --players pw-play --source app --switch-default --long --short-headphones }
+          - { arm: one-switched-mixed-gst, app: true, options: --players gst --source app --switch-default --long --short-headphones }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -87,7 +81,7 @@ jobs:
         with:
           name: stranger-linux-package
           path: pkg
-          run-id: ${{ inputs.package_run || '49813936916' }}
+          run-id: ${{ inputs.package_run || matrix.package || '49813936916' }}
           github-token: ${{ github.token }}
 
       - name: System packages and the installed package

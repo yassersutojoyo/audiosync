@@ -83,11 +83,12 @@ class LongRecorder(Recorder):
     """The same through a file, asking for a long cycle: the 20 ms one would keep every player's cycle short."""
 
     made = 0
+    latency = dict.fromkeys(SINKS, "8192")
 
     def __init__(self, sink):
         LongRecorder.made += 1
         self.path = os.path.join(os.environ["TMPDIR"], f"recorder-{LongRecorder.made}.wav")
-        self.pipe = subprocess.Popen(["pw-record", "--target", sink, "--latency", "8192", "--format", "s16",
+        self.pipe = subprocess.Popen(["pw-record", "--target", sink, "--latency", self.latency[sink], "--format", "s16",
                                       "--channels", "1", "--rate", str(RATE), "-P",
                                       "{ stream.capture.sink=true node.dont-reconnect=true }", self.path])
 
@@ -510,12 +511,15 @@ def main():
     parser.add_argument("--speaker", action="store_true", help="with --source app, AudioSync plays in the speaker too")
     parser.add_argument("--switch-default", action="store_true", help="another default output in each session")
     parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
+    parser.add_argument("--short-headphones", action="store_true", help="with --long, a short cycle on the third output")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None
     if options.receiver:
         receiver = subprocess.Popen(options.receiver, shell=True, stdout=subprocess.DEVNULL,
                                     stderr=open(os.path.join(options.work, "receiver.log"), "wb"))
+    if options.short_headphones:
+        LongRecorder.latency[SINKS[2]] = "960"
     loop = Loop(options)
     try:
         return loop.run()
