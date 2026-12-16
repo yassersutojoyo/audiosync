@@ -64,6 +64,10 @@ fn moved(
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Previous {
     pub exe: String,
+    /// The executable's full path; empty in a record written before it, or
+    /// where it couldn't be read.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub path: String,
     pub console: String,
     pub multimedia: String,
     /// The endpoint this app was moved to, so a later stream with another
@@ -127,6 +131,8 @@ impl AppRecord {
 pub struct Process {
     pub pid: u32,
     pub exe: String,
+    /// Its full path, empty where it can't be read.
+    pub path: String,
 }
 
 /// Windows' per-app output, reached through one of the app's processes.
@@ -277,6 +283,7 @@ impl AppRedirect {
             ) {
                 (Ok(console), Ok(multimedia)) => Previous {
                     exe: exe.clone(),
+                    path: process.path.clone(),
                     console,
                     multimedia,
                     target: target.clone(),
@@ -496,7 +503,11 @@ pub(crate) mod tests {
         pub(crate) fn new(calls: &Calls, processes: &[Process]) -> Fake {
             Fake {
                 calls: Arc::clone(calls),
-                exes: processes.iter().map(|p| (p.pid, p.exe.clone())).collect(),
+                exes: processes
+                    .iter()
+                    .map(|p| (p.pid, if p.path.is_empty() { &p.exe } else { &p.path }))
+                    .map(|(pid, app)| (pid, app.clone()))
+                    .collect(),
                 outputs: BTreeMap::new(),
                 failing: None,
                 ignored: None,
@@ -571,6 +582,15 @@ pub(crate) mod tests {
         Process {
             pid,
             exe: exe.to_owned(),
+            path: String::new(),
+        }
+    }
+
+    /// A process of the executable at `path`, named `player.exe`.
+    fn player_at(pid: u32, path: &str) -> Process {
+        Process {
+            path: path.to_owned(),
+            ..process(pid, "player.exe")
         }
     }
 
@@ -635,6 +655,7 @@ pub(crate) mod tests {
             record.apps,
             vec![Previous {
                 exe: "C:/Apps/Spotify.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: silent.clone(),
@@ -764,6 +785,49 @@ pub(crate) mod tests {
         fake.sessionless.push(10);
         redirect.restore(&mut fake, &mut store, &spotify());
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn another_program_with_the_same_file_name_leaves_the_record_alone() {
+        let here = std::env::current_exe().unwrap();
+        let moved = player_at(10, &here.to_string_lossy());
+        let other = player_at(20, "C:/Other/player.exe");
+        let (_, mut fake, mut store) = world(&[moved.clone(), other.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, std::slice::from_ref(&moved));
+        redirect.restore(&mut fake, &mut store, &[other]);
+        assert!(store.record.is_some(), "the moved app isn't running");
+        redirect.restore(&mut fake, &mut store, std::slice::from_ref(&moved));
+        assert_eq!(fake.output(&moved.path, Role::Console), "");
+        assert_eq!(store.record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_updated_into_another_folder_is_still_put_back() {
+        let old = player_at(10, "C:/Apps/player-1/player.exe");
+        let new = player_at(20, "C:/Apps/player-2/player.exe");
+        let (_, mut fake, mut store) = world(&[old.clone(), new.clone()]);
+        let mut redirect = AppRedirect::default();
+        redirect.redirect(&mut fake, &mut store, SILENT, &[old]);
+        redirect.restore(&mut fake, &mut store, &[new]);
+        assert_eq!(store.record, None);
+    }
+
+    #[test]
+    fn a_record_without_paths_is_read_and_matched_by_name() {
+        let record: AppRecord = serde_json::from_str(
+            r#"{"silent":"s","apps":[{"exe":"player.exe","console":"","multimedia":""}]}"#,
+        )
+        .unwrap();
+        let running = player_at(10, "C:/Apps/player.exe");
+        let (_, mut fake, mut store) = world(std::slice::from_ref(&running));
+        fake.put(&running.path, Role::Console, "s");
+        store.record = Some(record);
+        AppRedirect::default().restore_at_launch(&mut fake, &mut store, &[running.clone()]);
+        assert_eq!(fake.output(&running.path, Role::Console), "");
         assert_eq!(store.record, None);
     }
 

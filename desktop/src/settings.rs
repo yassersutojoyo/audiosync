@@ -2247,6 +2247,7 @@ mod tests {
                 silent: crate::audio::app_output::render_interface("{0.0.0.00000000}.cable"),
                 apps: vec![crate::audio::app_output::Previous {
                     exe: "C:/Apps/Player.exe".to_owned(),
+                    path: String::new(),
                     console: String::new(),
                     multimedia: String::new(),
                     target: String::new(),

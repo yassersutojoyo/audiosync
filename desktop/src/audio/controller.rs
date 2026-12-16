@@ -1574,6 +1574,7 @@ impl<D: Driver> Controller<D> {
                 table.running(&app.exe).map(|pid| Process {
                     pid,
                     exe: app.exe.clone(),
+                    path: String::new(),
                 })
             })
             .collect();
@@ -1724,6 +1725,7 @@ impl<D: Driver> Controller<D> {
                 Some(Process {
                     pid,
                     exe: table.get(pid)?.executable.clone(),
+                    path: String::new(),
                 })
             })
             .collect();
@@ -1764,7 +1766,11 @@ impl<D: Driver> Controller<D> {
         // listens; Windows refuses a process with no audio session at all.
         let idle_root = own
             .filter(|_| !playing.iter().any(|process| process.pid == root))
-            .map(|exe| Process { pid: root, exe });
+            .map(|exe| Process {
+                pid: root,
+                exe,
+                path: String::new(),
+            });
         if let Some(helper) = shared.first() {
             let exe = helper.exe.clone();
             self.say_once("shared", || {
@@ -1899,6 +1905,7 @@ impl<D: Driver> Controller<D> {
                 .map(|pid| Process {
                     pid,
                     exe: exe.to_owned(),
+                    path: String::new(),
                 })
                 .collect();
             running.sort_by_key(|process| !sessions.contains(&process.pid));
@@ -8220,6 +8227,7 @@ mod tests {
             original,
             calls: vec![Previous {
                 exe: "call.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: String::new(),
@@ -8592,6 +8600,7 @@ mod tests {
             silent: silent.clone(),
             apps: vec![Previous {
                 exe: "player.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: String::new(),
@@ -8631,6 +8640,7 @@ mod tests {
             original: headset.clone(),
             calls: vec![Previous {
                 exe: "call.exe".into(),
+                path: String::new(),
                 console: String::new(),
                 multimedia: String::new(),
                 target: headset.clone(),
@@ -8666,6 +8676,7 @@ mod tests {
         let gone = render_interface("{0.0.0.00000000}.gone-cable");
         let ghost = Previous {
             exe: "ghost.exe".into(),
+            path: String::new(),
             console: String::new(),
             multimedia: String::new(),
             target: gone.clone(),
@@ -8688,6 +8699,29 @@ mod tests {
         assert_eq!(player_output(&apps), "");
         let kept = store.0.borrow().record.clone().map(|record| record.apps);
         assert_eq!(kept, Some(vec![ghost]));
+    }
+
+    // covers: S471
+    #[test]
+    fn a_switch_to_another_app_puts_the_first_ones_output_back() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        backend.stop();
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.play_on(CALL_PID, SPEAKERS);
+        let app = |root_pid| SourceId::App { root_pid };
+        backend.start(&app(PLAYER_PID)).unwrap();
+        let silent = render_interface(switch_fakes::CABLE);
+        assert_eq!(player_output(&apps), silent);
+        backend.driver().hold_fades(true);
+        backend.start(&app(CALL_PID)).unwrap();
+        backend.driver().hold_fades(false);
+        backend.poll();
+        assert_eq!(call_output(&apps), silent);
+        assert_eq!(player_output(&apps), "", "nobody captures it now");
+        backend.stop();
+        assert_eq!(call_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
     }
 
     // covers: S471
