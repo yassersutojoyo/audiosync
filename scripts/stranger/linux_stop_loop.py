@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"""Whether music keeps playing each time AudioSync's streaming goes off and on,
+measured on the installed app for .github/workflows/linux-stop-loop.yml.
+
+Steady tones, one per player and each at its own pitch, play to the default
+output while streaming is switched on and off. After every switch each
+player's level on the output that should carry it is read beside what
+PipeWire says of it: its links, its target and the default output. A player
+that isn't heard leaves a dump of the whole graph.
+
+  linux_stop_loop.py --work DIR [--app EXE] [--loops 60] [--players pw-play,paplay,mpv]
+                     [--receiver COMMAND] [--player-debug]
+
+Without --app nothing but the default output moves, between a real output and
+a null sink, as AudioSync moves it: the control that rules AudioSync in or
+out. Prints one line per check and one SUMMARY line; exits 1 when a player
+fell silent. Refuses to run anywhere but on a CI runner.
+"""
+
+import argparse
+import array
+import json
+import math
+import os
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from remote import Remote, pairing_code, wait  # noqa: E402
+
+RATE = 48000
+PORT = 18731
+PEAK = 0.1
+HEARD = 0.004
+SINKS = ("proof-speakers", "proof-second", "proof-headphones")
+CONTROL_SINK = "control-silent"
+PITCH = {"pw-play": 1000, "paplay": 700, "mpv": 1500}
+RECEIVER = "Stranger Receiver"
+
+
+def run(*words, timeout=20):
+    return subprocess.run(words, capture_output=True, text=True, timeout=timeout).stdout
+
+
+def now():
+    return time.strftime("%H:%M:%S") + f".{int(time.time() * 1000) % 1000:03}"
+
+
+class Recorder:
+    """The last second of one output's monitor."""
+
+    def __init__(self, sink):
+        self.held = b""
+        self.pipe = subprocess.Popen(["parecord", "--raw", "--format=s16le", f"--rate={RATE}", "--channels=1",
+                                      "--latency-msec=20", "--property=node.dont-reconnect=true", "-d",
+                                      f"{sink}.monitor"], stdout=subprocess.PIPE)
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def read(self):
+        while data := self.pipe.stdout.read(RATE // 50 * 2):
+            self.held = (self.held + data)[-RATE * 2:]
+
+    def level(self, pitch):
+        """The amplitude of `pitch` over the last 0.4 s."""
+        count = RATE * 2 // 5
+        samples = array.array("h", self.held[-count * 2:])
+        if len(samples) < count:
+            return 0.0
+        step = 2 * math.pi * pitch / RATE
+        real = sum(s * math.cos(step * i) for i, s in enumerate(samples))
+        imaginary = sum(s * math.sin(step * i) for i, s in enumerate(samples))
+        return 2 * math.hypot(real, imaginary) / count / 32768
+
+
+class Loop:
+    def __init__(self, options):
+        self.options = options
+        self.app = self.remote = None
+        self.launches = 0
+        self.real = SINKS[0]
+        self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
+        self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
+        self.out = open(os.path.join(options.work, "checks.txt"), "a", encoding="utf-8")
+        self.recorders = {sink: Recorder(sink) for sink in SINKS}
+        self.players = {}
+        self.counts = {}
+        self.silent = {}
+        for name in options.players.split(","):
+            self.players[name] = self.play(name)
+
+    def line(self, text):
+        print(text, flush=True)
+        self.out.write(text + "\n")
+        self.out.flush()
+
+    def play(self, name):
+        tone = os.path.join(os.environ["TMPDIR"], f"{name}.wav")
+        cycle = array.array("h", [round(32767 * PEAK * math.sin(2 * math.pi * PITCH[name] * i / RATE))
+                                  for i in range(RATE // 10)])
+        with wave.open(tone, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(RATE)
+            for _ in range(60 * 60):
+                out.writeframes(cycle.tobytes() * 10)
+        command = {"pw-play": ["pw-play", tone], "paplay": ["paplay", tone],
+                   "mpv": ["mpv", "--no-config", "--no-video", "--ao=pipewire", tone]}[name]
+        env = dict(os.environ)
+        if self.options.player_debug:
+            env["PIPEWIRE_DEBUG"] = "pw.stream:4,pw.context:4"
+        out = open(os.path.join(self.options.work, f"player-{name}.log"), "wb")
+        return subprocess.Popen(command, env=env, stdout=out, stderr=out)
+
+    def set_default(self, sink):
+        run("pw-metadata", "0", "default.configured.audio.sink", json.dumps({"name": sink}), "Spa:String:JSON")
+
+    def graph(self):
+        """Each player's node state, links and target, and the default output."""
+        dump = json.loads(run("pw-dump") or "[]")
+        nodes = {o["id"]: o["info"] for o in dump if o["type"].endswith(":Node") and o.get("info")}
+        names = {i: n["props"].get("node.name", "?") for i, n in nodes.items()}
+        default = target = None
+        targets = {}
+        for item in dump:
+            if item["type"].endswith(":Metadata") and item.get("props", {}).get("metadata.name") == "default":
+                for entry in item.get("metadata", []):
+                    if entry["key"] == "default.audio.sink":
+                        default = entry["value"].get("name")
+                    elif entry["key"] == "default.configured.audio.sink":
+                        target = entry["value"].get("name")
+                    elif entry["key"].startswith("target."):
+                        targets.setdefault(entry["subject"], []).append(f"{entry['key']}={entry['value']}")
+        found = {}
+        for name in self.players:
+            mine = [i for i, n in nodes.items() if n["props"].get("media.class") == "Stream/Output/Audio"
+                    and name in (n["props"].get("node.name", ""), n["props"].get("application.name", ""),
+                                 n["props"].get("application.process.binary", ""))]
+            links = [f"{names.get(o['info']['input-node-id'])}:{o['info']['state']}" for o in dump
+                     if o["type"].endswith(":Link") and o.get("info") and o["info"]["output-node-id"] in mine]
+            found[name] = (f"id={'+'.join(map(str, mine))} state={'+'.join(nodes[i]['state'] for i in mine)} "
+                           f"links={'+'.join(sorted(links)) or 'none'} "
+                           f"target={'+'.join(t for i in mine for t in targets.get(i, [])) or 'none'}")
+        return default, target, found, dump
+
+    def check(self, loop, phase):
+        """Every player heard on the output that carries it now, else a dump."""
+        default, configured, found, dump = self.graph()
+        # While streaming, AudioSync plays into its own outputs; the control only moves the player away.
+        carrier = SINKS[0] if phase == "on" else self.real
+        quiet = []
+        for name, player in self.players.items():
+            level = self.recorders[carrier].level(PITCH[name])
+            if phase == "on" and not self.options.app:
+                # The control sink has no recorder; a running link is all it can show.
+                level = PEAK if f"links={CONTROL_SINK}:active" in found[name] else 0.0
+            self.counts[name] = self.counts.get(name, 0) + 1
+            heard = level >= HEARD
+            if not heard:
+                quiet.append(name)
+                self.silent.setdefault(name, []).append(f"{loop}{phase}")
+            self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} heard={heard} on={carrier} "
+                      f"default={default} configured={configured} exit={player.poll()} {found[name]}")
+        if quiet:
+            self.dump(f"{loop}-{phase}", dump)
+        return quiet
+
+    def dump(self, tag, graph):
+        with open(os.path.join(self.options.work, f"silent-{tag}.json"), "w", encoding="utf-8") as out:
+            json.dump(graph, out, indent=1)
+        with open(os.path.join(self.options.work, f"silent-{tag}.txt"), "w", encoding="utf-8") as out:
+            out.write(now() + "\n")
+            for words in (("pw-link", "-l", "-I"), ("wpctl", "status", "-n"), ("pw-metadata", "0"),
+                          ("pw-top", "-b", "-n", "3"), ("pactl", "list", "sink-inputs")):
+                out.write(f"== {' '.join(words)}\n{run(*words)}\n")
+
+    def tail(self):
+        try:
+            with open(self.log, encoding="utf-8", errors="replace") as log:
+                return log.read()
+        except FileNotFoundError:
+            return ""
+
+    def launch(self):
+        self.launches += 1
+        if self.launches == 1:
+            os.makedirs(self.data, exist_ok=True)
+            with open(os.path.join(self.data, "settings.json"), "w", encoding="utf-8") as out:
+                json.dump({"version": 3, "show_virtual_devices": True, "master_volume": 100,
+                           "outputs": {s: {"enabled": True, "volume": 100, "delay_ms": 0} for s in SINKS[:2]}}, out)
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        env = dict(os.environ, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
+        self.app = subprocess.Popen([self.options.app], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    start_new_session=True)
+        if self.options.receiver:
+            self.remote = Remote(PORT)
+
+            def paired():
+                code = pairing_code(self.log)
+                try:
+                    return code and self.remote.call("POST", "/api/pair", {"code": code})[0] == 200
+                except OSError:
+                    return None
+
+            def speaker():
+                state = json.loads(self.remote.call("GET", "/api/state")[1])
+                return next((s for s in state["speakers"] if RECEIVER in s["name"] and s.get("available")), None)
+
+            wait("the pairing", 60, paired)
+            found = wait("the receiver", 60, speaker)
+            self.remote.call("POST", "/api/speakers/" + urllib.parse.quote(found["id"], safe=""), {"on": True})
+        wait("the Streaming switch", 60, self.switch_node)
+        time.sleep(2)
+        if not self.streaming():
+            self.switch(True)
+
+    def streaming(self):
+        return self.tail().count("moved to the silent endpoint") > self.tail().count("default output: Console")
+
+    def switch_node(self):
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi, GLib
+
+        desktop = Atspi.get_desktop(0)
+        for index in range(desktop.get_child_count()):
+            try:
+                app = desktop.get_child_at_index(index)
+                if app is None or app.get_process_id() != self.app.pid:
+                    continue
+                nodes = [app]
+                while nodes:
+                    node = nodes.pop()
+                    actions = node.get_action_iface()
+                    if node.get_name() == "Streaming" and actions and actions.get_n_actions() > 0:
+                        return node
+                    nodes += [n for n in map(node.get_child_at_index, range(node.get_child_count())) if n]
+            except GLib.Error:
+                continue
+        return None
+
+    def switch(self, on):
+        if not self.options.app:
+            self.set_default(CONTROL_SINK if on else self.real)
+            return
+        wait("the Streaming switch", 30, self.switch_node).get_action_iface().do_action(0)
+        deadline = time.monotonic() + 15
+        while self.streaming() != on:
+            if time.monotonic() > deadline:
+                raise SystemExit(f"streaming did not go {'on' if on else 'off'}")
+            time.sleep(0.05)
+
+    def quit(self):
+        if self.app and self.app.poll() is None:
+            os.killpg(self.app.pid, 15)
+            self.app.wait(20)
+        with open(os.path.join(self.options.work, "app.log"), "a", encoding="utf-8") as out:
+            out.write(f"#### launch {self.launches}\n{self.tail()}")
+
+    def run(self):
+        options = self.options
+        self.set_default(self.real)
+        time.sleep(3)
+        if quiet := self.check(0, "before"):
+            raise SystemExit(f"not heard before anything switched: {quiet}")
+        settle_on, settle_off = (4, 3) if options.app else (1.5, 1.5)
+        end = time.monotonic() + 60 * options.minutes
+        done = 0
+        for loop in range(1, options.loops + 1):
+            if time.monotonic() > end:
+                break
+            if options.app and loop % 10 == 1:
+                if self.app:
+                    self.quit()
+                self.launch()
+            else:
+                self.switch(True)
+            time.sleep(settle_on)
+            self.check(loop, "on")
+            self.switch(False)
+            time.sleep(settle_off)
+            self.check(loop, "off")
+            done = loop
+            # Every third loop the default moves between sessions, as a user picking headphones does.
+            if loop % 3 == 0:
+                self.real = SINKS[2] if self.real == SINKS[0] else SINKS[0]
+                self.set_default(self.real)
+                time.sleep(1.5)
+                self.check(loop, "moved")
+        if self.app:
+            self.quit()
+        self.line(f"SUMMARY loops={done} app={bool(options.app)} receiver={bool(options.receiver)} "
+                  + " ".join(f"{n}={len(self.silent.get(n, []))}/{c}" for n, c in self.counts.items())
+                  + f" silent={json.dumps(self.silent)}")
+        return 1 if self.silent else 0
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        print("linux_stop_loop.py moves the default output: CI runners only", file=sys.stderr)
+        return 2
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--work", required=True)
+    parser.add_argument("--app", default="")
+    parser.add_argument("--receiver", default="")
+    parser.add_argument("--players", default="pw-play,paplay,mpv")
+    parser.add_argument("--loops", type=int, default=60)
+    parser.add_argument("--minutes", type=float, default=25)
+    parser.add_argument("--player-debug", action="store_true")
+    options = parser.parse_args()
+    receiver = None
+    if options.receiver:
+        receiver = subprocess.Popen(options.receiver, shell=True, stdout=subprocess.DEVNULL,
+                                    stderr=open(os.path.join(options.work, "receiver.log"), "wb"))
+    loop = Loop(options)
+    try:
+        return loop.run()
+    finally:
+        for player in (*loop.players.values(), *(r.pipe for r in loop.recorders.values()), receiver):
+            if player and player.poll() is None:
+                player.terminate()
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except SystemExit as stop:
+        print(f"SUMMARY not measured: {stop}", flush=True)
+        code = 3
+    sys.stdout.flush()
+    os._exit(code)

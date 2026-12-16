@@ -1,0 +1,97 @@
+name: Linux stop loop
+
+# Whether music keeps playing each time streaming is switched off and on:
+# scripts/stranger/linux_stop_loop.py switches it over and over on the package
+# a Stranger run built, with several players at once and alone, beside a
+# control that moves the default output the same way without AudioSync.
+#
+#   gh workflow run linux-stop-loop.yml -f package_run=<Stranger run id>
+on:
+  push:
+    branches: [fix/linux-silent-after-stop-1216]
+    paths: [scripts/stranger/linux_stop_loop.*, .github/workflows/linux-stop-loop.yml]
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Stranger run whose package is measured (kept one day)
+        required: true
+
+concurrency:
+  group: linux-stop-loop.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  loop:
+    name: ${{ matrix.arm }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arm: app-pwplay-receiver-1, app: true, receiver: true, options: --players pw-play }
+          - { arm: app-pwplay-receiver-2, app: true, receiver: true, options: --players pw-play }
+          - { arm: app-pwplay, app: true, options: --players pw-play }
+          - { arm: app-all, app: true, options: '' }
+          - { arm: app-all-receiver, app: true, receiver: true, options: '' }
+          - { arm: app-all-debug, app: true, options: --player-debug, debug: '4' }
+          - { arm: control-all-1, options: --loops 300 }
+          - { arm: control-all-debug, options: --loops 300 --player-debug, debug: '4' }
+          - { arm: control-pwplay, options: --loops 300 --players pw-play }
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: pkg
+          run-id: ${{ inputs.package_run || '49753215369' }}
+          github-token: ${{ github.token }}
+
+      - name: System packages and the installed package
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils mpv dbus dbus-user-session xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 \
+            at-spi2-core python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+
+      - name: The fake AirPlay receiver
+        if: matrix.receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      - name: Switch streaming off and on
+        timeout-minutes: 32
+        env:
+          WP_DEBUG: ${{ matrix.debug }}
+        run: |
+          rx=-
+          [ "${{ matrix.receiver }}" != true ] || rx=airplay/target/release/examples/stranger_rx
+          set -- ${{ matrix.options }}
+          [ "${{ matrix.app }}" != true ] || set -- --app "$(command -v audiosync)" "$@"
+          scripts/stranger/linux_stop_loop.sh stop-loop pkg/desktop/target/release/examples/sni_watcher_stub "$rx" "$@"
+
+      - name: Summary
+        if: always()
+        run: grep SUMMARY stop-loop/checks.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: stop-loop-${{ matrix.arm }}
+          path: |
+            stop-loop/*.txt
+            stop-loop/*.json
+            stop-loop/*.log
+            stop-loop/*.out
+          retention-days: 14
