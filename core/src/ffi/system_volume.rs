@@ -324,6 +324,7 @@ mod tests {
             old_master: 27.0,
             saved: AscSavedMaster::default(),
             found: level(-5.33),
+            muted: false,
             lowest_db: -64.5,
             folded: false,
             has_row: true,
@@ -339,8 +340,15 @@ mod tests {
         let again = asc_master_fold_step_down(write.level_db, -52.5, 0.75, -64.5);
         assert_eq!(again.level_db, -53.25);
         let settled = asc_master_settle(update(), true, level(-53.25));
-        assert!(settled.settled && settled.notice && settled.has_row && !settled.held);
+        assert!(settled.settled && settled.has_row && !settled.held);
+        assert_eq!(settled.notice, MASTER_NOTICE_LOWER_NUMBER);
         assert_eq!(settled.row, 100.0);
+        let muted = AscMasterArrival {
+            muted: true,
+            ..update()
+        };
+        let silent = asc_master_settle(muted, true, level(-53.25));
+        assert_eq!(silent.notice, MASTER_NOTICE_SILENT);
         assert!((settled.offset.k_db - 19.13).abs() < 0.01);
         assert_eq!(settled.offset.anchor_db, -53.25);
 
@@ -375,7 +383,7 @@ mod tests {
         };
         assert!(!asc_master_lower(headphones).writes);
         let moved = asc_master_settle(headphones, false, level(0.0));
-        assert!(moved.held && !moved.notice);
+        assert!(moved.held && moved.notice == MASTER_NOTICE_NONE);
         let after = AscMaster {
             level: level(-20.0),
             offset: moved.offset,

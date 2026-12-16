@@ -49,6 +49,7 @@ fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
     Arrival {
         before: Before::Update { master },
         found: at(found_db),
+        muted: false,
         lowest_db: FLOOR,
         folded: false,
         row,
@@ -107,7 +108,7 @@ fn the_first_start_after_the_update_keeps_every_level() {
         assert_eq!(got, level);
         assert!(near(settled.offset.k_db, k, 0.005), "{settled:?}");
         assert_eq!(settled.row, Some(100.0));
-        assert!(settled.notice && !settled.held);
+        assert!(settled.notice == Notice::LowerNumber && !settled.held);
         assert!(near(others_db(system(got, settled.offset)), old, 1e-9));
         // The output itself: at most a driver step quieter, never louder.
         let before = -5.33 + old + position_db(60.0);
@@ -142,7 +143,7 @@ fn a_linux_slider_under_a_percent_is_never_raised() {
     };
     assert_eq!(slider_at_or_below(-150.0, found), found);
     let settled = arrival.settle(Some(arrival.found)).unwrap();
-    assert_eq!((settled.row, settled.notice), (Some(60.0), false));
+    assert_eq!((settled.row, settled.notice), (Some(60.0), Notice::None));
 }
 
 // covers: S502, S507
@@ -169,7 +170,7 @@ fn what_the_output_cannot_go_down_to_stays_on_its_row() {
     let refused = update(100.0, -5.0, Some(60.0))
         .settle(Some(at(-5.0)))
         .unwrap();
-    assert_eq!((refused.row, refused.notice), (Some(60.0), false));
+    assert_eq!((refused.row, refused.notice), (Some(60.0), Notice::None));
 }
 
 // covers: S502
@@ -188,7 +189,7 @@ fn nothing_to_fold_writes_nothing() {
     let full = update(100.0, -5.33, Some(100.0));
     assert_eq!(full.lower(), None);
     let settled = full.settle(None).unwrap();
-    assert_eq!((settled.offset.k_db, settled.notice), (5.33, false));
+    assert_eq!((settled.offset.k_db, settled.notice), (5.33, Notice::None));
 
     let folded = Arrival {
         folded: true,
@@ -197,7 +198,7 @@ fn nothing_to_fold_writes_nothing() {
     assert_eq!(folded.lower(), None);
     let settled = folded.settle(None).unwrap();
     assert_eq!((settled.offset.k_db, settled.row), (-15.0, None));
-    assert!(!settled.notice);
+    assert_eq!(settled.notice, Notice::None);
 }
 
 // covers: S506, S502, S507
@@ -207,7 +208,7 @@ fn an_output_never_heard_through_its_row_is_not_written_and_gets_row_100() {
     assert_eq!(met.lower(), None);
     let settled = met.settle(None).unwrap();
     assert_eq!((settled.offset.k_db, settled.row), (18.0, Some(100.0)));
-    assert!(!settled.notice);
+    assert_eq!(settled.notice, Notice::None);
 }
 
 // covers: S502
@@ -216,7 +217,7 @@ fn an_output_at_row_0_is_left_as_it_is() {
     let silent = update(50.0, -5.0, Some(0.0));
     assert_eq!(silent.lower(), None);
     let settled = silent.settle(None).unwrap();
-    assert_eq!((settled.row, settled.notice), (None, false));
+    assert_eq!((settled.row, settled.notice), (None, Notice::None));
     assert!(near(settled.offset.k_db, position_db(50.0) + 5.0, 1e-9));
 }
 
@@ -226,7 +227,7 @@ fn an_old_master_at_0_takes_the_slider_to_0() {
     let muted = update(0.0, -5.0, Some(60.0));
     assert_eq!(muted.lower(), Some(Lower::Zero));
     let settled = muted.settle(Some(ZERO)).unwrap();
-    assert_eq!((settled.row, settled.notice), (Some(100.0), true));
+    assert_eq!((settled.row, settled.notice), (Some(100.0), Notice::Silent));
     assert_eq!(settled.offset, Offset::default());
     let master = Master {
         level: ZERO,
@@ -272,6 +273,51 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         for level in [position_db(52.0), found, position_db(48.0)] {
             let others = others_db(system(level, settled.offset));
             assert!(near(others, level, 1e-9), "{others} at {level}");
+        }
+    }
+}
+
+// covers: S507, S500
+#[test]
+fn a_first_start_found_silent_says_so_and_the_first_move_or_unmute_brings_the_others_in() {
+    let muted = |arrival| Arrival {
+        muted: true,
+        ..arrival
+    };
+    // Muted: folded as ever, but the notice names the silence.
+    let (level, settled) = fold(muted(update(27.0, -5.33, Some(60.0))));
+    assert_eq!(settled.notice, Notice::Silent);
+    let silent = Master {
+        muted: true,
+        ..system(level, settled.offset)
+    };
+    assert_eq!(silent.gains().others, 0.0);
+    let heard = others_db(system(level, settled.offset));
+    assert!(near(heard, position_db(27.0), 1e-9));
+
+    // Muted with nothing to fold.
+    let headphones = muted(update(100.0, -20.0, None));
+    assert_eq!(headphones.settle(None).unwrap().notice, Notice::Silent);
+
+    // At position 0: the first step up brings the others in at its own level.
+    let zero = Arrival {
+        found: ZERO,
+        ..update(27.0, 0.0, Some(60.0))
+    };
+    let settled = zero.settle(None).unwrap();
+    assert_eq!(settled.notice, Notice::Silent);
+    let heard = others_db(system(FLOOR, settled.offset));
+    assert!(near(heard, FLOOR, 1e-9));
+
+    // Only the first start after the update says it.
+    for before in [
+        Before::FreshInstall,
+        Before::Same(kept(-10.0)),
+        Before::Changed(kept(-10.0)),
+    ] {
+        for arrival in [zero, headphones] {
+            let later = Arrival { before, ..arrival };
+            assert_eq!(later.settle(None).unwrap().notice, Notice::None);
         }
     }
 }
@@ -402,7 +448,7 @@ fn a_first_start_found_at_0_moves_the_row_to_100_and_keeps_the_old_masters_gain(
     };
     assert_eq!(found(27.0).lower(), None);
     let settled = found(27.0).settle(None).unwrap();
-    assert_eq!((settled.row, settled.notice), (Some(100.0), false));
+    assert_eq!((settled.row, settled.notice), (Some(100.0), Notice::None));
 
     // Headphones at -20 dB, then one step up: the old master's gain, not full.
     let headphones = |saved| {
@@ -541,7 +587,7 @@ fn a_fresh_install_starts_at_row_100_and_no_offset() {
     let settled = fresh.settle(None).unwrap();
     assert_eq!(settled.offset, Offset::default());
     assert_eq!((settled.row, settled.held), (Some(100.0), false));
-    assert!(!settled.notice);
+    assert_eq!(settled.notice, Notice::None);
 }
 
 // covers: S503

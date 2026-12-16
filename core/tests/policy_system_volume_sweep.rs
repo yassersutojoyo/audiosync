@@ -168,6 +168,7 @@ impl Host {
         let arrival = Arrival {
             before: Before::Changed(self.saved),
             found: self.system.level(position),
+            muted: false,
             lowest_db: self.system.lowest(),
             folded,
             row,
@@ -188,6 +189,7 @@ impl Host {
         let arrival = Arrival {
             before: Before::Same(self.saved),
             found: self.master.level,
+            muted: false,
             lowest_db: self.system.lowest(),
             folded: true,
             row: self.row,
@@ -204,6 +206,7 @@ fn first_start(system: System, position: f64, master: f64, row: Option<f64>) -> 
     let arrival = Arrival {
         before: Before::Update { master },
         found: system.level(position),
+        muted: false,
         lowest_db: system.lowest(),
         folded: false,
         row,
