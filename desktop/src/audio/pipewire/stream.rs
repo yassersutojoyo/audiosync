@@ -58,7 +58,7 @@ const IDLE_INTERVAL: Duration = Duration::from_millis(10);
 
 /// The quantum asked for: PipeWire's default, so other apps' latency stays
 /// as it was.
-const NODE_LATENCY: &str = "1024/48000";
+pub(super) const NODE_LATENCY: &str = "1024/48000";
 
 /// The node's name, for the logs and for telling AudioSync's own streams
 /// apart from the apps'.

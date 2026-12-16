@@ -903,7 +903,9 @@ fn bind_node(
 
 /// AudioSync's own null sink (S477): low in priority, so the session
 /// manager never makes it the default by itself, and gone with the
-/// connection that made it.
+/// connection that made it. It asks for the capture's quantum, since on
+/// PipeWire 1.0.5 a player can go silent or crash after the capture changes
+/// the one it has there.
 fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
     let properties = pw::properties::properties! {
         "factory.name" => "support.null-audio-sink",
@@ -913,6 +915,7 @@ fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
         "audio.position" => "FL,FR",
         "priority.session" => "0",
         "priority.driver" => "0",
+        "node.latency" => super::stream::NODE_LATENCY,
         "object.linger" => "false",
     };
     core.create_object::<NodeProxy>("adapter", &properties).ok()

@@ -643,6 +643,63 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     );
 }
 
+// covers: S477
+// On PipeWire 1.0.5 a player goes silent, or crashes, when the capture joining
+// and leaving the own sink changes its quantum and it then moves away.
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_player_plays_on_after_each_session_in_the_own_sink() {
+    set_default("as-a");
+    let registry = Registry::start().unwrap();
+    let mut defaults = registry.sink_defaults();
+    let path = tone("sessions", 440.0, 0.5, 120.0);
+    let app = Player(detached(&format!("pw-play {}", path.display())));
+    if let Err(failure) = wait_until_in(app.0, "as-a") {
+        panic!("{failure}");
+    }
+    let short = Player(detached(
+        "pw-record --target as-a --latency 960 \
+         -P '{ stream.capture.sink = true node.dont-reconnect = true }' /dev/null",
+    ));
+    wait();
+    let mut peaks = Vec::new();
+    for round in 0..10 {
+        defaults
+            .set_default(graph::OWN_SINK, Role::Console)
+            .unwrap();
+        wait();
+        let ring = Ring::for_rate(SESSION_RATE).unwrap();
+        let (_control, processor) = equalizer();
+        let capture = stream::start_plan(
+            stream::Plan {
+                wiring: stream::Wiring::Links,
+                filter: Some(graph::Filter::Except(std::process::id())),
+                serial: None,
+            },
+            ring.writer().unwrap(),
+            processor,
+            Feeds::default(),
+        )
+        .unwrap();
+        wait();
+        drop(capture);
+        // The app moves the default about 20 ms after the capture ends.
+        std::thread::sleep(Duration::from_millis(10 * round));
+        defaults.set_default("as-a", Role::Console).unwrap();
+        wait();
+        let recorder = Recorder::start(&format!("session-{round}"));
+        wait();
+        let (heard, _) = recorder.finish();
+        peaks.push(heard.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())));
+    }
+    let alive = Path::new(&format!("/proc/{}", app.0)).exists();
+    drop(short);
+    assert!(
+        alive && peaks.iter().all(|&peak| peak > 0.1),
+        "after each session: {peaks:?}; the player still runs: {alive}"
+    );
+}
+
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn one_app_is_captured_alone_and_followed() {
