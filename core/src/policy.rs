@@ -25,6 +25,7 @@
 //! - [`zones`]: zones, their click plan and the migration from groups (S150, S245 to S248).
 //! - [`presets`]: speaker presets, their recall plan, the current-preset check and the migration from groups (S251 to S254).
 //! - [`remote`]: remote commands from AirPlay speakers (S273 to S279).
+//! - [`system_volume`]: the master as the default output's system volume: the offset of the other speakers, the fold, default changes and the mirror (S493 to S507).
 //! - [`wake_resume`]: resuming the player after a sleep (S465).
 //! - [`master_mute`]: the level the master's mute brings back (S429).
 
@@ -52,5 +53,6 @@ pub mod session;
 pub mod source;
 pub mod source_quit;
 pub mod speakers;
+pub mod system_volume;
 pub mod wake_resume;
 pub mod zones;

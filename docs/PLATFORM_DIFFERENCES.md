@@ -32,12 +32,13 @@ An app that's using a microphone, like a call, is left out of a whole-system str
 - **Linux:** the tray icon needs a desktop that shows StatusNotifier icons. Without one, AudioSync runs as a window only: closing the window quits, and a launch at sign-in opens the window. Clicking the icon opens the tray panel by the pointer, since the desktop doesn't say where the icon is, and on Wayland the desktop places the panel itself. A desktop that only shows the icon's menu keeps Open AudioSync in it.
 - **Linux on Wayland:** opening AudioSync while it already runs brings its window up, but maybe without the focus. Wayland only hands the focus over with a token the toolkit can't pass on yet.
 
-## Volume keys
+## Master and the volume keys
 
-Volume Keys Control AudioSync: Mac and Windows only. On Linux the desktop keeps the volume keys, so they change the desktop's volume and AudioSync's master stays where you set it. On Mac and Windows the switch takes the keys away from the system as soon as it's on, and Linux has no way to do that:
+Master is your computer's own volume on all three, so the volume keys, the system's slider and Master in AudioSync always show the same number. What differs is how each system gets there:
 
-- **Wayland:** an app only gets keys while its window has the focus. The one route to a key anywhere on the desktop is the [Global Shortcuts portal](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.GlobalShortcuts.html), where the app can only suggest a key and you pick it in the desktop's own dialog. The desktop's volume control already holds the volume keys, so you'd have to take them away from it by hand first. GNOME has the portal only [since GNOME 48](https://release.gnome.org/48/developers/), so GNOME 46 and 47 have no route at all.
-- **X11:** an app takes a key for the whole screen with `XGrabKey`, and that [fails with BadAccess](https://tronche.com/gui/x/xlib/input/XGrabKey.html) when another program holds the same key. GNOME and KDE hold the volume keys themselves. Watching the keys without taking them would move both volumes at once.
+- **Windows and Linux:** while everything you play streams, the system's default output is a silent one, so the keys and the system's slider move that one. AudioSync copies each move to your real speaker at once, and gives the silent output its old volume back when you stop. Your speaker keeps the last level you chose. Windows marks the changes AudioSync makes itself; PipeWire doesn't, so on Linux AudioSync compares each change with what it wrote last.
+- **Mac:** the default output stays your real speaker, so there's nothing to copy.
+- **An output whose volume can't be read:** on a Mac (some HDMI displays and aggregate devices) the keys do nothing in macOS, so AudioSync takes them, moves a Master of its own and shows its own volume pop-up. That's what Volume Keys Control AudioSync in the Mac's Settings is for. On Windows and Linux the silent output still has a volume, so the keys stay the system's and Master follows it. With no silent output there, Master is AudioSync's own and only its slider moves it.
 
 ## Permissions and the network
 

@@ -69,11 +69,12 @@ use audiosync_core::policy::source::AudioSource;
 use audiosync_core::policy::source_quit::{
     SourceQuitAction, SourceQuitWatch, Streaming, WhenSourceQuits,
 };
+use audiosync_core::policy::system_volume::{Level, Lower};
 use audiosync_core::policy::wake_resume::{self, Pending, Verdict};
 use audiosync_core::reader::{Reader, ReaderCounters};
 use audiosync_core::render::{RendererControl, STOP_FADE_CAP};
 use audiosync_core::ring::{Ring, RingWriter};
-use audiosync_core::volume::SharedGain;
+use audiosync_core::volume::{SharedGain, sanitize_position};
 
 use super::SESSION_RATE;
 use super::airplay::{AirPlayLink, AirPlaySpeakers, FeedSlot, SenderStarter, StartedSender};
@@ -110,10 +111,15 @@ use super::render::{Stall, StallSign, WakeCounts};
 use super::routing::{
     self, Captured, DirectPath, DirectReason, EndpointAudio, EndpointVolume, PlayedOn,
 };
+use super::system_master::{FoldSaver, MasterView, StoredMaster};
 use crate::debug_log::DebugLog;
 use crate::now_playing_card::Transport;
 
 pub(crate) mod device_volume;
+mod system_master;
+
+pub use system_master::MasterReading;
+use system_master::{Starting, SystemMaster};
 
 #[cfg(test)]
 mod log_lines_tests;
@@ -123,6 +129,8 @@ mod on_demand_feed_tests;
 mod pair_no_evidence_tests;
 #[cfg(test)]
 mod sleep_idle_tests;
+#[cfg(test)]
+mod system_master_tests;
 #[cfg(test)]
 mod wake_close_tests;
 
@@ -493,7 +501,7 @@ pub trait Driver: Send {
 
     /// The endpoints followed whose mute or volume Windows reported changed
     /// since the last call, each once however many notifications came.
-    fn endpoint_volume_changes(&mut self) -> Vec<String>;
+    fn endpoint_volume_changes(&mut self) -> Vec<VolumeChange>;
 
     /// The endpoint `id`'s mute and master volume, read now
     /// (`IAudioEndpointVolume::GetMute` and `GetMasterVolumeLevelScalar`):
@@ -509,10 +517,43 @@ pub trait Driver: Send {
     /// time.
     fn set_endpoint_level(&mut self, id: &str, level: f32) -> Result<(), BackendError>;
 
-    /// Unmutes the endpoint `id` (`SetMute(false)`): only the fix the user
-    /// clicks (S197). [`BackendError::NotResponding`] when Windows audio
-    /// didn't answer in time.
-    fn unmute_endpoint(&mut self, id: &str) -> Result<(), BackendError>;
+    /// Mutes or unmutes the endpoint `id` (`SetMute`): only the fix the user
+    /// clicks (S197) and the master where it is the system volume (S493).
+    /// [`BackendError::NotResponding`] when Windows audio didn't answer in
+    /// time.
+    fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError>;
+
+    /// The endpoint `id`'s own volume in dB beside its position and mute
+    /// (S499); an error where it can't be read.
+    fn master_reading(&mut self, _id: &str) -> Result<MasterReading, BackendError> {
+        Err(BackendError::UnsupportedFormat)
+    }
+
+    /// The fold's write (S502): lowers the endpoint `id`, whose level is
+    /// `found`, and returns the level it took.
+    fn lower_endpoint(
+        &mut self,
+        _id: &str,
+        _lower: Lower,
+        _found: Level,
+    ) -> Result<Level, BackendError> {
+        Err(BackendError::UnsupportedFormat)
+    }
+
+    /// The jack or port the output plays through, where the system tells and
+    /// keeps a volume for each (S506).
+    fn output_port(&self, endpoint: &Endpoint) -> Option<String> {
+        endpoint
+            .traits
+            .form_factor
+            .map(|form_factor| form_factor.to_string())
+    }
+
+    /// Where a write of `level` shows only later and without AudioSync's
+    /// tag, the level it will read as (S496).
+    fn level_reads_back(&self, _level: f32) -> Option<f32> {
+        None
+    }
 
     /// The active capture endpoints (input devices), as Windows describes
     /// them; [`input_sources`] decides which to offer.
@@ -554,6 +595,14 @@ pub trait Driver: Send {
     fn default_endpoints(&self) -> Option<Box<dyn DefaultEndpoints>> {
         None
     }
+}
+
+/// A followed endpoint whose mute or volume changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VolumeChange {
+    pub id: String,
+    /// Only AudioSync's own writes did it, as far as the system tells.
+    pub own: bool,
 }
 
 /// Output `id`'s gain: 0 while a calibration lets only `solo` be heard.
@@ -1009,6 +1058,8 @@ pub struct Controller<D: Driver> {
     device_volumes: device_volume::Followed,
     /// Each local output's remembered and found Windows level (S472).
     local_volumes: LocalVolumeMemory,
+    /// The master as the default output's system volume (S493).
+    system_master: SystemMaster,
     /// The outputs reported busy ([`BackendEvent::OutputBusy`]) that
     /// haven't played since or been switched off, each with the polls left
     /// before its next try ([`BUSY_RETRY_POLLS`]).
@@ -1295,6 +1346,7 @@ impl<D: Driver> Controller<D> {
             mix_checked: None,
             device_volumes: device_volume::Followed::default(),
             local_volumes: LocalVolumeMemory::default(),
+            system_master: SystemMaster::default(),
             busy: BTreeMap::new(),
             unplayable: BTreeSet::new(),
             stalled: BTreeMap::new(),
@@ -1492,6 +1544,12 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.default_output = Some((endpoints, store));
+        self.put_back_stand_in();
+    }
+
+    /// Has a fold of the master saved by `saver` right after its write (S502).
+    pub fn set_fold_saver(&mut self, saver: FoldSaver) {
+        self.system_master.fold_saver = Some(saver);
     }
 
     /// Leaves Windows' default output, apps' outputs and the outputs' own
@@ -2066,11 +2124,18 @@ impl<D: Driver> Controller<D> {
                 || !self.enabled_airplay().is_empty()
                 || self.cast_enabled().is_some());
         let fading = !self.retiring.is_empty();
-        let Some((endpoints, store)) = self.default_output.as_mut() else {
+        let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
-        let switch = &mut self.default_switch;
-        let chosen = self.policy.enabled_ids();
+        // Out of the controller while the mirror's start uses it.
+        let mut switch = std::mem::take(&mut self.default_switch);
+        let chosen: Vec<String> = self
+            .policy
+            .enabled_ids()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let chosen: Vec<&str> = chosen.iter().map(String::as_str).collect();
         let due = self
             .default_checked
             .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
@@ -2085,16 +2150,32 @@ impl<D: Driver> Controller<D> {
             switch.restore(endpoints.as_mut(), store.as_mut(), keep)
         } else if !switch.engaged() {
             self.default_checked = Some(Instant::now());
-            switch.engage(endpoints.as_mut(), store.as_mut(), &chosen)
+            switch.engage(
+                endpoints.as_mut(),
+                store.as_mut(),
+                &mut Starting(self),
+                &chosen,
+            )
         } else if due {
             self.default_checked = Some(Instant::now());
-            switch.check(endpoints.as_mut(), store.as_mut(), &chosen)
+            switch.check(
+                endpoints.as_mut(),
+                store.as_mut(),
+                &mut Starting(self),
+                &chosen,
+            )
         } else {
             Vec::new()
         };
+        self.default_output = Some((endpoints, store));
+        self.default_switch = switch;
+        if !lines.is_empty() {
+            self.system_master.check_soon();
+        }
         for line in lines {
             self.log.log(|| line);
         }
+        self.put_back_stand_in();
     }
 
     /// The outputs that get no copy, since the original plays there
@@ -2565,6 +2646,10 @@ impl<D: Driver> Controller<D> {
         });
         // A device that came back is read afresh; one gone is let go.
         self.follow_device_volumes();
+        self.system_master.check_soon();
+        if !self.system_master.streams() {
+            self.sync_master(false);
+        }
         (changed, Ok(()))
     }
 
@@ -2851,6 +2936,7 @@ impl<D: Driver> Controller<D> {
             let current = self.driver.endpoint_volume(&endpoint.id);
             let current = current.ok().map(|volume| f64::from(volume.level));
             if !self.leaves_system_outputs
+                && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
                 let set = self.driver.set_endpoint_level(&endpoint.id, level as f32);
@@ -3694,6 +3780,34 @@ impl<D: Driver> Controller<D> {
                         self.policy.params(&id).delay_frames
                     )
                 });
+            }
+        }
+    }
+
+    /// Gives every output but the one the master drives the gain of the
+    /// master position `position`.
+    fn set_others_master(&mut self, position: f64) {
+        let before = self.policy.master();
+        if self.policy.set_master(position) {
+            for id in self.playing_ids() {
+                self.apply_gain(&id);
+            }
+            let master = self.policy.master();
+            if let Some(airplay) = self.airplay.as_mut()
+                && master != before
+            {
+                airplay.set_master(master);
+            }
+            if let Some(cast) = self.cast.as_mut() {
+                cast.set_master(master);
+            }
+            let after = self.policy.master();
+            if after != before {
+                let now = Instant::now();
+                self.volume_moves.insert(VolumeMove::Master, now);
+                for id in self.playing_ids() {
+                    self.volume_moves.insert(VolumeMove::Output(id), now);
+                }
             }
         }
     }
@@ -5265,7 +5379,14 @@ impl<D: Driver> Controller<D> {
             }
             // Off the regular check a stream may not have moved yet, and an
             // app taken by process loopback could then reach the endpoint too.
-            if report || route.as_ref().is_some_and(|route| route.apps.is_empty()) {
+            // With no endpoint to take, process loopback alone can't double.
+            let left = route.is_none()
+                && self.system_endpoint.is_none()
+                && self.routing.route.as_ref().is_some_and(|old| {
+                    let default = endpoints.iter().find(|endpoint| endpoint.is_default);
+                    default.is_none_or(|endpoint| endpoint.id != old.endpoint)
+                });
+            if report || left || route.as_ref().is_some_and(|route| route.apps.is_empty()) {
                 self.route_system(route);
             }
         }
@@ -5321,6 +5442,9 @@ impl<D: Driver> Controller<D> {
                 ),
                 None => "whole system: captured by process loopback without AudioSync".to_owned(),
             });
+            // No copy starts there until the capture has left it.
+            let old = self.routing.route.take().map(|old| old.endpoint);
+            self.routing.leaving = old.filter(|_| route.is_none());
             self.routing.route = route;
         }
     }
@@ -5521,6 +5645,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.end_session();
         self.sync_app_output(true);
         self.sync_default_output(moves_default(Some(source)));
+        self.sync_master(true);
         self.log
             .log(|| format!("starting: capturing {}", describe_source(source)));
         let started = match self.begin_session(source) {
@@ -5568,6 +5693,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.put_back_local_volumes();
         self.sync_app_output(true);
         self.sync_default_output(false);
+        self.sync_master(false);
         self.sync_call_listeners();
         self.airplay_streaming(false);
         self.release_busy();
@@ -5600,6 +5726,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         for line in lines {
             self.log.log(|| format!("Windows session ends: {line}"));
         }
+        self.put_back_stand_in();
         if self.app_output.is_some() {
             self.app_said.push("gone");
             self.restore_apps("Windows session ends: ");
@@ -5644,6 +5771,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
             let state = if enabled { "on" } else { "off" };
             format!("output {} switched {state}", label(&self.names, id))
         });
+        if enabled && !self.policy.has_settings(id) {
+            self.give_first_row(id, false);
+        }
         self.policy.set_enabled(id, enabled);
         // Switched off, a busy or stalled output no longer waits for its
         // device: switched on again, it is tried at once.
@@ -5762,29 +5892,47 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn set_master_volume(&mut self, position: f64) {
-        let before = self.policy.master();
-        if self.policy.set_master(position) {
-            for id in self.playing_ids() {
-                self.apply_gain(&id);
-            }
-            let master = self.policy.master();
-            if let Some(airplay) = self.airplay.as_mut()
-                && master != before
-            {
-                airplay.set_master(master);
-            }
-            if let Some(cast) = self.cast.as_mut() {
-                cast.set_master(master);
-            }
-            let after = self.policy.master();
-            if after != before {
-                let now = Instant::now();
-                self.volume_moves.insert(VolumeMove::Master, now);
-                for id in self.playing_ids() {
-                    self.volume_moves.insert(VolumeMove::Output(id), now);
-                }
-            }
+        if let Some(position) = sanitize_position(position) {
+            self.move_master(position);
         }
+    }
+
+    fn mute_master(&mut self, muted: bool) {
+        self.mute_system_master(muted);
+    }
+
+    fn master_view(&self) -> MasterView {
+        self.system_master_view()
+    }
+
+    fn dismiss_master_notice(&mut self) {
+        self.close_master_notice();
+    }
+
+    fn in_app_master(&self) -> f64 {
+        self.system_master.in_app
+    }
+
+    fn stored_master(&self) -> Option<StoredMaster> {
+        self.system_master.stored()
+    }
+
+    fn set_stored_master(&mut self, stored: Option<StoredMaster>) {
+        self.system_master.restore(stored);
+    }
+
+    fn restore_in_app_master(&mut self, position: f64) {
+        if let Some(position) = sanitize_position(position) {
+            self.take_in_app_master(position);
+        }
+    }
+
+    fn follow_volumes(&mut self) {
+        // A jack's change comes with the outputs', before or after its volume.
+        self.refresh_if_needed(false);
+        self.follow_port();
+        self.read_device_volume_changes();
+        self.settle_late_writes();
     }
 
     fn set_zone_volumes(&mut self, zones: ZoneVolumes) {
@@ -5805,7 +5953,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn master_volume(&self) -> f64 {
-        self.policy.master()
+        self.shown_master()
     }
 
     fn set_equalizer(&mut self, settings: EqSettings) {
@@ -5867,7 +6015,14 @@ impl<D: Driver> AudioBackend for Controller<D> {
                 Ok(())
             };
         };
+        let unmet = enabled && !airplay.has_settings(id);
         let result = airplay.set_enabled(id, enabled);
+        if unmet && result.is_ok() {
+            self.give_first_row(id, true);
+        }
+        let Some(airplay) = self.airplay.as_mut() else {
+            return result;
+        };
         // An off and on inside one poll still reaches the policy (S482).
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
@@ -6514,6 +6669,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
         self.sync_default_output(moves_default(self.running_source().as_ref()));
+        self.sync_master(self.running_source().is_some());
         // Before the outputs, so one a captured app plays on is held out in
         // this pass (S470).
         let now = Instant::now();
@@ -6545,7 +6701,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         // Outputs that couldn't start were turned off; then what Windows
         // reported of the followed outputs' own volumes.
         self.follow_device_volumes();
+        self.follow_port();
         self.read_device_volume_changes();
+        self.settle_late_writes();
         self.follow_mix_apps(now);
         self.log_status_if_due(now);
         self.log_levels_if_due(now);
@@ -6559,11 +6717,13 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         let events = std::mem::take(&mut self.pending);
         // A device volume that changed is logged when its decision changes
-        // (S201), so its event isn't.
-        for event in events
-            .iter()
-            .filter(|event| !matches!(event, BackendEvent::DeviceVolumeChanged { .. }))
-        {
+        // (S201), so its event isn't; nor is every step of the master.
+        for event in events.iter().filter(|event| {
+            !matches!(
+                event,
+                BackendEvent::DeviceVolumeChanged { .. } | BackendEvent::MasterChanged
+            )
+        }) {
             self.log
                 .log(|| format!("event: {}", describe_event(event, &self.names)));
         }
@@ -7153,6 +7313,7 @@ fn describe_stop(reason: &StopReason) -> String {
 fn describe_event(event: &BackendEvent, names: &BTreeMap<String, String>) -> String {
     match event {
         BackendEvent::OutputsChanged => "the outputs changed".to_owned(),
+        BackendEvent::MasterChanged => "the master changed".to_owned(),
         BackendEvent::OutputLost { id } => format!("output {} lost", label(names, id)),
         BackendEvent::OutputFailed { id, error } => {
             format!("output {} failed: {error}", label(names, id))
@@ -7845,7 +8006,10 @@ mod tests {
         // An update relaunches the app as it quits, so its output can be put back at once.
         backend.quit_app(PLAYER_PID);
         backend.add_silent_app(RELAUNCHED, "player.exe");
-        assert_eq!(backend.poll(), [BackendEvent::SwitchedToSystem]);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::MasterChanged, BackendEvent::SwitchedToSystem]
+        );
         poll_quietly(&mut backend, 1);
         let log = calls.borrow().clone();
         let at = |prefix: &str| {
@@ -10380,7 +10544,10 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
 
         backend.fail_listing(None);
-        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::MasterChanged, BackendEvent::OutputsChanged]
+        );
         let outputs = backend.list_outputs().unwrap();
         assert!(
             outputs
@@ -13685,7 +13852,10 @@ mod tests {
         let mut backend = backend();
         backend.list_outputs().unwrap();
         backend.set_default_output(HEADPHONES);
-        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::MasterChanged, BackendEvent::OutputsChanged]
+        );
         assert!(backend.poll().is_empty());
     }
 
@@ -13699,7 +13869,11 @@ mod tests {
         let delays = [SPEAKERS, HEADPHONES].map(|id| delay_frames(&backend, id));
         let captures = backend.driver().capture_attempts();
         backend.set_default_output(HEADPHONES);
-        assert_eq!(backend.poll(), [BackendEvent::OutputsChanged]);
+        // The line under the master names the default output.
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputsChanged, BackendEvent::MasterChanged]
+        );
         poll_quietly(&mut backend, 10);
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
         assert_eq!(starts_of(&backend, SPEAKERS), 1);
@@ -14691,6 +14865,25 @@ mod tests {
                 backend.driver().capture_routes()
             );
         }
+    }
+
+    /// The new default is an output AudioSync plays on, so no endpoint is
+    /// left to capture: the capture leaves the old one at once.
+    // covers: S480
+    #[cfg(windows)]
+    #[test]
+    fn a_default_moved_to_an_output_audiosync_plays_on_moves_the_capture_at_once() {
+        let mut backend = routed_to_the_speakers();
+        backend.poll();
+        backend.set_default_output(HEADPHONES);
+        backend.move_session(PLAYER_PID, SPEAKERS, HEADPHONES);
+        backend.poll();
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&None),
+            "{:?}",
+            backend.driver().capture_routes()
+        );
     }
 
     /// Windows' notice of a new default can come before the player's stream

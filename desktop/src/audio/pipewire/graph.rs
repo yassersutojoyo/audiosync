@@ -6,6 +6,9 @@
 //! without a daemon.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use audiosync_core::policy::system_volume::{LATE_WRITE, Level, position_db};
 
 use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::outputs::{
@@ -47,6 +50,8 @@ pub struct Node {
     pub running: bool,
     /// An output's own mute and volume, once its `Props` param came.
     pub volume: Option<EndpointVolume>,
+    /// Its loudest channel volume, which is above 1 past 100 %.
+    pub loudest: f32,
     /// The rate and channels its `Format` param last said.
     pub format: Option<(u32, u16)>,
 }
@@ -644,17 +649,109 @@ impl Filter {
 /// An output's mute and volume from its `Props` param: the loudest channel,
 /// on the cubic scale desktop sliders show.
 pub fn endpoint_volume(muted: bool, channel_volumes: &[f32]) -> EndpointVolume {
-    let linear = channel_volumes.iter().copied().fold(0.0_f32, f32::max);
     EndpointVolume {
         muted,
-        level: linear.max(0.0).cbrt().min(1.0),
+        level: loudest(channel_volumes).cbrt().min(1.0),
     }
+}
+
+pub fn loudest(channel_volumes: &[f32]) -> f32 {
+    channel_volumes.iter().copied().fold(0.0_f32, f32::max)
 }
 
 /// The linear channel volume for a slider `level`.
 pub fn linear_volume(level: f32) -> f32 {
     let level = level.clamp(0.0, 1.0);
     level * level * level
+}
+
+/// The balance between an output's channels, which every level set keeps.
+/// Learned from the user's changes alone: what the device makes of AudioSync's
+/// own writes, rounded or late, would let it drift.
+#[derive(Debug, Default)]
+pub struct Balance {
+    /// The last channel volumes that weren't all 0.
+    channels: Vec<f32>,
+    last: Vec<f32>,
+    written: Option<(Instant, Vec<f32>)>,
+}
+
+impl Balance {
+    /// The output reads `volumes`.
+    pub fn seen(&mut self, volumes: &[f32], now: Instant) {
+        if self.last == volumes {
+            return;
+        }
+        self.last = volumes.to_vec();
+        let ours = self.recent(now).is_some();
+        let heard = volumes.iter().any(|volume| *volume > 0.0);
+        if self.channels.len() != volumes.len() || (heard && !ours) {
+            self.channels = volumes.to_vec();
+        }
+    }
+
+    /// The last write, while it may still show.
+    fn recent(&self, now: Instant) -> Option<&Vec<f32>> {
+        let (at, channels) = self.written.as_ref()?;
+        (now.duration_since(*at) <= LATE_WRITE).then_some(channels)
+    }
+
+    /// The channel volumes to write for the slider `level`: as they are when
+    /// they read as it already, also above 100 %.
+    pub fn write(&mut self, level: f32, now: Instant) -> Vec<f32> {
+        let stands = self.recent(now).unwrap_or(&self.last);
+        let same = (endpoint_volume(false, stands).level - level).abs() < 1e-6;
+        let channels = if same && !stands.is_empty() {
+            stands.clone()
+        } else {
+            balanced(&self.channels, level)
+        };
+        self.written = Some((now, channels.clone()));
+        channels
+    }
+
+    #[cfg(test)]
+    pub fn at(&self, level: f32) -> Vec<f32> {
+        balanced(&self.channels, level)
+    }
+}
+
+/// The channel volumes that put the loudest at the slider `level` and keep
+/// the ratio of `balance`, the last ones that weren't all 0.
+fn balanced(balance: &[f32], level: f32) -> Vec<f32> {
+    let linear = linear_volume(level);
+    let loudest = loudest(balance);
+    if loudest <= 0.0 {
+        return vec![linear; balance.len().max(1)];
+    }
+    balance
+        .iter()
+        .map(|channel| channel / loudest * linear)
+        .collect()
+}
+
+/// The slider level a write of `level` reads as.
+pub fn reads_back(level: f32) -> f32 {
+    endpoint_volume(false, &[linear_volume(level)]).level
+}
+
+/// A slider level with its 20 log10 of the channel volume (S499).
+pub fn system_level(level: f32) -> Level {
+    let position = f64::from(level);
+    Level {
+        position,
+        db: position_db(position * 100.0),
+    }
+}
+
+/// [`system_level`] of an output whose loudest channel volume is `loudest`:
+/// past 100 % the slider stops and the dB go on.
+pub fn heard_level(level: f32, loudest: f32) -> Level {
+    let mut heard = system_level(level);
+    if loudest > 1.0 {
+        heard.db = 20.0 * f64::from(loudest).log10();
+    }
+    heard
 }
 
 #[cfg(test)]
@@ -1206,6 +1303,71 @@ mod tests {
         assert!(audio[0].virtual_device);
         assert!(!audio[0].audible());
         assert_eq!(graph.session_pids(&processes), [50, 51, 60, 61]);
+    }
+
+    // covers: S499, S496
+    #[test]
+    fn a_written_slider_reads_back_as_predicted_and_in_the_db_of_its_channel_volume() {
+        for percent in 0..=100_u8 {
+            let level = f32::from(percent) / 100.0;
+            let read = endpoint_volume(false, &[linear_volume(level); 2]).level;
+            assert_eq!(reads_back(level), read);
+            let db = 20.0 * f64::from(linear_volume(level)).log10();
+            let reading = system_level(read);
+            assert!(percent == 0 || (reading.db - db).abs() < 1e-3, "{percent}");
+        }
+    }
+
+    // covers: S496
+    #[test]
+    fn a_level_set_keeps_the_balance_of_the_channels() {
+        assert_eq!(balanced(&[0.5, 0.125], 1.0), [1.0, 0.25]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.5), [0.125, 0.03125]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.0), [0.0, 0.0]);
+        assert_eq!(balanced(&[0.0, 0.0], 1.0), [1.0, 1.0]);
+        assert_eq!(balanced(&[], 1.0), [1.0]);
+    }
+
+    // covers: S496
+    #[test]
+    fn the_balance_is_learned_from_the_user_and_never_from_a_write_of_ours() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        balance.seen(&[0.5, 0.125], start);
+        assert_eq!(balance.write(0.01, start), [1e-6, 2.5e-7]);
+        // The device rounds the quiet channel to 0, and says so twice.
+        let later = start + LATE_WRITE * 2;
+        balance.seen(&[1e-6, 0.0], start);
+        balance.seen(&[1e-6, 0.0], later);
+        assert_eq!(balance.write(1.0, later), [1.0, 0.25]);
+        let user = later + LATE_WRITE * 2;
+        balance.seen(&[0.25, 0.5], user);
+        assert_eq!(balance.write(1.0, user), [0.5, 1.0]);
+    }
+
+    // covers: S498
+    #[test]
+    fn a_level_the_channels_already_read_as_writes_them_as_they_are() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        let over = [3.375, 1.0];
+        balance.seen(&over, start);
+        assert_eq!(balance.write(1.0, start), over);
+        let lower = balance.write(0.5, start);
+        assert!((lower[0] - 0.125).abs() < 1e-6, "{lower:?}");
+        // The last write counts before it shows, and no longer than that.
+        assert_eq!(balance.write(0.5, start), lower);
+        assert_eq!(balance.write(1.0, start)[0], 1.0);
+        assert_eq!(balance.write(1.0, start + LATE_WRITE * 2), over);
+    }
+
+    // covers: S499
+    #[test]
+    fn past_100_percent_the_slider_stops_and_the_decibels_go_on() {
+        let over = heard_level(1.0, 3.375);
+        assert_eq!(over.position, 1.0);
+        assert!((over.db - 10.57).abs() < 0.01, "{}", over.db);
+        assert_eq!(heard_level(0.5, 0.125), system_level(0.5));
     }
 
     #[test]

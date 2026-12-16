@@ -855,7 +855,7 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
     assert_eq!(registry.volume_changes(), ["as-a"]);
     assert!(volume_of(&registry, "as-a").muted);
-    registry.unmute("as-a").unwrap();
+    registry.set_mute("as-a", false).unwrap();
     wait();
     assert!(!volume_of(&registry, "as-a").muted);
     registry.set_level("as-a", 0.5).unwrap();
@@ -863,6 +863,98 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     let level = volume_of(&registry, "as-a").level;
     assert!((level - 0.5).abs() < 0.01, "level {level}");
     registry.set_level("as-a", 1.0).unwrap();
+    wait();
+}
+
+/// The default output is found muted or at 0, then the desktop unmutes or
+/// raises AudioSync's own sink in its place.
+// covers: S495, S496, S497
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    set_default("as-a");
+    let speaker = node_id("as-a").to_string();
+    for muted in [true, false] {
+        run("wpctl", &["set-volume", &speaker, "0.7"]);
+        if muted {
+            run("wpctl", &["set-mute", &speaker, "1"]);
+        } else {
+            run("wpctl", &["set-volume", &speaker, "0"]);
+        }
+        wait();
+        let mut backend = super::open().unwrap();
+        wait();
+        let endpoints = backend.driver_default_endpoints().expect("the own seam");
+        backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+        backend.list_outputs().unwrap();
+        for id in ["as-a", "as-b"] {
+            backend.set_output_enabled(id, true).unwrap();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let settle = |backend: &mut super::driver::PipeWireBackend| {
+            for _ in 0..4 {
+                wait();
+                backend.poll();
+            }
+        };
+        settle(&mut backend);
+        let own = node_id(graph::OWN_SINK).to_string();
+        let observer = Registry::start().unwrap();
+        wait();
+        let found = volume_of(&observer, graph::OWN_SINK);
+        assert_eq!((found.muted, found.level > 0.0), (muted, muted));
+        if muted {
+            run("wpctl", &["set-mute", &own, "0"]);
+        } else {
+            run("wpctl", &["set-volume", &own, "0.7"]);
+        }
+        settle(&mut backend);
+        let heard = volume_of(&observer, "as-a");
+        assert!(
+            !heard.muted && (heard.level - 0.7).abs() < 0.01,
+            "{heard:?}"
+        );
+        backend.stop();
+        settle(&mut backend);
+        let left = volume_of(&observer, "as-a");
+        assert!(!left.muted && (left.level - 0.7).abs() < 0.01, "{left:?}");
+    }
+    run("wpctl", &["set-volume", &speaker, "1"]);
+    wait();
+}
+
+// covers: S496
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_level_set_on_an_output_keeps_its_balance() {
+    let registry = Registry::start().unwrap();
+    let id = node_id("as-b").to_string();
+    let props = "{ channelVolumes: [ 0.5, 0.125 ] }";
+    run("pw-cli", &["set-param", &id, "Props", props]);
+    wait();
+    // Through 0, where the channels are equal.
+    for level in [0.0, 1.0] {
+        registry.set_level("as-b", level).unwrap();
+        wait();
+    }
+    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[&id])).unwrap();
+    let volumes = &objects[0]["info"]["params"]["Props"][0]["channelVolumes"];
+    let [left, right] = [0, 1].map(|channel| volumes[channel].as_f64().unwrap());
+    assert!(
+        (left - 1.0).abs() < 0.01 && (right - 0.25).abs() < 0.01,
+        "{volumes}"
+    );
+    run(
+        "pw-cli",
+        &[
+            "set-param",
+            &id,
+            "Props",
+            "{ channelVolumes: [ 1.0, 1.0 ] }",
+        ],
+    );
     wait();
 }
 

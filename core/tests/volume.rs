@@ -203,7 +203,7 @@ mod airplay_device_level {
                             volume: Some(value),
                         }],
                         zones: Vec::new(),
-                        master: 100.0,
+                        master: Some(100.0),
                         gains_db: [0.0; 10],
                     }
                     .sanitized();

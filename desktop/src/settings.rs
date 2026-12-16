@@ -65,6 +65,11 @@ use crate::audio::default_output::Record as DefaultRecord;
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::default_output::RecordStore;
 use crate::audio::local_volume::LocalVolumes;
+#[cfg(any(windows, target_os = "linux", test))]
+use crate::audio::system_master::FoldSaver;
+use crate::audio::system_master::StoredMaster;
+#[cfg(test)]
+use crate::audio::system_master::UnmuteLevels;
 use crate::data_folder;
 use crate::remote::RemoteSettings;
 use crate::ui_model::{UpdateRecord, WindowFrame, WindowPlace};
@@ -362,8 +367,10 @@ pub struct SavedPreset {
     pub members: Vec<SavedPresetMember>,
     #[serde(deserialize_with = "entries_that_read")]
     pub zones: Vec<SavedPresetZone>,
-    #[serde(deserialize_with = "number_or_nan")]
-    pub master_volume: f64,
+    /// Null for a preset saved with the master as the system volume (spec
+    /// S251); versions before that read it as 100.
+    #[serde(deserialize_with = "number_or_null")]
+    pub master_volume: Option<f64>,
     /// Band 0 (32 Hz) to band 9 (16 kHz), in dB; an entry without ten is
     /// skipped when read, and a gain that isn't a number reads as 0 dB.
     #[serde(deserialize_with = "ten_gains")]
@@ -381,7 +388,7 @@ impl Default for SavedPreset {
             name: String::new(),
             members: Vec::new(),
             zones: Vec::new(),
-            master_volume: DEFAULT_MASTER_POSITION,
+            master_volume: Some(DEFAULT_MASTER_POSITION),
             gains_db: [0.0; BAND_COUNT],
             reference_member: false,
         }
@@ -915,9 +922,6 @@ pub struct Settings {
     /// Settings > Check for Updates Automatically (spec S305), on by default.
     #[serde(deserialize_with = "bool_or_true")]
     pub check_updates_automatically: bool,
-    /// Settings > Volume Keys Control AudioSync (spec S429), on by default.
-    #[serde(deserialize_with = "bool_or_true")]
-    pub volume_keys: bool,
     /// Settings > Resume Playback After Sleep (spec S465), off by default.
     #[serde(deserialize_with = "bool_or_false")]
     pub resume_after_sleep: bool,
@@ -952,6 +956,10 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub local_volumes: LocalVolumes,
+    /// The master as the default output's system volume (spec S506); none
+    /// in a file from before it was.
+    #[serde(default, deserialize_with = "master_or_fresh")]
+    pub system_master: Option<StoredMaster>,
     /// The fields this build doesn't know, written back as read so a newer
     /// build's settings survive a downgrade or a restored copy (S212).
     #[serde(flatten)]
@@ -963,6 +971,14 @@ pub struct Settings {
 fn number_or_nan<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(value.as_f64().unwrap_or(f64::NAN))
+}
+
+/// [`number_or_nan`], or `None` for a null.
+fn number_or_null<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<f64>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok((!value.is_null()).then(|| value.as_f64().unwrap_or(f64::NAN)))
 }
 
 /// The stored gains, NaN for each that isn't a number, which `settings`
@@ -1004,6 +1020,16 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// A damaged master is a fresh install's, not an update's: an update would
+/// fold the volume down once more (spec S502).
+fn master_or_fresh<'de, D>(deserializer: D) -> Result<Option<StoredMaster>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_else(|_| Some(StoredMaster::default())))
 }
 
 pub(crate) fn bool_or_false<'de, D: serde::Deserializer<'de>>(
@@ -1108,13 +1134,13 @@ impl Default for Settings {
             cast_found_ids: BTreeMap::new(),
             cast_on: None,
             check_updates_automatically: true,
-            volume_keys: true,
             resume_after_sleep: false,
             last_update_check: None,
             update_record: None,
             default_output: None,
             app_output: None,
             local_volumes: LocalVolumes::default(),
+            system_master: Some(StoredMaster::default()),
             other_fields: BTreeMap::new(),
         }
     }
@@ -1450,13 +1476,13 @@ impl Settings {
                 .collect(),
             cast_on: self.cast_on.filter(|id| usable_id(id)),
             check_updates_automatically: self.check_updates_automatically,
-            volume_keys: self.volume_keys,
             resume_after_sleep: self.resume_after_sleep,
             last_update_check: self.last_update_check,
             update_record: self.update_record,
             default_output: self.default_output,
             app_output: self.app_output,
             local_volumes: self.local_volumes.clamped(),
+            system_master: self.system_master.map(StoredMaster::clamped),
             // Capped as every list is, so a damaged file's thousands of stray keys aren't carried on.
             other_fields: self.other_fields.into_iter().take(MAX_ENTRIES).collect(),
         }
@@ -1663,13 +1689,13 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("cast_found_ids", Value::is_object),
         ("cast_on", reads::<Option<String>>),
         ("check_updates_automatically", Value::is_boolean),
-        ("volume_keys", Value::is_boolean),
         ("resume_after_sleep", Value::is_boolean),
         ("last_update_check", reads::<Option<u64>>),
         ("update_record", reads::<Option<UpdateRecord>>),
         ("default_output", reads::<Option<DefaultRecord>>),
         ("app_output", reads::<Option<AppRecord>>),
         ("local_volumes", reads::<LocalVolumes>),
+        ("system_master", reads::<Option<StoredMaster>>),
     ];
     let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
@@ -2015,6 +2041,29 @@ impl RecordStore for DefaultRecordFile {
     }
 }
 
+/// Writes a fold's master and row into the settings file at `path` (S502),
+/// as [`DefaultRecordFile`] does its record.
+#[cfg(any(windows, target_os = "linux", test))]
+pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
+    Box::new(move |master, row| {
+        let Some(path) = &path else {
+            return Err("there is no settings file".to_owned());
+        };
+        let file = SettingsFile::at(path.clone());
+        let mut settings = match file.load() {
+            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
+            (_, Loaded::Ignored(reason)) => return Err(reason),
+        };
+        if let Some(output) = &master.output {
+            settings.outputs.entry(output.clone()).or_default().volume = row;
+        }
+        settings.system_master = Some(master.clone());
+        file.save(&settings)
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    })
+}
+
 /// The settings file as the store of S471's restore record, as
 /// [`DefaultRecordFile`] keeps S469's.
 #[cfg(windows)]
@@ -2197,7 +2246,7 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: 70.0,
                 }],
-                master_volume: 80.0,
+                master_volume: Some(80.0),
                 gains_db: [1.0; BAND_COUNT],
                 reference_member: true,
             }],
@@ -2231,7 +2280,6 @@ mod tests {
             )]),
             cast_on: Some("4a1f9d2e-7b3c-4e8a-9f60-1c2d3e4f5a6b".to_owned()),
             check_updates_automatically: false,
-            volume_keys: false,
             resume_after_sleep: true,
             last_update_check: Some(1_800_000_000),
             update_record: Some(UpdateRecord {
@@ -2242,6 +2290,7 @@ mod tests {
                 console: "{0.0.0.00000000}.speakers".to_owned(),
                 multimedia: "{0.0.0.00000000}.speakers".to_owned(),
                 silent: "{0.0.0.00000000}.cable".to_owned(),
+                stand_in: None,
             }),
             app_output: Some(AppRecord {
                 silent: crate::audio::app_output::render_interface("{0.0.0.00000000}.cable"),
@@ -2260,6 +2309,23 @@ mod tests {
                 found: BTreeMap::from([("cx".to_owned(), 0.18)]),
                 left: BTreeMap::from([("cx".to_owned(), 0.18)]),
             },
+            system_master: Some(StoredMaster {
+                port: Some("1".to_owned()),
+                unmute: UnmuteLevels {
+                    outputs: [("speakers/1".to_owned(), 64.0)].into(),
+                    last: Some(64.0),
+                },
+                output: Some("cx".to_owned()),
+                system_volume: true,
+                k_db: -3.0,
+                anchor_db: -9.5,
+                gain_db: Some(-12.25),
+                position: 0.38,
+                silent: true,
+                fold_unread: true,
+                folded: BTreeSet::from(["cx".to_owned()]),
+                notice_shown: true,
+            }),
             other_fields: BTreeMap::new(),
         }
     }
@@ -2512,7 +2578,7 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: 40.0,
                 }],
-                master_volume: 80.0,
+                master_volume: Some(80.0),
                 gains_db: [0.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 12.0],
                 reference_member: false,
             }]
@@ -2582,7 +2648,7 @@ mod tests {
         assert_eq!(zone_volumes, [("g1", 100.0), ("g2", 60.0)]);
         assert_eq!(
             (preset[0].master_volume, preset[0].gains_db),
-            (70.0, [1.0; 10])
+            (Some(70.0), [1.0; 10])
         );
         let json = migrated.to_json();
         assert!(json.contains("\"speaker_presets_migrated\": true"));
@@ -2762,13 +2828,13 @@ mod tests {
             cast_found_ids,
             cast_on,
             check_updates_automatically,
-            volume_keys,
             resume_after_sleep,
             last_update_check,
             update_record,
             default_output,
             app_output,
             local_volumes,
+            system_master,
             release_when_quiet,
             release_minutes,
             other_fields: _,
@@ -2812,13 +2878,13 @@ mod tests {
             check_updates_automatically,
             default.check_updates_automatically
         );
-        assert_ne!(volume_keys, default.volume_keys);
         assert_ne!(resume_after_sleep, default.resume_after_sleep);
         assert_ne!(last_update_check, default.last_update_check);
         assert_ne!(update_record, default.update_record);
         assert_ne!(default_output, default.default_output);
         assert_ne!(app_output, default.app_output);
         assert_ne!(local_volumes, default.local_volumes);
+        assert_ne!(system_master, default.system_master);
         assert_ne!(release_when_quiet, default.release_when_quiet);
         assert_ne!(release_minutes, default.release_minutes);
     }
@@ -2976,14 +3042,30 @@ mod tests {
         assert!(matches!(found, Loaded::Read { adjusted: true, .. }));
     }
 
+    // covers: S505
+    #[test]
+    fn a_file_with_the_old_volume_keys_switch_still_loads() {
+        for value in ["true", "false", "\"on\""] {
+            let json =
+                format!(r#"{{"version": 3, "volume_keys": {value}, "master_volume": 42.0}}"#);
+            let (read, found) = Settings::from_json(&json).expect("read");
+            assert_eq!(read.master_volume, 42.0);
+            assert!(matches!(
+                found,
+                Loaded::Read {
+                    adjusted: false,
+                    ..
+                }
+            ));
+        }
+    }
+
     // covers: S305, S316
     #[test]
     fn update_checks_are_on_by_default_and_keep_their_time() {
         let read = |json: &str| Settings::from_json(json).expect("read").0;
         assert!(Settings::default().check_updates_automatically);
         assert!(read(r#"{"version": 2}"#).check_updates_automatically);
-        assert!(Settings::default().volume_keys);
-        assert!(read(r#"{"version": 2}"#).volume_keys);
         let off = read(
             r#"{"version": 2, "check_updates_automatically": false, "last_update_check": 1800000000}"#,
         );
@@ -4155,7 +4237,7 @@ mod tests {
                 {"id": "p1", "name": "Evening",
                  "members": [{"key": "lc:desk", "volume": "x"}, {"key": 5}, {"key": "ap:far", "volume": 30}],
                  "zones": [{"id": "z1", "volume": "loud"}, 3],
-                 "master_volume": null, "gains_db": [1, null, 0, 0, 0, 0, 0, 0, 0, "x"]}
+                 "master_volume": "loud", "gains_db": [1, null, 0, 0, 0, 0, 0, 0, 0, "x"]}
             ]
         }"#;
         let (read, _) = Settings::from_json(text).expect("read");
@@ -4178,11 +4260,49 @@ mod tests {
                     id: "z1".to_owned(),
                     volume: DEFAULT_ZONE_VOLUME,
                 }],
-                master_volume: 100.0,
+                master_volume: Some(100.0),
                 gains_db: [1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
                 reference_member: false,
             }]
         );
+    }
+
+    // covers: S251 (a preset saved under the system volume has no master, as null)
+    #[test]
+    fn a_preset_without_a_master_stays_without_one_in_the_file() {
+        let saved = Settings {
+            speaker_presets: vec![SavedPreset {
+                id: "p1".to_owned(),
+                name: "Evening".to_owned(),
+                master_volume: None,
+                ..SavedPreset::default()
+            }],
+            ..Settings::default()
+        };
+        let text = saved.to_json();
+        let written: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+        assert!(written["speaker_presets"][0]["master_volume"].is_null());
+        let (read, _) = Settings::from_json(&text).expect("read");
+        assert_eq!(read.speaker_presets[0].master_volume, None);
+        let older = r#"{"version": 3, "speaker_zones_migrated": true,
+            "speaker_presets_migrated": true, "speaker_presets": [
+            {"id": "p1", "name": "Evening", "gains_db": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}"#;
+        let (read, _) = Settings::from_json(older).expect("read");
+        assert_eq!(read.speaker_presets[0].master_volume, Some(100.0));
+    }
+
+    // covers: S506, S507
+    #[test]
+    fn only_a_file_from_before_the_system_master_reads_as_an_update() {
+        let master = |text: &str| Settings::from_json(text).expect("read").0.system_master;
+        assert_eq!(master(r#"{"version": 2, "master_volume": 27}"#), None);
+        assert_eq!(master(r#"{"version": 2, "system_master": null}"#), None);
+        let fresh = Some(StoredMaster::default());
+        assert_eq!(Settings::default().system_master, fresh);
+        for damaged in ["7", "\"loud\"", r#"{"position": "loud"}"#] {
+            let text = format!(r#"{{"version": 2, "system_master": {damaged}}}"#);
+            assert_eq!(master(&text), fresh, "{damaged}");
+        }
     }
 
     // covers: S469
@@ -4205,6 +4325,28 @@ mod tests {
         store.save(None).expect("deleted");
         assert_eq!(file.load().0.default_output, None);
         assert!(DefaultRecordFile(None).save(None).is_err());
+    }
+
+    // covers: S502
+    #[test]
+    fn a_fold_is_saved_into_the_settings_file_with_the_row() {
+        let path = test_dir("settings-fold").join(FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let mut settings = every_field();
+        settings.system_master = None;
+        file.save(&settings).expect("saved");
+        let master = StoredMaster {
+            output: Some("speakers".to_owned()),
+            system_volume: true,
+            folded: ["speakers".to_owned()].into(),
+            ..StoredMaster::default()
+        };
+        fold_saver(Some(path))(&master, 100.0).expect("written");
+        let (read, _) = file.load();
+        assert_eq!(read.system_master, Some(master));
+        assert_eq!(read.outputs["speakers"].volume, 100.0);
+        assert_eq!(read.master_volume, settings.master_volume);
+        assert!(fold_saver(None)(&StoredMaster::default(), 100.0).is_err());
     }
 
     /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.

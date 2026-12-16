@@ -143,9 +143,6 @@ windows = { version = "0.62", features = [
     "Win32_System_WinRT",
     # QueryUnbiasedInterruptTime: a clock that stops while the PC sleeps.
     "Win32_System_WindowsProgramming",
-    # UIA's notification: Narrator reads the volume-key pop-up's level
-    # (src/volume_keys/popup.rs).
-    "Win32_UI_Accessibility",
     "Win32_UI_HiDpi",
     # HIGHCONTRASTW: a contrast theme picks the tray icon by its own colors (src/platform.rs).
     "Win32_UI_Accessibility",

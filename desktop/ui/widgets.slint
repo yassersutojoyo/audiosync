@@ -9,7 +9,7 @@
 import { Button, ComboBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { Strings } from "strings.slint";
-import { Availability, CastState, DeviceVolumeHint, NoticeItem, RowPart, UpdateButton, RowState, SourceLook, SourceRowKind, ProductKind, SpeakerItem, SpeakerKind, ZoneItem } from "types.slint";
+import { Availability, CastState, DeviceVolumeHint, NoticeItem, RowPart, UpdateButton, RowState, SourceLook, SourceRowKind, ProductKind, SpeakerItem, SpeakerKind, ZoneItem, MasterSilent } from "types.slint";
 
 import "../../brand/fonts/Poppins-Medium.ttf";
 import "../res/fonts/Inter-Regular.ttf";
@@ -2327,6 +2327,46 @@ export component VolumeSlider inherits HorizontalLayout {
     }
 }
 
+// What the master does to a speaker or a zone.
+export component MasterNote inherits SecondaryText {
+    in property <bool> at-its-number;
+    color: root.at-its-number ? Tokens.teal-text : Tokens.secondary-text;
+    min-height: self.preferred-height;
+}
+
+// Under the master volume: why speakers are silent, with the computer's
+// unmute, else whose volume it is.
+export component MasterSilence inherits HorizontalLayout {
+    in property <MasterSilent> silent;
+    in property <string> line;
+    callback unmute();
+    // The button goes with the line: the keyboard focus moves on first.
+    callback focus-moves();
+
+    spacing: 4px;
+
+    SecondaryText {
+        horizontal-stretch: 1;
+        text: root.silent == MasterSilent.none ? root.line : Strings.master-silent(root.silent);
+    }
+
+    if root.silent == MasterSilent.muted: VerticalLayout {
+        alignment: start;
+
+        unmute-button := LinkButton {
+            text: Strings.unmute-computer;
+            label: Strings.unmute-computer;
+            text-color: Tokens.secondary-text;
+            clicked => {
+                if self.keyboard-focused {
+                    root.focus-moves();
+                }
+                root.unmute();
+            }
+        }
+    }
+}
+
 // The master volume: its speaker, which shows the level and mutes or
 // unmutes on a click, then the slider and its value.
 export component MasterVolume inherits HorizontalLayout {
@@ -2343,6 +2383,10 @@ export component MasterVolume inherits HorizontalLayout {
     out property <bool> slider-focused: slider.slider-focused;
     callback changed(float);
     callback mute-toggled();
+
+    public function focus-slider() {
+        slider.focus-slider();
+    }
 
     spacing: 4px;
     height: root.row-height;
@@ -4712,6 +4756,11 @@ export component SpeakerRow inherits Rectangle {
                                 }
                             }
 
+                            if root.item.master-note != "": MasterNote {
+                                text: root.item.master-note;
+                                at-its-number: root.item.at-its-number;
+                            }
+
                             if root.cast-live && root.item.volume-fixed: SecondaryText {
                                 text: Strings.cast-volume-fixed;
                                 min-height: self.preferred-height;
@@ -5769,7 +5818,7 @@ export component ZoneHeader inherits Rectangle {
                             spacing: 1px;
                             horizontal-stretch: 1;
                             // The name field takes the width the volume leaves.
-                            max-width: root.item.renaming ? 100000px : max(name-line.preferred-width, count-text.preferred-width);
+                            max-width: root.item.renaming || root.item.master-note != "" ? 100000px : max(name-line.preferred-width, count-text.preferred-width);
 
                             name-line := HorizontalLayout {
                                 // As wide as the name, so the blank space
@@ -5884,6 +5933,13 @@ export component ZoneHeader inherits Rectangle {
                                         }
                                     }
                                 }
+                            }
+
+                            if root.item.master-note != "": MasterNote {
+                                text: root.item.master-note;
+                                at-its-number: root.item.at-its-number;
+                                wrap: no-wrap;
+                                overflow: elide;
                             }
                         }
 

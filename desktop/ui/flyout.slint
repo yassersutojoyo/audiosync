@@ -9,8 +9,8 @@ import { Tokens } from "tokens.slint";
 import { AmbientArt, AmbientLook } from "ambient.slint";
 import { IncomingCover, OutgoingSong, SlideLook, SlidLine, TrackMotion } from "track_slide.slint";
 import { Strings } from "strings.slint";
-import { Availability, CastList, CastState, DeviceVolumeHint, NoticeItem, PresetItem, UpdateButton, RowState, SourceLook, SpeakerItem, SpeakerKind, ZoneItem } from "types.slint";
-import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
+import { Availability, CastList, CastState, DeviceVolumeHint, NoticeItem, PresetItem, UpdateButton, RowState, SourceLook, SpeakerItem, SpeakerKind, ZoneItem, MasterSilent } from "types.slint";
+import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
 
 // The Mac panel's row text size, smaller than the window's on Windows.
 global PanelText {
@@ -369,6 +369,9 @@ component FlyoutRow inherits Rectangle {
     // The short word the main window's row shows (ROW-STATUS-SET), without
     // its info button.
     in property <string> status;
+    // What the master does to it (SpeakerItem.master-note).
+    in property <string> master-note;
+    in property <bool> at-its-number;
     in property <string> value-text;
     // A renamed speaker's own name, shown in the row's tooltip; else empty.
     in property <string> system-name;
@@ -390,7 +393,8 @@ component FlyoutRow inherits Rectangle {
     // The row gained (true) or lost (false) keyboard focus.
     callback focus-changed(bool);
 
-    min-height: 36px;
+    // Taller when the master's note takes a second line.
+    min-height: max(36px, line.min-height);
     border-radius: Tokens.radius-row;
     background: !root.enabled ? transparent : touch.pressed ? Fluent.pressed : touch.has-hover ? Fluent.row-hover : transparent;
     animate background { duration: touch.has-hover ? Fluent.row-hover-in : 0ms; }
@@ -438,7 +442,7 @@ component FlyoutRow inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    line := HorizontalLayout {
         padding-left: 6px + root.indent;
         padding-right: 6px;
         padding-top: 3px;
@@ -456,61 +460,73 @@ component FlyoutRow inherits Rectangle {
             }
         }
 
-        // One line, as in the Mac's menu bar panel: the name and its kind,
-        // then the note at the right.
-        HorizontalLayout {
-            spacing: 6px;
+        // What the master does to the speaker goes under its name.
+        VerticalLayout {
+            alignment: center;
             horizontal-stretch: 1;
 
-            // No stretch, so a long note ends in "…" before the name does,
-            // as on the Mac.
-            Rectangle {
-                horizontal-stretch: 0;
-                min-width: 0px;
-                preferred-width: name-label.preferred-width;
-                max-width: name-label.preferred-width;
-                min-height: name-label.preferred-height;
+            // One line, as in the Mac's menu bar panel: the name and its kind,
+            // then the note at the right.
+            HorizontalLayout {
+                spacing: 6px;
+                horizontal-stretch: 1;
 
-                // Too long, it scrolls as the Mac's ScrollingTitle; cut with
-                // "…" with motion off. The tooltip has the whole name.
-                name-label := MarqueeText {
-                    live: root.live;
-                    width: 100%;
-                    height: 100%;
-                    text: root.name;
-                    font-size: PanelText.row;
-                    font-weight: Fluent.weight-regular;
-                    accessible-role: none;
+                // No stretch, so a long note ends in "…" before the name does,
+                // as on the Mac.
+                Rectangle {
+                    horizontal-stretch: 0;
+                    min-width: 0px;
+                    preferred-width: name-label.preferred-width;
+                    max-width: name-label.preferred-width;
+                    min-height: name-label.preferred-height;
+
+                    // Too long, it scrolls as the Mac's ScrollingTitle; cut with
+                    // "…" with motion off. The tooltip has the whole name.
+                    name-label := MarqueeText {
+                        live: root.live;
+                        width: 100%;
+                        height: 100%;
+                        text: root.name;
+                        font-size: PanelText.row;
+                        font-weight: Fluent.weight-regular;
+                        accessible-role: none;
+                    }
                 }
-            }
 
-            if root.show-kind: KindIcon {
-                kind: root.kind;
-                clicked => {
-                    if root.enabled {
-                        root.toggled();
+                if root.show-kind: KindIcon {
+                    kind: root.kind;
+                    clicked => {
+                        if root.enabled {
+                            root.toggled();
+                        }
+                    }
+                }
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                }
+
+                // The zone's note, then the row's short status (ROW-STATUS-SET).
+                HorizontalLayout {
+                    horizontal-stretch: 1;
+                    alignment: end;
+                    spacing: 3px;
+
+                    if Strings.speaker-caption(root.caption, root.status) != "": QuietText {
+                        text: Strings.speaker-caption(root.caption, root.status);
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                        color: root.connecting ? Tokens.warn : Tokens.secondary-text;
                     }
                 }
             }
 
-            Rectangle {
-                horizontal-stretch: 1;
-            }
-
-            // The zone's note, then the row's short status (ROW-STATUS-SET).
-            HorizontalLayout {
-                horizontal-stretch: 1;
-                alignment: end;
-                spacing: 3px;
-
-                if Strings.speaker-caption(root.caption, root.status) != "": QuietText {
-                    text: Strings.speaker-caption(root.caption, root.status);
-                    horizontal-alignment: right;
-                    vertical-alignment: center;
-                    wrap: no-wrap;
-                    overflow: elide;
-                    color: root.connecting ? Tokens.warn : Tokens.secondary-text;
-                }
+            if root.master-note != "": QuietText {
+                text: root.master-note;
+                color: root.at-its-number ? Tokens.teal-text : Tokens.secondary-text;
+                min-height: self.preferred-height;
             }
         }
 
@@ -748,7 +764,7 @@ component FlyoutZoneHeader inherits Rectangle {
                     narrated: root.live;
                     label: Strings.zone-label(root.item.name);
                     value-text: Strings.zone-value(root.item.on, root.item.total, root.item.waiting);
-                    description: Strings.row-note(root.item.state, root.item.waiting-name);
+                    description: Strings.speaker-caption(Strings.row-note(root.item.state, root.item.waiting-name), root.item.master-note);
                     expandable: true;
                     expanded: root.item.expanded;
                     toggled => {
@@ -763,36 +779,52 @@ component FlyoutZoneHeader inherits Rectangle {
                 }
             }
 
-            // No stretch, so the count ends in "…" before the name does.
-            Rectangle {
-                horizontal-stretch: 0;
-                min-width: 0px;
-                preferred-width: zone-name.preferred-width;
-                max-width: zone-name.preferred-width;
-                min-height: zone-name.preferred-height;
-
-                zone-name := Text {
-                    width: 100%;
-                    height: 100%;
-                    text: root.item.name;
-                    font-size: PanelText.row;
-                    color: Tokens.text;
-                    font-weight: Fluent.weight-regular;
-                    opacity: root.live ? 1 : Tokens.disabled-opacity;
-                    vertical-alignment: center;
-                    wrap: no-wrap;
-                    overflow: elide;
-                    accessible-role: none;
-                }
-            }
-
-            QuietText {
-                text: root.count;
+            // What the master does to its speakers goes under its name.
+            VerticalLayout {
+                alignment: center;
                 horizontal-stretch: 1;
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                wrap: no-wrap;
-                overflow: elide;
+
+                HorizontalLayout {
+                    spacing: 8px;
+
+                    // No stretch, so the count ends in "…" before the name does.
+                    Rectangle {
+                        horizontal-stretch: 0;
+                        min-width: 0px;
+                        preferred-width: zone-name.preferred-width;
+                        max-width: zone-name.preferred-width;
+                        min-height: zone-name.preferred-height;
+
+                        zone-name := Text {
+                            width: 100%;
+                            height: 100%;
+                            text: root.item.name;
+                            font-size: PanelText.row;
+                            color: Tokens.text;
+                            font-weight: Fluent.weight-regular;
+                            opacity: root.live ? 1 : Tokens.disabled-opacity;
+                            vertical-alignment: center;
+                            wrap: no-wrap;
+                            overflow: elide;
+                            accessible-role: none;
+                        }
+                    }
+
+                    QuietText {
+                        text: root.count;
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        wrap: no-wrap;
+                        overflow: elide;
+                    }
+                }
+
+                if root.item.master-note != "": QuietText {
+                    text: root.item.master-note;
+                    color: root.item.at-its-number ? Tokens.teal-text : Tokens.secondary-text;
+                    min-height: self.preferred-height;
+                }
             }
         }
     }
@@ -929,6 +961,9 @@ export component TrayFlyout inherits Window {
     in property <string> live-input-hint;
     in property <float> master-volume;
     in property <int> master-volume-waves;
+    in property <MasterSilent> master-silent;
+    // Whose volume the master is, under it while nothing is silent.
+    in property <string> master-line;
     // The speakers in no zone: this PC's, then the connected ones.
     in property <[SpeakerItem]> this-pc;
     in property <[SpeakerItem]> speakers;
@@ -974,6 +1009,7 @@ export component TrayFlyout inherits Window {
     callback input-pair-selected(int);
     callback master-volume-changed(float);
     callback master-mute-toggled();
+    callback computer-unmuted();
     callback speaker-toggled(string);
     callback zone-toggled(string);
     // A zone's speakers shown (true) or hidden; the flyout keeps its own
@@ -1499,7 +1535,7 @@ export component TrayFlyout inherits Window {
                                 padding-top: root.presets.length > 0 ? -16px : -5px;
                                 spacing: -1px;
 
-                                MasterVolume {
+                                master := MasterVolume {
                                     volume: root.master-volume;
                                     waves: root.master-volume-waves;
                                     // Brand.secondaryText in the panel (MenuBar.swift:2978).
@@ -1516,6 +1552,18 @@ export component TrayFlyout inherits Window {
                                     }
                                     changed(value) => {
                                         root.master-volume-changed(value);
+                                    }
+                                }
+
+                                if root.master-silent != MasterSilent.none || root.master-line != "": MasterSilence {
+                                    padding-right: 15px;
+                                    silent: root.master-silent;
+                                    line: root.master-line;
+                                    focus-moves => {
+                                        master.focus-slider();
+                                    }
+                                    unmute => {
+                                        root.computer-unmuted();
                                     }
                                 }
 
@@ -1541,6 +1589,8 @@ export component TrayFlyout inherits Window {
                                                     label: speaker.cast-group ? Strings.cast-group-label(speaker.name, speaker.cast-group-note) : Strings.speaker-label(speaker.name, speaker.kind, speaker.product, speaker.show-kind, speaker.system-name);
                                                     description: Strings.flyout-speaker-description(Strings.help(speaker.state), Strings.device-volume-hint(speaker.device-volume, speaker.device-volume-percent));
                                                     note: Strings.speaker-note(speaker);
+                                                    master-note: speaker.master-note;
+                                                    at-its-number: speaker.at-its-number;
                                                     status: speaker.status;
                                                     system-name: speaker.system-name;
                                                     state: speaker.state;
@@ -1669,6 +1719,8 @@ export component TrayFlyout inherits Window {
                                                     description: Strings.flyout-speaker-description(Strings.help(speaker.state), Strings.device-volume-hint(speaker.device-volume, speaker.device-volume-percent));
                                                     caption: speaker.zone-note;
                                                     note: Strings.speaker-note(speaker);
+                                                    master-note: speaker.master-note;
+                                                    at-its-number: speaker.at-its-number;
                                                     status: speaker.status;
                                                     system-name: speaker.system-name;
                                                     kind: speaker.kind;
@@ -1703,6 +1755,8 @@ export component TrayFlyout inherits Window {
                                                 label: speaker.cast-group ? Strings.cast-group-label(speaker.name, speaker.cast-group-note) : Strings.speaker-label(speaker.name, speaker.kind, speaker.product, speaker.show-kind, speaker.system-name);
                                                 description: Strings.flyout-speaker-description(Strings.help(speaker.state), Strings.device-volume-hint(speaker.device-volume, speaker.device-volume-percent));
                                                 note: Strings.speaker-note(speaker);
+                                                master-note: speaker.master-note;
+                                                at-its-number: speaker.at-its-number;
                                                 status: speaker.status;
                                                 system-name: speaker.system-name;
                                                 kind: speaker.kind;

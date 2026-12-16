@@ -78,6 +78,7 @@ pub mod routing;
 pub mod silent_output;
 #[cfg(test)]
 mod stale_redirect_tests;
+pub mod system_master;
 #[cfg(test)]
 pub mod test_cells;
 #[cfg(windows)]

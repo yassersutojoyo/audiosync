@@ -31,6 +31,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use audiosync_core::eq::EqProcessor;
+use audiosync_core::policy::system_volume::{Level, Lower};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::RendererControl;
 use audiosync_core::ring::RingWriter;
@@ -39,7 +40,7 @@ use audiosync_core::volume::SharedGain;
 use super::backend::BackendError;
 use super::calibration::{Microphone, MicrophoneError};
 use super::capture::{CaptureTarget, Feeds, NameReader};
-use super::controller::{Controller, Driver, PowerNotice};
+use super::controller::{Controller, Driver, MasterReading, PowerNotice, VolumeChange};
 use super::outputs::{Endpoint, EndpointReading, Listing, RenderFormat};
 use super::process::ProcessTable;
 use super::routing::{EndpointAudio, EndpointVolume};
@@ -56,6 +57,8 @@ pub use sessions::on_new_session;
 pub use vb_cable::{
     WindowsPlatform as VbCablePlatform, add_for_installer, kept_file, kept_on_disk, restore_kept,
 };
+#[cfg_attr(test, allow(unused_imports))]
+pub use volume::on_volume_change;
 
 /// The platform calls of the Windows backend.
 pub struct WasapiDriver {
@@ -165,7 +168,7 @@ impl Driver for WasapiDriver {
         }
     }
 
-    fn endpoint_volume_changes(&mut self) -> Vec<String> {
+    fn endpoint_volume_changes(&mut self) -> Vec<VolumeChange> {
         self.volumes
             .running()
             .map(|watcher| watcher.take_changed())
@@ -180,8 +183,21 @@ impl Driver for WasapiDriver {
         self.volumes.watcher()?.set_level(id, level)
     }
 
-    fn unmute_endpoint(&mut self, id: &str) -> Result<(), BackendError> {
-        self.volumes.watcher()?.unmute(id)
+    fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
+        self.volumes.watcher()?.set_mute(id, muted)
+    }
+
+    fn master_reading(&mut self, id: &str) -> Result<MasterReading, BackendError> {
+        self.volumes.watcher()?.read_master(id)
+    }
+
+    fn lower_endpoint(
+        &mut self,
+        id: &str,
+        lower: Lower,
+        _found: Level,
+    ) -> Result<Level, BackendError> {
+        self.volumes.watcher()?.lower(id, lower)
     }
 
     fn start_capture(

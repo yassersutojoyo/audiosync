@@ -238,3 +238,7 @@ S486 Windows host only: a call app pinned to the original output through the per
 S487 Linux host only: a call app's playback pointed at the original sink through PipeWire metadata; the desktop graph tests check the listening apps and their streams.
 S488 host only (Mac, Windows, Linux): the debug log file kept as .prev.log at launch; the Swift logic test and the desktop debug log test check it.
 S491 host only (Mac, Windows, Linux): the found output level put back before the original sound returns at a stop and a quit; the Swift logic test and the desktop controller test check the order.
+S495 host only (Windows, Linux): the stand-in takes the replaced speaker's slider position and mute before the default moves.
+S497 host only (Windows, Linux): nothing written to the replaced speaker at a stop, then the stand-in's found volume back.
+S499 host only (Mac, Windows, Linux): how each system's volume is read in dB; the core only takes the value.
+S501 host only (Mac, Windows, Linux): the time from a volume change to the first sample with the new gain.

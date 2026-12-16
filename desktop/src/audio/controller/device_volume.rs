@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use audiosync_core::policy::device_volume::{DeviceVolume, decision_change};
 
-use super::{Controller, Driver, STALL_RETRY_POLLS, label};
+use super::{Controller, Driver, STALL_RETRY_POLLS, VolumeChange, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::routing::EndpointVolume;
 
@@ -36,6 +36,8 @@ pub(super) struct Followed {
     /// no device volume meanwhile and aren't read, since a read would wait
     /// for Windows audio too.
     stalled: BTreeMap<String, u32>,
+    /// Changes reported before a listener was renewed, which would drop them.
+    owed: Vec<VolumeChange>,
 }
 
 impl Followed {
@@ -55,7 +57,7 @@ impl Followed {
 /// A reading as the core decides on it: both parts, or neither when Windows
 /// can't activate or read the endpoint's volume control (S194). Callers deal
 /// with a read that didn't answer in time first ([`Controller::stalls`]).
-fn device_volume(volume: Result<EndpointVolume, BackendError>) -> DeviceVolume {
+pub(super) fn device_volume(volume: Result<EndpointVolume, BackendError>) -> DeviceVolume {
     volume.map_or(DeviceVolume::UNKNOWN, |volume| DeviceVolume {
         volume: Some(f64::from(volume.level)),
         muted: Some(volume.muted),
@@ -98,15 +100,22 @@ impl<D: Driver> Controller<D> {
         // The reference is followed while off too, for its System value
         // only (S192, S197).
         let reference = self.policy.reference();
-        let wanted: Vec<String> = self
+        let mut wanted: Vec<String> = self
             .present
             .iter()
             .filter(|endpoint| {
                 self.policy.settings(&endpoint.id).enabled
+                    || self.system_master.follows(&endpoint.id)
                     || reference == Some(endpoint.id.as_str())
             })
             .map(|endpoint| endpoint.id.clone())
             .collect();
+        // PipeWire's listing leaves AudioSync's own sink out.
+        if let Some(stand_in) = self.system_master.stand_in()
+            && !wanted.iter().any(|id| id == stand_in)
+        {
+            wanted.push(stand_in.to_owned());
+        }
         let dropped: Vec<String> = self
             .device_volumes
             .readings
@@ -180,8 +189,11 @@ impl<D: Driver> Controller<D> {
     /// [`BackendEvent::DeviceVolumeChanged`]; one whose decision changed
     /// gets a line in the log, others none (S201).
     pub(super) fn read_device_volume_changes(&mut self) {
-        for id in self.driver.endpoint_volume_changes() {
-            self.read_device_volume_again(id);
+        let mut changes = std::mem::take(&mut self.device_volumes.owed);
+        changes.extend(self.driver.endpoint_volume_changes());
+        for VolumeChange { id, own } in changes {
+            self.read_device_volume_again(id.clone());
+            self.follow_master(&id, own);
         }
     }
 
@@ -232,6 +244,8 @@ impl<D: Driver> Controller<D> {
     /// before, but its old listener went with it. One whose listener or read
     /// doesn't answer in time shows no device volume until a later try works.
     pub(super) fn renew_device_volumes(&mut self) {
+        let changes = self.driver.endpoint_volume_changes();
+        self.device_volumes.owed.extend(changes);
         let followed: Vec<String> = self.device_volumes.readings.keys().cloned().collect();
         for id in followed {
             self.driver.unwatch_endpoint_volume(&id);
@@ -317,7 +331,7 @@ impl<D: Driver> Controller<D> {
         // A level write that didn't answer leaves Windows audio hung: the
         // unmute would only wait and fail too.
         let level_hung = matches!(&level, Some((_, Err(BackendError::NotResponding))));
-        let unmuted = (fix.unmute && !level_hung).then(|| self.driver.unmute_endpoint(id));
+        let unmuted = (fix.unmute && !level_hung).then(|| self.driver.set_endpoint_mute(id, false));
         self.log.log(|| {
             let mut written = Vec::new();
             if let Some((volume, result)) = &level {
@@ -419,13 +433,18 @@ impl<D: Driver> Controller<D> {
         let Some(reading) = self.device_volumes.reading(id) else {
             return false;
         };
+        // The two are one volume, with the stand-in's slider to move too.
+        if self.system_master.drives(id) {
+            self.move_master(level * 100.0);
+            return true;
+        }
         if !level.is_finite() {
             return false;
         }
         let level = level.clamp(0.0, 1.0);
         // The Mac's order: a level set on a muted output alone stays silent.
         if reading.muted == Some(true) {
-            let _ = self.driver.unmute_endpoint(id);
+            let _ = self.driver.set_endpoint_mute(id, false);
         }
         let result = self.driver.set_endpoint_level(id, level as f32);
         if let Err(error) = &result {

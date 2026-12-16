@@ -242,8 +242,6 @@ export component SettingsWindow inherits Window {
     in property <Appearance> appearance;
     in property <bool> launch-at-login;
     in property <bool> resume-after-sleep;
-    in property <bool> volume-keys-available;
-    in property <bool> volume-keys;
     in property <bool> show-virtual-devices;
     in property <bool> release-when-quiet;
     in property <int> release-minutes: 15;
@@ -257,7 +255,6 @@ export component SettingsWindow inherits Window {
     callback appearance-chosen(Appearance);
     callback launch-at-login-toggled(bool);
     callback resume-after-sleep-toggled(bool);
-    callback volume-keys-toggled(bool);
     callback show-virtual-devices-toggled(bool);
     callback release-when-quiet-changed(bool, int);
     callback speaker-unhide-requested(string);
@@ -454,19 +451,6 @@ export component SettingsWindow inherits Window {
 
                     SettingsBox {
                         title: Strings.menu-speakers;
-
-                        // Two ifs, not one around both: a wrapped caption nested
-                        // in an if's layout counted one line, and the box cut its last row.
-                        if root.volume-keys-available: CaptionedSwitchRow {
-                            text: Strings.volume-keys;
-                            caption: Strings.volume-keys-info;
-                            checked: root.volume-keys;
-                            toggled(on) => {
-                                root.volume-keys-toggled(on);
-                            }
-                        }
-
-                        if root.volume-keys-available: Divider { }
 
                         SwitchRow {
                             text: Strings.show-virtual-devices;
