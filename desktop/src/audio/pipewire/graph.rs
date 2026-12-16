@@ -1318,6 +1318,22 @@ mod tests {
         assert_eq!(balance.write(1.0, user), [0.5, 1.0]);
     }
 
+    // covers: S498
+    #[test]
+    fn a_level_the_channels_already_read_as_writes_them_as_they_are() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        let over = [3.375, 1.0];
+        balance.seen(&over, start);
+        assert_eq!(balance.write(1.0, start), over);
+        let lower = balance.write(0.5, start);
+        assert!((lower[0] - 0.125).abs() < 1e-6, "{lower:?}");
+        // The last write counts before it shows, and no longer than that.
+        assert_eq!(balance.write(0.5, start), lower);
+        assert_eq!(balance.write(1.0, start)[0], 1.0);
+        assert_eq!(balance.write(1.0, start + LATE_WRITE * 2), over);
+    }
+
     #[test]
     fn volume_is_shown_on_the_cubic_scale() {
         let volume = endpoint_volume(false, &[0.125, 0.064]);

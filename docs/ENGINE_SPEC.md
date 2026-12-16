@@ -4850,6 +4850,8 @@ The Mac (logic suite):
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
+| a_speaker_above_100_percent_keeps_its_channel_volumes_through_a_stream (`desktop/src/audio/controller/system_master_tests.rs`) | S498 |
+| a_level_the_channels_already_read_as_writes_them_as_they_are (`desktop/src/audio/pipewire/graph.rs`) | S498 |
 | a_running_stream_takes_the_master_a_late_settings_file_had (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_late_read_never_moves_or_unmutes_the_computers_volume (`desktop/src/adapter.rs`) | S212, S493 |
 | audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |

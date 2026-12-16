@@ -942,6 +942,34 @@ fn a_running_stream_takes_the_master_a_late_settings_file_had() {
     assert_eq!(volume(&mut backend, CABLE), (0.6, false));
 }
 
+// covers: S498
+#[test]
+fn a_speaker_above_100_percent_keeps_its_channel_volumes_through_a_stream() {
+    let mut backend = backend(true);
+    let _fakes = with_stand_in(&mut backend);
+    backend.set_output_level(SPEAKERS, 1.0);
+    backend.split_channels(SPEAKERS, &[3.375, 1.0]);
+    let writes = |backend: &MockBackend| {
+        let record = backend.volume_record().writes();
+        record.iter().filter(|write| write.id() == SPEAKERS).count()
+    };
+    let before = writes(&backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    assert_eq!(writes(&backend), before, "a start writes nothing to it");
+    near(level(&mut backend, CABLE), 1.0);
+    near(gain_db(&backend, DESK), row_db(60.0, 0.0));
+    for muted in [true, false] {
+        backend.mute_output(CABLE, muted);
+        backend.follow_volumes();
+        assert_eq!(volume(&mut backend, SPEAKERS), (1.0, muted));
+    }
+    backend.stop();
+    let channels = backend.channels(SPEAKERS).unwrap();
+    assert!((channels[0] - 3.375).abs() < 1e-3, "{channels:?}");
+    assert!((channels[1] - 1.0).abs() < 1e-3, "{channels:?}");
+}
+
 // covers: S496
 #[test]
 fn a_stand_in_the_listing_leaves_out_is_followed_too() {
