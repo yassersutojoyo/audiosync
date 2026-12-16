@@ -105,18 +105,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # A push compares a main without the capture fixes to the build with them.
-        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49753215369","49816824750"]') }}
+        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49816824750"]') }}
         rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4d"]' || '["6","1","4c,4d","5","8"]') }}
-        # The switches twice, since a machine with two test cards can still be lost.
-        take: ${{ fromJSON(github.event_name == 'push' && '[1,2]' || '[1]') }}
+        # More than once, since most machines with two test cards are lost; each prints as it goes.
+        take: ${{ fromJSON(github.event_name == 'push' && '[1,2,3,4]' || '[1,2]') }}
         exclude:
-          - {build: '49753215369', rows: '8'}
-          - {rows: '8', take: 2}
+          - {rows: '8', take: 3}
+          - {rows: '8', take: 4}
     env:
       # Three test cards lost most runners. The AirPlay receiver is the second
       # speaker; a second card is an output AudioSync doesn't play on.
-      CARDS: ${{ contains(matrix.rows, '4') && '2' || '1' }}
+      # Row 8 has its launcher there in take 1, beside AudioSync's copy in take 2.
+      CARDS: ${{ (contains(matrix.rows, '4') || matrix.rows == '8' && matrix.take == 1) && '2' || '1' }}
     permissions:
       actions: read
       contents: read

@@ -1109,7 +1109,7 @@ class Proof:
                     routes.append(f"{1000 * (at - changed):.0f}:{'endpoint' if 'from endpoint' in line else 'processes'}")
             self.line(f"SWITCH {number:02} to={name} {'; '.join(told)}; player_ms={follows:.0f} "
                       f"route_ms={','.join(routes) or 'none'}")
-            if "SILENT" in " ".join(told):
+            if max(recording.longest_gap(began, end) for recording in map(host.recordings.get, self.names)) > 250:
                 print(f"PLAYING {host.playing()}", flush=True)
                 for line in lines:
                     print(f"SWITCH app {line[:330]}", flush=True)
