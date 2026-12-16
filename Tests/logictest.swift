@@ -21529,6 +21529,49 @@ do {
         app.master.start(speakers)
         check(app.others > 0, "system master: and a move while nothing plays ends it", "\(app.others)")
     }
+    for next in [headphones, hdmi, nil] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.stop()
+        mac.change(41) { $0.position = 0 }
+        mac.outputs[41] = nil
+        app.master.follow(next)
+        app.master.start(next)
+        check(app.others == 0 && mac.volumeWrites == 0,
+              "system master: an output at 0 that goes while nothing plays keeps the others silent", "\(app.others)")
+        _ = app.master.set(50, by: .slider)
+        if next == headphones { check(app.others > 0, "system master: and the next move brings them back", "\(app.others)") }
+    }
+    for order in ["source first", "volume first"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        app.master.stop()
+        mac.change(41) { $0.position = 0 }
+        app.timeOut()
+        if order == "source first" {
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.position = 0.4 }
+        } else {
+            mac.change(41) { $0.position = 0.4 }
+            mac.change(41) { $0.source = 2 }
+        }
+        app.timeOut()
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 2))
+        check(app.others == 0, "system master: headphones in the jack of a Mac at 0 leave the others silent, \(order)", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.outputs[77] = mac.outputs[41]
+        mac.outputs[77]?.position = 0.5
+        mac.outputs[41] = nil
+        app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
+        check(app.others == 0, "system master: an output at 0 plugged in again above 0 leaves the others silent", "\(app.others)")
+    }
     for order in ["source first", "mute first", "both at once"] {
         let mac = macWith(0.5)
         mac.outputs[41]?.source = 1
@@ -22037,9 +22080,10 @@ do {
                 }
             }
             var refuses: Bool { mac.outputs[output.device]?.refuses == true }
-            /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted stays silent.
+            var isSilent: Bool { readable && (muted || level <= 0) }
+            /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
             func leave() {
-                defer { if muted { kept?.silent = true } }
+                defer { if isSilent { kept?.silent = true } }
                 queued = nil
                 guard let fold = pending else { return }
                 left[key] = fold
@@ -22113,9 +22157,9 @@ do {
             // The events.
             func perform(_ name: String, _ allowed: Writes, _ run: () -> Void) -> ArraySlice<(from: Double, to: Double)> {
                 steps.append(name)
-                let (before, wasMuted) = (mac.written.count, muted)
+                let (before, wasSilent) = (mac.written.count, isSilent)
                 run()
-                if wasMuted, !muted { sinceUnmute = 0 }
+                if wasSilent, !isSilent { sinceUnmute = 0 }
                 ages += Array(repeating: 0, count: max(0, mac.waiting - ages.count))
                 let wrote = mac.written[before...]
                 let fine: Bool
@@ -22279,10 +22323,10 @@ do {
             /// AudioSync is killed and starts again; what it wrote last still arrives.
             func kill() {
                 steps.append("kill")
-                let wasMuted = muted
+                let wasSilent = isSilent
                 let silent = kept?.silent
                 leave()
-                if wasMuted, let silent { kept?.silent = silent }
+                if wasSilent, let silent { kept?.silent = silent }
                 if kept?.gain == -.infinity {
                     kept?.gain = nil
                     kept?.silent = true
@@ -22345,11 +22389,11 @@ do {
                     pass(0.75)
                 }
                 // Nor can the user's own unmute just before it be told from the new source's.
-                let mayUnmute = mac.waiting > 0 && (muted || held)
+                let mayUnmute = mac.waiting > 0 && (isSilent || held)
                 if mayUnmute { land(.max) }
                 if mayUnmute || sinceUnmute < 0.75 { pass(0.75) }
                 guard let parked = mac.parked[3 - old], let real = mac.outputs[41] else { return }
-                let (isUnclear, unmutes) = (same() || muted || held || !streaming, muted && random.chance(0.5))
+                let (isUnclear, unmutes) = (same() || isSilent || held || !streaming, muted && random.chance(0.5))
                 leave()
                 let last = kept
                 let swapVolume = { (made: inout FakeMac.Output) in
