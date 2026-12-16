@@ -203,8 +203,9 @@ mod driver {
 
         fn master_reading(&mut self, id: &str) -> Result<MasterReading, BackendError> {
             let volume = self.registry.volume(id)?;
+            let loudest = self.registry.loudest(id)?;
             Ok(MasterReading {
-                level: graph::system_level(volume.level),
+                level: graph::heard_level(volume.level, loudest),
                 muted: volume.muted,
                 mute_known: true,
                 lowest_db: position_db(1.0),
@@ -219,7 +220,8 @@ mod driver {
         ) -> Result<Level, BackendError> {
             let position = match lower {
                 Lower::Zero => 0.0,
-                Lower::To(db) => slider_at_or_below(db, found.position),
+                // At 100 % a slider past it would stay where it is.
+                Lower::To(db) => slider_at_or_below(db.min(-0.1), found.position),
             };
             self.registry.set_level(id, position as f32)?;
             Ok(graph::system_level(graph::reads_back(position as f32)))

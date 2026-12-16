@@ -396,8 +396,8 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// Reads the output heard. The mirror needs the write too, so it gets
-    /// the level it already has (S498).
+    /// Reads the output heard. The mirror needs the write too, so on Windows
+    /// it gets the level it already has (S498).
     fn read_heard(&mut self, heard: &Heard) -> Result<MasterReading, BackendError> {
         if !heard.listed {
             return Err(BackendError::DeviceGone);
@@ -408,7 +408,9 @@ impl<D: Driver> Controller<D> {
         let reading = self.read_master(&heard.output, muted)?;
         // Over a write that hasn't shown, the level read would undo it.
         let waits = self.system_master.asked.is_some() || self.system_master.fold.is_some();
-        if heard.streaming && heard.stand_in.is_some() && !waits {
+        // A PipeWire write never answers that it was refused.
+        let untagged = self.driver.level_reads_back(0.0).is_some();
+        if heard.streaming && heard.stand_in.is_some() && !waits && !untagged {
             self.driver
                 .set_endpoint_level(&heard.output, reading.level.position as f32)?;
             return self.read_master(&heard.output, muted);

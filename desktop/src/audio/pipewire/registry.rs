@@ -259,6 +259,12 @@ impl Registry {
         node.volume.ok_or(BackendError::NotResponding)
     }
 
+    pub fn loudest(&self, id: &str) -> Result<f32, BackendError> {
+        let graph = self.graph()?;
+        let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
+        Ok(node.loudest)
+    }
+
     fn set_volume(&self, id: &str, change: Change) -> Result<(), BackendError> {
         let (reply, answer) = mpsc::channel();
         self.commands
@@ -885,6 +891,7 @@ fn bind_node(
                             return;
                         };
                         let previous = node.volume;
+                        let previous_loudest = node.loudest;
                         let mut muted = previous.is_some_and(|volume| volume.muted);
                         if let Some(mute) = mute {
                             muted = mute;
@@ -892,6 +899,7 @@ fn bind_node(
                         let volume = match volumes {
                             Some(volumes) if !volumes.is_empty() => {
                                 balance.borrow_mut().seen(&volumes, Instant::now());
+                                node.loudest = graph::loudest(&volumes);
                                 graph::endpoint_volume(muted, &volumes)
                             }
                             _ => EndpointVolume {
@@ -900,7 +908,7 @@ fn bind_node(
                             },
                         };
                         node.volume = Some(volume);
-                        if previous != Some(volume) {
+                        if previous != Some(volume) || previous_loudest != node.loudest {
                             let name = node.name().to_owned();
                             drop(graph);
                             if locked(&shared.watched).contains(&name) {

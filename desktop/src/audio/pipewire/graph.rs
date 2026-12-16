@@ -50,6 +50,8 @@ pub struct Node {
     pub running: bool,
     /// An output's own mute and volume, once its `Props` param came.
     pub volume: Option<EndpointVolume>,
+    /// Its loudest channel volume, which is above 1 past 100 %.
+    pub loudest: f32,
     /// The rate and channels its `Format` param last said.
     pub format: Option<(u32, u16)>,
 }
@@ -647,11 +649,14 @@ impl Filter {
 /// An output's mute and volume from its `Props` param: the loudest channel,
 /// on the cubic scale desktop sliders show.
 pub fn endpoint_volume(muted: bool, channel_volumes: &[f32]) -> EndpointVolume {
-    let linear = channel_volumes.iter().copied().fold(0.0_f32, f32::max);
     EndpointVolume {
         muted,
-        level: linear.max(0.0).cbrt().min(1.0),
+        level: loudest(channel_volumes).cbrt().min(1.0),
     }
+}
+
+pub fn loudest(channel_volumes: &[f32]) -> f32 {
+    channel_volumes.iter().copied().fold(0.0_f32, f32::max)
 }
 
 /// The linear channel volume for a slider `level`.
@@ -668,7 +673,7 @@ pub struct Balance {
     /// The last channel volumes that weren't all 0.
     channels: Vec<f32>,
     last: Vec<f32>,
-    written: Option<Instant>,
+    written: Option<(Instant, Vec<f32>)>,
 }
 
 impl Balance {
@@ -678,19 +683,31 @@ impl Balance {
             return;
         }
         self.last = volumes.to_vec();
-        let ours = self
-            .written
-            .is_some_and(|at| now.duration_since(at) <= LATE_WRITE);
+        let ours = self.recent(now).is_some();
         let heard = volumes.iter().any(|volume| *volume > 0.0);
         if self.channels.len() != volumes.len() || (heard && !ours) {
             self.channels = volumes.to_vec();
         }
     }
 
-    /// The channel volumes to write for the slider `level`.
+    /// The last write, while it may still show.
+    fn recent(&self, now: Instant) -> Option<&Vec<f32>> {
+        let (at, channels) = self.written.as_ref()?;
+        (now.duration_since(*at) <= LATE_WRITE).then_some(channels)
+    }
+
+    /// The channel volumes to write for the slider `level`: as they are when
+    /// they read as it already, also above 100 %.
     pub fn write(&mut self, level: f32, now: Instant) -> Vec<f32> {
-        self.written = Some(now);
-        balanced(&self.channels, level)
+        let stands = self.recent(now).unwrap_or(&self.last);
+        let same = (endpoint_volume(false, stands).level - level).abs() < 1e-6;
+        let channels = if same && !stands.is_empty() {
+            stands.clone()
+        } else {
+            balanced(&self.channels, level)
+        };
+        self.written = Some((now, channels.clone()));
+        channels
     }
 
     #[cfg(test)]
@@ -703,7 +720,7 @@ impl Balance {
 /// the ratio of `balance`, the last ones that weren't all 0.
 fn balanced(balance: &[f32], level: f32) -> Vec<f32> {
     let linear = linear_volume(level);
-    let loudest = balance.iter().copied().fold(0.0_f32, f32::max);
+    let loudest = loudest(balance);
     if loudest <= 0.0 {
         return vec![linear; balance.len().max(1)];
     }
@@ -725,6 +742,16 @@ pub fn system_level(level: f32) -> Level {
         position,
         db: position_db(position * 100.0),
     }
+}
+
+/// [`system_level`] of an output whose loudest channel volume is `loudest`:
+/// past 100 % the slider stops and the dB go on.
+pub fn heard_level(level: f32, loudest: f32) -> Level {
+    let mut heard = system_level(level);
+    if loudest > 1.0 {
+        heard.db = 20.0 * f64::from(loudest).log10();
+    }
+    heard
 }
 
 #[cfg(test)]
@@ -1332,6 +1359,15 @@ mod tests {
         assert_eq!(balance.write(0.5, start), lower);
         assert_eq!(balance.write(1.0, start)[0], 1.0);
         assert_eq!(balance.write(1.0, start + LATE_WRITE * 2), over);
+    }
+
+    // covers: S499
+    #[test]
+    fn past_100_percent_the_slider_stops_and_the_decibels_go_on() {
+        let over = heard_level(1.0, 3.375);
+        assert_eq!(over.position, 1.0);
+        assert!((over.db - 10.57).abs() < 0.01, "{}", over.db);
+        assert_eq!(heard_level(0.5, 0.125), system_level(0.5));
     }
 
     #[test]
