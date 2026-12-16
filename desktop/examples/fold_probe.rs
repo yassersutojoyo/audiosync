@@ -6,14 +6,13 @@
 //! From `desktop/`: `cargo run --release --example fold_probe`. It plays a
 //! 1 kHz sine at -6 dBFS in stereo on the default output, so it is loud on a
 //! real speaker: run it only where nobody listens, such as a CI runner.
-//! It prints the default output's mix format, then one `LEVEL` line per
-//! capture, each 2.5 s with the first 500 ms skipped, with every captured
-//! channel's peak in dBFS: the output's endpoint loopback and the probe's own
-//! process loopback, both asked for stereo float at 48 kHz with Windows
-//! converting, as `open_stream_from` in `src/audio/wasapi/loopback.rs` asks
-//! today, and the process loopback asked for the output's own channels, as
-//! it asks first on an output with more than two (S492). Each line also gives
-//! L and R after the core's fold, `fold_to_stereo`, which AudioSync runs.
+//! It prints the default output's mix format, then one `LEVEL` line: 2.5 s of
+//! its own process loopback, the first 500 ms skipped, asked for the output's
+//! own channels as float at 48 kHz with Windows converting, as
+//! `heard_layout` in `src/audio/wasapi/loopback.rs` asks (S492), with every
+//! captured channel's peak and L and R after the core's `fold_to_stereo`, in
+//! dBFS. It copies that request rather than calling it: the desktop package
+//! has no library, so an example reaches only the core.
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
@@ -88,12 +87,6 @@ mod probe {
         }
     }
 
-    #[derive(Clone, Copy)]
-    enum Path {
-        Endpoint,
-        Process,
-    }
-
     fn measure() -> Fallible<()> {
         init_com()?;
         let (channels, mask) = mix_format()?;
@@ -103,30 +96,15 @@ mod probe {
             let playing = Arc::clone(&playing);
             thread::spawn(move || play(&playing))
         };
-        let rows = [
-            ("endpoint-stereo", Path::Endpoint, 2, 0x3),
-            ("process-stereo", Path::Process, 2, 0x3),
-            ("process-native", Path::Process, channels, mask),
-        ];
-        let mut result = Ok(());
-        for (name, path, channels, mask) in rows {
-            match capture(path, channels, mask) {
-                Ok((peaks, folded)) => {
-                    let peaks: Vec<String> =
-                        peaks.iter().map(|&p| format!("{:.2}", db(p))).collect();
-                    println!(
-                        "LEVEL path={name} channels={channels} peaks_db={} folded_db={:.2},{:.2}",
-                        peaks.join(","),
-                        db(folded[0]),
-                        db(folded[1])
-                    );
-                }
-                Err(message) => {
-                    println!("LEVEL path={name} channels={channels} failed: {message}");
-                    result = Err(message);
-                }
-            }
-        }
+        let result = capture(channels, mask).map(|(peaks, folded)| {
+            let peaks: Vec<String> = peaks.iter().map(|&p| format!("{:.2}", db(p))).collect();
+            println!(
+                "LEVEL channels={channels} peaks_db={} folded_db={:.2},{:.2}",
+                peaks.join(","),
+                db(folded[0]),
+                db(folded[1])
+            );
+        });
         playing.store(false, Ordering::Relaxed);
         player
             .join()
@@ -293,12 +271,13 @@ mod probe {
 
     /// Each channel's peak over the measured part, and the peaks of L and R
     /// after the core's fold by `mask` (S492), which AudioSync runs.
-    fn capture(path: Path, channels: u16, mask: u32) -> Fallible<(Vec<f64>, [f64; 2])> {
-        let client = match path {
-            Path::Endpoint => default_client()?,
-            Path::Process => activate_own_tree()?,
-        };
-        let (client, event) = initialize(client, AUDCLNT_STREAMFLAGS_LOOPBACK, channels, mask)?;
+    fn capture(channels: u16, mask: u32) -> Fallible<(Vec<f64>, [f64; 2])> {
+        let (client, event) = initialize(
+            activate_own_tree()?,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            channels,
+            mask,
+        )?;
         let width = usize::from(channels);
         let mut peaks = vec![0.0f64; width];
         let mut folded = [0.0f64; 2];
