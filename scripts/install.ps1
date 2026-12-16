@@ -117,7 +117,9 @@ function Install-AudioSync([string]$Version, [bool]$DryRun) {
 
     $running = @(Get-Process audiosync -ErrorAction SilentlyContinue)
     # Another copy keeps the single-instance lock, so the new exe would only show its window.
-    if (@($running | Where-Object { $_.Path -ne $exe }).Count -gt 0) {
+    # The copy that waits to put an app's output back (--restore-...) holds no lock and has no tray icon.
+    $waiting = @(Get-CimInstance Win32_Process -Filter "Name='audiosync.exe'" | Where-Object { $_.CommandLine -match ' --restore-' } | ForEach-Object { $_.ProcessId })
+    if (@($running | Where-Object { $_.Path -ne $exe -and $waiting -notcontains $_.Id }).Count -gt 0) {
       throw "AudioSync install: a copy of AudioSync from outside $dir is running. Quit it from its tray icon and run this again. Nothing was installed."
     }
     if ($running.Count -gt 0) {

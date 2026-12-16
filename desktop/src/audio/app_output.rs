@@ -373,7 +373,10 @@ impl AppRedirect {
         record
             .calls
             .retain(|app| put_back(endpoints, app, app.moved_to(&original), running, &mut lines));
-        if let Err(error) = self.save(store, &record) {
+        // An app that stays closed is looked for every few seconds.
+        if self.record.as_ref() != Some(&record)
+            && let Err(error) = self.save(store, &record)
+        {
             lines.push(format!(
                 "app output: the restore record couldn't be written: {error}"
             ));
@@ -868,7 +871,11 @@ pub(crate) mod tests {
         let (_, mut fake, mut store) = world(std::slice::from_ref(&running));
         fake.put(&running.path, Role::Console, "s");
         store.record = Some(record);
-        AppRedirect::default().restore_at_launch(&mut fake, &mut store, &[running.clone()]);
+        AppRedirect::default().restore_at_launch(
+            &mut fake,
+            &mut store,
+            std::slice::from_ref(&running),
+        );
         assert_eq!(fake.output(&running.path, Role::Console), "");
         assert_eq!(store.record, None);
     }

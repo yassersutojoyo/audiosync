@@ -28,6 +28,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, when the default output changes while the whole system streams, the output you leave plays again without a gap of up to half a second, and the output you pick no longer plays everything twice for that long.
 - On Windows, when you switch the source from one app to another, the first app plays on your PC again instead of staying silent until you stop streaming.
 - On Windows, an app AudioSync moved gets its own output back even when another program with the same file name is running.
+- On Windows, when you close the app you were streaming and then quit AudioSync, the app plays where you had set it the next time you open it, also after a restart, instead of staying silent until AudioSync runs again.
 
 ### Security
 

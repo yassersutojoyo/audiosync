@@ -133,7 +133,14 @@ pub fn guard(parent: u32, records: &mut dyn Records, session: &mut dyn Session) 
 /// Windows keeps an app's output across restarts and takes a change only
 /// while the app runs, so an app closed before AudioSync would open silent
 /// (S474).
-fn wait_for_apps(_records: &mut dyn Records, _session: &mut dyn Session) {}
+fn wait_for_apps(records: &mut dyn Records, session: &mut dyn Session) {
+    if !session.claim() {
+        return;
+    }
+    while !session.taken_over() && records.retry_apps() {
+        session.pause();
+    }
+}
 
 /// The sign-in entry's run (S484): restores, waits as the guard does, and
 /// removes the entry once no record is left.
@@ -151,13 +158,11 @@ pub trait SignInEntry: Send {
     fn remove(&mut self);
 }
 
-/// The restore argument: restores, then removes the sign-in entry unless a
-/// record is still on disk, so an entry left without one goes too.
+/// The uninstaller's restore: the sign-in entry goes even with a record left,
+/// since the file it runs is about to.
 pub fn restore(records: &mut dyn Records, entry: &mut dyn SignInEntry) {
     records.restore();
-    if !records.on_disk() {
-        entry.remove();
-    }
+    entry.remove();
 }
 
 /// A restore record store that keeps the sign-in entry while any record is
@@ -242,7 +247,7 @@ impl SignInEntry for RunEntry {
         let Ok(exe) = std::env::current_exe() else {
             return;
         };
-        let command = format!("\"{}\" {RESTORE_ARG}", exe.display());
+        let command = format!("\"{}\" {SIGN_IN_ARG}", exe.display());
         let data: Vec<u16> = command.encode_utf16().chain(Some(0)).collect();
         let Ok(bytes) = u32::try_from(data.len() * 2) else {
             return;

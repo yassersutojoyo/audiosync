@@ -1553,6 +1553,16 @@ impl<D: Driver> Controller<D> {
     /// For S474's guard: puts the recorded apps back once one runs; true
     /// while any is still recorded.
     pub fn retry_recorded_apps(&mut self) -> bool {
+        let Some(record) = self.app_redirect.record() else {
+            return false;
+        };
+        let opened = self.driver.processes().is_ok_and(|table| {
+            let mut recorded = record.apps.iter().chain(&record.calls);
+            recorded.any(|app| table.running(&app.exe).next().is_some())
+        });
+        if opened {
+            self.restore_apps("");
+        }
         self.app_redirect.record().is_some()
     }
 
