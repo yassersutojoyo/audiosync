@@ -21685,11 +21685,13 @@ do {
               "system master: nor does a change of the default output before it shows", "\(moved.others) \(moved.rows)")
     }
     do {
-        let mac = macWith(0)
+        let mac = macWith(0.9)
         mac.late = true
-        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: position(-6))
         app.master.start(speakers)
-        check(near(app.master.firstRow(of: nil) ?? 0, 100), "system master: at 0 a new speaker's row makes up for the old master")
+        check(near(app.master.firstRow(of: nil) ?? 0, 80),
+              "system master: a new speaker switched on before the lower volume shows gets the row for the old master's gain",
+              "\(String(describing: app.master.firstRow(of: nil)))")
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
