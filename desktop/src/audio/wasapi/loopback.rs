@@ -1653,6 +1653,10 @@ fn wait_handles(
 }
 
 #[cfg(test)]
+#[path = "o1_b3_sweep.rs"]
+mod o1_b3_sweep;
+
+#[cfg(test)]
 mod tests {
     use std::sync::mpsc;
     use std::thread;

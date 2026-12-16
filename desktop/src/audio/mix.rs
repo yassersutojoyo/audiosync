@@ -827,6 +827,11 @@ pub const UNDO_FLOOR_DB: f32 = -40.0;
 #[cfg(any(windows, test))]
 pub const UNDO_MARGIN_HNS: u64 = 1_500_000;
 
+/// Changes held apart at once; a held volume key makes about 7 in the mix's
+/// lag and the margin.
+#[cfg(any(windows, test))]
+const UNDO_CHANGES: usize = 64;
+
 /// The stereo levels, in dB, of a render endpoint with `channels` levels:
 /// each channel of a stereo endpoint, else the loudest one on both sides,
 /// whose gain is the smallest (S480).
@@ -846,9 +851,11 @@ pub fn stereo_levels(channels: &[f32]) -> [f32; 2] {
 #[derive(Debug)]
 #[cfg(any(windows, test))]
 pub struct VolumeUndo {
-    applied: [f32; 2],
-    /// The gain of the latest change and when it happened.
-    pending: Option<([f32; 2], u64)>,
+    latest: [f32; 2],
+    /// The gains replaced by a later change, oldest first, and the position
+    /// from which no frame carries their level.
+    replaced: [([f32; 2], u64); UNDO_CHANGES],
+    count: usize,
     floored: bool,
 }
 
@@ -856,11 +863,17 @@ pub struct VolumeUndo {
 impl Default for VolumeUndo {
     fn default() -> VolumeUndo {
         VolumeUndo {
-            applied: [1.0, 1.0],
-            pending: None,
+            latest: [1.0, 1.0],
+            replaced: [([1.0, 1.0], 0); UNDO_CHANGES],
+            count: 0,
             floored: false,
         }
     }
+}
+
+#[cfg(any(windows, test))]
+fn smaller(a: [f32; 2], b: [f32; 2]) -> [f32; 2] {
+    [a[0].min(b[0]), a[1].min(b[1])]
 }
 
 #[cfg(any(windows, test))]
@@ -876,24 +889,35 @@ impl VolumeUndo {
                 [1.0, 1.0]
             }
         };
-        let gains = gain(levels);
-        self.floored = software && levels.iter().any(|&db| db < UNDO_FLOOR_DB);
-        for ((applied, gain), passed) in self.applied.iter_mut().zip(gains).zip(gain(loudest)) {
-            *applied = applied.min(gain).min(passed);
+        let replaced = smaller(self.latest, gain(loudest));
+        let until = at.saturating_add(UNDO_MARGIN_HNS);
+        if let Some(slot) = self.replaced.get_mut(self.count) {
+            *slot = (replaced, until);
+            self.count += 1;
+        } else {
+            // Full: the newest two become one, at the smaller gain for longer.
+            let newest = &mut self.replaced[UNDO_CHANGES - 1];
+            *newest = (smaller(newest.0, replaced), until);
         }
-        self.pending = Some((gains, at));
+        self.latest = gain(levels);
+        self.floored = software && levels.iter().any(|&db| db < UNDO_FLOOR_DB);
     }
 
     /// The gain per side for frames mixed while the stream has reached
     /// `position`.
     pub fn gains(&mut self, position: Option<u64>) -> [f32; 2] {
-        if let Some((gains, at)) = self.pending
-            && position.is_some_and(|position| position >= at.saturating_add(UNDO_MARGIN_HNS))
-        {
-            self.applied = gains;
-            self.pending = None;
+        if let Some(position) = position {
+            let held = &self.replaced[..self.count];
+            let passed = held.iter().take_while(|(_, until)| position >= *until);
+            let passed = passed.count();
+            self.replaced.copy_within(passed..self.count, 0);
+            self.count -= passed;
         }
-        self.applied
+        self.replaced[..self.count]
+            .iter()
+            .fold(self.latest, |gains, (replaced, _)| {
+                smaller(gains, *replaced)
+            })
     }
 
     /// Whether the volume is below [`UNDO_FLOOR_DB`].
@@ -977,6 +1001,53 @@ mod tests {
         undo.change([-20.0, -20.0], [0.0, 0.0], true, at);
         assert_eq!(undo.gains(Some(at)), [1.0, 1.0]);
         assert!(close(undo.gains(Some(at + UNDO_MARGIN_HNS)), [10.0, 10.0]));
+    }
+
+    // covers: S480
+    #[test]
+    fn a_held_volume_key_trails_by_the_last_changes_only() {
+        const KEY_HNS: u64 = 330_000;
+        let start = 10_000_000;
+        // 1 dB down per repeat for 25 repeats, then 1 dB up for 25.
+        let level = |at: u64| {
+            let keys = at.checked_sub(start).map_or(0, |held| held / KEY_HNS + 1);
+            let keys = keys.min(50) as f32;
+            (keys - 25.0).abs() - 25.0
+        };
+        let mut undo = VolumeUndo::default();
+        undo.change([0.0, 0.0], [0.0, 0.0], true, 0);
+        for ms in 0..2_000 {
+            let now = start + ms * 10_000;
+            if level(now) != level(now - 10_000) {
+                let passed = level(now).max(level(now - 10_000));
+                undo.change([level(now); 2], [passed; 2], true, now);
+            }
+            let loudest = (0..=150)
+                .map(|back| level(now - back * 10_000))
+                .fold(f32::MIN, f32::max);
+            let expected = 10_f32.powf(-loudest / 20.0);
+            let gains = undo.gains(Some(now));
+            assert!(
+                close(gains, [expected; 2]),
+                "{ms} ms: {gains:?}, {expected}"
+            );
+        }
+    }
+
+    // covers: S480
+    #[test]
+    fn more_changes_than_the_undo_holds_only_make_it_quieter() {
+        let mut undo = VolumeUndo::default();
+        let last = 2 * UNDO_CHANGES as u64;
+        for at in 1..=last {
+            let level = [at as f32 / -10.0; 2];
+            undo.change(level, level, true, at);
+        }
+        assert_eq!(undo.gains(None), [1.0, 1.0]);
+        let gains = undo.gains(Some(last - 1 + UNDO_MARGIN_HNS));
+        assert!(gains[0] > 1.0 && gains[0] < 10_f32.powf(last as f32 / 200.0));
+        let gains = undo.gains(Some(last + UNDO_MARGIN_HNS));
+        assert!(close(gains, [10_f32.powf(last as f32 / 200.0); 2]));
     }
 
     // covers: S480
