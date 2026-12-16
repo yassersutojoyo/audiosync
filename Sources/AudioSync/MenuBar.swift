@@ -304,7 +304,7 @@ final class AppModel: ObservableObject {
     func masterNote(of speaker: Speaker) -> MasterRowNote? {
         guard masterOutput != nil else { return nil }
         return MasterRowNote.of(isMasterOutput: isMasterOutput(speaker), state: state(of: speaker), silence: masterSilence,
-                   underDb: othersUnderDb)
+                                underDb: othersUnderDb)
     }
     /// What the master does to the zone's speakers that play, its own output aside.
     func masterNote(of zone: Zone) -> MasterRowNote? {
