@@ -319,3 +319,53 @@ fn silence_gives_no_offset() {
     assert_eq!(system(f64::NEG_INFINITY, 12.0).gains().others, 0.0);
     assert_eq!(system(f64::NAN, 12.0).gains().others, 0.0);
 }
+
+// covers: S502
+#[test]
+fn an_output_at_row_0_is_left_as_it_is() {
+    let silent = arrival(position_db(50.0), -5.0, Some(0.0));
+    assert_eq!(silent.lower_to_db(), None);
+    let settled = silent.settle(None).unwrap();
+    assert_eq!(settled.row, None);
+    assert!(near(settled.k_db, position_db(50.0) + 5.0, 1e-9));
+}
+
+// covers: S502
+#[test]
+fn a_float32_read_back_at_the_target_leaves_row_100() {
+    let folding = arrival(0.0, -5.0, Some(60.0));
+    let target = folding.lower_to_db().unwrap();
+    let settled = folding.settle(Some(target + 2e-6)).unwrap();
+    assert_eq!(settled.row, Some(100.0));
+    assert_eq!(fold_step_down(target, target + 2e-6, STEP, LOWEST), None);
+}
+
+// covers: S505
+#[test]
+fn a_gain_that_is_not_a_number_is_silence() {
+    assert_eq!(master_for_gain(f64::NAN), 0.0);
+}
+
+// covers: S502
+#[test]
+fn a_linux_slider_under_a_percent_is_never_raised() {
+    let found = 0.005;
+    assert!(slider_at_or_below(position_db(0.3)) <= found);
+}
+
+// covers: S502
+#[test]
+fn an_output_that_only_played_direct_gets_row_100() {
+    let direct = Arrival {
+        played_direct: true,
+        ..arrival(-20.0, -5.0, Some(60.0))
+    };
+    assert_eq!(direct.settle(None).unwrap().row, Some(100.0));
+}
+
+// covers: S500
+#[test]
+fn a_default_change_that_leaves_the_others_low_still_reaches_0_db_at_the_top() {
+    let k = arrival(-60.0, -5.0, None).settle(None).unwrap().k_db;
+    assert!(near(others_db(system(0.0, k)), 0.0, 1e-9));
+}
