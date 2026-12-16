@@ -28,7 +28,7 @@ use audiosync_core::calibrate_all::{AirPlayMoves, AirPlayShared, Class, EndReaso
 pub use crate::audio::backend::{CastMembers, InTarget, ProductKind};
 use crate::audio::calibration::{Failure, Missing, Phase};
 pub use crate::audio::outputs::MicKind;
-#[cfg(test)]
+#[cfg(any(test, feature = "mock-backend"))]
 use crate::audio::system_master::MasterSilence;
 use crate::audio::system_master::MasterView;
 

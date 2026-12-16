@@ -21471,6 +21471,11 @@ pub(crate) mod tests {
         };
         let over = |silence, db| {
             let mut backend = MockBackend::new();
+            // The example's IDs are no speaker keys, which the master needs.
+            let mut speakers = backend.snapshot().speakers[0].clone();
+            backend.retain_speakers(|speaker| speaker.id != speakers.id);
+            speakers.id = "lc:speakers".to_owned();
+            backend.add_speaker(speakers);
             backend.add_zone("zone:down", "Downstairs", &["local:desk"]);
             backend.set_speaker_enabled("local:desk", true);
             backend.set_running(true);
@@ -21493,7 +21498,7 @@ pub(crate) mod tests {
         ];
         for (silence, note) in notes {
             let app = over(silence, 12);
-            let speakers = row_of(&app, "local:speakers");
+            let speakers = row_of(&app, "lc:speakers");
             assert_eq!(speakers.master_note, its_own);
             assert_eq!(speakers.system_volume, -1);
             let kitchen = row_of(&app, "airplay:kitchen");
