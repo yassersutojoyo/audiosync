@@ -66,6 +66,8 @@ use crate::audio::default_output::Record as DefaultRecord;
 use crate::audio::default_output::RecordStore;
 use crate::audio::local_volume::LocalVolumes;
 use crate::audio::system_master::StoredMaster;
+#[cfg(test)]
+use crate::audio::system_master::UnmuteLevels;
 use crate::data_folder;
 use crate::remote::RemoteSettings;
 use crate::ui_model::{UpdateRecord, WindowFrame, WindowPlace};
@@ -2281,6 +2283,11 @@ mod tests {
                 left: BTreeMap::from([("cx".to_owned(), 0.18)]),
             },
             system_master: Some(StoredMaster {
+                port: Some("1".to_owned()),
+                unmute: UnmuteLevels {
+                    outputs: [("speakers/1".to_owned(), 64.0)].into(),
+                    last: Some(64.0),
+                },
                 output: Some("cx".to_owned()),
                 system_volume: true,
                 k_db: -3.0,

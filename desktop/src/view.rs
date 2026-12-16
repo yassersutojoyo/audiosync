@@ -2374,9 +2374,9 @@ impl App {
     fn toggle_master_mute(&self) {
         let state = self.snapshot();
         let master = state.master_volume;
-        let muted = state.master.silence == MasterSilence::Muted;
-        if state.master.system && (muted || volume_waves(master) > 0) {
-            self.update(|b| b.mute_master(!muted));
+        if state.master.system {
+            let silent = state.master.silence == MasterSilence::Muted || volume_waves(master) == 0;
+            self.update(|b| b.mute_master(!silent));
             return;
         }
         self.master_unmute.borrow_mut().muting(master);
@@ -3489,7 +3489,9 @@ impl App {
             Some(AirPlayWait::Unknown) => strings.get_live_input_airplay_unknown(),
             None => SharedString::new(),
         };
-        self.master_unmute.borrow_mut().moved(state.master_volume);
+        if !state.master.system {
+            self.master_unmute.borrow_mut().moved(state.master_volume);
+        }
         let unmute = self.master_unmute.borrow().unmute_to();
         if state.master_unmute != Some(unmute) {
             // Not while the backend is away starting; the next refresh keeps it.
@@ -21414,11 +21416,7 @@ pub(crate) mod tests {
         let app = app_over(backend);
         app.refresh();
         app.main.invoke_master_mute_toggled();
-        assert_eq!(app.snapshot().master_volume, 5.0, "one step");
-        app.update(|b| b.set_master_volume(64.0));
-        app.update(|b| b.set_master_volume(0.0));
-        app.main.invoke_master_mute_toggled();
-        assert_eq!(app.snapshot().master_volume, 64.0, "the last one heard");
+        assert_eq!(app.snapshot().master_volume, 3.0, "no level known");
         assert_eq!(app.snapshot().master_unmute, Some(100.0), "AudioSync's own");
     }
 

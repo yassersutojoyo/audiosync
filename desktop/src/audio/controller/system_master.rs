@@ -3,17 +3,20 @@
 //! gains of the other speakers. The core decides every value.
 
 use audiosync_core::policy::device_volume::DeviceVolume;
+use audiosync_core::policy::master_mute::{system_unmute_keeps, system_unmute_to};
 use audiosync_core::policy::system_volume::{
-    Arrival, Before, Level, Master, MasterModel, Mirror, Notice, Offset, SavedMaster, Settled,
-    first_local_row, first_network_row, master_for_gain, model, position_db,
+    Arrival, Before, LATE_WRITE, Level, Lower, Master, MasterModel, Mirror, Notice, Offset,
+    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, model, position_db,
 };
 
-use super::device_volume::outcome;
+use super::device_volume::{device_volume, outcome};
 use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
-use crate::audio::system_master::{MasterNotice, MasterSilence, MasterView, StoredMaster};
-use std::time::Instant;
+use crate::audio::system_master::{
+    MasterNotice, MasterSilence, MasterView, StoredMaster, UnmuteLevels,
+};
+use std::time::{Duration, Instant};
 
 /// An output's own volume as the master reads it (S499).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -38,7 +41,42 @@ struct Live {
     heard: Heard,
     master: Master,
     mirror: Mirror,
+    /// The output heard last read as muted, which counts while a write
+    /// hasn't shown.
+    still_muted: bool,
+    /// The stand-in's last reading taken for AudioSync's own write: the
+    /// user's after all when it still stands once the write had its time.
+    ignored: Option<DeviceVolume>,
 }
+
+/// The fold's one write (S502), until the output shows it.
+#[derive(Clone, Copy, Debug)]
+struct Fold {
+    arrival: Arrival,
+    /// What the output reads once the write is through.
+    target: Level,
+    /// The level the offset and the row were settled on.
+    settled_on: Level,
+    /// The user has moved the master since.
+    closed: bool,
+    at: Duration,
+}
+
+/// How long a fold that didn't show may still come.
+const LATE_FOLD: Duration = Duration::from_secs(5);
+
+/// The last position and mute AudioSync wrote to the output heard, while
+/// the write may still show.
+#[derive(Clone, Copy, Debug)]
+struct Asked {
+    position: f64,
+    muted: bool,
+    at: Duration,
+}
+
+/// A device that changes jacks swaps its volume with the port, in either
+/// order and within this time (S506).
+const PORT_SWAP: Duration = Duration::from_millis(500);
 
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
@@ -52,6 +90,20 @@ pub(super) struct SystemMaster {
     notice: Option<MasterNotice>,
     /// What the windows were last told: the position and the rest.
     told: Option<(f64, MasterView)>,
+    /// What unmuting at 0 brings back.
+    unmute: UnmuteLevels,
+    /// The output the writes below were for.
+    written_to: Option<String>,
+    fold: Option<Fold>,
+    asked: Option<Asked>,
+    /// AudioSync's writes to the output heard, where events carry no tag.
+    echo: Mirror,
+    /// The jack or port the output heard plays through.
+    port: Option<String>,
+    /// What was kept before a volume change the port's may still follow.
+    before_swap: Option<(SavedMaster, Duration)>,
+    /// The port changed, and its volume may still follow.
+    port_swapped: Option<Duration>,
 }
 
 impl Default for SystemMaster {
@@ -63,6 +115,14 @@ impl Default for SystemMaster {
             checked: None,
             notice: None,
             told: None,
+            unmute: UnmuteLevels::default(),
+            written_to: None,
+            fold: None,
+            asked: None,
+            echo: Mirror::default(),
+            port: None,
+            before_swap: None,
+            port_swapped: None,
         }
     }
 }
@@ -89,6 +149,50 @@ impl SystemMaster {
 
     pub(super) fn check_soon(&mut self) {
         self.checked = None;
+    }
+
+    pub(super) fn stored(&self) -> Option<StoredMaster> {
+        self.stored.clone().map(|stored| StoredMaster {
+            unmute: self.unmute.clone(),
+            ..stored
+        })
+    }
+
+    pub(super) fn restore(&mut self, stored: Option<StoredMaster>) {
+        self.unmute = stored
+            .as_ref()
+            .map(|stored| stored.unmute.clone())
+            .unwrap_or_default();
+        self.stored = stored;
+    }
+
+    fn kept(&self) -> SavedMaster {
+        self.stored.clone().unwrap_or_default().saved()
+    }
+
+    /// Keeps the level for unmuting at 0, where the master is the system's.
+    fn note_level(&mut self) {
+        let Some(live) = &self.live else {
+            return;
+        };
+        let level = live.master.level.position * 100.0;
+        if live.master.model != MasterModel::InAppMaster && system_unmute_keeps(level, false) {
+            let key = unmute_key(&live.heard.output, self.port.as_deref());
+            self.unmute.outputs.insert(key, level);
+            self.unmute.last = Some(level);
+        }
+    }
+
+    /// `master` at what AudioSync last asked of the output, while that may
+    /// still show.
+    fn asked_for(&self, mut master: Master) -> Master {
+        if let Some(asked) = self.asked
+            && master.model == MasterModel::SystemVolume
+        {
+            master.level.position = asked.position;
+            master.muted = asked.muted;
+        }
+        master
     }
 }
 
@@ -180,19 +284,16 @@ impl<D: Driver> Controller<D> {
         {
             return;
         }
+        self.leave_written_output(&heard.output);
+        self.system_master.port = self.port_of(&heard.output);
         let reading = self.read_heard(&heard);
         if !streaming {
             self.master_rests(heard, reading);
             return;
         }
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
-        let mirror = Mirror::default();
         let live = match settled {
-            Ok(master) => Live {
-                heard,
-                master,
-                mirror,
-            },
+            Ok(live) => live,
             Err(error) => {
                 self.log.log(|| {
                     format!(
@@ -208,6 +309,19 @@ impl<D: Driver> Controller<D> {
         self.start_mirror();
         self.master_moved();
         self.follow_device_volumes();
+        self.mirror_shows();
+    }
+
+    /// The stand-in may read as written before anything listens to it.
+    fn mirror_shows(&mut self) {
+        let now = self.driver.awake_clock();
+        if let Some(live) = &mut self.system_master.live
+            && let Some(stand_in) = &live.heard.stand_in
+            && let Some(reading) = self.device_volumes.reading(stand_in)
+            && live.mirror.echoes(reading, now)
+        {
+            live.mirror.seen(reading, false, now);
+        }
     }
 
     /// Reads the output heard. The mirror needs the write too, so it gets
@@ -217,7 +331,9 @@ impl<D: Driver> Controller<D> {
             return Err(BackendError::DeviceGone);
         }
         let reading = self.driver.master_reading(&heard.output)?;
-        if heard.streaming && heard.stand_in.is_some() {
+        // Over a write that hasn't shown, the level read would undo it.
+        let waits = self.system_master.asked.is_some() || self.system_master.fold.is_some();
+        if heard.streaming && heard.stand_in.is_some() && !waits {
             self.driver
                 .set_endpoint_level(&heard.output, reading.level.position as f32)?;
             return self.driver.master_reading(&heard.output);
@@ -240,13 +356,16 @@ impl<D: Driver> Controller<D> {
             _ => in_app_master(state.in_app),
         };
         let mirror = state.live.take().map(|live| live.mirror);
+        let master = state.asked_for(Master {
+            held: false,
+            ..shown
+        });
         state.live = Some(Live {
             heard,
-            master: Master {
-                held: false,
-                ..shown
-            },
+            master,
             mirror: mirror.unwrap_or_default(),
+            still_muted: master.muted,
+            ignored: None,
         });
         self.follow_device_volumes();
         self.tell_master();
@@ -275,7 +394,12 @@ impl<D: Driver> Controller<D> {
                 ..saved
             });
         }
-        if last == output {
+        let another_port = stored
+            .port
+            .as_ref()
+            .zip(state.port.as_ref())
+            .is_some_and(|(before, now)| before != now);
+        if last == output && !another_port {
             Before::Same(saved)
         } else {
             Before::Changed(saved)
@@ -299,15 +423,17 @@ impl<D: Driver> Controller<D> {
 
     /// The arrival of S502 and S506 on a readable output: the fold's one
     /// write, the row, the offset and the notice.
-    fn settle(&mut self, heard: &Heard, found: MasterReading) -> Result<Master, BackendError> {
+    fn settle(&mut self, heard: &Heard, found: MasterReading) -> Result<Live, BackendError> {
         let output = &heard.output;
+        if let Some(live) = self.resume_fold(heard, found) {
+            return Ok(live);
+        }
         let before = self.came_from(output);
-        let old_number = match before {
-            Before::Update { master } => master,
-            _ => found.level.position * 100.0,
-        };
-        let mut stored = self.system_master.stored.clone().unwrap_or_default();
-        let folded = stored.folded.contains(output);
+        let folded = self
+            .system_master
+            .stored
+            .as_ref()
+            .is_some_and(|stored| stored.folded.contains(output));
         let arrival = Arrival {
             before,
             found: found.level,
@@ -331,19 +457,145 @@ impl<D: Driver> Controller<D> {
             });
             written.ok()
         });
+        let master = self
+            .settle_on(output, arrival, lowered)
+            .ok_or(BackendError::UnsupportedFormat)?;
+        // Nothing is written to it when it stops (S494, S497).
+        self.local_volumes.master_takes(output);
+        if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
+            self.fold_written(output, arrival, lower, lowered);
+        }
+        Ok(Live {
+            heard: heard.clone(),
+            master: self.system_master.asked_for(master),
+            mirror: self.mirror_so_far(),
+            still_muted: found.muted,
+            ignored: None,
+        })
+    }
+
+    /// The writes to the stand-in that may still show from the last session.
+    fn mirror_so_far(&self) -> Mirror {
+        let live = self.system_master.live.as_ref();
+        live.map(|live| live.mirror).unwrap_or_default()
+    }
+
+    /// Waits for the fold's write unless it showed: where a write shows at
+    /// once and this one didn't, `lowered` is still the level found.
+    fn fold_written(&mut self, output: &str, arrival: Arrival, lower: Lower, lowered: Level) {
+        if lower == Lower::Zero {
+            // Nobody heard the level found.
+            self.system_master.unmute = UnmuteLevels::default();
+        }
+        let untagged = self.driver.level_reads_back(0.0).is_some();
+        if !untagged && lowered != arrival.found {
+            return;
+        }
+        let now = self.driver.awake_clock();
+        let target = match lower {
+            _ if untagged => lowered,
+            Lower::Zero => in_app_master(0.0).level,
+            Lower::To(db) => Level {
+                position: arrival.found.position,
+                db,
+            },
+        };
+        let state = &mut self.system_master;
+        state.written_to = Some(output.to_owned());
+        state.fold = Some(Fold {
+            arrival,
+            target,
+            settled_on: lowered,
+            closed: false,
+            at: now,
+        });
+        state
+            .echo
+            .wrote(reading_at(target.position, arrival.muted), now);
+    }
+
+    /// A start while the last fold still waits for its write: the same
+    /// arrival goes on, and nothing is written again.
+    fn resume_fold(&mut self, heard: &Heard, found: MasterReading) -> Option<Live> {
+        let fold = self.system_master.fold?;
+        let level = if found.level == fold.arrival.found {
+            fold.settled_on
+        } else {
+            self.system_master.fold = None;
+            if fold.closed || !fold.shows(found.level) {
+                return None;
+            }
+            found.level
+        };
+        let mut master = self.settle_on(&heard.output, fold.arrival, Some(level))?;
+        master.muted = found.muted;
+        self.local_volumes.master_takes(&heard.output);
+        Some(Live {
+            heard: heard.clone(),
+            master: self.system_master.asked_for(master),
+            mirror: self.mirror_so_far(),
+            still_muted: found.muted,
+            ignored: None,
+        })
+    }
+
+    /// The user moves the master before the fold has shown: its write is on
+    /// the way, so it counts as through.
+    fn close_fold(&mut self, output: &str) -> Option<Master> {
+        let fold = self.system_master.fold.as_mut()?;
+        if std::mem::replace(&mut fold.closed, true) || fold.settled_on == fold.target {
+            return None;
+        }
+        fold.settled_on = fold.target;
+        let Fold {
+            arrival, target, ..
+        } = *fold;
+        self.settle_on(output, arrival, Some(target))
+    }
+
+    /// Another output is heard: what was written to the last one is done.
+    fn leave_written_output(&mut self, output: &str) {
+        let Some(last) = self.system_master.written_to.clone() else {
+            return;
+        };
+        if last == output {
+            return;
+        }
+        self.close_fold(&last);
+        let state = &mut self.system_master;
+        state.written_to = None;
+        state.fold = None;
+        state.asked = None;
+        state.echo = Mirror::default();
+        state.before_swap = None;
+        state.port_swapped = None;
+    }
+
+    /// Takes `arrival` with the level read back after its write, if it has
+    /// one: again when a device shows the write only later.
+    fn settle_on(
+        &mut self,
+        output: &str,
+        arrival: Arrival,
+        lowered: Option<Level>,
+    ) -> Option<Master> {
+        let old_number = match arrival.before {
+            Before::Update { master } => master,
+            _ => arrival.found.position * 100.0,
+        };
+        let mut stored = self.system_master.stored.clone().unwrap_or_default();
         let Settled {
             offset,
             held,
             saved,
             row,
             notice,
-        } = arrival
-            .settle(lowered)
-            .ok_or(BackendError::UnsupportedFormat)?;
-        let level = lowered.unwrap_or(found.level);
-        stored.output = Some(output.clone());
+        } = arrival.settle(lowered)?;
+        let level = lowered.unwrap_or(arrival.found);
+        stored.output = Some(output.to_owned());
+        stored.port.clone_from(&self.system_master.port);
         stored.system_volume = true;
-        stored.folded.insert(output.clone());
+        stored.folded.insert(output.to_owned());
         stored.keep(saved);
         if !stored.notice_shown {
             let shown = match notice {
@@ -352,7 +604,7 @@ impl<D: Driver> Controller<D> {
                     before: old_number,
                     now: level.position * 100.0,
                 }),
-                Notice::Silent if found.muted => Some(MasterNotice::Muted),
+                Notice::Silent if arrival.muted => Some(MasterNotice::Muted),
                 Notice::Silent => Some(MasterNotice::Zero),
             };
             stored.notice_shown = shown.is_some();
@@ -370,13 +622,11 @@ impl<D: Driver> Controller<D> {
                 )
             });
         }
-        // Nothing is written to it when it stops (S494, S497).
-        self.local_volumes.master_takes(output);
-        Ok(Master {
+        Some(Master {
             model: MasterModel::SystemVolume,
             level,
             offset,
-            muted: found.muted,
+            muted: arrival.muted,
             held,
         })
     }
@@ -400,6 +650,7 @@ impl<D: Driver> Controller<D> {
         let position = state.in_app / 100.0;
         let mut stored = state.stored.take().unwrap_or_default();
         stored.output = Some(heard.output.clone());
+        stored.port.clone_from(&state.port);
         stored.system_volume = false;
         state.stored = Some(stored);
         let mut mirror = Mirror::default();
@@ -420,6 +671,8 @@ impl<D: Driver> Controller<D> {
                 held,
             },
             mirror,
+            still_muted: false,
+            ignored: None,
         }
     }
 
@@ -428,11 +681,8 @@ impl<D: Driver> Controller<D> {
         let Some(mut live) = self.system_master.live.take() else {
             return;
         };
-        if live.master.model == MasterModel::SystemVolume
-            && let Some(stand_in) = live.heard.stand_in.clone()
-        {
-            let Master { level, muted, .. } = live.master;
-            self.write_stand_in(&mut live.mirror, &stand_in, level.position, muted);
+        if live.master.model == MasterModel::SystemVolume {
+            self.show_on_stand_in(&mut live);
         }
         self.system_master.live = Some(live);
     }
@@ -444,25 +694,93 @@ impl<D: Driver> Controller<D> {
         position: f64,
         muted: bool,
     ) -> bool {
+        let shown = self.driver.endpoint_volume(stand_in);
         let written = self.write_volume(stand_in, position, muted);
-        if written.is_ok()
-            && let Some(level) = self.driver.level_reads_back(position as f32)
-        {
-            mirror.wrote(DeviceVolume {
-                volume: Some(f64::from(level)),
-                muted: Some(muted),
-            });
+        if written.is_ok() {
+            self.note_write(mirror, device_volume(shown), position, muted);
         }
         written.is_ok()
+    }
+
+    /// A move of the master on the output heard: writes it and reads D(v)
+    /// back.
+    fn write_heard(&mut self, live: &mut Live, position: f64, muted: bool) -> bool {
+        let output = live.heard.output.clone();
+        // Only the mute changed, so a fold on its way keeps its level.
+        let folds = self.system_master.fold.is_some_and(|fold| !fold.closed)
+            && (position - live.master.level.position).abs() <= POSITION_SLACK;
+        if !folds && let Some(master) = self.close_fold(&output) {
+            let held = live.master.held;
+            live.master = Master { held, ..master };
+        }
+        let shown = self.driver.endpoint_volume(&output);
+        let written = if folds {
+            self.driver.set_endpoint_mute(&output, muted)
+        } else {
+            self.write_volume(&output, position, muted)
+        };
+        if written.is_err() {
+            return false;
+        }
+        let mut echo = self.system_master.echo;
+        self.note_write(&mut echo, device_volume(shown), position, muted);
+        let at = self.driver.awake_clock();
+        let state = &mut self.system_master;
+        state.echo = echo;
+        state.written_to = Some(output.clone());
+        state.asked = Some(Asked {
+            position,
+            muted,
+            at,
+        });
+        if let Ok(reading) = self.driver.master_reading(&output) {
+            self.heard_reads(live, reading);
+        }
+        true
+    }
+
+    /// The output heard has `reading` now. The gains follow what it plays
+    /// with, except the level a fold still waits to leave.
+    fn heard_reads(&mut self, live: &mut Live, reading: MasterReading) {
+        live.still_muted = reading.muted;
+        let folding = self
+            .system_master
+            .fold
+            .is_some_and(|fold| fold.arrival.found == reading.level);
+        if !folding {
+            live.master.level.db = reading.level.db;
+        }
+    }
+
+    /// Notes the readings a write of `position` and `muted` over `shown`
+    /// passes, where they carry no tag: the old one until it shows, and the
+    /// level with the mute an earlier write may have left.
+    fn note_write(&self, echo: &mut Mirror, shown: DeviceVolume, position: f64, muted: bool) {
+        let Some(level) = self.driver.level_reads_back(position as f32) else {
+            return;
+        };
+        let now = self.driver.awake_clock();
+        let written = reading_at(f64::from(level), muted);
+        if shown != DeviceVolume::UNKNOWN && shown != written {
+            echo.wrote(shown, now);
+        }
+        if echo.may_show_mute(!muted, now) {
+            echo.wrote(reading_at(f64::from(level), !muted), now);
+        }
+        echo.wrote(written, now);
     }
 
     /// Writes both parts of output `id`'s own volume that differ. The level
     /// goes first, so an unmute never plays the old one.
     fn write_volume(&mut self, id: &str, position: f64, muted: bool) -> Result<(), BackendError> {
         // Where a write shows only later, the reading may be older than it.
+        let asked = self.system_master.asked;
         let now = match self.driver.level_reads_back(position as f32) {
             Some(_) => None,
-            None => self.driver.endpoint_volume(id).ok(),
+            None => self.driver.endpoint_volume(id).ok().filter(|now| {
+                let now = reading_at(f64::from(now.level), now.muted);
+                asked.is_none_or(|asked| same(reading_at(asked.position, asked.muted), now))
+            }),
         };
         let mut result = Ok(());
         if now.is_none_or(|now| now.level != position as f32) {
@@ -484,19 +802,6 @@ impl<D: Driver> Controller<D> {
         result
     }
 
-    /// D(v) after AudioSync wrote `position` to output `id`, read back where
-    /// a write shows at once.
-    fn written_db(&mut self, id: &str, position: f64) -> Option<f64> {
-        match self.driver.level_reads_back(position as f32) {
-            Some(level) => Some(position_db(f64::from(level) * 100.0)),
-            None => self
-                .driver
-                .master_reading(id)
-                .ok()
-                .map(|reading| reading.level.db),
-        }
-    }
-
     /// The user moved or unmuted the master in AudioSync (S493, S496).
     fn write_master(&mut self, position: f64, muted: bool) {
         let Some(mut live) = self.system_master.live.take() else {
@@ -508,10 +813,7 @@ impl<D: Driver> Controller<D> {
             taken = self.write_stand_in(&mut live.mirror, stand_in, position, muted);
         }
         if live.master.model == MasterModel::SystemVolume {
-            taken = self.write_volume(&heard.output, position, muted).is_ok();
-            if taken && let Some(db) = self.written_db(&heard.output, position) {
-                live.master.level.db = db;
-            }
+            taken = self.write_heard(&mut live, position, muted);
         }
         if taken {
             live.move_to(position, muted);
@@ -535,38 +837,247 @@ impl<D: Driver> Controller<D> {
     }
 
     fn follow_into(&mut self, live: &mut Live, id: &str, own: bool) -> bool {
-        let system = live.master.model == MasterModel::SystemVolume;
-        let heard = live.heard.clone();
-        if heard.stand_in.as_deref() == Some(id) {
+        let now = self.driver.awake_clock();
+        if live.heard.stand_in.as_deref() == Some(id) {
             let Some(reading) = self.device_volumes.reading(id) else {
                 return false;
             };
-            let Some(DeviceVolume {
-                volume: Some(position),
-                muted: Some(muted),
-            }) = live.mirror.seen(reading, own)
-            else {
-                return false;
-            };
-            if system {
-                let _ = self.write_volume(&heard.output, position, muted);
-                if let Some(db) = self.written_db(&heard.output, position) {
-                    live.master.level.db = db;
-                }
-            }
-            live.move_to(position, muted);
-            return true;
+            let moved = live.mirror.seen(reading, own, now);
+            live.ignored = (moved.is_none() && !own).then_some(reading);
+            return moved.is_some_and(|moved| self.mirror_move(live, moved));
         }
-        if heard.output != id || !system {
+        if live.heard.output != id || live.master.model != MasterModel::SystemVolume {
             return false;
         }
         let Ok(reading) = self.driver.master_reading(id) else {
             return false;
         };
-        live.master.level.db = reading.level.db;
-        if heard.stand_in.is_none() {
+        let mirrored = live.heard.stand_in.is_some();
+        if let Some(fold) = self.system_master.fold {
+            if reading.level == fold.arrival.found {
+                let muted = std::mem::replace(&mut live.still_muted, reading.muted);
+                if own || mirrored || reading.muted == live.master.muted {
+                    return muted != reading.muted;
+                }
+                live.move_to(live.master.level.position, reading.muted);
+                return true;
+            }
+            let shows = fold.shows(reading.level);
+            if own && !fold.closed && !shows {
+                // An older write; the fold's is still to come.
+                live.still_muted = reading.muted;
+                return true;
+            }
+            self.system_master.fold = None;
+            if !fold.closed && shows {
+                return self.fold_shows(live, fold, reading);
+            }
+        }
+        let shown = reading_at(reading.level.position, reading.muted);
+        let own = own || self.system_master.echo.echoes(shown, now);
+        let unchanged =
+            live.master.level.db == reading.level.db && live.still_muted == reading.muted;
+        self.heard_reads(live, reading);
+        if own {
+            let late = self
+                .system_master
+                .asked
+                .is_some_and(|asked| !same(reading_at(asked.position, asked.muted), shown));
+            if !mirrored && !late {
+                live.master.level.position = reading.level.position;
+            }
+            return true;
+        }
+        if unchanged {
+            return false;
+        }
+        let swapped = self.system_master.port_swapped.take();
+        if swapped.is_some_and(|at| now.saturating_sub(at) <= PORT_SWAP) {
+            let kept = self.system_master.kept();
+            return self.port_arrives(live, kept);
+        }
+        if live.heard.streaming && self.system_master.port.is_some() {
+            let kept = self.system_master.kept();
+            let swap = &mut self.system_master.before_swap;
+            if swap.is_none_or(|(_, at)| now.saturating_sub(at) > PORT_SWAP) {
+                *swap = Some((kept, now));
+            }
+        }
+        if !mirrored {
+            self.system_master.asked = None;
             live.move_to(reading.level.position, reading.muted);
         }
+        true
+    }
+
+    /// The user moved the stand-in to `moved`: the speaker follows.
+    fn mirror_move(&mut self, live: &mut Live, moved: DeviceVolume) -> bool {
+        let DeviceVolume {
+            volume: Some(position),
+            muted: Some(muted),
+        } = moved
+        else {
+            return false;
+        };
+        if live.master.model == MasterModel::SystemVolume {
+            self.write_heard(live, position, muted);
+        }
+        live.move_to(position, muted);
+        true
+    }
+
+    /// The output reads `reading` after the fold's write, or still does once
+    /// the write had its time.
+    fn fold_shows(&mut self, live: &mut Live, fold: Fold, reading: MasterReading) -> bool {
+        let output = live.heard.output.clone();
+        let MasterReading { level, muted, .. } = reading;
+        let Some(master) = self.settle_on(&output, fold.arrival, Some(level)) else {
+            return false;
+        };
+        live.master = Master {
+            muted: self.system_master.asked.map_or(muted, |asked| asked.muted),
+            ..master
+        };
+        live.still_muted = muted;
+        if live.heard.streaming {
+            self.show_on_stand_in(live);
+        }
+        true
+    }
+
+    fn show_on_stand_in(&mut self, live: &mut Live) {
+        if let Some(stand_in) = live.heard.stand_in.clone() {
+            let Master { level, muted, .. } = live.master;
+            self.write_stand_in(&mut live.mirror, &stand_in, level.position, muted);
+        }
+    }
+
+    /// What AudioSync wrote has had its time: what the volumes read now is
+    /// what counts.
+    pub(super) fn settle_late_writes(&mut self) {
+        let now = self.driver.awake_clock();
+        let state = &mut self.system_master;
+        let past = |at: Duration, limit: Duration| now.saturating_sub(at) > limit;
+        let asked = state.asked.is_some_and(|asked| past(asked.at, LATE_WRITE));
+        let fold = state.fold.filter(|fold| past(fold.at, LATE_WRITE));
+        if state.fold.is_some_and(|fold| past(fold.at, LATE_FOLD)) {
+            state.fold = None;
+        }
+        if !asked && fold.is_none() {
+            return;
+        }
+        let Some(mut live) = state.live.take() else {
+            return;
+        };
+        if asked {
+            state.asked = None;
+        }
+        if live.master.model == MasterModel::SystemVolume
+            && let Ok(reading) = self.driver.master_reading(&live.heard.output)
+        {
+            match fold {
+                Some(fold) if !fold.closed && fold.arrival.found != reading.level => {
+                    self.system_master.fold = None;
+                    self.fold_shows(&mut live, fold, reading);
+                }
+                Some(mut fold)
+                    if fold.arrival.found == reading.level && fold.settled_on != reading.level =>
+                {
+                    self.fold_shows(&mut live, fold, reading);
+                    fold.settled_on = reading.level;
+                    self.system_master.fold = (!fold.closed).then_some(fold);
+                }
+                _ => {
+                    self.heard_reads(&mut live, reading);
+                    if live.heard.stand_in.is_none() {
+                        live.master.level.position = reading.level.position;
+                        live.master.muted = reading.muted;
+                    }
+                }
+            }
+        }
+        let shown = reading_at(live.master.level.position, live.master.muted);
+        if let Some(ignored) = live.ignored.take()
+            && !same(ignored, shown)
+            && let Some(stand_in) = &live.heard.stand_in
+            && self.device_volumes.reading(stand_in) == Some(ignored)
+        {
+            self.mirror_move(&mut live, ignored);
+        }
+        self.system_master.live = Some(live);
+        self.master_moved();
+    }
+
+    /// The jack or port output `id` plays through, where the system says.
+    fn port_of(&self, id: &str) -> Option<String> {
+        let endpoint = self.present.iter().find(|endpoint| endpoint.id == id)?;
+        self.driver.output_port(endpoint)
+    }
+
+    /// Looks whether the output heard changed its jack or port. The system
+    /// keeps a volume for each, so that is another output's arrival and no
+    /// move of the user's (S506).
+    pub(super) fn follow_port(&mut self) {
+        let Some(live) = &self.system_master.live else {
+            return;
+        };
+        let port = self.port_of(&live.heard.output);
+        if port.is_none() || port == self.system_master.port {
+            return;
+        }
+        let known = std::mem::replace(&mut self.system_master.port, port).is_some();
+        if !known
+            && live.heard.streaming
+            && let Some(stored) = self.system_master.stored.as_mut()
+        {
+            stored.port.clone_from(&self.system_master.port);
+        }
+        let Some(mut live) = self.system_master.live.take() else {
+            return;
+        };
+        let mut arrived = false;
+        if known && live.heard.streaming && live.master.model == MasterModel::SystemVolume {
+            let now = self.driver.awake_clock();
+            let kept = match self.system_master.before_swap.take() {
+                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => kept,
+                _ => {
+                    self.system_master.port_swapped = Some(now);
+                    self.system_master.kept()
+                }
+            };
+            arrived = self.port_arrives(&mut live, kept);
+        }
+        self.system_master.live = Some(live);
+        if arrived {
+            self.master_moved();
+        }
+    }
+
+    /// The output heard plays through another port, whose own volume stands:
+    /// the others keep the gain in `kept`, and nothing is written to it.
+    fn port_arrives(&mut self, live: &mut Live, kept: SavedMaster) -> bool {
+        let output = live.heard.output.clone();
+        let Ok(reading) = self.driver.master_reading(&output) else {
+            return false;
+        };
+        let state = &mut self.system_master;
+        state.fold = None;
+        let asked = state.asked.take();
+        state.echo = Mirror::default();
+        let arrival = Arrival {
+            before: Before::Changed(kept),
+            found: reading.level,
+            muted: asked.map_or(reading.muted, |asked| asked.muted),
+            lowest_db: reading.lowest_db,
+            folded: true,
+            row: None,
+        };
+        let Some(master) = self.settle_on(&output, arrival, None) else {
+            return false;
+        };
+        live.master = master;
+        live.still_muted = reading.muted;
+        self.show_on_stand_in(live);
         true
     }
 
@@ -581,7 +1092,10 @@ impl<D: Driver> Controller<D> {
         if master.model != MasterModel::SystemVolume {
             state.in_app = master.level.position * 100.0;
         }
+        // A raise from 0 that hasn't shown has no level to keep yet.
+        let known = master.level.position <= 0.0 || master.level.db.is_finite();
         if live.heard.streaming
+            && known
             && let Some(stored) = state.stored.as_mut()
         {
             stored.keep(master.saved(stored.saved()));
@@ -594,7 +1108,11 @@ impl<D: Driver> Controller<D> {
         }
         if live.heard.streaming {
             let output = live.heard.output.clone();
-            let gains = master.gains();
+            let gains = Master {
+                muted: master.muted || (state.asked.is_some() && live.still_muted),
+                ..master
+            }
+            .gains();
             // The slider position with that gain on S71's curve.
             let position = |gain: f64| 100.0 * gain.cbrt();
             self.policy
@@ -606,6 +1124,7 @@ impl<D: Driver> Controller<D> {
 
     /// Tells the windows when what they show of the master changed.
     fn tell_master(&mut self) {
+        self.system_master.note_level();
         let shown = Some((self.shown_master(), self.system_master_view()));
         if self.system_master.told != shown {
             self.system_master.told = shown;
@@ -619,7 +1138,15 @@ impl<D: Driver> Controller<D> {
         let Some((id, found)) = self.default_switch.take_owed() else {
             return;
         };
+        let shown = self.driver.endpoint_volume(&id);
         let written = self.write_volume(&id, found.level, found.muted);
+        if written.is_ok()
+            && let Some(mut live) = self.system_master.live.take()
+        {
+            let shown = device_volume(shown);
+            self.note_write(&mut live.mirror, shown, found.level, found.muted);
+            self.system_master.live = Some(live);
+        }
         self.log.log(|| {
             format!(
                 "master: the volume of {} put back to {:.0}%: {}",
@@ -693,13 +1220,26 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// Mutes or unmutes the computer; the position stays.
+    /// Mutes or unmutes the computer. The position stays, but unmuting at 0
+    /// without a mute brings back a level it had.
     pub(super) fn mute_system_master(&mut self, muted: bool) {
-        if let Some(live) = &self.system_master.live
-            && live.master.model != MasterModel::InAppMaster
-        {
-            self.write_master(live.master.level.position, muted);
+        let state = &self.system_master;
+        let Some(live) = &state.live else {
+            return;
+        };
+        let master = live.master;
+        if master.model == MasterModel::InAppMaster {
+            return;
         }
+        // Under half a percent the windows show 0.
+        let position = if muted || master.muted || master.level.position >= 0.005 {
+            master.level.position
+        } else {
+            let key = unmute_key(&live.heard.output, state.port.as_deref());
+            let here = state.unmute.outputs.get(&key).copied();
+            system_unmute_to(here, state.unmute.last) / 100.0
+        };
+        self.write_master(position, muted);
     }
 
     pub(super) fn system_master_view(&self) -> MasterView {
@@ -742,6 +1282,39 @@ impl Live {
         if master.model != MasterModel::SystemVolume {
             master.level.db = position_db(position * 100.0);
         }
+    }
+}
+
+impl Fold {
+    /// Whether `level` is the write, rounded down by the device at most.
+    fn shows(&self, level: Level) -> bool {
+        (self.target.position - level.position).abs() <= POSITION_SLACK
+            || (level.db <= self.target.db && level.db > self.target.db - 1.0)
+    }
+}
+
+/// Slack for a position read back as a float32.
+const POSITION_SLACK: f64 = 1e-4;
+
+fn reading_at(position: f64, muted: bool) -> DeviceVolume {
+    DeviceVolume {
+        volume: Some(position),
+        muted: Some(muted),
+    }
+}
+
+fn same(a: DeviceVolume, b: DeviceVolume) -> bool {
+    a.muted == b.muted
+        && a.volume
+            .zip(b.volume)
+            .is_some_and(|(a, b)| (a - b).abs() <= POSITION_SLACK)
+}
+
+/// The system keeps a volume for each port, so each has its own level.
+fn unmute_key(output: &str, port: Option<&str>) -> String {
+    match port {
+        Some(port) => format!("{output}/{port}"),
+        None => output.to_owned(),
     }
 }
 

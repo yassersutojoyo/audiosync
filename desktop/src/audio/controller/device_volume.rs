@@ -36,6 +36,8 @@ pub(super) struct Followed {
     /// no device volume meanwhile and aren't read, since a read would wait
     /// for Windows audio too.
     stalled: BTreeMap<String, u32>,
+    /// Changes reported before a listener was renewed, which would drop them.
+    owed: Vec<VolumeChange>,
 }
 
 impl Followed {
@@ -55,7 +57,7 @@ impl Followed {
 /// A reading as the core decides on it: both parts, or neither when Windows
 /// can't activate or read the endpoint's volume control (S194). Callers deal
 /// with a read that didn't answer in time first ([`Controller::stalls`]).
-fn device_volume(volume: Result<EndpointVolume, BackendError>) -> DeviceVolume {
+pub(super) fn device_volume(volume: Result<EndpointVolume, BackendError>) -> DeviceVolume {
     volume.map_or(DeviceVolume::UNKNOWN, |volume| DeviceVolume {
         volume: Some(f64::from(volume.level)),
         muted: Some(volume.muted),
@@ -181,7 +183,9 @@ impl<D: Driver> Controller<D> {
     /// [`BackendEvent::DeviceVolumeChanged`]; one whose decision changed
     /// gets a line in the log, others none (S201).
     pub(super) fn read_device_volume_changes(&mut self) {
-        for VolumeChange { id, own } in self.driver.endpoint_volume_changes() {
+        let mut changes = std::mem::take(&mut self.device_volumes.owed);
+        changes.extend(self.driver.endpoint_volume_changes());
+        for VolumeChange { id, own } in changes {
             self.read_device_volume_again(id.clone());
             self.follow_master(&id, own);
         }
@@ -234,6 +238,8 @@ impl<D: Driver> Controller<D> {
     /// before, but its old listener went with it. One whose listener or read
     /// doesn't answer in time shows no device volume until a later try works.
     pub(super) fn renew_device_volumes(&mut self) {
+        let changes = self.driver.endpoint_volume_changes();
+        self.device_volumes.owed.extend(changes);
         let followed: Vec<String> = self.device_volumes.readings.keys().cloned().collect();
         for id in followed {
             self.driver.unwatch_endpoint_volume(&id);

@@ -224,6 +224,12 @@ mod driver {
             Ok(graph::system_level(graph::reads_back(position as f32)))
         }
 
+        fn output_port(&self, endpoint: &Endpoint) -> Option<String> {
+            self.registry
+                .route(&endpoint.id)
+                .map(|route| route.to_string())
+        }
+
         fn level_reads_back(&self, level: f32) -> Option<f32> {
             Some(graph::reads_back(level))
         }

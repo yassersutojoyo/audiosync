@@ -7,6 +7,8 @@
 //! flag like the mute and never enters a dB value, whatever dB the system
 //! reports there.
 
+use std::time::Duration;
+
 use super::device_volume::DeviceVolume;
 use crate::volume::{DEFAULT_LOCAL_POSITION, clamp_position};
 
@@ -398,26 +400,81 @@ pub fn slider_at_or_below(target_db: f64, found: f64) -> f64 {
 /// the host.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Mirror {
-    last_written: Option<DeviceVolume>,
+    /// AudioSync's writes that may still show, oldest first, with their time.
+    written: [Option<(DeviceVolume, Duration)>; LATE_WRITES],
 }
 
+/// How long a write may take to show. After it a reading is the user's.
+pub const LATE_WRITE: Duration = Duration::from_millis(500);
+
+/// More than a drag writes in that time.
+const LATE_WRITES: usize = 32;
+
+/// How far a device may round a position it was given.
+const ROUNDED: f64 = 0.02;
+
 impl Mirror {
-    /// AudioSync wrote `value` to the stand-in (Linux, whose events carry no
-    /// tag).
-    pub fn wrote(&mut self, value: DeviceVolume) {
-        self.last_written = Some(value);
+    /// AudioSync wrote `value` to the stand-in at `now` on the host's clock
+    /// (Linux, whose events carry no tag).
+    pub fn wrote(&mut self, value: DeviceVolume, now: Duration) {
+        self.written.rotate_left(1);
+        self.written[LATE_WRITES - 1] = Some((value, now));
     }
 
-    /// The stand-in reads `value`: what to copy, or `None` for AudioSync's
-    /// own write, `tagged` so on Windows or equal to the last one written on
-    /// Linux. The first other value forgets that one, so the user can come
-    /// back to it.
-    pub fn seen(&mut self, value: DeviceVolume, tagged: bool) -> Option<DeviceVolume> {
-        if tagged || self.last_written == Some(value) {
+    /// The stand-in reads `value` at `now`: what to copy, or `None` for
+    /// AudioSync's own write, `tagged` so on Windows or equal to one written
+    /// on Linux in the last [`LATE_WRITE`] that no later one was seen after.
+    /// The first other value forgets them, so the user can come back to one.
+    pub fn seen(
+        &mut self,
+        value: DeviceVolume,
+        tagged: bool,
+        now: Duration,
+    ) -> Option<DeviceVolume> {
+        if tagged {
             return None;
         }
-        self.last_written = None;
+        self.forget_old(now);
+        let own = |own: &Option<(DeviceVolume, _)>| own.is_some_and(|(own, _)| own == value);
+        if let Some(at) = self.written.iter().position(own) {
+            self.written[..at].fill(None);
+            return None;
+        }
+        *self = Mirror::default();
         Some(value)
+    }
+
+    /// Whether `value` is a write of AudioSync's that the device may have
+    /// rounded. As in [`Mirror::seen`], it drops the older writes, or all.
+    pub fn echoes(&mut self, value: DeviceVolume, now: Duration) -> bool {
+        self.forget_old(now);
+        let own = |own: &Option<(DeviceVolume, _)>| {
+            own.is_some_and(|(own, _)| {
+                own.muted == value.muted
+                    && own
+                        .volume
+                        .zip(value.volume)
+                        .is_some_and(|(own, value)| (own - value).abs() <= ROUNDED)
+            })
+        };
+        let at = self.written.iter().position(own);
+        self.written[..at.unwrap_or(LATE_WRITES)].fill(None);
+        at.is_some()
+    }
+
+    /// Whether a write that leaves the mute at `muted` may still show.
+    pub fn may_show_mute(&mut self, muted: bool, now: Duration) -> bool {
+        self.forget_old(now);
+        let mut own = self.written.iter().flatten();
+        own.any(|(own, _)| own.muted == Some(muted))
+    }
+
+    fn forget_old(&mut self, now: Duration) {
+        for own in &mut self.written {
+            if own.is_some_and(|(_, at)| now.saturating_sub(at) > LATE_WRITE) {
+                *own = None;
+            }
+        }
     }
 }
 

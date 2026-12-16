@@ -45,6 +45,7 @@ use super::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, RenderFormat,
     StreamSetup, list_endpoints,
 };
+use super::pipewire::graph::{self, Balance};
 use super::process::{ProcessEntry, ProcessTable};
 use super::render::{Stall, StallSlot};
 use super::routing::{EndpointAudio, EndpointVolume};
@@ -90,6 +91,14 @@ pub enum VolumeWrite {
     Unmute { id: String },
     /// `SetMute(true)`.
     Mute { id: String },
+}
+
+impl VolumeWrite {
+    pub fn id(&self) -> &str {
+        let (VolumeWrite::Level { id, .. } | VolumeWrite::Mute { id } | VolumeWrite::Unmute { id }) =
+            self;
+        id
+    }
 }
 
 /// What the mock driver records of the outputs' own volumes: the outputs
@@ -144,7 +153,12 @@ struct DeviceVolumes {
     ignore_writes: bool,
     /// Writes wait here until a test applies them, as PipeWire's and a slow
     /// driver's do.
-    late: Option<Vec<VolumeWrite>>,
+    late: Option<Vec<(VolumeWrite, Vec<f32>)>>,
+    /// The channels of the outputs with more than one volume, with the
+    /// balance as the PipeWire driver keeps it.
+    channels: BTreeMap<String, (Balance, Vec<f32>)>,
+    /// Every level written lands on the next step of this many dB.
+    step_db: BTreeMap<String, f64>,
     /// Writes fail with this error.
     write_error: Option<BackendError>,
     /// Calls on the outputs' own volumes (listener registrations, reads and
@@ -713,11 +727,7 @@ impl MockDriver {
     /// Records a write to output `id`'s own volume, and makes it unless the
     /// writes fail or are ignored.
     fn write_volume(&mut self, write: VolumeWrite) -> Result<(), BackendError> {
-        let id = match &write {
-            VolumeWrite::Level { id, .. }
-            | VolumeWrite::Unmute { id }
-            | VolumeWrite::Mute { id } => id.clone(),
-        };
+        let id = write.id().to_owned();
         self.device_volumes.record.lock().writes.push(write.clone());
         if self.device_volumes.stall {
             return Err(BackendError::NotResponding);
@@ -728,20 +738,55 @@ impl MockDriver {
         if !self.is_connected(&id) {
             return Err(BackendError::DeviceGone);
         }
-        if let Some(late) = &mut self.device_volumes.late {
-            late.push(write);
-        } else if !self.device_volumes.ignore_writes {
-            self.apply_write(&write);
+        let now = self.channel_clock();
+        let volumes = &mut self.device_volumes;
+        let channels = match (&write, volumes.channels.get_mut(&id)) {
+            (VolumeWrite::Level { level, .. }, Some((balance, _))) => balance.write(*level, now),
+            _ => Vec::new(),
+        };
+        if let Some(late) = &mut volumes.late {
+            late.push((write, channels));
+        } else if !volumes.ignore_writes {
+            self.apply_write(&write, &channels);
         }
         Ok(())
     }
 
-    fn apply_write(&mut self, write: &VolumeWrite) {
+    fn channel_clock(&self) -> std::time::Instant {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        *START.get_or_init(std::time::Instant::now) + self.awake_clock
+    }
+
+    /// A level as the device takes it.
+    fn rounded(&self, id: &str, level: f32) -> f32 {
+        match self.device_volumes.step_db.get(id) {
+            Some(step) if level > 0.0 => {
+                let db = position_db(f64::from(level) * 100.0);
+                10f64.powf((db / step).round() * step / 60.0).min(1.0) as f32
+            }
+            _ => level,
+        }
+    }
+
+    fn apply_write(&mut self, write: &VolumeWrite, channels: &[f32]) {
         let (id, level, muted) = match write {
             VolumeWrite::Level { id, level } => (id, Some(*level), None),
             VolumeWrite::Mute { id } => (id, None, Some(true)),
             VolumeWrite::Unmute { id } => (id, None, Some(false)),
         };
+        let mut level = level.map(|level| self.rounded(id, level));
+        if !channels.is_empty() {
+            let taken: Vec<f32> = channels
+                .iter()
+                .map(|channel| self.rounded(id, channel.cbrt()).powi(3))
+                .collect();
+            level = Some(graph::endpoint_volume(false, &taken).level);
+            let at = self.channel_clock();
+            if let Some((balance, now)) = self.device_volumes.channels.get_mut(id) {
+                balance.seen(&taken, at);
+                *now = taken;
+            }
+        }
         let now = self.volume_of(id);
         let volume = EndpointVolume {
             muted: muted.unwrap_or(now.is_some_and(|now| now.muted)),
@@ -1652,10 +1697,40 @@ impl Controller<MockDriver> {
     pub fn set_output_level(&mut self, id: &str, level: f32) {
         let driver = self.driver_mut();
         let muted = driver.volume_of(id).is_some_and(|volume| volume.muted);
+        let level = driver.rounded(id, level);
+        let at = driver.channel_clock();
+        if let Some((balance, now)) = driver.device_volumes.channels.get_mut(id) {
+            // The system's slider keeps the balance too, through 0.
+            *now = balance.at(level);
+            balance.seen(now, at);
+        }
         driver
             .volumes
             .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
         driver.notify_volume(id, false);
+    }
+
+    /// Gives output `id` a volume for each of its channels, at `volumes`.
+    pub fn split_channels(&mut self, id: &str, volumes: &[f32]) {
+        let driver = self.driver_mut();
+        let mut balance = Balance::default();
+        balance.seen(volumes, driver.channel_clock());
+        driver
+            .device_volumes
+            .channels
+            .insert(id.to_owned(), (balance, volumes.to_vec()));
+    }
+
+    /// The channel volumes of output `id`, if it has more than one.
+    pub fn channels(&self, id: &str) -> Option<Vec<f32>> {
+        let channels = self.driver().device_volumes.channels.get(id)?;
+        Some(channels.1.clone())
+    }
+
+    /// Makes the volume of output `id` move in steps of `step_db`.
+    pub fn round_volume_writes(&mut self, id: &str, step_db: f64) {
+        let steps = &mut self.driver_mut().device_volumes.step_db;
+        steps.insert(id.to_owned(), step_db);
     }
 
     /// Notifies output `id`'s volume listener without changing anything, as
@@ -1680,14 +1755,30 @@ impl Controller<MockDriver> {
     pub fn apply_late_write(&mut self) -> bool {
         let driver = self.driver_mut();
         let late = driver.device_volumes.late.as_mut();
-        let Some(write) = late
+        let Some((write, channels)) = late
             .filter(|late| !late.is_empty())
             .map(|late| late.remove(0))
         else {
             return false;
         };
-        driver.apply_write(&write);
+        driver.apply_write(&write, &channels);
         true
+    }
+
+    /// Applies every waiting write to output `id`, as before a later move of
+    /// the user's there.
+    pub fn apply_late_writes_to(&mut self, id: &str) {
+        let driver = self.driver_mut();
+        let Some(late) = &mut driver.device_volumes.late else {
+            return;
+        };
+        let (now, later) = std::mem::take(late)
+            .into_iter()
+            .partition::<Vec<_>, _>(|(write, _)| write.id() == id);
+        *late = later;
+        for (write, channels) in now {
+            driver.apply_write(&write, &channels);
+        }
     }
 
     /// Holds the volume notifications back (`true`) until this is called

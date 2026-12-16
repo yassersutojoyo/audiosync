@@ -3,7 +3,7 @@
 //! the core's (`audiosync_core::policy::system_volume`), and
 //! `controller/system_master.rs` reads and writes the volumes.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use audiosync_core::policy::system_volume::{MasterModel, Offset, SavedMaster};
 use serde::{Deserialize, Serialize};
@@ -15,6 +15,8 @@ use serde::{Deserialize, Serialize};
 pub struct StoredMaster {
     /// The default output the rest belongs to, by endpoint ID.
     pub output: Option<String>,
+    /// The jack or port it played through, where the system says.
+    pub port: Option<String>,
     /// Its volume was the master (S493), rather than a gain of AudioSync's.
     pub system_volume: bool,
     pub k_db: f64,
@@ -29,6 +31,17 @@ pub struct StoredMaster {
     pub folded: BTreeSet<String>,
     /// The one-time notice was shown (S507).
     pub notice_shown: bool,
+    pub unmute: UnmuteLevels,
+}
+
+/// The system volume's last levels, 0 to 100, for unmuting at 0 (S493).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UnmuteLevels {
+    /// By output, and port where it has one.
+    pub outputs: BTreeMap<String, f64>,
+    /// On any output.
+    pub last: Option<f64>,
 }
 
 impl StoredMaster {
@@ -64,6 +77,9 @@ impl StoredMaster {
         } else {
             0.0
         };
+        let level = |level: &f64| (0.0..=100.0).contains(level);
+        self.unmute.outputs.retain(|_, kept| level(kept));
+        self.unmute.last = self.unmute.last.filter(level);
         self
     }
 }

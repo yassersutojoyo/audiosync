@@ -2958,6 +2958,11 @@ impl Backend for MockBackend {
     }
 
     fn mute_master(&mut self, muted: bool) {
+        // Like the controller, with no level of the system's known.
+        if !muted && self.state.master.silence == MasterSilence::Zero {
+            self.state.master_volume =
+                audiosync_core::policy::master_mute::system_unmute_to(None, None);
+        }
         self.state.master.silence = if muted {
             MasterSilence::Muted
         } else {

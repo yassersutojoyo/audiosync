@@ -534,6 +534,15 @@ pub trait Driver: Send {
         Err(BackendError::UnsupportedFormat)
     }
 
+    /// The jack or port the output plays through, where the system tells and
+    /// keeps a volume for each (S506).
+    fn output_port(&self, endpoint: &Endpoint) -> Option<String> {
+        endpoint
+            .traits
+            .form_factor
+            .map(|form_factor| form_factor.to_string())
+    }
+
     /// Where a write of `level` shows only later and without AudioSync's
     /// tag, the level it will read as (S496).
     fn level_reads_back(&self, _level: f32) -> Option<f32> {
@@ -5820,15 +5829,19 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn stored_master(&self) -> Option<StoredMaster> {
-        self.system_master.stored.clone()
+        self.system_master.stored()
     }
 
     fn set_stored_master(&mut self, stored: Option<StoredMaster>) {
-        self.system_master.stored = stored;
+        self.system_master.restore(stored);
     }
 
     fn follow_volumes(&mut self) {
+        // A jack's change comes with the outputs', before or after its volume.
+        self.refresh_if_needed(false);
+        self.follow_port();
         self.read_device_volume_changes();
+        self.settle_late_writes();
     }
 
     fn set_zone_volumes(&mut self, zones: ZoneVolumes) {
@@ -6568,7 +6581,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         // Outputs that couldn't start were turned off; then what Windows
         // reported of the followed outputs' own volumes.
         self.follow_device_volumes();
+        self.follow_port();
         self.read_device_volume_changes();
+        self.settle_late_writes();
         self.follow_mix_apps(now);
         self.log_status_if_due(now);
         self.log_levels_if_due(now);

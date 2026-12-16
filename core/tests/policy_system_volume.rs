@@ -2,6 +2,8 @@
 //! at the first start, the other speakers' gains, default changes and the
 //! mirror.
 
+use std::time::Duration;
+
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::system_volume::*;
 
@@ -606,6 +608,8 @@ fn a_new_speaker_starts_as_loud_as_row_60_at_full() {
     assert_eq!(first_network_row(f64::NEG_INFINITY), 100.0);
 }
 
+const NOW: Duration = Duration::from_secs(9);
+
 fn slider(volume: f64, muted: bool) -> DeviceVolume {
     DeviceVolume {
         volume: Some(volume),
@@ -618,21 +622,21 @@ fn slider(volume: f64, muted: bool) -> DeviceVolume {
 fn each_move_of_the_stand_in_is_copied_once_and_our_own_write_never() {
     let start = slider(0.7, false);
     let mut windows = Mirror::default();
-    assert_eq!(windows.seen(start, true), None);
+    assert_eq!(windows.seen(start, true, NOW), None);
     let mut linux = Mirror::default();
-    linux.wrote(start);
-    assert_eq!(linux.seen(start, false), None);
+    linux.wrote(start, NOW);
+    assert_eq!(linux.seen(start, false, NOW), None);
     for percent in 1..=50 {
         let seen = slider(f64::from(percent) / 100.0, false);
-        assert_eq!(windows.seen(seen, false), Some(seen));
-        assert_eq!(linux.seen(seen, false), Some(seen));
+        assert_eq!(windows.seen(seen, false, NOW), Some(seen));
+        assert_eq!(linux.seen(seen, false, NOW), Some(seen));
     }
     // Back to the value AudioSync once wrote: the user's move now.
-    assert_eq!(linux.seen(start, false), Some(start));
+    assert_eq!(linux.seen(start, false, NOW), Some(start));
     // Only the mute moved.
-    linux.wrote(start);
+    linux.wrote(start, NOW);
     let muted = slider(0.7, true);
-    assert_eq!(linux.seen(muted, false), Some(muted));
+    assert_eq!(linux.seen(muted, false, NOW), Some(muted));
 }
 
 // covers: S496
@@ -642,11 +646,11 @@ fn our_write_between_two_user_moves_is_the_only_one_not_copied() {
     let ours = slider(0.5, false);
     let second = slider(0.6, false);
     let mut mirror = Mirror::default();
-    assert_eq!(mirror.seen(first, false), Some(first));
-    mirror.wrote(ours);
-    assert_eq!(mirror.seen(ours, false), None);
-    assert_eq!(mirror.seen(second, false), Some(second));
-    assert_eq!(mirror.seen(ours, false), Some(ours));
+    assert_eq!(mirror.seen(first, false, NOW), Some(first));
+    mirror.wrote(ours, NOW);
+    assert_eq!(mirror.seen(ours, false, NOW), None);
+    assert_eq!(mirror.seen(second, false, NOW), Some(second));
+    assert_eq!(mirror.seen(ours, false, NOW), Some(ours));
 }
 
 // covers: S496
@@ -655,13 +659,54 @@ fn a_write_that_shows_after_the_next_one_is_still_ours() {
     let [first, second, third] = [0.3, 0.4, 0.5].map(|position| slider(position, false));
     let mut mirror = Mirror::default();
     for ours in [first, second, third] {
-        mirror.wrote(ours);
+        mirror.wrote(ours, NOW);
     }
     for ours in [first, third, third] {
-        assert_eq!(mirror.seen(ours, false), None);
+        assert_eq!(mirror.seen(ours, false, NOW), None);
     }
-    assert_eq!(mirror.seen(second, false), Some(second));
-    assert_eq!(mirror.seen(third, false), Some(third));
+    assert_eq!(mirror.seen(second, false, NOW), Some(second));
+    assert_eq!(mirror.seen(third, false, NOW), Some(third));
+}
+
+// covers: S496
+#[test]
+fn a_value_written_twice_is_ours_each_time_it_shows() {
+    let [once, twice] = [0.3, 0.4].map(|position| slider(position, false));
+    for rounds in [false, true] {
+        let mut mirror = Mirror::default();
+        for ours in [twice, once, twice] {
+            mirror.wrote(ours, NOW);
+        }
+        for ours in [twice, once, twice] {
+            if rounds {
+                assert!(mirror.echoes(ours, NOW));
+            } else {
+                assert_eq!(mirror.seen(ours, false, NOW), None);
+            }
+        }
+        assert_eq!(mirror.seen(once, false, NOW), Some(once));
+    }
+}
+
+// covers: S496
+#[test]
+fn a_write_that_never_showed_takes_no_later_move_of_the_user() {
+    let ours = slider(0.5, false);
+    let mut mirror = Mirror::default();
+    mirror.wrote(ours, NOW);
+    let later = NOW + LATE_WRITE + Duration::from_millis(1);
+    assert!(!mirror.echoes(ours, later));
+    assert_eq!(mirror.seen(ours, false, later), Some(ours));
+}
+
+// covers: S496
+#[test]
+fn a_write_the_device_rounds_is_still_an_echo() {
+    let mut mirror = Mirror::default();
+    mirror.wrote(slider(0.5, false), NOW);
+    assert!(mirror.echoes(slider(0.508, false), NOW));
+    assert!(!mirror.echoes(slider(0.508, true), NOW));
+    assert!(!mirror.echoes(slider(0.6, false), NOW));
 }
 
 // covers: S500, S505, S506

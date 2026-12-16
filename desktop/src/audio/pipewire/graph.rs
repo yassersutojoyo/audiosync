@@ -6,8 +6,9 @@
 //! without a daemon.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
 
-use audiosync_core::policy::system_volume::{Level, position_db};
+use audiosync_core::policy::system_volume::{LATE_WRITE, Level, position_db};
 
 use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::outputs::{
@@ -659,6 +660,59 @@ pub fn linear_volume(level: f32) -> f32 {
     level * level * level
 }
 
+/// The balance between an output's channels, which every level set keeps.
+/// Learned from the user's changes alone: what the device makes of AudioSync's
+/// own writes, rounded or late, would let it drift.
+#[derive(Debug, Default)]
+pub struct Balance {
+    /// The last channel volumes that weren't all 0.
+    channels: Vec<f32>,
+    last: Vec<f32>,
+    written: Option<Instant>,
+}
+
+impl Balance {
+    /// The output reads `volumes`.
+    pub fn seen(&mut self, volumes: &[f32], now: Instant) {
+        if self.last == volumes {
+            return;
+        }
+        self.last = volumes.to_vec();
+        let ours = self
+            .written
+            .is_some_and(|at| now.duration_since(at) <= LATE_WRITE);
+        let heard = volumes.iter().any(|volume| *volume > 0.0);
+        if self.channels.len() != volumes.len() || (heard && !ours) {
+            self.channels = volumes.to_vec();
+        }
+    }
+
+    /// The channel volumes to write for the slider `level`.
+    pub fn write(&mut self, level: f32, now: Instant) -> Vec<f32> {
+        self.written = Some(now);
+        balanced(&self.channels, level)
+    }
+
+    #[cfg(test)]
+    pub fn at(&self, level: f32) -> Vec<f32> {
+        balanced(&self.channels, level)
+    }
+}
+
+/// The channel volumes that put the loudest at the slider `level` and keep
+/// the ratio of `balance`, the last ones that weren't all 0.
+fn balanced(balance: &[f32], level: f32) -> Vec<f32> {
+    let linear = linear_volume(level);
+    let loudest = balance.iter().copied().fold(0.0_f32, f32::max);
+    if loudest <= 0.0 {
+        return vec![linear; balance.len().max(1)];
+    }
+    balance
+        .iter()
+        .map(|channel| channel / loudest * linear)
+        .collect()
+}
+
 /// The slider level a write of `level` reads as.
 pub fn reads_back(level: f32) -> f32 {
     endpoint_volume(false, &[linear_volume(level)]).level
@@ -1235,6 +1289,33 @@ mod tests {
             let reading = system_level(read);
             assert!(percent == 0 || (reading.db - db).abs() < 1e-3, "{percent}");
         }
+    }
+
+    // covers: S496
+    #[test]
+    fn a_level_set_keeps_the_balance_of_the_channels() {
+        assert_eq!(balanced(&[0.5, 0.125], 1.0), [1.0, 0.25]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.5), [0.125, 0.03125]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.0), [0.0, 0.0]);
+        assert_eq!(balanced(&[0.0, 0.0], 1.0), [1.0, 1.0]);
+        assert_eq!(balanced(&[], 1.0), [1.0]);
+    }
+
+    // covers: S496
+    #[test]
+    fn the_balance_is_learned_from_the_user_and_never_from_a_write_of_ours() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        balance.seen(&[0.5, 0.125], start);
+        assert_eq!(balance.write(0.01, start), [1e-6, 2.5e-7]);
+        // The device rounds the quiet channel to 0, and says so twice.
+        let later = start + LATE_WRITE * 2;
+        balance.seen(&[1e-6, 0.0], start);
+        balance.seen(&[1e-6, 0.0], later);
+        assert_eq!(balance.write(1.0, later), [1.0, 0.25]);
+        let user = later + LATE_WRITE * 2;
+        balance.seen(&[0.25, 0.5], user);
+        assert_eq!(balance.write(1.0, user), [0.5, 1.0]);
     }
 
     #[test]

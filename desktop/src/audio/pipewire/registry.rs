@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::client::{Client as ClientProxy, ClientChangeMask, ClientListener};
@@ -113,6 +113,8 @@ struct Shared {
     /// The node name `default.configured.audio.sink` holds: the user's
     /// choice, or S477's move.
     configured_sink: Mutex<Option<String>>,
+    /// The active route of each device's card profile devices.
+    routes: Mutex<HashMap<(u32, i32), i32>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -245,6 +247,12 @@ impl Registry {
             .collect()
     }
 
+    /// The active route of output `id`, the jack or port it plays through.
+    pub fn route(&self, id: &str) -> Option<i32> {
+        let device = card_device(self.graph().ok()?.named(id)?.1)?;
+        locked(&self.shared.routes).get(&device).copied()
+    }
+
     pub fn volume(&self, id: &str) -> Result<EndpointVolume, BackendError> {
         let graph = self.graph()?;
         let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
@@ -274,12 +282,12 @@ impl Registry {
     }
 }
 
-/// A node the thread bound: its proxy, its listener, and the channel count
-/// of its last `Props` param.
+/// A node the thread bound: its proxy, its listener, and its channels'
+/// balance.
 struct Bound {
     proxy: NodeProxy,
     _listener: NodeListener,
-    channels: Rc<RefCell<usize>>,
+    balance: Rc<RefCell<graph::Balance>>,
 }
 
 /// The mute and channel volumes in a `Props` param, when it has them.
@@ -571,7 +579,7 @@ fn connect(
             move |global| {
                 let Some(props) = global.props else { return };
                 if global.type_ == ObjectType::Device {
-                    if let Some(routes) = follow_routes(&registry, global) {
+                    if let Some(routes) = follow_routes(&registry, global, &shared) {
                         devices.borrow_mut().insert(global.id, routes);
                     }
                     return;
@@ -621,6 +629,7 @@ fn connect(
             move |id| {
                 bound.borrow_mut().remove(&id);
                 devices.borrow_mut().remove(&id);
+                locked(&shared.routes).retain(|(device, _), _| *device != id);
                 clients.borrow_mut().remove(&id);
                 defaults.borrow_mut().removed(id);
                 if locked(&shared.graph).remove(id) {
@@ -685,12 +694,19 @@ fn connect(
     })
 }
 
-/// A device the thread follows: its proxy, its listener, and the index of
-/// the active route of each of its card profile devices.
+/// A device the thread follows for its active routes: its proxy and its
+/// listener.
 struct Routes {
     proxy: DeviceProxy,
     _listener: DeviceListener,
-    active: Rc<RefCell<HashMap<i32, i32>>>,
+}
+
+/// The device and card profile device node `node` plays through.
+fn card_device(node: &graph::Node) -> Option<(u32, i32)> {
+    Some((
+        node.prop("device.id")?.parse().ok()?,
+        node.prop("card.profile.device")?.parse().ok()?,
+    ))
 }
 
 /// The route index and card profile device of a `Route` param.
@@ -717,19 +733,25 @@ fn read_route(param: &Pod) -> Option<(i32, i32)> {
 fn follow_routes(
     registry: &pw::registry::RegistryRc,
     global: &pw::registry::GlobalObject<&DictRef>,
+    shared: &Arc<Shared>,
 ) -> Option<Routes> {
     let proxy: DeviceProxy = registry.bind(global).ok()?;
-    let active: Rc<RefCell<HashMap<i32, i32>>> = Rc::default();
+    let id = global.id;
     let listener = proxy
         .add_listener_local()
         .param({
-            let active = Rc::clone(&active);
+            let shared = Arc::clone(shared);
             move |_seq, kind, _index, _next, param| {
                 if kind != ParamType::Route {
                     return;
                 }
                 if let Some((index, device)) = param.and_then(read_route) {
-                    active.borrow_mut().insert(device, index);
+                    let before = locked(&shared.routes).insert((id, device), index);
+                    if before.is_some_and(|before| before != index)
+                        && let Some(notify) = ON_CHANGE.get()
+                    {
+                        notify();
+                    }
                 }
             }
         })
@@ -738,7 +760,6 @@ fn follow_routes(
     Some(Routes {
         proxy,
         _listener: listener,
-        active,
     })
 }
 
@@ -778,13 +799,8 @@ fn set_volume(
     let (id, route) = {
         let graph = locked(&shared.graph);
         let (id, node) = graph.named(name).ok_or(BackendError::DeviceGone)?;
-        let device = node.prop("device.id").and_then(|id| id.parse::<u32>().ok());
-        let profile = node
-            .prop("card.profile.device")
-            .and_then(|device| device.parse::<i32>().ok());
-        let route = device.zip(profile).and_then(|(device, profile)| {
-            let routes = devices.get(&device)?;
-            let index = routes.active.borrow().get(&profile).copied()?;
+        let route = card_device(node).and_then(|(device, profile)| {
+            let index = *locked(&shared.routes).get(&(device, profile))?;
             Some((device, index, profile))
         });
         (id, route)
@@ -792,16 +808,12 @@ fn set_volume(
     let node = bound.get(&id).ok_or(BackendError::DeviceGone)?;
     let property = match *change {
         Change::Mute(muted) => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(muted)),
-        Change::Level(level) => {
-            let channels = (*node.channels.borrow()).max(1);
-            Property::new(
-                spa::sys::SPA_PROP_channelVolumes,
-                Value::ValueArray(ValueArray::Float(vec![
-                    graph::linear_volume(level);
-                    channels
-                ])),
-            )
-        }
+        Change::Level(level) => Property::new(
+            spa::sys::SPA_PROP_channelVolumes,
+            Value::ValueArray(ValueArray::Float(
+                node.balance.borrow_mut().write(level, Instant::now()),
+            )),
+        ),
     };
     if let Some((device, index, profile)) = route
         && let Some(routes) = devices.get(&device)
@@ -827,7 +839,7 @@ fn bind_node(
 ) -> Option<Bound> {
     let proxy: NodeProxy = registry.bind(global).ok()?;
     let id = global.id;
-    let channels = Rc::new(RefCell::new(0));
+    let balance = Rc::new(RefCell::new(graph::Balance::default()));
     let listener = proxy
         .add_listener_local()
         .info({
@@ -853,7 +865,7 @@ fn bind_node(
         })
         .param({
             let shared = Arc::clone(shared);
-            let channels = Rc::clone(&channels);
+            let balance = Rc::clone(&balance);
             move |_seq, kind, _index, _next, param| {
                 let Some(param) = param else { return };
                 let mut graph = locked(&shared.graph);
@@ -879,7 +891,7 @@ fn bind_node(
                         }
                         let volume = match volumes {
                             Some(volumes) if !volumes.is_empty() => {
-                                *channels.borrow_mut() = volumes.len();
+                                balance.borrow_mut().seen(&volumes, Instant::now());
                                 graph::endpoint_volume(muted, &volumes)
                             }
                             _ => EndpointVolume {
@@ -910,7 +922,7 @@ fn bind_node(
     Some(Bound {
         proxy,
         _listener: listener,
-        channels,
+        balance,
     })
 }
 

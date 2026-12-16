@@ -77,11 +77,14 @@ fn control(
     }
 }
 
-/// The two reads of an endpoint's volume control: on Windows'
+/// The reads of an endpoint's volume control: on Windows'
 /// `IAudioEndpointVolume`, or a fake in the tests.
 trait VolumeControl {
     fn muted(&self) -> Result<bool, BackendError>;
     fn level(&self) -> Result<f32, BackendError>;
+    fn db(&self) -> Result<f64, BackendError>;
+    /// The lowest level and the step, in dB.
+    fn range(&self) -> Result<(f64, f64), BackendError>;
 }
 
 impl VolumeControl for IAudioEndpointVolume {
@@ -98,6 +101,21 @@ impl VolumeControl for IAudioEndpointVolume {
             device_error("IAudioEndpointVolume::GetMasterVolumeLevelScalar", &error)
         })
     }
+
+    fn db(&self) -> Result<f64, BackendError> {
+        // SAFETY: a read on a live volume control.
+        unsafe { self.GetMasterVolumeLevel() }
+            .map(f64::from)
+            .map_err(|error| device_error("IAudioEndpointVolume::GetMasterVolumeLevel", &error))
+    }
+
+    fn range(&self) -> Result<(f64, f64), BackendError> {
+        let (mut lowest, mut highest, mut step) = (0.0_f32, 0.0_f32, 0.0_f32);
+        // SAFETY: three live out pointers for a read on a live volume control.
+        unsafe { self.GetVolumeRange(&mut lowest, &mut highest, &mut step) }
+            .map_err(|error| device_error("IAudioEndpointVolume::GetVolumeRange", &error))?;
+        Ok((f64::from(lowest), f64::from(step)))
+    }
 }
 
 /// The control's mute and master volume. Either read failing fails both, so
@@ -109,10 +127,14 @@ fn read_control(control: &impl VolumeControl) -> Result<EndpointVolume, BackendE
 }
 
 /// The control's level and range in dB beside its position and mute (S499).
-fn read_master(control: &IAudioEndpointVolume) -> Result<MasterReading, BackendError> {
+/// At position 0 the sound is off whatever the dB says, or fails to.
+fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendError> {
     let EndpointVolume { muted, level } = read_control(control)?;
-    let db = read_db(control)?;
-    let (lowest, _) = read_range(control)?;
+    let (db, (lowest, _)) = if level > 0.0 {
+        (control.db()?, control.range()?)
+    } else {
+        (f64::NEG_INFINITY, control.range().unwrap_or_default())
+    };
     Ok(MasterReading {
         level: Level {
             position: f64::from(level),
@@ -123,35 +145,39 @@ fn read_master(control: &IAudioEndpointVolume) -> Result<MasterReading, BackendE
     })
 }
 
-fn read_db(control: &IAudioEndpointVolume) -> Result<f64, BackendError> {
-    // SAFETY: a read on a live volume control.
-    unsafe { control.GetMasterVolumeLevel() }
-        .map(f64::from)
-        .map_err(|error| device_error("IAudioEndpointVolume::GetMasterVolumeLevel", &error))
-}
+/// How often and how long apart a write is read back until it shows.
+const READ_BACKS: usize = 20;
+const READ_BACK_PAUSE: Duration = Duration::from_millis(10);
 
-/// The lowest level and the step, in dB.
-fn read_range(control: &IAudioEndpointVolume) -> Result<(f64, f64), BackendError> {
-    let (mut lowest, mut highest, mut step) = (0.0_f32, 0.0_f32, 0.0_f32);
-    // SAFETY: three live out pointers for a read on a live volume control.
-    unsafe { control.GetVolumeRange(&mut lowest, &mut highest, &mut step) }
-        .map_err(|error| device_error("IAudioEndpointVolume::GetVolumeRange", &error))?;
-    Ok((f64::from(lowest), f64::from(step)))
-}
-
-/// Lowers the control to the highest level at or below `target`, down to
-/// `lowest` (S502 step 2).
+/// Lowers the control from `found` to the highest level at or below
+/// `target`, down to `lowest` (S502 step 2). `read` pauses before each read
+/// after the first. A write that doesn't show in time is left to its
+/// notification.
 fn lower_db(
     target: f64,
+    found: f64,
     (lowest, step): (f64, f64),
     mut write: impl FnMut(f64) -> Result<(), BackendError>,
-    mut read: impl FnMut() -> Result<f64, BackendError>,
+    mut read: impl FnMut(usize) -> Result<f64, BackendError>,
 ) -> Result<(), BackendError> {
+    let mut shown = |before: f64| {
+        for attempt in 0..READ_BACKS {
+            let now = read(attempt)?;
+            if now != before {
+                return Ok(Some(now));
+            }
+        }
+        Ok(None)
+    };
     write(target)?;
-    match fold_step_down(target, read()?, step, lowest) {
-        Some(under) => write(under),
-        None => Ok(()),
+    let Some(now) = shown(found)? else {
+        return Ok(());
+    };
+    if let Some(under) = fold_step_down(target, now, step, lowest) {
+        write(under)?;
+        shown(now)?;
     }
+    Ok(())
 }
 
 /// What the listener thread is asked to do.
@@ -276,7 +302,8 @@ impl Endpoints for Windows {
             Lower::Zero => self.set_level(id, 0.0)?,
             Lower::To(target) => lower_db(
                 target,
-                read_range(&control)?,
+                control.db()?,
+                control.range()?,
                 |db| {
                     // SAFETY: one write on a live volume control, with a
                     // static context.
@@ -284,7 +311,12 @@ impl Endpoints for Windows {
                         |error| device_error("IAudioEndpointVolume::SetMasterVolumeLevel", &error),
                     )
                 },
-                || read_db(&control),
+                |attempt| {
+                    if attempt > 0 {
+                        std::thread::sleep(READ_BACK_PAUSE);
+                    }
+                    control.db()
+                },
             )?,
         }
         read_master(&control).map(|reading| reading.level)
@@ -906,25 +938,36 @@ mod tests {
     // covers: S502
     #[test]
     fn a_fold_a_driver_rounds_up_takes_one_step_more_and_stops_at_the_lowest() {
-        let taken = |target: f64, rounds: fn(f64) -> f64| {
-            let now = std::cell::Cell::new(0.0);
+        // A write shows at the read after `late` others.
+        let taken_late = |target: f64, rounds: fn(f64) -> f64, late: usize| {
+            let (now, set) = (std::cell::Cell::new(0.0), std::cell::Cell::new(0.0));
             lower_db(
                 target,
+                0.0,
                 (-65.25, 0.75),
                 |db| {
-                    now.set(rounds(db));
+                    set.set(rounds(db));
                     Ok(())
                 },
-                || Ok(now.get()),
+                |attempt| {
+                    if attempt >= late {
+                        now.set(set.get());
+                    }
+                    Ok(now.get())
+                },
             )
             .unwrap();
-            now.get()
+            set.get()
         };
+        let taken = |target, rounds| taken_late(target, rounds, 0);
         let down = |db: f64| (db / 0.75).floor() * 0.75;
         let up = |db: f64| (db / 0.75).ceil() * 0.75;
         assert_eq!(taken(-52.76, down), -53.25);
         assert_eq!(taken(-52.76, up), -53.25);
         assert_eq!(taken(-65.25, up), -65.25);
+        for late in [5, READ_BACKS] {
+            assert_eq!(taken_late(-52.76, down, late), -53.25);
+        }
     }
 
     /// `set_device_volume` must leave it unmuted at the level, as Windows
@@ -980,7 +1023,7 @@ mod tests {
         assert!((after.level - 0.4).abs() < 0.01, "{after:?}");
     }
 
-    /// A volume control whose two reads answer as set.
+    /// A volume control whose mute and level answer as set, without a dB.
     struct FakeControl {
         muted: Result<bool, BackendError>,
         level: Result<f32, BackendError>,
@@ -994,6 +1037,28 @@ mod tests {
         fn level(&self) -> Result<f32, BackendError> {
             self.level.clone()
         }
+
+        fn db(&self) -> Result<f64, BackendError> {
+            Err(BackendError::UnsupportedFormat)
+        }
+
+        fn range(&self) -> Result<(f64, f64), BackendError> {
+            Err(BackendError::UnsupportedFormat)
+        }
+    }
+
+    // covers: S499, S500
+    #[test]
+    fn position_0_is_silence_without_a_level_in_db() {
+        let at = |level: f32| {
+            read_master(&FakeControl {
+                muted: Ok(false),
+                level: Ok(level),
+            })
+        };
+        let silent = at(0.0).expect("position 0 is enough");
+        assert_eq!(silent.level.position, 0.0);
+        assert_eq!(at(0.5), Err(BackendError::UnsupportedFormat));
     }
 
     // covers: S194

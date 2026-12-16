@@ -434,7 +434,7 @@ impl IMMNotificationClient_Impl for DeviceListener_Impl {
         device_id: &PCWSTR,
         key: &PROPERTYKEY,
     ) -> windows_core::Result<()> {
-        if *key == PKEY_Device_FriendlyName {
+        if *key == PKEY_Device_FriendlyName || *key == PKEY_AudioEndpoint_FormFactor {
             self.note();
         } else if *key == PKEY_AudioEngine_DeviceFormat && !device_id.is_null() {
             // SAFETY: Windows passes a NUL-terminated ID that lives through
