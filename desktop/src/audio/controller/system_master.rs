@@ -473,10 +473,17 @@ impl<D: Driver> Controller<D> {
     ) {
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
+        // After a kill the level of a fold isn't read back yet: it is at the
+        // anchor, rounded by the device.
+        let folded = |saved: SavedMaster, db: f64| {
+            let off = db - saved.offset.anchor_db;
+            saved.position > 0.0 && off > -1.0 && off < 0.25
+        };
         // Moved while AudioSync was off (S506).
         if first
             && let (Before::Same(saved), Ok(now)) = (before, &reading)
             && (saved.position - now.level.position).abs() > POSITION_SLACK
+            && !folded(saved, now.level.db)
             && now.mute_known
             && !now.muted
             && now.level.position > 0.0
@@ -1247,7 +1254,10 @@ impl<D: Driver> Controller<D> {
         if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
             let kept = match self.system_master.before_swap.take() {
-                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => kept,
+                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => SavedMaster {
+                    silent: kept.silent || live.is_silent(),
+                    ..kept
+                },
                 _ => {
                     self.system_master.port_swapped = Some(now);
                     self.system_master.left(&live)
