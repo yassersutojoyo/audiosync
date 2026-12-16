@@ -148,15 +148,22 @@ foreach ($layout in @(@{ Name = 'stereo'; Channels = 2; Mask = 0x3 }, @{ Name = 
   if ($hr -ne 0) { throw ('SetDeviceFormat {0} gave 0x{1:X8}' -f $layout.Name, $hr) }
   Start-Sleep -Seconds 2
   $out = & $Probe 2>&1 | Out-String
-  if ($LASTEXITCODE -ne 0) { throw "fold_probe on $($layout.Name): $out" }
-  Note "$($layout.Name): $($out.Trim() -replace '\r?\n', '; ')"
-  if ($out -notmatch "MIX channels=$($layout.Channels) ") { throw "the output's mix format is not $($layout.Channels) channels: $out" }
-  if ($out -notmatch 'LEVEL peak_db=(-?[\d.]+)') { throw "no level from fold_probe: $out" }
-  $levels[$layout.Name] = [double]$Matches[1]
+  $code = $LASTEXITCODE
+  foreach ($line in $out -split '\r?\n' | Where-Object { $_ }) { Note "$($layout.Name): $line" }
+  if ($code -ne 0) { throw "fold_probe on $($layout.Name) failed" }
+  if ($out -notmatch "MIX channels=$($layout.Channels) ") { throw "the output's mix format is not $($layout.Channels) channels" }
+  foreach ($match in [regex]::Matches($out, 'LEVEL path=(\S+) channels=\d+ peaks_db=(\S+)')) {
+    $levels["$($layout.Name)/$($match.Groups[1].Value)"] = ($match.Groups[2].Value -split ',' | ForEach-Object { [double]$_ } | Measure-Object -Maximum).Maximum
+  }
 }
-$gap = [math]::Abs($levels['7.1'] - $levels['stereo'])
-$ok = $gap -le 1.0
-$line = '{0} WIN-8CH-FOLD: captured peak 7.1 {1:N2} dBFS, stereo {2:N2} dBFS, gap {3:N2} dB (limit 1 dB)' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $levels['7.1'], $levels['stereo'], $gap
-Note $line
-"- $line" | Out-File -Append -Encoding utf8 $summary
-if (-not $ok) { exit 1 }
+$failed = $false
+foreach ($path in 'endpoint-stereo', 'process-stereo', 'process-native') {
+  $wide = $levels["7.1/$path"]; $narrow = $levels["stereo/$path"]
+  $gap = [math]::Abs($wide - $narrow)
+  $ok = $gap -le 1.0
+  if ($path -eq 'process-stereo' -and -not $ok) { $failed = $true }
+  $line = '{0} WIN-8CH-FOLD {1}: loudest channel 7.1 {2:N2} dBFS, stereo {3:N2} dBFS, gap {4:N2} dB (limit 1 dB)' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $path, $wide, $narrow, $gap
+  Note $line
+  "- $line" | Out-File -Append -Encoding utf8 $summary
+}
+if ($failed) { exit 1 }

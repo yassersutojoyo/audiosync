@@ -4,13 +4,14 @@
 //! fold in `docs/PLATFORM_DIFFERENCES.md`).
 //!
 //! From `desktop/`: `cargo run --release --example fold_probe`. It plays a
-//! 1 kHz sine at -6 dBFS in stereo on the default output for 3 s, so it is
-//! loud on a real speaker: run it only where nobody listens, such as a CI
-//! runner. Meanwhile it captures that output's loopback the way
-//! `open_stream_from` in `src/audio/wasapi/loopback.rs` makes its first
-//! attempt (stereo float at 48 kHz, Windows converting), skips the first
-//! 500 ms and prints the default output's mix format, then the captured peak
-//! and RMS in dBFS.
+//! 1 kHz sine at -6 dBFS in stereo on the default output, so it is loud on a
+//! real speaker: run it only where nobody listens, such as a CI runner.
+//! It prints the default output's mix format, then one `LEVEL` line per
+//! capture, each 2.5 s with the first 500 ms skipped, with every captured
+//! channel's peak in dBFS: the output's endpoint loopback and the probe's own
+//! process loopback, both asked for stereo float at 48 kHz with Windows
+//! converting, as `open_stream_from` in `src/audio/wasapi/loopback.rs` asks
+//! today, and the process loopback asked for the output's own channels.
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
@@ -25,6 +26,7 @@ fn main() {
 #[cfg(windows)]
 mod probe {
     use std::f64::consts::TAU;
+    use std::mem::ManuallyDrop;
     use std::process::ExitCode;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,23 +34,32 @@ mod probe {
     use std::time::{Duration, Instant};
     use std::{ptr, slice};
 
-    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
         AUDCLNT_STREAMFLAGS_EVENTCALLBACK, AUDCLNT_STREAMFLAGS_LOOPBACK,
-        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, IAudioCaptureClient, IAudioClient,
-        IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator, WAVEFORMATEX,
-        WAVEFORMATEXTENSIBLE, eConsole, eRender,
+        AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AUDIOCLIENT_ACTIVATION_PARAMS,
+        AUDIOCLIENT_ACTIVATION_PARAMS_0, AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+        AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS, ActivateAudioInterfaceAsync,
+        IActivateAudioInterfaceAsyncOperation, IActivateAudioInterfaceCompletionHandler,
+        IActivateAudioInterfaceCompletionHandler_Impl, IAudioCaptureClient, IAudioClient,
+        IAudioRenderClient, IMMDeviceEnumerator, MMDeviceEnumerator,
+        PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE, VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        WAVEFORMATEX, WAVEFORMATEXTENSIBLE, WAVEFORMATEXTENSIBLE_0, eConsole, eRender,
     };
-    use windows::Win32::Media::Multimedia::WAVE_FORMAT_IEEE_FLOAT;
+    use windows::Win32::Media::Multimedia::{
+        KSDATAFORMAT_SUBTYPE_IEEE_FLOAT, WAVE_FORMAT_IEEE_FLOAT,
+    };
+    use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
     use windows::Win32::System::Com::{
-        CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
+        BLOB, CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     };
-    use windows::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-    use windows::core::PCWSTR;
+    use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
+    use windows::Win32::System::Variant::VT_BLOB;
+    use windows::core::{HRESULT, IUnknown, Interface, PCWSTR, Ref};
+    use windows_core::implement;
 
     const RATE: u32 = 48_000;
-    const CHANNELS: u16 = 2;
     const TONE_HZ: f64 = 1_000.0;
     /// -6 dBFS.
     const TONE_PEAK: f64 = 0.5;
@@ -74,26 +85,48 @@ mod probe {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum Path {
+        Endpoint,
+        Process,
+    }
+
     fn measure() -> Fallible<()> {
         init_com()?;
-        print_mix_format()?;
+        let (channels, mask) = mix_format()?;
+        println!("MIX channels={channels} rate={RATE} mask=0x{mask:x}");
         let playing = Arc::new(AtomicBool::new(true));
         let player = {
             let playing = Arc::clone(&playing);
             thread::spawn(move || play(&playing))
         };
-        let captured = capture();
+        let rows = [
+            ("endpoint-stereo", Path::Endpoint, 2, 0x3),
+            ("process-stereo", Path::Process, 2, 0x3),
+            ("process-native", Path::Process, channels, mask),
+        ];
+        let mut result = Ok(());
+        for (name, path, channels, mask) in rows {
+            match capture(path, channels, mask) {
+                Ok(peaks) => {
+                    let peaks: Vec<String> =
+                        peaks.iter().map(|&p| format!("{:.2}", db(p))).collect();
+                    println!(
+                        "LEVEL path={name} channels={channels} peaks_db={}",
+                        peaks.join(",")
+                    );
+                }
+                Err(message) => {
+                    println!("LEVEL path={name} channels={channels} failed: {message}");
+                    result = Err(message);
+                }
+            }
+        }
         playing.store(false, Ordering::Relaxed);
         player
             .join()
             .map_err(|_| "the player thread panicked".to_string())??;
-        let (frames, peak, rms) = captured?;
-        println!(
-            "LEVEL peak_db={:.2} rms_db={:.2} frames={frames}",
-            db(peak),
-            db(rms)
-        );
-        Ok(())
+        result
     }
 
     fn db(value: f64) -> f64 {
@@ -115,7 +148,8 @@ mod probe {
         }
     }
 
-    fn print_mix_format() -> Fallible<()> {
+    /// The default output's mix format: channels and speaker mask.
+    fn mix_format() -> Fallible<(u16, u32)> {
         let client = default_client()?;
         // SAFETY: GetMixFormat hands over a COM allocation, read and then
         // freed here; the extensible part is read only when the tag says so.
@@ -123,40 +157,68 @@ mod probe {
             let format = client
                 .GetMixFormat()
                 .map_err(|e| failed("IAudioClient::GetMixFormat", &e))?;
-            let (tag, channels, rate) = (
-                (*format).wFormatTag,
-                (*format).nChannels,
-                (*format).nSamplesPerSec,
-            );
+            let (tag, channels) = ((*format).wFormatTag, (*format).nChannels);
             let mask = if tag == WAVE_FORMAT_EXTENSIBLE {
                 (*format.cast::<WAVEFORMATEXTENSIBLE>()).dwChannelMask
             } else {
                 0
             };
             CoTaskMemFree(Some(format.cast()));
-            println!("MIX channels={channels} rate={rate} mask=0x{mask:x}");
+            Ok((channels, mask))
         }
-        Ok(())
+    }
+
+    fn float_format(channels: u16, mask: u32) -> WAVEFORMATEXTENSIBLE {
+        let block = channels * 4;
+        WAVEFORMATEXTENSIBLE {
+            Format: WAVEFORMATEX {
+                wFormatTag: WAVE_FORMAT_EXTENSIBLE,
+                nChannels: channels,
+                nSamplesPerSec: RATE,
+                nAvgBytesPerSec: RATE * u32::from(block),
+                nBlockAlign: block,
+                wBitsPerSample: 32,
+                cbSize: 22,
+            },
+            Samples: WAVEFORMATEXTENSIBLE_0 {
+                wValidBitsPerSample: 32,
+            },
+            dwChannelMask: mask,
+            SubFormat: KSDATAFORMAT_SUBTYPE_IEEE_FLOAT,
+        }
     }
 
     fn stereo_float() -> WAVEFORMATEX {
-        let block = CHANNELS * 4;
         WAVEFORMATEX {
             wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
-            nChannels: CHANNELS,
+            nChannels: 2,
             nSamplesPerSec: RATE,
-            nAvgBytesPerSec: RATE * u32::from(block),
-            nBlockAlign: block,
+            nAvgBytesPerSec: RATE * 8,
+            nBlockAlign: 8,
             wBitsPerSample: 32,
             cbSize: 0,
         }
     }
 
-    fn open(flags: u32) -> Fallible<(IAudioClient, Event)> {
-        let client = default_client()?;
+    /// Initializes `client` for `channels` float channels at 48 kHz, Windows
+    /// converting: a plain format for stereo, an extensible one past it, as
+    /// `open_stream_from` does.
+    fn initialize(
+        client: IAudioClient,
+        flags: u32,
+        channels: u16,
+        mask: u32,
+    ) -> Fallible<(IAudioClient, Event)> {
         let event = Event::new()?;
-        let format = stereo_float();
-        // SAFETY: `format` lives through Initialize, which copies it.
+        let plain = stereo_float();
+        let extensible = float_format(channels, mask);
+        let format: *const WAVEFORMATEX = if channels > 2 {
+            (&raw const extensible).cast()
+        } else {
+            &raw const plain
+        };
+        // SAFETY: `format` points to `plain` or `extensible`, which live
+        // through Initialize, which copies it.
         unsafe {
             client
                 .Initialize(
@@ -167,7 +229,7 @@ mod probe {
                         | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
                     BUFFER_HNS,
                     0,
-                    &format,
+                    format,
                     None,
                 )
                 .map_err(|e| failed("IAudioClient::Initialize", &e))?;
@@ -180,7 +242,7 @@ mod probe {
 
     fn play(playing: &AtomicBool) -> Fallible<()> {
         init_com()?;
-        let (client, event) = open(0)?;
+        let (client, event) = initialize(default_client()?, 0, 2, 0x3)?;
         let mut phase = 0.0f64;
         // SAFETY: calls on the stream this thread owns; GetBuffer hands out
         // `frames` frames of stereo float, writable until ReleaseBuffer.
@@ -201,11 +263,9 @@ mod probe {
                     let data = render
                         .GetBuffer(frames)
                         .map_err(|e| failed("IAudioRenderClient::GetBuffer", &e))?;
-                    let samples = slice::from_raw_parts_mut(
-                        data.cast::<f32>(),
-                        frames as usize * usize::from(CHANNELS),
-                    );
-                    for frame in samples.chunks_exact_mut(usize::from(CHANNELS)) {
+                    let samples =
+                        slice::from_raw_parts_mut(data.cast::<f32>(), frames as usize * 2);
+                    for frame in samples.as_chunks_mut::<2>().0 {
                         frame.fill((TONE_PEAK * phase.sin()) as f32);
                         phase = (phase + TAU * TONE_HZ / f64::from(RATE)) % TAU;
                     }
@@ -226,12 +286,18 @@ mod probe {
         Ok(())
     }
 
-    /// Frames measured, peak and RMS over both channels.
-    fn capture() -> Fallible<(u64, f64, f64)> {
-        let (client, event) = open(AUDCLNT_STREAMFLAGS_LOOPBACK)?;
-        let (mut frames, mut peak, mut squares) = (0u64, 0.0f64, 0.0f64);
+    /// Each channel's peak over the measured part.
+    fn capture(path: Path, channels: u16, mask: u32) -> Fallible<Vec<f64>> {
+        let client = match path {
+            Path::Endpoint => default_client()?,
+            Path::Process => activate_own_tree()?,
+        };
+        let (client, event) = initialize(client, AUDCLNT_STREAMFLAGS_LOOPBACK, channels, mask)?;
+        let width = usize::from(channels);
+        let mut peaks = vec![0.0f64; width];
+        let mut frames = 0u64;
         // SAFETY: calls on the capture stream this function owns; GetBuffer
-        // hands out `count` frames of stereo float, readable until
+        // hands out `count` frames of `width` floats, readable until
         // ReleaseBuffer.
         unsafe {
             let capture = client
@@ -259,14 +325,12 @@ mod probe {
                     if start.elapsed() >= SKIP {
                         frames += u64::from(count);
                         if !silent {
-                            let values = slice::from_raw_parts(
-                                data.cast::<f32>(),
-                                count as usize * usize::from(CHANNELS),
-                            );
-                            for &value in values {
-                                let value = f64::from(value);
-                                peak = peak.max(value.abs());
-                                squares += value * value;
+                            let values =
+                                slice::from_raw_parts(data.cast::<f32>(), count as usize * width);
+                            for frame in values.chunks_exact(width) {
+                                for (peak, &value) in peaks.iter_mut().zip(frame) {
+                                    *peak = peak.max(f64::from(value).abs());
+                                }
                             }
                         }
                     }
@@ -280,11 +344,102 @@ mod probe {
         if frames == 0 {
             return Err("the loopback delivered no frames".into());
         }
-        let rms = (squares / (frames as f64 * f64::from(CHANNELS))).sqrt();
-        Ok((frames, peak, rms))
+        Ok(peaks)
+    }
+
+    #[repr(C)]
+    struct ActivationArgs {
+        params: AUDIOCLIENT_ACTIVATION_PARAMS,
+        variant: ManuallyDrop<PROPVARIANT>,
+    }
+
+    /// A process loopback client for this process's tree, which holds the
+    /// tone's player.
+    fn activate_own_tree() -> Fallible<IAudioClient> {
+        let done = Arc::new(Event::new()?);
+        let handler: IActivateAudioInterfaceCompletionHandler = ActivationDone {
+            done: Arc::clone(&done),
+        }
+        .into();
+        let mut args = Box::new(ActivationArgs {
+            params: AUDIOCLIENT_ACTIVATION_PARAMS {
+                ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+                Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
+                    ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
+                        TargetProcessId: std::process::id(),
+                        ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+                    },
+                },
+            },
+            variant: ManuallyDrop::new(PROPVARIANT::default()),
+        });
+        let blob = BLOB {
+            cbSize: size_of::<AUDIOCLIENT_ACTIVATION_PARAMS>() as u32,
+            pBlobData: (&raw mut args.params).cast(),
+        };
+        // SAFETY: gives the variant the BLOB arm of its union, pointing at
+        // the parameters next to it. It owns nothing and is never dropped.
+        unsafe {
+            let value = &mut *args.variant.Anonymous.Anonymous;
+            value.vt = VT_BLOB;
+            value.Anonymous.blob = blob;
+        }
+        // SAFETY: the device path and interface ID are static; the variant
+        // stays allocated until the activation completed (or for good,
+        // below); the handler is agile, as the call requires.
+        let operation = unsafe {
+            ActivateAudioInterfaceAsync(
+                VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+                &IAudioClient::IID,
+                // `ManuallyDrop` is `repr(transparent)`.
+                Some((&raw const args.variant).cast::<PROPVARIANT>()),
+                &handler,
+            )
+        }
+        .map_err(|e| failed("ActivateAudioInterfaceAsync", &e))?;
+        // SAFETY: waits on an event this function owns.
+        if unsafe { WaitForSingleObject(done.0, 5_000) } != WAIT_OBJECT_0 {
+            // Windows may still read the parameters, so they stay allocated.
+            std::mem::forget(args);
+            return Err("ActivateAudioInterfaceAsync timed out".into());
+        }
+        drop(args);
+        let mut result = HRESULT(0);
+        let mut interface: Option<IUnknown> = None;
+        // SAFETY: the activation completed, so its result is ready.
+        unsafe { operation.GetActivateResult(&mut result, &mut interface) }
+            .map_err(|e| failed("GetActivateResult", &e))?;
+        result
+            .ok()
+            .map_err(|e| failed("ActivateAudioInterfaceAsync", &e))?;
+        interface
+            .ok_or_else(|| "ActivateAudioInterfaceAsync returned no interface".to_string())?
+            .cast::<IAudioClient>()
+            .map_err(|e| failed("IUnknown::QueryInterface(IAudioClient)", &e))
+    }
+
+    /// Sets an event when an activation completes, on a Windows thread.
+    #[implement(IActivateAudioInterfaceCompletionHandler)]
+    struct ActivationDone {
+        done: Arc<Event>,
+    }
+
+    impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationDone_Impl {
+        fn ActivateCompleted(
+            &self,
+            _operation: Ref<IActivateAudioInterfaceAsyncOperation>,
+        ) -> windows_core::Result<()> {
+            // SAFETY: sets an event this object keeps alive.
+            unsafe { SetEvent(self.done.0) }
+        }
     }
 
     struct Event(HANDLE);
+
+    // SAFETY: an event handle can be waited on and set from any thread.
+    unsafe impl Send for Event {}
+    // SAFETY: as above.
+    unsafe impl Sync for Event {}
 
     impl Event {
         fn new() -> Fallible<Self> {
