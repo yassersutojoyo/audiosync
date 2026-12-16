@@ -108,6 +108,10 @@ impl Driver for WasapiDriver {
         Arc::new(processes::app_name)
     }
 
+    fn app_path_reader(&self) -> NameReader {
+        Arc::new(processes::app_path)
+    }
+
     fn outputs(&mut self) -> Result<Listing, BackendError> {
         devices::render_endpoints()
     }

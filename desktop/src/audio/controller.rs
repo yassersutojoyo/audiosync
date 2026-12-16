@@ -408,6 +408,11 @@ pub trait Driver: Send {
         Arc::new(|_| None)
     }
 
+    /// Reads the full path of a process's executable; `None` where it can't.
+    fn app_path_reader(&self) -> NameReader {
+        Arc::new(|_| None)
+    }
+
     /// The connected render endpoints, and notes for the log on the ones
     /// left out or listed without their properties.
     fn outputs(&mut self) -> Result<Listing, BackendError>;
@@ -1551,6 +1556,7 @@ impl<D: Driver> Controller<D> {
         let Ok(table) = self.driver.processes() else {
             return Vec::new();
         };
+        let path = self.driver.app_path_reader();
         let sessions: Vec<u32> = self
             .driver
             .endpoint_audio()
@@ -1574,7 +1580,7 @@ impl<D: Driver> Controller<D> {
                 table.running(&app.exe).map(|pid| Process {
                     pid,
                     exe: app.exe.clone(),
-                    path: String::new(),
+                    path: path(pid).unwrap_or_default(),
                 })
             })
             .collect();
@@ -1713,6 +1719,7 @@ impl<D: Driver> Controller<D> {
             .record()
             .map(|record| record.apps.iter().map(|app| app.exe.clone()).collect())
             .unwrap_or_default();
+        let path = self.driver.app_path_reader();
         let playing: Vec<Process> = table
             .tree(root)
             .into_iter()
@@ -1725,7 +1732,7 @@ impl<D: Driver> Controller<D> {
                 Some(Process {
                     pid,
                     exe: table.get(pid)?.executable.clone(),
-                    path: String::new(),
+                    path: path(pid).unwrap_or_default(),
                 })
             })
             .collect();
@@ -1733,6 +1740,29 @@ impl<D: Driver> Controller<D> {
         // another executable (a shared web view host) would move every app
         // that uses it.
         let own = table.get(root).map(|entry| entry.executable.clone());
+        // Nothing captures the app the source switched away from any more.
+        if let (Some(exe), Some(record)) = (&own, self.app_redirect.record().cloned()) {
+            let own = Process {
+                pid: root,
+                exe: exe.clone(),
+                path: path(root).unwrap_or_default(),
+            };
+            // Windows refuses a process with no audio session.
+            let mut running = self.recorded_running(&record);
+            running.retain(|process| {
+                audio
+                    .iter()
+                    .any(|endpoint| endpoint.active_pids.contains(&process.pid))
+            });
+            if let Some((endpoints, store)) = self.app_output.as_mut() {
+                let (endpoints, store) = (endpoints.as_mut(), store.as_mut());
+                let redirect = &mut self.app_redirect;
+                let lines = redirect.put_back_others(endpoints, store, &own, &running);
+                for line in lines {
+                    self.log.log(|| line);
+                }
+            }
+        }
         // The move reaches every process of the executable, and one outside
         // the captured tree would then play nowhere.
         let tree = table.tree(root);
@@ -1769,7 +1799,7 @@ impl<D: Driver> Controller<D> {
             .map(|exe| Process {
                 pid: root,
                 exe,
-                path: String::new(),
+                path: path(root).unwrap_or_default(),
             });
         if let Some(helper) = shared.first() {
             let exe = helper.exe.clone();
@@ -1899,13 +1929,14 @@ impl<D: Driver> Controller<D> {
             .iter()
             .flat_map(|endpoint| endpoint.active_pids.iter().copied())
             .collect();
+        let path = self.driver.app_path_reader();
         let running = |exe: &str| -> Vec<Process> {
             let mut running: Vec<Process> = table
                 .running(exe)
                 .map(|pid| Process {
                     pid,
                     exe: exe.to_owned(),
-                    path: String::new(),
+                    path: path(pid).unwrap_or_default(),
                 })
                 .collect();
             running.sort_by_key(|process| !sessions.contains(&process.pid));

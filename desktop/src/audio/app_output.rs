@@ -10,6 +10,8 @@
 //! decisions run over the [`AppEndpoints`] and [`AppRecordStore`] seams,
 //! which tests drive with fakes.
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 use super::default_output::{ROLES, Role};
@@ -77,6 +79,15 @@ pub struct Previous {
 }
 
 impl Previous {
+    /// Whether `process` runs this app: the recorded executable, or where
+    /// that isn't known or an update replaced it, one with its file name.
+    pub fn runs_as(&self, process: &Process) -> bool {
+        self.exe == process.exe
+            && (self.path.is_empty()
+                || self.path.eq_ignore_ascii_case(&process.path)
+                || !Path::new(&self.path).exists())
+    }
+
     fn moved_to<'a>(&'a self, shared: &'a str) -> &'a str {
         if self.target.is_empty() {
             shared
@@ -264,7 +275,7 @@ impl AppRedirect {
         let mut lines = Vec::new();
         for process in processes {
             let apps = &record.list(list).1;
-            if let Some(at) = apps.iter().position(|app| app.exe == process.exe) {
+            if let Some(at) = apps.iter().position(|app| app.runs_as(process)) {
                 // Recorded by an earlier stream with another endpoint: put
                 // back from there, then moved to this stream's endpoint.
                 let app = apps[at].clone();
@@ -370,6 +381,37 @@ impl AppRedirect {
         lines
     }
 
+    /// Puts back each recorded app but `own`, the one captured now, that one
+    /// of `running` runs as (S471).
+    pub fn put_back_others(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        store: &mut dyn AppRecordStore,
+        own: &Process,
+        running: &[Process],
+    ) -> Vec<String> {
+        let Some(mut record) = self.record.clone() else {
+            return Vec::new();
+        };
+        let others = |app: &Previous| {
+            !app.runs_as(own) && running.iter().any(|process| app.runs_as(process))
+        };
+        if !record.apps.iter().any(others) {
+            return Vec::new();
+        }
+        let silent = record.silent.clone();
+        let mut lines = Vec::new();
+        record.apps.retain(|app| {
+            !others(app) || put_back(endpoints, app, app.moved_to(&silent), running, &mut lines)
+        });
+        if let Err(error) = self.save(store, &record) {
+            lines.push(format!(
+                "app output: the restore record couldn't be written: {error}"
+            ));
+        }
+        lines
+    }
+
     /// Puts back the app pinned for a call that rejoins the stream (S486).
     pub fn unpin(
         &mut self,
@@ -424,7 +466,7 @@ fn put_back(
     running: &[Process],
     lines: &mut Vec<String>,
 ) -> bool {
-    let mut tried = running.iter().filter(|process| process.exe == app.exe);
+    let mut tried = running.iter().filter(|process| app.runs_as(process));
     let Some(mut process) = tried.next() else {
         lines.push(format!(
             "app output: {} isn't running, it is put back when it runs again",
