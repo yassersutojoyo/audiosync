@@ -468,6 +468,13 @@ def make_windows():
     def helper(kind, sink="", app=""):
         """A player or a recorder as a process of its own, as a user's are: AudioSync captures the whole
         tree of a process that plays on another output, and this script started AudioSync."""
+        def start():
+            return subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
+
+        if kind == "middle":
+            print(start(), flush=True)
+            os._exit(0)
+
         def obey():
             for word in sys.stdin:
                 (every_channel.set if word.strip() == "every" else every_channel.clear)()
@@ -485,7 +492,11 @@ def make_windows():
         if app:
             threading.Thread(target=play, args=(sink,), daemon=True).start()
             time.sleep(3)
-            print(subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid, flush=True)
+            if kind == "start-through":
+                middle = [sys.executable, "-I", os.path.abspath(__file__), "--helper", "middle", "", app]
+                print(int(subprocess.run(middle, stdout=subprocess.PIPE, timeout=60, check=True).stdout), flush=True)
+            else:
+                print(start(), flush=True)
             while True:
                 time.sleep(60)
         play()
@@ -540,7 +551,7 @@ def make_windows():
             for name, sink in self.ids.items():
                 start_recorder(self.recordings[name], sink)
             self.player = self.starter = None
-            self.starter_sink = None
+            self.starter_sink, self.starter_kind = None, "start"
             self.play_again()
 
         def play_again(self):
@@ -553,7 +564,7 @@ def make_windows():
         def open_app(self, env):
             if not self.starter_sink:
                 return super().open_app(env)
-            self.starter = start_helper("start", self.starter_sink, self.options.app, env=env)
+            self.starter = start_helper(self.starter_kind, self.starter_sink, self.options.app, env=env)
             return Started(int(self.starter.stdout.readline()))
 
         def others(self):
@@ -796,9 +807,10 @@ class Proof:
         steps.update(self.levels("stereo_again"))
         self.row("7-tone-in-every-channel", [], **steps)
 
-    def started_by_a_player(self):
+    def started_by_a_player(self, kind="start"):
         """AudioSync started by an app that plays on another output, whose process tree it is then in."""
         host = self.host
+        host.starter_kind = kind
         self.set_up(0.7)
         host.silence()
         host.starter_sink = host.ids.get("C", host.ids["A"])
@@ -806,15 +818,24 @@ class Proof:
         began = now()
         host.launch()
         steps = self.levels("on")
+        default, launcher = host.default(), host.starter_sink
+        steps["launcher_on_default"] = default == launcher
+        steps["launcher_plays_on"] = next(name for name, sink in host.ids.items() if sink == launcher)
         time.sleep(10)
+        steps[f"{heard}_end"] = host.played(heard.upper())
         climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
                  for s in range(round(now() - began) - 1)]
         self.line(f"CLIMB {heard}_per_second=" + ",".join(f"{db:.2f}" for db in climb))
-        self.row("8-started-by-an-app-playing-on-another-output",
-                 [(f"{heard}_at_the_tone_1dB", abs(steps[f"{heard}_on"]) <= 1)], **steps)
+        self.row("8a-started-by-an-app-playing-on-another-output" if kind == "start" else
+                 "8b-started-by-it-through-a-process-that-ended",
+                 [(f"{heard}_at_the_tone_{tag}_0.5dB", abs(steps[f"{heard}_{tag}"]) <= 0.5) for tag in ("on", "end")]
+                 + [("launcher_not_on_default", default != launcher)], **steps)
         host.quit()
         host.starter.kill()
         host.starter_sink = None
+
+    def started_through_another(self):
+        self.started_by_a_player("start-through")
 
     def start_at_70(self):
         self.set_up(0.7)
@@ -962,7 +983,7 @@ class Proof:
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
-                 "8": [[self.started_by_a_player]]}
+                 "8": [[self.started_by_a_player], [self.started_through_another]]}
         for steps in (steps for row in rows for steps in plans[row]):
             for step in steps:
                 self.begin(step.__name__)

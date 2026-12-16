@@ -85,15 +85,6 @@ Note "pnputil exit $code"
 $source = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
 if ($source -notmatch '(?s)public static class NamedDevnode \{.*?\n\}\n') { throw 'no NamedDevnode class in windows_silent_output.ps1' }
 Add-Type -TypeDefinition "using System;`nusing System.Runtime.InteropServices;`n$($Matches[0])"
-foreach ($card in 1..$Cards) {
-  Note "Scream card ${card}: creating"
-  $made = [NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$card", (Join-Path $driver 'Scream.inf'))
-  Note "Scream card ${card}: $made"
-  if (-not (Wait-For { @(Get-Scream).Count -eq $card } 60)) { throw "$(@(Get-Scream).Count) Scream outputs after installing $card" }
-}
-Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
-if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
-
 if ($Rx) {
   $rxDir = Split-Path -Parent $Rx
   $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
@@ -116,6 +107,15 @@ $null = $install.Handle
 if (-not $install.WaitForExit(240000)) { throw 'the silent install did not end within 240 s' }
 $exe = Join-Path $env:ProgramFiles 'AudioSync\audiosync.exe'
 if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw "install failed (exit $($install.ExitCode))" }
+# After the install: one before it often lost its output to VB-CABLE's.
+foreach ($card in 1..$Cards) {
+  Note "Scream card ${card}: creating"
+  $made = [NamedDevnode]::Create("AUDIOSYNCCI\SCREAM\000$card", (Join-Path $driver 'Scream.inf'))
+  Note "Scream card ${card}: $made"
+  if (-not (Wait-For { @(Get-Scream).Count -eq $card } 60)) { throw "$(@(Get-Scream).Count) Scream outputs after installing $card" }
+}
+Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
+if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
 Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue |
   Format-Table -AutoSize Status, Class, FriendlyName, InstanceId | Out-String -Width 200 | Tee-Object -FilePath "$Work/setup.txt" -Append
 
