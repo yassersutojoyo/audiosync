@@ -126,10 +126,12 @@ fn read_control(control: &impl VolumeControl) -> Result<EndpointVolume, BackendE
     Ok(EndpointVolume { muted, level })
 }
 
-/// The control's level and range in dB beside its position and mute (S499).
-/// At position 0 the sound is off whatever the dB says, or fails to.
+/// The control's level and range in dB beside its position and mute (S499),
+/// also when the mute alone fails to read. At position 0 the sound is off
+/// whatever the dB says, or fails to.
 fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendError> {
-    let EndpointVolume { muted, level } = read_control(control)?;
+    let muted = control.muted();
+    let level = control.level()?;
     let (db, (lowest, _)) = if level > 0.0 {
         (control.db()?, control.range()?)
     } else {
@@ -140,8 +142,8 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
             position: f64::from(level),
             db,
         },
-        muted,
-        mute_known: true,
+        mute_known: muted.is_ok(),
+        muted: muted.unwrap_or_default(),
         lowest_db: lowest,
     })
 }

@@ -179,6 +179,34 @@ impl SystemMaster {
         self.stored.clone().unwrap_or_default().saved()
     }
 
+    /// What is kept when `live`'s output or jack goes: muted or at 0, it
+    /// leaves the others silent until the user's next move (S506).
+    fn left(&self, live: &Live) -> SavedMaster {
+        let mut kept = self.kept();
+        kept.silent |= live.is_silent();
+        kept
+    }
+
+    /// Output `heard` takes over from the last one, or the last one goes or
+    /// comes back.
+    fn leaves(&mut self, heard: &Heard) {
+        let goes = |live: &&Live| {
+            live.is_silent()
+                && (live.heard.output != heard.output || live.heard.listed != heard.listed)
+        };
+        if self.live.as_ref().filter(goes).is_some() {
+            self.holds_the_others();
+        }
+    }
+
+    fn holds_the_others(&mut self) {
+        if let Some(stored) = &mut self.stored
+            && stored.output.is_some()
+        {
+            stored.silent = true;
+        }
+    }
+
     /// Keeps the level for unmuting at 0, where the master is the system's.
     fn note_level(&mut self) {
         let Some(live) = &self.live else {
@@ -301,6 +329,7 @@ impl<D: Driver> Controller<D> {
             return;
         }
         self.leave_written_output(&heard.output);
+        self.system_master.leaves(&heard);
         self.system_master.port = self.port_of(&heard.output);
         let reading = self.read_heard(&heard);
         if !streaming {
@@ -346,13 +375,26 @@ impl<D: Driver> Controller<D> {
         if !heard.listed {
             return Err(BackendError::DeviceGone);
         }
-        let reading = self.driver.master_reading(&heard.output)?;
+        let last = self.system_master.live.as_ref();
+        let same = last.filter(|live| live.heard.output == heard.output);
+        let muted = same.is_some_and(|live| live.master.muted);
+        let reading = self.read_master(&heard.output, muted)?;
         // Over a write that hasn't shown, the level read would undo it.
         let waits = self.system_master.asked.is_some() || self.system_master.fold.is_some();
         if heard.streaming && heard.stand_in.is_some() && !waits {
             self.driver
                 .set_endpoint_level(&heard.output, reading.level.position as f32)?;
-            return self.driver.master_reading(&heard.output);
+            return self.read_master(&heard.output, muted);
+        }
+        Ok(reading)
+    }
+
+    /// Output `id`'s reading; a mute that doesn't read counts as `muted`, its
+    /// last state (S499).
+    fn read_master(&mut self, id: &str, muted: bool) -> Result<MasterReading, BackendError> {
+        let mut reading = self.driver.master_reading(id)?;
+        if !reading.mute_known {
+            reading.muted = muted;
         }
         Ok(reading)
     }
@@ -373,7 +415,7 @@ impl<D: Driver> Controller<D> {
         };
         let mirror = state.live.take().map(|live| live.mirror);
         let master = state.asked_for(Master {
-            held: false,
+            held: state.stored.as_ref().is_some_and(|stored| stored.silent),
             ..shown
         });
         state.live = Some(Live {
@@ -660,6 +702,8 @@ impl<D: Driver> Controller<D> {
     /// or AudioSync's own.
     fn gain_master(&mut self, heard: Heard) -> Live {
         let before = self.came_from(&heard.output);
+        let (muted, zero) = self.last_silence(&heard.output);
+        let mut mirror = self.mirror_so_far();
         let state = &mut self.system_master;
         let was_system = state
             .stored
@@ -678,11 +722,11 @@ impl<D: Driver> Controller<D> {
         stored.port.clone_from(&state.port);
         stored.system_volume = false;
         state.stored = Some(stored);
-        let mut mirror = Mirror::default();
         let stands_in = heard.stand_in.as_deref().is_some_and(|stand_in| {
             self.driver.endpoint_volume(stand_in).is_ok()
-                && self.write_stand_in(&mut mirror, stand_in, position, false)
+                && self.write_stand_in(&mut mirror, stand_in, position, muted)
         });
+        held |= position > 0.0 && (zero || (muted && !stands_in));
         Live {
             heard,
             master: Master {
@@ -692,7 +736,7 @@ impl<D: Driver> Controller<D> {
                     db: position_db(position * 100.0),
                 },
                 offset: Offset::default(),
-                muted: false,
+                muted: muted && stands_in,
                 held,
             },
             mirror,
@@ -700,6 +744,21 @@ impl<D: Driver> Controller<D> {
             late: false,
             ignored: None,
         }
+    }
+
+    /// Whether output `id` was last muted, and at 0: as the master had it, or
+    /// as the output still reads.
+    fn last_silence(&mut self, id: &str) -> (bool, bool) {
+        if let Some(live) = &self.system_master.live
+            && live.heard.output == id
+            && live.master.model != MasterModel::InAppMaster
+        {
+            return (live.master.muted, live.master.level.position <= 0.0);
+        }
+        let Ok(now) = self.driver.master_reading(id) else {
+            return (false, false);
+        };
+        (now.muted, now.level.position <= 0.0)
     }
 
     /// Puts the speaker's position and mute on the stand-in (S495).
@@ -759,7 +818,7 @@ impl<D: Driver> Controller<D> {
             muted,
             at,
         });
-        if let Ok(reading) = self.driver.master_reading(&output) {
+        if let Ok(reading) = self.read_master(&output, muted) {
             self.heard_reads(live, reading);
         }
         true
@@ -877,7 +936,7 @@ impl<D: Driver> Controller<D> {
         if live.heard.output != id || live.master.model != MasterModel::SystemVolume {
             return false;
         }
-        let Ok(reading) = self.driver.master_reading(id) else {
+        let Ok(reading) = self.read_master(id, live.still_muted) else {
             return false;
         };
         let mirrored = live.heard.stand_in.is_some();
@@ -921,11 +980,17 @@ impl<D: Driver> Controller<D> {
         }
         let swapped = self.system_master.port_swapped.take();
         if swapped.is_some_and(|at| now.saturating_sub(at) <= PORT_SWAP) {
-            let kept = self.system_master.kept();
-            return self.port_arrives(live, kept);
+            if live.heard.streaming {
+                let kept = self.system_master.left(live);
+                return self.port_arrives(live, kept);
+            }
+            self.system_master.asked = None;
+            live.master.level.position = reading.level.position;
+            live.master.muted = reading.muted;
+            return true;
         }
-        if live.heard.streaming && self.system_master.port.is_some() {
-            let kept = self.system_master.kept();
+        if self.system_master.port.is_some() {
+            let kept = self.system_master.left(live);
             let swap = &mut self.system_master.before_swap;
             if swap.is_none_or(|(_, at)| now.saturating_sub(at) > PORT_SWAP) {
                 *swap = Some((kept, now));
@@ -1002,7 +1067,7 @@ impl<D: Driver> Controller<D> {
             state.asked = None;
         }
         if live.master.model == MasterModel::SystemVolume
-            && let Ok(reading) = self.driver.master_reading(&live.heard.output)
+            && let Ok(reading) = self.read_master(&live.heard.output, live.still_muted)
         {
             match fold {
                 Some(fold) if !fold.closed && fold.arrival.found != reading.level => {
@@ -1065,16 +1130,21 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let mut arrived = false;
-        if known && live.heard.streaming && live.master.model == MasterModel::SystemVolume {
+        if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
             let kept = match self.system_master.before_swap.take() {
                 Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => kept,
                 _ => {
                     self.system_master.port_swapped = Some(now);
-                    self.system_master.kept()
+                    self.system_master.left(&live)
                 }
             };
-            arrived = self.port_arrives(&mut live, kept);
+            if live.heard.streaming {
+                arrived = self.port_arrives(&mut live, kept);
+            } else if kept.silent {
+                self.system_master.holds_the_others();
+                live.master.held = true;
+            }
         }
         self.system_master.live = Some(live);
         if arrived {
@@ -1086,7 +1156,7 @@ impl<D: Driver> Controller<D> {
     /// the others keep the gain in `kept`, and nothing is written to it.
     fn port_arrives(&mut self, live: &mut Live, kept: SavedMaster) -> bool {
         let output = live.heard.output.clone();
-        let Ok(reading) = self.driver.master_reading(&output) else {
+        let Ok(reading) = self.read_master(&output, live.still_muted) else {
             return false;
         };
         let state = &mut self.system_master;
@@ -1133,6 +1203,15 @@ impl<D: Driver> Controller<D> {
             if live.late {
                 stored.gain_db = last;
             }
+        }
+        // A move while nothing streams ends the wait too (S506).
+        if !live.heard.streaming
+            && !master.held
+            && master.level.position > 0.0
+            && let Some(stored) = state.stored.as_mut()
+            && stored.gain_db.is_some()
+        {
+            stored.silent = false;
         }
         if !master.muted
             && master.level.position > 0.0
@@ -1309,6 +1388,12 @@ impl<D: Driver> Controller<D> {
 }
 
 impl Live {
+    /// The computer is muted or at 0.
+    fn is_silent(&self) -> bool {
+        let Master { model, level, .. } = self.master;
+        model != MasterModel::InAppMaster && (self.master.muted || level.position <= 0.0)
+    }
+
     /// A move or an unmute ends the wait of the other speakers (S506).
     fn move_to(&mut self, position: f64, muted: bool) {
         let master = &mut self.master;
