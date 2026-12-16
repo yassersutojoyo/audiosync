@@ -1649,6 +1649,94 @@ fn a_move_of_the_stand_in_right_after_the_start_reaches_the_speaker() {
     near(level(&mut backend, SPEAKERS), 0.33);
 }
 
+// covers: S496
+#[test]
+fn a_mute_that_looked_like_audiosyncs_own_silences_the_others_once_it_stands() {
+    let mut backend = backend(true);
+    let _fakes = with_stand_in(&mut backend);
+    silence(&mut backend, SPEAKERS, true);
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    backend.set_master_volume(50.0);
+    // As the level of that write reads before its unmute.
+    backend.mute_output(SPEAKERS, true);
+    backend.follow_volumes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert!(volume(&mut backend, CABLE).1);
+    assert!(volume(&mut backend, SPEAKERS).1);
+}
+
+// covers: S496
+#[test]
+fn a_stand_in_still_on_its_way_to_0_gets_the_level_back() {
+    let mut backend = backend(false);
+    let _fakes = with_stand_in(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    let shown = level(&mut backend, CABLE);
+    backend.delay_volume_writes();
+    backend.refuse_volume_writes_to(SPEAKERS, true);
+    backend.set_master_volume(0.0);
+    backend.set_master_volume(shown * 100.0);
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
+    near(level(&mut backend, CABLE), shown);
+}
+
+// covers: S212, S502, S506
+#[test]
+fn a_fold_saved_while_the_others_wait_keeps_them_waiting_after_a_kill() {
+    let mut backend = backend(false);
+    let disk = save_folds_on(&mut backend);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.8);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+    disk.lock().unwrap().take();
+    backend.set_stored_master(Some(StoredMaster {
+        output: Some(SPEAKERS.to_owned()),
+        system_volume: true,
+        gain_db: Some(-20.0),
+        position: 0.7,
+        folded: [SPEAKERS.to_owned()].into(),
+        ..StoredMaster::default()
+    }));
+    follow_default(&mut backend);
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+    let (saved, _) = disk.lock().unwrap().take().expect("the fold was saved");
+    assert!(saved.silent);
+}
+
+// covers: S506
+#[test]
+fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
+    let mut backend = backend(false);
+    plug(&mut backend, JACKS[0]);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_output_level(SPEAKERS, 0.6);
+    backend.follow_volumes();
+    let heard = gain_db(&backend, DESK);
+    plug(&mut backend, JACKS[1]);
+    backend.follow_volumes();
+    for level in [0.3, 0.1] {
+        backend.set_output_level(SPEAKERS, level);
+        backend.follow_volumes();
+    }
+    let now = gain_db(&backend, DESK);
+    assert!((now - heard).abs() < 0.02, "{now} and {heard}");
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
@@ -1874,6 +1962,22 @@ impl Walk {
         }
     }
 
+    /// `to`, or near it, where no write of AudioSync's that a device may have
+    /// rounded reads the same: within half a second of one nothing tells them
+    /// apart (S496).
+    fn apart(&self, id: &str, mut to: f32) -> f32 {
+        let writes = self.backend.volume_record().writes();
+        let own = writes.iter().rev().filter_map(|write| match write {
+            VolumeWrite::Level { id: on, level } if on == id && *level > 0.0 => Some(*level),
+            _ => None,
+        });
+        let own: Vec<f32> = own.take(4).collect();
+        while to > 0.0 && own.iter().any(|own| (own - to).abs() < 0.03) {
+            to = (to + 0.07) % 1.0;
+        }
+        to
+    }
+
     /// The output whose slider the system shows.
     fn shown(&self) -> &'static str {
         let mirrors = |fake: &Shared<Fake>| fake.0.borrow().console.as_deref() == Some(CABLE);
@@ -1939,6 +2043,7 @@ impl Walk {
             }
             3 | 4 => {
                 let (id, to) = (self.shown(), self.random.position());
+                let to = self.apart(id, to);
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
                 self.backend.set_output_level(id, to);
@@ -1994,19 +2099,13 @@ impl Walk {
                     channel = channel.map(|at| (at + 0.07) % 1.0);
                 }
                 self.passed = channel.unwrap_or(0.0);
+                // Before the jack each of its levels may be the user's move.
                 let mut least = gains[0];
-                let mut last = now;
-                for at in channel.into_iter().chain([to]) {
-                    let by =
-                        position_db(f64::from(at) * 100.0) - position_db(f64::from(last) * 100.0);
-                    if by.is_finite() {
-                        least += by.min(0.0);
-                    }
-                    // Up from 0 it may be the user's quiet first step.
-                    if last == 0.0 {
+                let levels = [channel, Some(to)].into_iter().zip(0..);
+                for (at, _) in levels.filter(|(_, part)| *part < order) {
+                    if let Some(at) = at {
                         least = least.min(self.law_at(f64::from(at), false));
                     }
-                    last = at;
                 }
                 self.jack = 1 - self.jack;
                 let alone = order < 4;
@@ -2037,9 +2136,7 @@ impl Walk {
                         "the others keep {gain} dB where the law gives {least} to {gains:?}"
                     );
                     // Which came first may not show, and then the quieter counts.
-                    if channel.is_some() || gains[0] != gains[1] {
-                        self.kept = gain;
-                    }
+                    self.kept = gain;
                 }
                 // A write sent to the old jack that lands on this one is a
                 // move of the master, after the arrival.
@@ -2175,8 +2272,11 @@ impl Walk {
     /// The user moves the volume right before something else. Returns whether
     /// AudioSync wrote it to the default output.
     fn moves_the_master(&mut self) -> bool {
-        let (to, id) = (self.random.position(), self.shown());
+        let (mut to, id) = (self.random.position(), self.shown());
         let system = self.random.coin();
+        if system {
+            to = self.apart(id, to);
+        }
         self.steps
             .push(format!("to {to} right before, in the system {system}"));
         if system {
@@ -2306,7 +2406,9 @@ impl Walk {
             self.silent = false;
             // The others follow the level it still has, which is 0 here.
             let silent = muted || master == 0.0 || found.0 == 0.0;
-            assert_eq!(gain_of(&self.backend, DESK) == Some(0.0), silent);
+            let others = gain_of(&self.backend, DESK) == Some(0.0);
+            // They may follow the mute it still has too.
+            assert!(others == silent || others && found.1);
         } else {
             assert!((master - found.0).abs() < ROUNDED, "moved to {master}");
             self.wanted = found;

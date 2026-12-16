@@ -706,6 +706,9 @@ fn a_write_the_device_rounds_is_still_an_echo() {
     mirror.wrote(slider(0.5, false), NOW);
     assert!(mirror.echoes(slider(0.508, false), NOW));
     assert!(!mirror.echoes(slider(0.508, true), NOW));
+    mirror.wrote(slider(0.0, false), NOW);
+    assert!(!mirror.echoes(slider(0.02, false), NOW), "the user's first step up");
+    mirror.wrote(slider(0.5, false), NOW);
     assert!(!mirror.echoes(slider(0.6, false), NOW));
 }
 
