@@ -86,6 +86,11 @@ class Recording:
         levels = self.span(end - seconds, end)
         return statistics.median(levels) if len(levels) >= seconds * 50 else SILENT
 
+    def longest_gap(self, start, end):
+        """The longest stretch with no sound, in ms, a stopped recorder's included."""
+        heard = [start, *(at for at, db in list(self.blocks) if start <= at < end and db > SILENT_BELOW), end]
+        return 1000 * max(later - at for at, later in zip(heard, heard[1:]))
+
     def peak(self, start, end):
         return max(self.span(start, end), default=SILENT)
 
@@ -1011,7 +1016,7 @@ class Proof:
         self.set_up(0.7)
         host.launch()
         seen, _ = host.new_log_lines(0)
-        silent = {}
+        silent, gaps = {}, {}
         for tag, name, seconds in (("before", None, 5), ("other", "C", 30), ("back", "A", 30)):
             if name:
                 host.set_default(host.ids[name])
@@ -1036,9 +1041,11 @@ class Proof:
                 seen, lines = host.new_log_lines(seen)
                 for line in lines:
                     print(f"TL app {line[:330]}", flush=True)
+            for who in self.names:
+                gaps[f"{who.lower()}_longest_gap_ms_{tag}"] = host.recordings[who].longest_gap(began, began + seconds)
         self.row("4c-default-changed-second-by-second",
                  [("no_speaker_silent", not silent)],
-                 **({key: ",".join(map(str, found)) for key, found in silent.items()} or {"silent_s": "none"}))
+                 **gaps, **({key: ",".join(map(str, found)) for key, found in silent.items()} or {"silent_s": "none"}))
 
     def change_between_sessions(self):
         self.default_change(False)

@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49753215369' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49814276827' }}
   NEW_RULES: ${{ inputs.new_rules || 'false' }}
   ROWS: ${{ inputs.rows || '6,1,4,5' }}
 
@@ -95,7 +95,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows row ${{ matrix.row }}, ${{ matrix.cards }} card, build ${{ matrix.package || 'main' }}
+    name: Windows row ${{ matrix.row }}, ${{ matrix.cards }} card
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -106,12 +106,9 @@ jobs:
         # Three test cards lost most runners, two leave the AirPlay receiver as the second speaker.
         row: ${{ fromJSON(format('[{0}]', inputs.rows || '8')) }}
         cards: [1]
-        package: [0]
         include:
-          # The build that keeps AudioSync's own sound out of its capture.
-          - {row: 8, cards: 1, package: 49801982196}
           # The second card is the output AudioSync doesn't play on.
-          - {row: 4c, cards: 2, package: 0}
+          - {row: 4c, cards: 2}
     permissions:
       actions: read
       contents: read
@@ -125,7 +122,7 @@ jobs:
         with:
           name: stranger-windows-setup
           path: pkg
-          run-id: ${{ matrix.package || env.PACKAGE_RUN }}
+          run-id: ${{ env.PACKAGE_RUN }}
           github-token: ${{ github.token }}
 
       - name: The fake AirPlay receiver
@@ -146,7 +143,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEARTBEAT_LINES: 200
-          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }}, ${{ matrix.cards }} card, build ${{ matrix.package || env.PACKAGE_RUN }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+          HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }}, ${{ matrix.cards }} card, build ${{ env.PACKAGE_RUN }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if (${{ matrix.cards }} -lt 3) { '-Cards'; '${{ matrix.cards }}'; '-Rx'; 'bin/stranger_rx.exe' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
@@ -160,7 +157,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows-${{ matrix.row }}-${{ matrix.package || 'main' }}
+          name: system-volume-windows-${{ matrix.row }}
           path: system-volume
           retention-days: 14
 
