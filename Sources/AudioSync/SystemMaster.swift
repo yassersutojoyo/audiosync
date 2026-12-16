@@ -136,6 +136,7 @@ final class SystemMaster {
         var levels: [Double]
 
         fileprivate var level: AscMasterLevel { AscMasterLevel(position: position, db: db) }
+        fileprivate var isSilent: Bool { muted || position <= 0 }
     }
 
     /// A lower volume written for an arrival. Core Audio may apply it after
@@ -218,8 +219,8 @@ final class SystemMaster {
     /// The data source changed, and its volume may still follow.
     private var afterSwap: Swap?
     private var swaps = 0
-    /// The mute ended, or the data source changed, within `settleTime`: the
-    /// jack's two sources may each have a mute of their own.
+    /// The mute or the volume at 0 ended, or the data source changed, within `settleTime`: the
+    /// jack's two sources may each have a mute and a volume of their own.
     private var recent: [Recent: Int] = [:]
     private enum Recent { case unmute, jack }
     /// How long Core Audio may take, in seconds, to report one change after another.
@@ -329,7 +330,8 @@ final class SystemMaster {
         let before = reading?.levels
         let oldKey = output?.key
         let isJack = !sameOutput && next?.uid == output?.uid
-        let wasMuted = reading?.muted == true || (isJack && recent[.unmute] != nil)
+        let wasMuted = reading?.muted == true
+        let wasSilent = reading?.isSilent == true || (isJack && recent[.unmute] != nil)
         let isReplugged = sameOutput && next?.device != output?.device
         if !sameOutput, !isJack { recent = [:] }
         if !sameOutput {
@@ -364,11 +366,11 @@ final class SystemMaster {
         if !sameOutput { beforeSwap = nil }
         if let now, sameOutput, wasReadable {
             take(now)
-            if isReplugged, wasMuted, !now.muted { hold() }
+            if isReplugged, wasSilent, !now.isSilent { hold() }
             return
         }
         if now == nil { closeFold() }
-        if wasMuted { hold() }
+        if wasSilent { hold() }
         reading = now
         if let next, !sameOutput, written[next.key] != nil { noteWrite() }
         if let now, let next, memory.balances[next.key] == nil { learnBalance(now) }
@@ -378,7 +380,7 @@ final class SystemMaster {
         host.changed()
     }
 
-    /// The output that goes was muted, so the others stay silent until the
+    /// The output that goes was muted or at 0, so the others stay silent until the
     /// user's next move (S506).
     private func hold() {
         held = true
@@ -465,7 +467,7 @@ final class SystemMaster {
 
     private func take(_ now: Reading) {
         guard let before = reading, now != before else { return }
-        if before.muted, !now.muted { note(.unmute) }
+        if before.isSilent, !now.isSilent { note(.unmute) }
         let mayBeOwn = isAsked(now) && !askedShown
         if isAsked(now) { askedShown = true }
         if let fold {
