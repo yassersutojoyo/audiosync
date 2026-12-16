@@ -8,7 +8,8 @@
 //! the app's earlier choice goes to a restore record before the first change
 //! and comes back per app; nothing here ever clears every app's choice. The
 //! decisions run over the [`AppEndpoints`] and [`AppRecordStore`] seams,
-//! which tests drive with fakes.
+//! which tests drive with fakes. While the whole system streams, the same
+//! move takes in each app set to a speaker that has AudioSync's copy.
 
 use serde::{Deserialize, Serialize};
 
@@ -202,6 +203,13 @@ impl AppRedirect {
         })
     }
 
+    /// Whether `exe` is recorded as moved to a silent endpoint (S471).
+    pub fn redirected(&self, exe: &str) -> bool {
+        self.record
+            .as_ref()
+            .is_some_and(|record| record.apps.iter().any(|app| app.exe == exe))
+    }
+
     /// The first endpoint an app was moved to that isn't `silent` (S471).
     pub fn stale_silent(&self, silent: Option<&str>) -> Option<String> {
         let record = self.record.as_ref()?;
@@ -222,15 +230,27 @@ impl AppRedirect {
         silent: &str,
         running: &[Process],
     ) -> Vec<String> {
+        let current = render_interface(silent);
+        self.put_back_unless(endpoints, store, running, |_, was| was == current)
+    }
+
+    /// Puts back each moved app but those `stays` holds for, given the app
+    /// and the endpoint it was moved to.
+    pub fn put_back_unless(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        store: &mut dyn AppRecordStore,
+        running: &[Process],
+        stays: impl Fn(&Previous, &str) -> bool,
+    ) -> Vec<String> {
         let Some(mut record) = self.record.clone() else {
             return Vec::new();
         };
-        let current = render_interface(silent);
         let shared = record.silent.clone();
         let mut lines = Vec::new();
         record.apps.retain(|app| {
             let was = app.moved_to(&shared);
-            was == current || put_back(endpoints, app, was, running, &mut lines)
+            stays(app, was) || put_back(endpoints, app, was, running, &mut lines)
         });
         if let Err(error) = self.save(store, &record) {
             lines.push(format!(

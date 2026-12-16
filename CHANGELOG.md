@@ -26,6 +26,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, an app that plays alone on an output other than the default one is heard on every speaker; AudioSync took it for a recorder and left it out, so the other speakers stayed silent.
 - On Windows, when you plug in headphones or pick another output while the whole system streams, the other speakers keep playing; they could stay silent for as long as the new output was the default.
 - On Windows, when the default output changes while the whole system streams, the output you leave plays again without a gap of up to half a second, and the output you pick no longer plays everything twice for that long.
+- On Windows, an app you set to its own speaker in the Volume mixer is no longer heard twice there while the whole system streams. AudioSync moves the app to the silent output and puts your setting back when streaming stops. An app that picks the speaker in its own settings is still heard twice.
 
 ### Security
 

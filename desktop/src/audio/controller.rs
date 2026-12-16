@@ -77,7 +77,9 @@ use audiosync_core::volume::SharedGain;
 
 use super::SESSION_RATE;
 use super::airplay::{AirPlayLink, AirPlaySpeakers, FeedSlot, SenderStarter, StartedSender};
-use super::app_output::{AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Process};
+use super::app_output::{
+    AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Previous, Process, render_interface,
+};
 use super::backend::{
     AirPlayInfo, AirPlayPasswordPrompt, AirPlayPinPrompt, AirPlayProblem, AudioBackend,
     BackendError, BackendEvent, CastDiscovery, CastInfo, CastProblem, InTarget, OutputInfo,
@@ -1590,7 +1592,8 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Moves the captured app's own output while one app streams to an
-    /// output, and otherwise puts back what the record holds (S471); every
+    /// output, or the apps set to a speaker with a copy while the whole
+    /// system does, and otherwise puts back what the record holds (S471); every
     /// [`ROUTING_INTERVAL`], or at once with `now`. An app that isn't
     /// running is put back once it runs again.
     fn sync_app_output(&mut self, now: bool) {
@@ -1616,7 +1619,12 @@ impl<D: Driver> Controller<D> {
                 }
                 _ => None,
             });
-        if root.is_none() {
+        let whole_system = plays
+            && self.session.as_ref().is_some_and(|session| {
+                matches!(&session.target, CaptureTarget::Loopback(activation)
+                    if activation.mode == LoopbackMode::ExcludeTree)
+            });
+        if root.is_none() && !whole_system {
             self.app_said.clear();
             // The app's own sound comes back only after every output faded
             // and the found levels are back (S186, S491).
@@ -1630,13 +1638,14 @@ impl<D: Driver> Controller<D> {
             .app_redirect
             .record()
             .is_some_and(|record| !record.apps.is_empty());
-        if !due || (root.is_none() && !moved) {
+        if !due || (root.is_none() && !whole_system && !moved) {
             return;
         }
         self.app_checked = Some(Instant::now());
         match root {
-            Some(root) if !self.app_said.contains(&"gone") => self.redirect_app(root),
-            Some(_) => {}
+            _ if self.app_said.contains(&"gone") => {}
+            Some(root) => self.redirect_app(root),
+            None if whole_system => self.redirect_set_apps(),
             None => self.restore_apps(""),
         }
     }
@@ -1673,7 +1682,9 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    fn redirect_app(&mut self, root: u32) {
+    /// The silent endpoint to move apps to, once those on another one are
+    /// put back; `None` when there is none or that failed.
+    fn silent_for_apps(&mut self) -> Option<String> {
         let chosen = self.policy.enabled_ids();
         let silent = self
             .default_output
@@ -1692,16 +1703,135 @@ impl<D: Driver> Controller<D> {
                 None => {
                     self.restore_apps("");
                     if self.app_redirect.record().is_some() {
-                        return;
+                        return None;
                     }
                 }
             }
         }
-        let Some(silent) = silent else {
+        if silent.is_none() {
             self.say_once("none", || {
                 "app output: not moved, no silent endpoint, so the app plays on the PC too"
                     .to_owned()
             });
+        }
+        silent
+    }
+
+    /// While the whole system streams, moves each app whose own Windows
+    /// output is a speaker with AudioSync's copy, so it isn't heard twice
+    /// there, and puts one back once its speaker has no copy (S471).
+    fn redirect_set_apps(&mut self) {
+        let held_out = self.held_out();
+        let enabled = self.policy.enabled_ids();
+        let copied: Vec<(String, String)> = self
+            .present
+            .iter()
+            .filter(|endpoint| {
+                enabled.contains(&endpoint.id.as_str()) && !held_out.contains(&endpoint.id)
+            })
+            .map(|endpoint| (endpoint.id.clone(), render_interface(&endpoint.id)))
+            .collect();
+        // Both roles must name such a speaker, or a move would silence the
+        // app on an output that has no copy.
+        let on_copies = |console: &str, multimedia: &str| {
+            [console, multimedia].iter().all(|device| {
+                copied
+                    .iter()
+                    .any(|(_, interface)| interface.eq_ignore_ascii_case(device))
+            })
+        };
+        let (Ok(table), Ok(audio)) = (self.driver.processes(), self.driver.endpoint_audio()) else {
+            return;
+        };
+        let playing = |pid: u32| {
+            audio
+                .iter()
+                .any(|endpoint| endpoint.active_pids.contains(&pid))
+        };
+        let stays = |app: &Previous| on_copies(&app.console, &app.multimedia);
+        if let Some(record) = self.app_redirect.record().cloned()
+            && !record.apps.iter().all(stays)
+        {
+            if self.retiring.is_empty() {
+                // Windows refuses an app with no audio session.
+                let mut running = self.recorded_running(&record);
+                running.retain(|process| playing(process.pid));
+                let keep = |app: &Previous, _: &str| {
+                    stays(app) || !running.iter().any(|process| process.exe == app.exe)
+                };
+                if let Some((endpoints, store)) = self.app_output.as_mut() {
+                    let lines = self
+                        .app_redirect
+                        .put_back_unless(endpoints.as_mut(), store.as_mut(), &running, keep);
+                    for line in lines {
+                        self.log.log(|| line);
+                    }
+                }
+            } else {
+                // Only after the copy there faded, as at a stop (S491).
+                self.app_checked = None;
+            }
+        }
+        let own = table.tree(self.driver.own_pid());
+        let mut apps: Vec<Process> = Vec::new();
+        for (id, _) in &copied {
+            let pids = audio
+                .iter()
+                .filter(|endpoint| endpoint.id == *id)
+                .flat_map(|endpoint| &endpoint.active_pids);
+            for &pid in pids.filter(|pid| !own.contains(*pid)) {
+                let Some(exe) = table.get(pid).map(|entry| entry.executable.clone()) else {
+                    continue;
+                };
+                // A call plays on the original output instead (S486).
+                if apps.iter().any(|app| app.exe == exe)
+                    || self.app_redirect.redirected(&exe)
+                    || self.app_redirect.pinned(&exe)
+                    || self.call_listeners.left_out().any(|out| *out == exe)
+                {
+                    continue;
+                }
+                let Some((endpoints, _)) = self.app_output.as_mut() else {
+                    return;
+                };
+                // An app with no choice of its own opened the speaker itself
+                // and wouldn't move.
+                if let (Ok(console), Ok(multimedia)) = (
+                    endpoints.app_default(pid, Role::Console),
+                    endpoints.app_default(pid, Role::Multimedia),
+                ) && on_copies(&console, &multimedia)
+                {
+                    apps.push(Process { pid, exe });
+                }
+            }
+        }
+        if !apps.is_empty() {
+            let listening = self.driver.listening_pids().unwrap_or_default();
+            apps.retain(|app| !table.running(&app.exe).any(|pid| listening.contains(&pid)));
+        }
+        let moved = self
+            .app_redirect
+            .record()
+            .is_some_and(|record| !record.apps.is_empty());
+        if apps.is_empty() && !moved {
+            return;
+        }
+        let Some(silent) = self.silent_for_apps() else {
+            return;
+        };
+        let Some((endpoints, store)) = self.app_output.as_mut() else {
+            return;
+        };
+        let lines = self
+            .app_redirect
+            .redirect(endpoints.as_mut(), store.as_mut(), &silent, &apps);
+        for line in lines {
+            self.log.log(|| line);
+        }
+    }
+
+    fn redirect_app(&mut self, root: u32) {
+        let Some(silent) = self.silent_for_apps() else {
             return;
         };
         let (Ok(table), Ok(audio)) = (self.driver.processes(), self.driver.endpoint_audio()) else {
@@ -1976,6 +2106,19 @@ impl<D: Driver> Controller<D> {
             if let Some(process) = process
                 && !self.app_redirect.pinned_to(exe, &original)
             {
+                // Else the pin would record the silent endpoint as the
+                // app's own choice.
+                if self.app_redirect.redirected(exe) {
+                    lines.extend(self.app_redirect.put_back_unless(
+                        endpoints.as_mut(),
+                        store.as_mut(),
+                        std::slice::from_ref(&process),
+                        |app, _| app.exe != *exe,
+                    ));
+                    if self.app_redirect.redirected(exe) {
+                        continue;
+                    }
+                }
                 lines.extend(self.app_redirect.pin(
                     endpoints.as_mut(),
                     store.as_mut(),
@@ -2731,6 +2874,8 @@ impl<D: Driver> Controller<D> {
             });
         }
         if !switched_off.is_empty() {
+            // The next poll gives a moved app its speaker back (S471).
+            self.app_checked = None;
             self.retiring.push(Retiring {
                 outputs: switched_off,
                 session: None,
@@ -2915,6 +3060,7 @@ impl<D: Driver> Controller<D> {
                         self.log
                             .log(|| describe_fresh_link(&label(&self.names, &endpoint.id), age));
                     }
+                    self.app_checked = None;
                     session.outputs.insert(
                         endpoint.id.clone(),
                         Playing {
@@ -4750,6 +4896,10 @@ impl<D: Driver> Controller<D> {
             self.hold_at_start_briefly();
             self.routing.at_start_until = Some(Instant::now() + START_ROUTING_WINDOW);
             self.routing.last_check = None;
+        }
+        // An app set to a speaker that gets a copy moves before it starts.
+        if matches!(source, SourceId::WholeSystem) {
+            self.sync_app_output(true);
         }
         let failures = self.sync_outputs();
         self.report_failures(failures);
