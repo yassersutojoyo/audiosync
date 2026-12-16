@@ -1390,6 +1390,15 @@ pub trait AudioBackend {
     /// (S470, S471); the UI calls it when Windows reports one.
     fn follow_new_sessions(&mut self) {}
 
+    /// Runs what [`AudioBackend::poll`] does for a new default output while
+    /// the whole system streams, at once instead of at the next poll: the
+    /// old one's copy starts, the new one's stops (S470). Returns whether a
+    /// copy still waits for the capture to leave its output, so the UI calls
+    /// again soon.
+    fn follow_outputs(&mut self) -> bool {
+        false
+    }
+
     /// Quit's teardown: the outputs fade out, the AirPlay and Cast senders
     /// stop. A later call, or the drop, does nothing more.
     #[cfg_attr(not(windows), allow(dead_code))]
