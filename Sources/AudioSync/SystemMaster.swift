@@ -207,6 +207,8 @@ final class SystemMaster {
     private struct Swap {
         let id: Int
         var last: MasterMemory.Last?
+        /// The position before that change.
+        var from = 0.0
         let levels: [Double]
         /// The balance and the waiting fold of the output then, which the change may have touched.
         let balance: [Double]?
@@ -337,7 +339,9 @@ final class SystemMaster {
         let wasMuted = reading?.muted == true
         let wasSilent = reading?.isSilent == true || (isJack && recent[.unmute] != nil)
         // Streaming, every move is stored already; a fold on its way has its own position.
-        let restedAt = streaming || fold != nil ? nil : reading?.isSilent == true ? reading?.position : silentAt
+        var restedAt = streaming || fold != nil ? nil : reading?.isSilent == true ? reading?.position : silentAt
+        // The jack's volume came before its source.
+        if isJack, restedAt != nil, let beforeSwap, beforeSwap.levels == before { restedAt = beforeSwap.from }
         let restedOn = output
         let isReplugged = sameOutput && next?.device != output?.device
         if !sameOutput, !isJack { recent = [:] }
@@ -533,6 +537,7 @@ final class SystemMaster {
         if streaming { remember() }
         if swap != nil {
             swap?.mayBeOwn = mayBeOwn
+            swap?.from = before.position
             beforeSwap = swap
         }
         host.changed()
