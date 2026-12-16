@@ -472,7 +472,10 @@ fn a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_on
         assert_eq!(backend.master_view().silence, MasterSilence::Held);
         backend.set_output_level(CABLE, 0.4);
         backend.follow_volumes();
-        near(gain_db(&backend, DESK), heard + position_db(40.0) - position_db(70.0));
+        near(
+            gain_db(&backend, DESK),
+            heard + position_db(40.0) - position_db(70.0),
+        );
     }
 }
 
@@ -512,7 +515,10 @@ fn a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move(
             backend.poll();
             assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
             backend.set_master_volume(40.0);
-            near(gain_db(&backend, DESK), heard + position_db(40.0) - position_db(50.0));
+            near(
+                gain_db(&backend, DESK),
+                heard + position_db(40.0) - position_db(50.0),
+            );
         }
     }
 }
@@ -1146,6 +1152,46 @@ fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {
     }
 }
 
+// covers: S506
+#[test]
+fn a_system_move_right_after_one_in_audiosync_is_the_gain_to_keep() {
+    for untagged in [false, true] {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_master_volume(30.0);
+        backend.set_output_level(SPEAKERS, 0.6);
+        backend.follow_volumes();
+        let others = gain_db(&backend, DESK);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), others);
+    }
+}
+
+// covers: S506
+#[test]
+fn an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent() {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.stop();
+    backend.set_output_level(SPEAKERS, 0.3);
+    backend.follow_volumes();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    backend.mute_output(SPEAKERS, false);
+    backend.set_default_output(SPEAKERS);
+    follow_default(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    backend.set_master_volume(40.0);
+    assert!(gain_of(&backend, DESK).unwrap() > 0.0);
+}
+
 struct Random(u64);
 
 impl Random {
@@ -1362,9 +1408,9 @@ impl Walk {
                 }
                 self.backend.follow_volumes();
                 // A write sent to the old jack that lands on this one is a
-                // move of the master, after the arrival at `to`.
-                jack = Some(to);
+                // move of the master, after the arrival.
                 let came = volume(&mut self.backend, SPEAKERS);
+                jack = Some(came.0);
                 self.land_writes();
                 self.backend.follow_volumes();
                 self.silent &= came == volume(&mut self.backend, SPEAKERS);
@@ -1471,7 +1517,7 @@ impl Walk {
         }
         self.backend = backend;
         self.writes = self.backend.volume_record().writes().len();
-        if self.streams || self.last.is_some() {
+        if self.streams {
             self.last = Some(self.place());
         }
         self.streams = false;
@@ -1556,7 +1602,8 @@ impl Walk {
         if self.shown() == CABLE {
             self.wanted = (master, muted);
             self.silent = false;
-            let silent = muted || master == 0.0;
+            // The others follow the level it still has, which is 0 here.
+            let silent = muted || master == 0.0 || found.0 == 0.0;
             assert_eq!(gain_of(&self.backend, DESK) == Some(0.0), silent);
         } else {
             assert!((master - found.0).abs() < ROUNDED, "moved to {master}");
@@ -1813,8 +1860,18 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     });
     let mut failed = failed.into_inner().unwrap();
     failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
-    for (steps, seed, why) in failed.iter().take(5) {
-        eprintln!("seed {seed}: {why:?} after {steps:#?}");
+    // The shortest of each kind of failure, told apart by the words.
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for (steps, seed, why) in &failed {
+        let words = why.clone().unwrap_or_default();
+        let kind = kinds
+            .entry(words.split(char::is_numeric).next().unwrap().to_owned())
+            .or_default();
+        *kind += 1;
+        if *kind <= 3 {
+            eprintln!("seed {seed}: {why:?} after {steps:#?}");
+        }
     }
+    eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
 }

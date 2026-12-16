@@ -4866,6 +4866,8 @@ The Mac (logic suite):
 | a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_move_while_nothing_streams_ends_the_wait_a_muted_output_left (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_unmuted_jack_on_a_muted_output_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_system_move_right_after_one_in_audiosync_is_the_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_mute_that_doesnt_read_for_a_moment_still_counts (`desktop/src/audio/controller/system_master_tests.rs`) | S499 |
 | a_silent_speaker_that_refuses_the_start_write_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S498, S505 |
 | a_mute_that_doesnt_read_leaves_the_masters_level_readable (`desktop/src/audio/wasapi/volume.rs`) | S499 |
