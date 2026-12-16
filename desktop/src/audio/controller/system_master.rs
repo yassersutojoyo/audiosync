@@ -95,8 +95,8 @@ pub(super) struct SystemMaster {
     pub(super) in_app: f64,
     live: Option<Live>,
     checked: Option<Instant>,
-    /// A running stream takes what a late settings file had at the next
-    /// check, as at a start.
+    /// The next check takes what a late settings file had, as at a launch or
+    /// a start.
     renews: bool,
     notice: Option<MasterNotice>,
     /// What the windows were last told: the position and the rest.
@@ -184,7 +184,7 @@ impl SystemMaster {
             .map(|stored| stored.unmute.clone())
             .unwrap_or_default();
         self.stored = stored;
-        let live = self.live.as_ref().filter(|live| live.heard.streaming);
+        let live = self.live.as_ref();
         self.renews = live.is_some_and(|live| live.master.model == MasterModel::SystemVolume);
         self.check_soon();
     }
@@ -220,11 +220,27 @@ impl SystemMaster {
         let Some(live) = self.live.as_ref().filter(|live| !live.heard.streaming) else {
             return;
         };
-        if live.master.model == MasterModel::SystemVolume
+        if !self.renews
+            && live.master.model == MasterModel::SystemVolume
             && let Some(stored) = &mut self.stored
             && stored.output.as_ref() == Some(&live.heard.output)
         {
             stored.position = live.master.level.position;
+        }
+    }
+
+    /// A session starts on an output moved at rest while it was muted: the
+    /// move ended the wait there, and the mute is what silences the others.
+    fn starts_on(&mut self, heard: &Heard) {
+        let moved = |live: &&Live| {
+            let Master { model, held, .. } = live.master;
+            let rests = !live.heard.streaming && live.heard.output == heard.output;
+            rests && model == MasterModel::SystemVolume && !held
+        };
+        if self.live.as_ref().filter(moved).is_some()
+            && let Some(stored) = &mut self.stored
+        {
+            stored.silent = false;
         }
     }
 
@@ -361,11 +377,15 @@ impl<D: Driver> Controller<D> {
             return;
         }
         self.leave_written_output(&heard.output);
+        if streaming && !renews {
+            self.system_master.starts_on(&heard);
+        }
         self.system_master.leaves(&heard);
         self.system_master.port = self.port_of(&heard.output);
         let reading = self.read_heard(&heard);
         if !streaming {
-            self.master_rests(heard, reading);
+            let first = renews || self.system_master.live.is_none();
+            self.master_rests(heard, reading, first);
             return;
         }
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
@@ -443,14 +463,23 @@ impl<D: Driver> Controller<D> {
         Ok(reading)
     }
 
-    /// Nothing streams: the master only shows the system volume.
-    fn master_rests(&mut self, heard: Heard, reading: Result<MasterReading, BackendError>) {
+    /// Nothing streams: the master only shows the system volume. `first`: the
+    /// stored level is from before this launch.
+    fn master_rests(
+        &mut self,
+        heard: Heard,
+        reading: Result<MasterReading, BackendError>,
+        first: bool,
+    ) {
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
         // Moved while AudioSync was off (S506).
-        if state.live.is_none()
+        if first
             && let (Before::Same(saved), Ok(now)) = (before, &reading)
             && (saved.position - now.level.position).abs() > POSITION_SLACK
+            && now.mute_known
+            && !now.muted
+            && now.level.position > 0.0
             && let Some(stored) = &mut state.stored
         {
             stored.silent = false;
@@ -1291,9 +1320,11 @@ impl<D: Driver> Controller<D> {
                 stored.gain_db = last;
             }
         }
-        // A move while nothing streams ends the wait too (S506).
+        // A move while nothing streams ends the wait too, once the output is
+        // unmuted (S506).
         if !live.heard.streaming
             && !master.held
+            && !master.muted
             && master.level.position > 0.0
             && let Some(stored) = state.stored.as_mut()
             && stored.gain_db.is_some()
