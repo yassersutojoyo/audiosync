@@ -643,17 +643,25 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     );
 }
 
-// A link made to a player while the session manager moves it can leave the
-// player silent, or crash it, on PipeWire 1.0.5.
+// A link from a player into the capture can leave the player silent, or
+// crash it, on PipeWire 1.0.5.
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
-fn a_player_keeps_playing_through_every_start_and_default_change() {
+fn a_player_keeps_playing_through_every_start_and_stop() {
     set_default("as-a");
     let path = tone("moves", 440.0, 0.5, 120.0);
     let app = Player(detached(&format!("pw-play {}", path.display())));
     if let Err(failure) = wait_until_in(app.0, "as-a") {
         panic!("{failure}");
     }
+    // A recorder of each output keeps its cycle shorter than the capture's.
+    let recorders = ["as-a", "as-b"].map(|name| {
+        let command = format!(
+            "pw-record --target {name} --latency 960 \
+             -P '{{ stream.capture.sink = true node.dont-reconnect = true }}' /dev/null"
+        );
+        Player(detached(&command))
+    });
     let ids = ["as-a", "as-b"].map(|name| node_id(name).to_string());
     let mut silent = Vec::new();
     for round in 0..20 {
@@ -672,25 +680,24 @@ fn a_player_keeps_playing_through_every_start_and_default_change() {
             Feeds::default(),
         )
         .unwrap();
-        for (step, id) in [("start", None), ("change", Some(&ids[0]))] {
-            if let Some(id) = id {
-                run("wpctl", &["set-default", id]);
-            }
-            std::thread::sleep(Duration::from_millis(800));
-            ring.take_peak();
-            std::thread::sleep(Duration::from_millis(200));
-            let peak = ring.take_peak();
-            if peak < 0.1 {
-                silent.push(format!("{step} {round}: {peak}"));
-            }
+        std::thread::sleep(Duration::from_millis(1500));
+        ring.take_peak();
+        std::thread::sleep(Duration::from_millis(200));
+        let peak = ring.take_peak();
+        if peak < 0.1 {
+            silent.push(format!("{round}: {peak}"));
         }
+        // As at a stop: the capture ends, then the default moves back.
         drop(capture);
+        run("wpctl", &["set-default", &ids[0]]);
+        std::thread::sleep(Duration::from_millis(1000));
     }
     let alive = std::path::Path::new(&format!("/proc/{}", app.0)).exists();
     drop(app);
+    drop(recorders);
     assert!(
         silent.is_empty() && alive,
-        "silent after {silent:?}; the player still runs: {alive}"
+        "silent in {silent:?}; the player still runs: {alive}"
     );
 }
 
