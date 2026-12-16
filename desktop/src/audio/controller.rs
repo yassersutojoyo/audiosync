@@ -137,7 +137,8 @@ const LEVEL_INTERVAL: Duration = Duration::from_secs(10);
 const ROUTING_INTERVAL: Duration = Duration::from_secs(3);
 
 /// How often the double-audio check runs while an app source may still be
-/// following its move at the start, for at most [`START_ROUTING_WINDOW`].
+/// following its move at the start, or the whole system's apps a new default
+/// output, for at most [`START_ROUTING_WINDOW`].
 const START_ROUTING_INTERVAL: Duration = Duration::from_millis(250);
 
 const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
@@ -891,6 +892,9 @@ struct RoutingState {
     /// Until when [`START_ROUTING_INTERVAL`] applies while `at_start` isn't
     /// empty.
     at_start_until: Option<Instant>,
+    /// Until when [`START_ROUTING_INTERVAL`] applies after a change of the
+    /// outputs: streams follow a new default later, with no notice (S480).
+    default_moved_until: Option<Instant>,
     /// What was last reported: empty while the source is heard only through
     /// AudioSync.
     reported: Vec<DirectPath>,
@@ -2514,7 +2518,9 @@ impl<D: Driver> Controller<D> {
                 .log(|| format!("{AUDIO_SYSTEM} reported a change of the outputs"));
             // A new default takes the apps' streams along with no new session (S480).
             if matches!(self.running_source(), Some(SourceId::WholeSystem)) {
-                self.check_routing_as(Instant::now(), false);
+                let now = Instant::now();
+                self.check_routing_as(now, false);
+                self.routing.default_moved_until = Some(now + START_ROUTING_WINDOW);
             }
         }
         if force || notified || !self.listing_ok {
@@ -5033,7 +5039,11 @@ impl<D: Driver> Controller<D> {
     fn routing_interval(&self, now: Instant) -> Duration {
         let following = !self.routing.at_start.is_empty()
             && self.routing.at_start_until.is_some_and(|until| now < until);
-        if following {
+        let default_moved = self
+            .routing
+            .default_moved_until
+            .is_some_and(|until| now < until);
+        if following || default_moved {
             START_ROUTING_INTERVAL
         } else {
             ROUTING_INTERVAL
@@ -14413,8 +14423,10 @@ mod tests {
             "{:?}",
             backend.driver().capture_routes()
         );
+        // No session notice comes with the move: the checks run every 250 ms
+        // for a while after the default changed.
         backend.move_session(PLAYER_PID, SPEAKERS, TV);
-        backend.check_routing_now();
+        backend.routing.last_check = Instant::now().checked_sub(START_ROUTING_INTERVAL);
         backend.poll();
         assert_eq!(
             backend.driver().capture_routes().last(),

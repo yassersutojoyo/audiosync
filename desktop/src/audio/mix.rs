@@ -461,10 +461,25 @@ impl<S: LaneStream> MixLanes<S> {
         self.heard == self.effective()
     }
 
+    /// Fades every stream heard now to `target`.
+    fn aim_heard(&mut self, target: f32) {
+        for index in 0..self.slots.len() {
+            if let Some(slot) = &self.slots[index]
+                && Self::heard_by(self.heard, slot)
+            {
+                self.mixer.lanes[index + 1].target = target;
+            }
+        }
+    }
+
     /// Moves the mix toward the selection, as [`MixLanes::select`] says.
     fn switch(&mut self, now: u64) {
         let wanted = self.effective();
         if wanted == self.heard {
+            if self.fading {
+                // The switch was called off midway: what was fading out comes back.
+                self.aim_heard(1.0);
+            }
             self.switch_since = None;
             self.fading = false;
             return;
@@ -481,13 +496,7 @@ impl<S: LaneStream> MixLanes<S> {
             let alone = wanted.is_some_and(|(_, alone)| alone);
             if alone || now.saturating_sub(since) >= SILENCE_WAIT_HNS {
                 self.fading = true;
-                for index in 0..self.slots.len() {
-                    if let Some(slot) = &self.slots[index]
-                        && Self::heard_by(self.heard, slot)
-                    {
-                        self.mixer.lanes[index + 1].target = 0.0;
-                    }
-                }
+                self.aim_heard(0.0);
             }
             return;
         }
@@ -1518,6 +1527,40 @@ mod tests {
             mixed[43 * 480..].iter().all(|&v| (v - 0.5).abs() < 1e-6),
             "within 30 ms"
         );
+    }
+
+    // covers: S480
+    #[test]
+    fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
+        let script = |_| Rc::new(RefCell::new(Script::default()));
+        let (old, new, recorder) = (ENDPOINT | 2, ENDPOINT | 3, 6);
+        for opens_after in 1..=4_u64 {
+            let scripts = [
+                (1, script(1), 0.5),
+                (old, script(2), 0.25),
+                (new, script(3), 0.25),
+            ];
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &scripts[0].1), 0).is_ok());
+            assert!(lanes.adopt(opened(old, &scripts[1].1), 0).is_ok());
+            assert!(lanes.adopt(opened(recorder, &script(6)), 0).is_ok());
+            let mixed = mix_ticks(&mut lanes, &scripts, 1..=100, |lanes, tick| {
+                lanes.select(1, false, ENDPOINT);
+                if tick == 40 {
+                    lanes.retire_unless(|pid| pid != old, &mut |_| {});
+                }
+                if tick == 40 + opens_after {
+                    let now = (tick - 1) * 100_000;
+                    assert!(lanes.adopt(opened(new, &scripts[2].1), now).is_ok());
+                }
+            });
+            assert!(lanes.settled());
+            let last = mixed[mixed.len() - 1];
+            assert!(
+                (last - 0.25).abs() < 1e-6,
+                "opened {opens_after} wakes after the old one left: {last}"
+            );
+        }
     }
 
     /// Ten ms of app audio at `tick`, as its loopback stamps it.
