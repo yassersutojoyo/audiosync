@@ -21200,6 +21200,8 @@ do {
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
             var hasVolume = true
+            /// The volume of channels 1 and 2, on an output that has none for both.
+            var channels: [AudioObjectPropertyElement: Double] = [:]
             /// Every write answers with an error and changes nothing.
             var refuses = false
         }
@@ -21209,17 +21211,27 @@ do {
         var listened: Set<AudioDeviceID> { Set(listeners.filter { !$0.value.isEmpty }.keys) }
 
         func isSettable(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Bool {
-            outputs[device]?.hasVolume == true && control.element == kAudioObjectPropertyElementMain
+            guard let output = outputs[device], output.hasVolume else { return false }
+            return control.part == .volume && !output.channels.isEmpty
+                ? output.channels[control.element] != nil : control.element == kAudioObjectPropertyElementMain
         }
         func read(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Double? {
             guard isSettable(device, control), let output = outputs[device] else { return nil }
-            return control.part == .volume ? output.position : output.muted ? 1 : 0
+            return control.part == .volume ? output.channels[control.element] ?? output.position : output.muted ? 1 : 0
         }
         func preferredStereoChannels(_ device: AudioDeviceID) -> [AudioObjectPropertyElement]? { nil }
         func write(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ value: Double) -> OSStatus {
             if control.part == .volume { volumeWrites += 1 } else { muteWrites += 1 }
             guard outputs[device]?.refuses == false else { return OSStatus(kAudioHardwareIllegalOperationError) }
-            change(device) { if control.part == .volume { $0.position = value } else { $0.muted = value > 0.5 } }
+            change(device) {
+                if control.part == .mute {
+                    $0.muted = value > 0.5
+                } else if $0.channels[control.element] != nil {
+                    $0.channels[control.element] = value
+                } else {
+                    $0.position = value
+                }
+            }
             return OSStatus(kAudioHardwareNoError)
         }
         func listen(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ changed: @escaping () -> Void) -> Bool {
@@ -21229,7 +21241,7 @@ do {
         func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
 
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { db(at: $0.position, device, element) }
+            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
         }
         func writeDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement, _ db: Double) -> OSStatus {
             guard let low = outputs[device]?.low else { return OSStatus(kAudioHardwareBadDeviceError) }
@@ -21487,6 +21499,24 @@ do {
         mac.change(41) { $0.position = 0 }
         check(app.others == 0 && app.master.shown == 0 && app.master.silence == .atZero,
               "system master: its position 0 silences every speaker", "\(app.others)")
+    }
+
+    // covers: S493 (an output with one volume per channel)
+    do {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.channels = [1: 0.6, 2: 0.3]
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        func channel(_ element: AudioObjectPropertyElement) -> Double { (mac.outputs[41]?.channels[element] ?? -1) * 100 }
+        _ = app.master.set(30, by: .slider)
+        check(near(channel(1), 40) && near(channel(2), 20) && near(app.master.shown, 30),
+              "system master: the slider keeps the balance of an output with one volume per channel", "\(channel(1)) \(channel(2))")
+        _ = app.master.set(0, by: .slider)
+        _ = app.master.set(45, by: .slider)
+        check(near(channel(1), 60) && near(channel(2), 30), "system master: also through 0", "\(channel(1)) \(channel(2))")
+        _ = app.master.set(100, by: .slider)
+        check(near(channel(1), 100) && near(channel(2), 50), "system master: and where the louder channel is at its top",
+              "\(channel(1)) \(channel(2))")
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
