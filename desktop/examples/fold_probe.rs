@@ -11,7 +11,9 @@
 //! channel's peak in dBFS: the output's endpoint loopback and the probe's own
 //! process loopback, both asked for stereo float at 48 kHz with Windows
 //! converting, as `open_stream_from` in `src/audio/wasapi/loopback.rs` asks
-//! today, and the process loopback asked for the output's own channels.
+//! today, and the process loopback asked for the output's own channels, as
+//! it asks first on an output with more than two (S492). Each line also gives
+//! L and R after the core's fold, `fold_to_stereo`, which AudioSync runs.
 
 #[cfg(windows)]
 fn main() -> std::process::ExitCode {
@@ -34,6 +36,7 @@ mod probe {
     use std::time::{Duration, Instant};
     use std::{ptr, slice};
 
+    use audiosync_core::channels::fold_to_stereo;
     use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
     use windows::Win32::Media::Audio::{
         AUDCLNT_BUFFERFLAGS_SILENT, AUDCLNT_SHAREMODE_SHARED, AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM,
@@ -108,12 +111,14 @@ mod probe {
         let mut result = Ok(());
         for (name, path, channels, mask) in rows {
             match capture(path, channels, mask) {
-                Ok(peaks) => {
+                Ok((peaks, folded)) => {
                     let peaks: Vec<String> =
                         peaks.iter().map(|&p| format!("{:.2}", db(p))).collect();
                     println!(
-                        "LEVEL path={name} channels={channels} peaks_db={}",
-                        peaks.join(",")
+                        "LEVEL path={name} channels={channels} peaks_db={} folded_db={:.2},{:.2}",
+                        peaks.join(","),
+                        db(folded[0]),
+                        db(folded[1])
                     );
                 }
                 Err(message) => {
@@ -286,8 +291,9 @@ mod probe {
         Ok(())
     }
 
-    /// Each channel's peak over the measured part.
-    fn capture(path: Path, channels: u16, mask: u32) -> Fallible<Vec<f64>> {
+    /// Each channel's peak over the measured part, and the peaks of L and R
+    /// after the core's fold by `mask` (S492), which AudioSync runs.
+    fn capture(path: Path, channels: u16, mask: u32) -> Fallible<(Vec<f64>, [f64; 2])> {
         let client = match path {
             Path::Endpoint => default_client()?,
             Path::Process => activate_own_tree()?,
@@ -295,6 +301,8 @@ mod probe {
         let (client, event) = initialize(client, AUDCLNT_STREAMFLAGS_LOOPBACK, channels, mask)?;
         let width = usize::from(channels);
         let mut peaks = vec![0.0f64; width];
+        let mut folded = [0.0f64; 2];
+        let mut stereo = Vec::new();
         let mut frames = 0u64;
         // SAFETY: calls on the capture stream this function owns; GetBuffer
         // hands out `count` frames of `width` floats, readable until
@@ -332,6 +340,13 @@ mod probe {
                                     *peak = peak.max(f64::from(value).abs());
                                 }
                             }
+                            stereo.resize(count as usize * 2, 0.0);
+                            fold_to_stereo(values, width, mask, &mut stereo);
+                            for frame in stereo.as_chunks::<2>().0 {
+                                for (peak, &value) in folded.iter_mut().zip(frame) {
+                                    *peak = peak.max(f64::from(value).abs());
+                                }
+                            }
                         }
                     }
                     capture
@@ -344,7 +359,7 @@ mod probe {
         if frames == 0 {
             return Err("the loopback delivered no frames".into());
         }
-        Ok(peaks)
+        Ok((peaks, folded))
     }
 
     #[repr(C)]

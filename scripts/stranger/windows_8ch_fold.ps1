@@ -2,8 +2,10 @@
 # run by .github/workflows/win-8ch-fold.yml on a clean runner: the Scream
 # sound card (MS-PL, checked by hash, runner only) as the only output, set
 # once to stereo and once to 7.1, and desktop/examples/fold_probe.exe playing
-# a -6 dBFS tone while it captures the output's loopback as AudioSync does.
-# Passes when the two captured peaks are within 1 dB.
+# a -6 dBFS tone while it captures the output's loopback as AudioSync did and
+# as it does now (S492). Passes when what AudioSync gets on 7.1, the process
+# loopback at the output's own channels after the core's fold, is within 1 dB
+# of what it gets on stereo; the rows Windows folds are printed as before.
 #
 #   pwsh scripts/stranger/windows_8ch_fold.ps1 -Probe <fold_probe.exe> -Work <folder>
 param(
@@ -152,7 +154,7 @@ foreach ($layout in @(@{ Name = 'stereo'; Channels = 2; Mask = 0x3 }, @{ Name = 
   foreach ($line in $out -split '\r?\n' | Where-Object { $_ }) { Note "$($layout.Name): $line" }
   if ($code -ne 0) { throw "fold_probe on $($layout.Name) failed" }
   if ($out -notmatch "MIX channels=$($layout.Channels) ") { throw "the output's mix format is not $($layout.Channels) channels" }
-  foreach ($match in [regex]::Matches($out, 'LEVEL path=(\S+) channels=\d+ peaks_db=(\S+)')) {
+  foreach ($match in [regex]::Matches($out, 'LEVEL path=(\S+) channels=\d+ peaks_db=\S+ folded_db=(\S+)')) {
     $levels["$($layout.Name)/$($match.Groups[1].Value)"] = ($match.Groups[2].Value -split ',' | ForEach-Object { [double]$_ } | Measure-Object -Maximum).Maximum
   }
 }
@@ -161,8 +163,8 @@ foreach ($path in 'endpoint-stereo', 'process-stereo', 'process-native') {
   $wide = $levels["7.1/$path"]; $narrow = $levels["stereo/$path"]
   $gap = [math]::Abs($wide - $narrow)
   $ok = $gap -le 1.0
-  if ($path -eq 'process-stereo' -and -not $ok) { $failed = $true }
-  $line = '{0} WIN-8CH-FOLD {1}: loudest channel 7.1 {2:N2} dBFS, stereo {3:N2} dBFS, gap {4:N2} dB (limit 1 dB)' -f $(if ($ok) { 'PASS' } else { 'FAIL' }), $path, $wide, $narrow, $gap
+  if ($path -eq 'process-native' -and -not $ok) { $failed = $true }
+  $line = '{0} WIN-8CH-FOLD {1}: louder of L and R after the fold, 7.1 {2:N2} dBFS, stereo {3:N2} dBFS, gap {4:N2} dB (limit 1 dB)' -f $(if ($path -ne 'process-native') { 'WINDOWS-FOLD' } elseif ($ok) { 'PASS' } else { 'FAIL' }), $path, $wide, $narrow, $gap
   Note $line
   "- $line" | Out-File -Append -Encoding utf8 $summary
 }
