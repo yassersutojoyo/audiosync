@@ -1,0 +1,139 @@
+name: System volume proof
+
+# Whether the system's volume, mute, default output and AudioSync's on/off
+# switch move every speaker by the rules, measured on the packages a Stranger
+# run built, through scripts/stranger/system_volume_proof.py on a clean
+# Windows and a clean Linux runner. Without new_rules the rows only report,
+# so it also measures a version that came before them.
+#
+#   gh workflow run system-volume-proof.yml -f package_run=<Stranger run id> -f new_rules=true
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches: [ci/o1-proof-1216]
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Stranger run whose packages are measured (kept one day)
+        required: true
+      new_rules:
+        description: Pass or fail each row against the new rules
+        type: boolean
+        default: false
+      rows:
+        description: Rows to run
+        default: 6,1,4,5
+
+concurrency:
+  group: system-volume-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PACKAGE_RUN: ${{ inputs.package_run || '49753215369' }}
+  NEW_RULES: ${{ inputs.new_rules || 'false' }}
+  ROWS: ${{ inputs.rows || '6,1,4,5' }}
+
+jobs:
+  linux:
+    name: Linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: System packages and the installed package
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 \
+            at-spi2-core python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      - name: Measure
+        run: |
+          if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx --rows "$ROWS" "$@"
+
+      - name: Rows in the summary
+        if: ${{ !cancelled() }}
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: system-volume-linux
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
+  windows:
+    name: Windows
+    # The image where the relabeled Scream card and the receiver's container are known to work.
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-windows-setup
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The fake AirPlay receiver
+        shell: bash
+        # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          mkdir -p bin
+          cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+
+      - name: Measure
+        shell: pwsh
+        run: |
+          ./scripts/stranger/windows_system_volume.ps1 -Setup pkg/AudioSync-Setup.exe -Rx bin/stranger_rx.exe `
+            -Work system-volume -Rows $env:ROWS -NewRules:($env:NEW_RULES -eq 'true')
+
+      - name: Rows in the summary
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: system-volume-windows
+          path: system-volume
+          retention-days: 14

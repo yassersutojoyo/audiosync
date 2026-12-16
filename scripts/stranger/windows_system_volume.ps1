@@ -1,0 +1,90 @@
+# The Windows half of .github/workflows/system-volume-proof.yml: three Scream
+# sound cards (MS-PL, checked by hash, runner only) relabeled as the PC's own
+# outputs, as windows_silent_output.ps1 does with one, the fake AirPlay
+# receiver in a Windows container, and AudioSync put in by its installer with
+# the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
+#
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Rx <stranger_rx.exe> -Work <folder> [-Rows 6,1,4,5] [-NewRules]
+param(
+  [Parameter(Mandatory)] [string] $Setup,
+  [Parameter(Mandatory)] [string] $Rx,
+  [Parameter(Mandatory)] [string] $Work,
+  [string] $Rows = '6,1,4,5',
+  [switch] $NewRules
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs drivers and changes volumes and the default output: CI runners only' }
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+$Work = (Resolve-Path $Work).Path
+$Rx = (Resolve-Path $Rx).Path
+
+function Note([string] $Line) { "$(Get-Date -Format HH:mm:ss) $Line" | Tee-Object -FilePath "$Work/setup.txt" -Append }
+function Wait-For([scriptblock] $Test, [int] $Seconds) {
+  for ($i = 0; $i -lt $Seconds; $i++) { if (& $Test) { return $true }; Start-Sleep -Seconds 1 }
+  [bool](& $Test)
+}
+$enumerator = '{a45c254e-df1c-4efd-8020-67d146a850e0},24'
+$adapter = '{b3f8fa53-0004-438e-9003-51a46e139bfc},6'
+# The active Scream endpoints as AudioSync and Windows name them.
+function Get-Scream {
+  foreach ($key in Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render') {
+    $read = Get-ItemProperty (Join-Path $key.PSPath 'Properties') -ErrorAction SilentlyContinue
+    if ($key.GetValue('DeviceState') -eq 1 -and $read.$adapter -match 'Scream') {
+      [pscustomobject]@{ Id = "{0.0.0.00000000}.$($key.PSChildName)"; Properties = Join-Path $key.PSPath 'Properties'; Bus = $read.$enumerator }
+    }
+  }
+}
+
+$os = Get-CimInstance Win32_OperatingSystem
+Note "os: $($os.Caption) build $($os.BuildNumber)"
+foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $name -StartupType Automatic; Start-Service -Name $name }
+Set-NetFirewallProfile -All -Enabled False
+
+$fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
+$zip = Join-Path $fixture 'Scream4.0.zip'
+Invoke-WebRequest -TimeoutSec 60 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
+$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+if ($hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw "Scream4.0.zip hash $hash" }
+$scream = Join-Path $fixture 'Scream4.0'
+Expand-Archive -Force $zip $scream
+$driver = Join-Path $scream 'Install/driver/x64'
+# The catalog signed again with a certificate this machine trusts, as windows_default_device.ps1 does.
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
+$cer = Join-Path $fixture 'ci-driver.cer'
+Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+& $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat')
+if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
+pnputil /add-driver (Join-Path $driver 'Scream.inf') /install | Out-File -Append "$Work/setup.txt"
+foreach ($card in 1..3) {
+  & (Join-Path $scream 'Install/helpers/devcon-x64.exe') install (Join-Path $driver 'Scream.inf') '*Scream' | Out-File -Append "$Work/setup.txt"
+  if (-not (Wait-For { @(Get-Scream).Count -eq $card } 60)) { throw "$(@(Get-Scream).Count) Scream outputs after installing $card" }
+}
+# A ROOT card reads as virtual, and AudioSync would take a spare one as its stand-in.
+foreach ($card in Get-Scream) { Set-ItemProperty -Path $card.Properties -Name $enumerator -Value 'HDAUDIO' }
+Restart-Service -Force AudioEndpointBuilder
+Start-Service Audiosrv
+if (-not (Wait-For { @(Get-Scream | Where-Object Bus -eq 'HDAUDIO').Count -eq 3 } 60)) { throw 'the Scream outputs did not come back relabeled' }
+
+$rxDir = Split-Path -Parent $Rx
+docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
+if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
+$rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+Note "receiver: stranger_rx in a container at $rxIp"
+
+$install = Start-Process -FilePath (Resolve-Path $Setup).Path -PassThru `
+  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$Work\install.log`""
+$null = $install.Handle
+if (-not $install.WaitForExit(240000)) { throw 'the silent install did not end within 240 s' }
+$exe = Join-Path $env:ProgramFiles 'AudioSync\audiosync.exe'
+if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw "install failed (exit $($install.ExitCode))" }
+Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue |
+  Format-Table -AutoSize Status, Class, FriendlyName, InstanceId | Out-String -Width 200 | Tee-Object -FilePath "$Work/setup.txt" -Append
+
+$ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
+if ($ids.Count -ne 3) { throw "$($ids.Count) Scream outputs after the install" }
+$more = if ($NewRules) { @('--new-rules') } else { @() }
+python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --b $ids[1] --c $ids[2] --app $exe --work $Work `
+  --receiver "docker exec stranger-rx C:\rx\$(Split-Path -Leaf $Rx) $rxIp `"Stranger Receiver`"" --rows $Rows @more
+exit $LASTEXITCODE

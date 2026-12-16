@@ -1,0 +1,734 @@
+#!/usr/bin/env python3
+"""Whether the system's volume moves every speaker, measured on the installed
+app for .github/workflows/system-volume-proof.yml.
+
+The wrapper (windows_system_volume.ps1 or linux_system_volume.sh) gives the
+runner three outputs: A, the computer's speaker and the default; B, a second
+speaker at 100%; C, headphones AudioSync has never met. An optional fake
+AirPlay receiver R gives the stream's gain before the speaker's own volume.
+A 1 kHz tone plays to whatever the default output is; each output is recorded
+as 10 ms blocks of what it plays, in dB against the tone.
+
+  system_volume_proof.py --a ID --b ID --c ID --app EXE --work DIR
+                         [--receiver COMMAND] [--rows 6,1,4,5] [--new-rules]
+
+Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
+writes the same to rows.txt, with every block in blocks.csv. Rows 2 and 3 go
+on from row 1's session, so 1 runs all three. Without --new-rules a row only
+reports; with it a row passes or fails against the rules of the build that
+makes the master the system volume. Exits 1 when a row failed or could not be
+measured. It changes volumes and the default output, so it refuses to run
+anywhere but on a CI runner. Standard library only, plus the AT-SPI bindings
+on Linux.
+"""
+
+import argparse
+import array
+import ctypes
+import json
+import math
+import operator
+import os
+import shutil
+import statistics
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+import wave
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from remote import Remote, pairing_code, wait  # noqa: E402
+
+WINDOWS = sys.platform == "win32"
+PORT = 18731
+RECEIVER = "Stranger Receiver"
+TONE_PEAK = 0.25
+TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
+SILENT = -150.0
+# The quietest level a row expects is about -57 dB.
+SILENT_BELOW = -80.0
+SETTLE = 5.0
+now = time.perf_counter
+
+
+def gain_db(percent):
+    """The local volume curve (engine spec S70): 60 log10 of the slider."""
+    return 60 * math.log10(percent / 100) if percent > 0 else SILENT
+
+
+def block_db(samples):
+    mean = sum(map(operator.mul, samples, samples)) / max(1, len(samples))
+    return max(SILENT, 10 * math.log10(mean) - TONE_DB) if mean > 0 else SILENT
+
+
+class Recording:
+    """10 ms blocks of one output: (when, dB against the tone)."""
+
+    def __init__(self, name):
+        self.name = name
+        self.blocks = []
+
+    def span(self, start, end):
+        return [db for at, db in list(self.blocks) if start <= at < end]
+
+    def level(self, seconds=2.0):
+        """The median block; silence when the output had nothing to play."""
+        end = now() - 0.1
+        levels = self.span(end - seconds, end)
+        return statistics.median(levels) if len(levels) >= seconds * 50 else SILENT
+
+    def peak(self, start, end):
+        return max(self.span(start, end), default=SILENT)
+
+
+def record_pipe(recording, stream, rate, kind):
+    """Blocks from interleaved stereo PCM arriving in real time."""
+    size = rate // 100 * 2 * (4 if kind == "f" else 2)
+    while True:
+        data = stream.read(size)
+        if len(data) < size:
+            return
+        samples = array.array(kind, data)
+        if kind == "h":
+            samples = array.array("f", [s / 32768 for s in samples])
+        recording.blocks.append((now(), block_db(samples)))
+
+
+class Host:
+    """What both systems share; the subclasses talk to the sound system."""
+
+    # Whether a recording of an output falls silent with the output's mute.
+    mute_recorded = True
+
+    def __init__(self, options):
+        self.options = options
+        self.app = None
+        self.remote = None
+        self.recordings = {name: Recording(name) for name in "ABC"}
+        self.ids = {"A": options.a, "B": options.b, "C": options.c}
+        self.starts = 0
+
+    def start_receiver(self):
+        if not self.options.receiver:
+            return
+        log = open(os.path.join(self.options.work, "receiver.log"), "wb")
+        receiver = subprocess.Popen(self.options.receiver, shell=True, stdout=subprocess.PIPE, stderr=log)
+        self.recordings["R"] = Recording("R")
+        threading.Thread(target=record_pipe, args=(self.recordings["R"], receiver.stdout, 44100, "h"),
+                         daemon=True).start()
+
+    def played(self, name, seconds=2.0):
+        if name in self.ids and not self.mute_recorded and self.muted(self.ids[name]):
+            return SILENT
+        return self.recordings[name].level(seconds)
+
+    def state(self):
+        status, text = self.remote.call("GET", "/api/state")
+        return json.loads(text) if status == 200 else None
+
+    def fresh(self, settings):
+        """The app gone and the settings file as an earlier version left it."""
+        self.quit()
+        shutil.rmtree(self.data, ignore_errors=True)
+        os.makedirs(self.data)
+        with open(os.path.join(self.data, "settings.json"), "w", encoding="utf-8") as out:
+            json.dump(settings, out)
+
+    def launch(self, receiver_row=100):
+        env = dict(os.environ, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
+        self.starts += 1
+        if os.path.exists(self.log):
+            os.remove(self.log)
+        self.app = subprocess.Popen([self.options.app], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                    **self.group)
+        self.remote = Remote(PORT)
+
+        def paired():
+            code = pairing_code(self.log)
+            try:
+                return code and self.remote.call("POST", "/api/pair", {"code": code})[0] == 200
+            except OSError:
+                return None
+
+        wait("the pairing", 60, paired)
+        wait("the first state", 30, self.state)
+        if "R" in self.recordings:
+            speaker = wait("the receiver", 60, lambda: self.speaker(RECEIVER))
+            path = "/api/speakers/" + urllib.parse.quote(speaker["id"], safe="")
+            self.remote.call("POST", path, {"volume": receiver_row})
+            self.remote.call("POST", path, {"on": True})
+            wait("the receiver on", 60, lambda: (self.speaker(RECEIVER) or {}).get("on"))
+        self.stream(True)
+        # The network session and the start lead come before steady sound.
+        time.sleep(SETTLE + 3)
+
+    def speaker(self, name):
+        speakers = (self.state() or {}).get("speakers", [])
+        return next((s for s in speakers if name in s["name"] and s.get("available")), None)
+
+    def quit(self):
+        """Streaming off first, so every restore record is settled."""
+        if not self.app:
+            return
+        if self.app.poll() is None:
+            try:
+                self.stream(False)
+                time.sleep(3)
+            except (Exception, SystemExit) as error:  # noqa: BLE001 - the app may be what failed
+                print(f"quit: streaming not switched off: {error}", flush=True)
+        self.end_app()
+        self.app = None
+        if os.path.exists(self.log):
+            shutil.copy(self.log, os.path.join(self.options.work, f"app-{self.starts:02}.log"))
+
+
+class Linux(Host):
+    group = {"start_new_session": True}
+
+    def __init__(self, options):
+        super().__init__(options)
+        self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
+        self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
+        for name, sink in self.ids.items():
+            pipe = subprocess.Popen(["parecord", "--raw", "--format=float32le", "--rate=48000", "--channels=2",
+                                     "--latency-msec=20", "-d", f"{sink}.monitor"], stdout=subprocess.PIPE)
+            threading.Thread(target=record_pipe, args=(self.recordings[name], pipe.stdout, 48000, "f"),
+                             daemon=True).start()
+        tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
+        cycle = array.array("h", [round(32767 * TONE_PEAK * math.sin(2 * math.pi * (i // 2) / 48))
+                                  for i in range(96)])
+        with wave.open(tone, "wb") as out:
+            out.setnchannels(2)
+            out.setsampwidth(2)
+            out.setframerate(48000)
+            for _ in range(30 * 60):
+                out.writeframes(cycle.tobytes() * 1000)
+        subprocess.Popen(["pw-play", tone])
+
+    def pactl(self, *words):
+        return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True).stdout.strip()
+
+    def default(self):
+        return self.pactl("get-default-sink")
+
+    def set_default(self, sink):
+        self.pactl("set-default-sink", sink)
+
+    def sink(self, name):
+        return next(s for s in json.loads(self.pactl("--format=json", "list", "sinks")) if s["name"] == name)
+
+    def volume(self, sink):
+        return max(v["value"] for v in self.sink(sink)["volume"].values()) / 65536
+
+    def volume_db(self, sink):
+        return gain_db(100 * self.volume(sink))
+
+    def muted(self, sink):
+        return self.sink(sink)["mute"]
+
+    def set_volume(self, sink, level):
+        self.pactl("set-sink-volume", sink, str(round(level * 65536)))
+
+    def set_mute(self, sink, mute):
+        self.pactl("set-sink-mute", sink, "1" if mute else "0")
+
+    def step_up(self, sink):
+        self.pactl("set-sink-volume", sink, "+5%")
+
+    def stream(self, on):
+        import gi
+        gi.require_version("Atspi", "2.0")
+        from gi.repository import Atspi, GLib
+
+        def switch():
+            desktop = Atspi.get_desktop(0)
+            for i in range(desktop.get_child_count()):
+                try:
+                    app = desktop.get_child_at_index(i)
+                    if app is None or app.get_process_id() != self.app.pid:
+                        continue
+                    nodes = [app]
+                    while nodes:
+                        node = nodes.pop()
+                        actions = node.get_action_iface()
+                        if node.get_name() == "Streaming" and actions and actions.get_n_actions() > 0:
+                            return node
+                        nodes += [n for n in map(node.get_child_at_index, range(node.get_child_count())) if n]
+                except GLib.Error:
+                    continue
+            return None
+
+        node = wait("the Streaming switch", 30, switch)
+        states = node.get_state_set()
+        is_on = states.contains(Atspi.StateType.CHECKED) or states.contains(Atspi.StateType.PRESSED)
+        if is_on != on:
+            node.get_action_iface().do_action(0)
+        print(f"streaming: was {is_on}, asked {on}", flush=True)
+
+    def end_app(self):
+        try:
+            os.killpg(self.app.pid, 15)
+            self.app.wait(15)
+        except (ProcessLookupError, subprocess.TimeoutExpired):
+            self.app.kill()
+
+
+def make_windows():
+    from ctypes import POINTER, byref, c_float, c_int, c_long, c_longlong, c_uint, c_ulong, c_void_p, c_wchar_p, cast
+
+    ole32 = ctypes.windll.ole32
+    ole32.CoCreateInstance.argtypes = [c_void_p, c_void_p, c_ulong, c_void_p, c_void_p]
+
+    def guid(text):
+        raw = (ctypes.c_byte * 16)()
+        ole32.CLSIDFromString(c_wchar_p(text), byref(raw))
+        return raw
+
+    def call(face, slot, *args, check=True):
+        """Calls a COM method by its vtable slot."""
+        kinds = [type(a) if isinstance(a, ctypes._SimpleCData) else c_void_p for a in args]
+        method = ctypes.WINFUNCTYPE(c_long, c_void_p, *kinds)(cast(face, POINTER(POINTER(c_void_p)))[0][slot])
+        result = method(face, *args)
+        if check and result < 0:
+            raise OSError(f"COM slot {slot}: 0x{result & 0xFFFFFFFF:08X}")
+        return result
+
+    def create(cls, iid):
+        ole32.CoInitializeEx(None, 0)
+        face = c_void_p()
+        result = ole32.CoCreateInstance(byref(guid(cls)), None, 23, byref(guid(iid)), byref(face))
+        if result < 0:
+            raise OSError(f"CoCreateInstance {cls}: 0x{result & 0xFFFFFFFF:08X}")
+        return face
+
+    def devices():
+        return create("{BCDE0395-E52F-467C-8E3D-C4579291692E}", "{A95664D2-9614-4F35-A746-DE8DB63617E6}")
+
+    def release(face):
+        call(face, 2, check=False)
+
+    def activate(sink, iid):
+        enumerator, device, face = devices(), c_void_p(), c_void_p()
+        call(enumerator, 5, c_wchar_p(sink), byref(device))
+        call(device, 3, byref(guid(iid)), c_ulong(23), c_void_p(), byref(face))
+        release(device)
+        release(enumerator)
+        return face
+
+    def default_id(enumerator):
+        device, text = c_void_p(), c_void_p()
+        if call(enumerator, 4, c_int(0), c_int(0), byref(device), check=False) < 0:
+            return None
+        call(device, 5, byref(text))
+        release(device)
+        found = ctypes.wstring_at(text)
+        ole32.CoTaskMemFree(text)
+        return found
+
+    def open_stream(sink, flags):
+        """A shared-mode client in the mix format: client, rate, channels."""
+        client, form = activate(sink, "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"), c_void_p()
+        call(client, 8, byref(form))
+        head = ctypes.string_at(form, 16)
+        channels, rate = int.from_bytes(head[2:4], "little"), int.from_bytes(head[4:8], "little")
+        if int.from_bytes(head[14:16], "little") != 32:
+            raise OSError("the mix format is not 32-bit float")
+        call(client, 3, c_int(0), c_ulong(flags), c_longlong(2_000_000), c_longlong(0), form, c_void_p())
+        return client, rate, channels
+
+    def service(client, iid):
+        face = c_void_p()
+        call(client, 14, byref(guid(iid)), byref(face))
+        return face
+
+    def record(recording, sink):
+        """The endpoint's loopback, stamped with Windows' own capture time."""
+        while True:
+            try:
+                client, rate, channels = open_stream(sink, 0x20000)
+                capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
+                call(client, 10)
+                size, held, due = rate // 100 * channels, array.array("f"), 0.0
+                while True:
+                    data, frames, flags, position = c_void_p(), c_uint(), c_ulong(), c_longlong()
+                    if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), byref(position)) != 0:
+                        time.sleep(0.004)
+                        continue
+                    at, count = position.value / 1e7, frames.value * channels
+                    if held and abs(at - due) > 0.02:
+                        held = array.array("f")
+                    if flags.value & 2:
+                        held.extend([0.0] * count)
+                    else:
+                        held.frombytes(ctypes.string_at(data, count * 4))
+                    call(capture, 4, frames)
+                    due = at + frames.value / rate
+                    while len(held) >= size:
+                        recording.blocks.append((due - len(held) / channels / rate, block_db(held[:size])))
+                        held = held[size:]
+            except OSError as error:
+                print(f"recording {recording.name}: {error}, opened again", flush=True)
+                time.sleep(0.5)
+
+    def play():
+        """The tone on the default output, moving with it as apps do."""
+        cycle, phase, enumerator = [TONE_PEAK * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
+        while True:
+            try:
+                sink = default_id(enumerator)
+                client, rate, channels = open_stream(sink, 0)
+                if rate != 48000:
+                    raise OSError(f"{sink} runs at {rate} Hz")
+                render, size = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
+                call(client, 4, byref(size))
+                call(client, 10)
+                while default_id(enumerator) == sink:
+                    padding, data = c_uint(), c_void_p()
+                    call(client, 6, byref(padding))
+                    frames = min(size.value, 2400) - padding.value
+                    if frames > 0:
+                        samples = array.array("f", [cycle[(phase + i) % 48] for i in range(frames)
+                                                    for _ in range(channels)])
+                        call(render, 3, c_uint(frames), byref(data))
+                        ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
+                        call(render, 4, c_uint(frames), c_ulong(0))
+                        phase = (phase + frames) % 48
+                    time.sleep(0.005)
+                call(client, 11)
+                release(render)
+                release(client)
+            except OSError as error:
+                print(f"player: {error}, opened again", flush=True)
+                time.sleep(0.2)
+
+    # Another writer than AudioSync, as the volume flyout is.
+    writer = guid("{6E9D0C54-3C0B-4B0E-9B0D-3F2B6D6A51C7}")
+
+    class Windows(Host):
+        group = {}
+
+        def __init__(self, options):
+            super().__init__(options)
+            self.data = os.path.join(os.environ["LOCALAPPDATA"], "AudioSync")
+            self.log = os.path.join(os.environ["TEMP"], "audiosync-debug.log")
+            self.enumerator = devices()
+            for name, sink in self.ids.items():
+                threading.Thread(target=record, args=(self.recordings[name], sink), daemon=True).start()
+            threading.Thread(target=play, daemon=True).start()
+
+        def endpoint(self, sink):
+            return activate(sink, "{5CDF2C82-841E-4546-9722-0CF74078229A}")
+
+        def default(self):
+            return default_id(self.enumerator)
+
+        def set_default(self, sink):
+            # Undocumented, as windows_default_device.ps1 has it.
+            policy = create("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}")
+            for role in range(3):
+                call(policy, 13, c_wchar_p(sink), c_int(role))
+
+        def volume(self, sink):
+            level = c_float()
+            call(self.endpoint(sink), 9, byref(level))
+            return level.value
+
+        def volume_db(self, sink):
+            level = c_float()
+            call(self.endpoint(sink), 8, byref(level))
+            return level.value
+
+        def muted(self, sink):
+            mute = c_int()
+            call(self.endpoint(sink), 15, byref(mute))
+            return bool(mute.value)
+
+        def set_volume(self, sink, level):
+            call(self.endpoint(sink), 7, c_float(level), byref(writer))
+
+        def set_mute(self, sink, mute):
+            call(self.endpoint(sink), 14, c_int(mute), byref(writer))
+
+        def step_up(self, sink):
+            call(self.endpoint(sink), 17, byref(writer))
+
+        def stream(self, on):
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_streaming_switch.ps1")
+            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid), "on" if on else "off"],
+                                  capture_output=True, text=True, timeout=90)
+            print(done.stdout.strip(), done.stderr.strip(), flush=True)
+            if done.returncode:
+                raise RuntimeError("the Streaming switch could not be used")
+
+        def end_app(self):
+            subprocess.run(["taskkill", "/PID", str(self.app.pid), "/F"], capture_output=True, check=False)
+            self.app.wait(15)
+
+    return Windows
+
+
+class Proof:
+    def __init__(self, host, options):
+        self.host = host
+        self.new_rules = options.new_rules
+        self.out = open(os.path.join(options.work, "rows.txt"), "w", encoding="utf-8")
+        self.failed = False
+        self.names = ["A", "B"]
+
+    def line(self, text):
+        print(text, flush=True)
+        self.out.write(text + "\n")
+        self.out.flush()
+
+    def row(self, row, checks, **numbers):
+        """`checks` are the new rules as (what, holds)."""
+        broken = [what for what, holds in checks if not holds]
+        verdict = "REPORT" if not self.new_rules else "FAIL" if broken else "PASS"
+        self.failed |= verdict == "FAIL"
+        told = " ".join(f"{k}={f'{v:.2f}' if isinstance(v, float) else v}" for k, v in numbers.items())
+        self.line(f"ROW row={row} system={'windows' if WINDOWS else 'linux'} "
+                  f"rules={'new' if self.new_rules else 'none'} verdict={verdict} {told} "
+                  f"against_new_rules={'+'.join(broken) or 'none'}")
+
+    def levels(self, tag):
+        """Every speaker's level, the slider's position and the master the app shows."""
+        host = self.host
+        found = {f"{name.lower()}_{tag}": host.played(name) for name in self.names}
+        found[f"slider_{tag}"] = 100 * host.volume(host.default())
+        found[f"a_volume_{tag}"] = 100 * host.volume(host.ids["A"])
+        found[f"master_{tag}"] = float((host.state() or {}).get("master_volume", -1))
+        return found
+
+    def others(self):
+        """The speakers that aren't the default output."""
+        return [name.lower() for name in self.names if name != "A"]
+
+    def set_up(self, volume, mute=False, master=100, row=100):
+        host = self.host
+        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": master,
+                    "outputs": {host.ids[n]: {"enabled": True, "volume": row, "delay_ms": 0} for n in "AB"}})
+        for name, level in (("A", volume), ("B", 1.0), ("C", 0.4)):
+            host.set_mute(host.ids[name], False)
+            host.set_volume(host.ids[name], level)
+        host.set_default(host.ids["A"])
+        host.set_mute(host.ids["A"], mute)
+        time.sleep(3)
+
+    def move(self, level=None, mute=None, step=False):
+        """What the volume flyout or a key does: to the default output."""
+        target = self.host.default()
+        if level is not None:
+            self.host.set_volume(target, level)
+        if step:
+            self.host.step_up(target)
+        if mute is not None:
+            self.host.set_mute(target, mute)
+        time.sleep(SETTLE)
+
+    def calibrate(self):
+        """What the recordings show of an output's own volume and mute."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        host.set_default(a)
+        seen = {}
+        for tag, level, mute in (("100", 1.0, False), ("70", 0.7, False), ("30", 0.3, False), ("0", 0.0, False),
+                                 ("muted", 0.7, True)):
+            host.set_mute(a, mute)
+            host.set_volume(a, level)
+            time.sleep(2)
+            seen[tag] = host.recordings["A"].level(1.0)
+            seen[f"{tag}_says"] = host.volume_db(a)
+        host.set_mute(a, False)
+        host.mute_recorded = seen["muted"] < SILENT_BELOW
+        host.set_default(c)
+        host.set_volume(c, 1.0)
+        time.sleep(2)
+        seen["follows_c"], seen["left_a"] = host.recordings["C"].level(1.0), host.recordings["A"].level(1.0)
+        self.line("CALIBRATION " + " ".join(f"{k}={v:.2f}" for k, v in seen.items())
+                  + f" mute_recorded={host.mute_recorded}")
+        off = [t for t in ("100", "70", "30") if abs(seen[t] - seen[f"{t}_says"]) > 0.5]
+        if off or abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW:
+            raise SystemExit(f"the recordings don't show what the outputs play: {off or 'the default move'}")
+
+    def start_at_70(self):
+        self.set_up(0.7)
+        direct = self.host.played("A")
+        self.host.launch()
+        got = self.levels("on")
+        self.row("1-start-at-70", [
+            ("a_kept_1dB", abs(got["a_on"] - direct) <= 1),
+            *((f"{s}_kept_1dB", abs(got[f"{s}_on"]) <= 1) for s in self.others()),
+            ("slider_at_70", abs(got["slider_on"] - 70) <= 1),
+            ("master_is_slider", abs(got["master_on"] - got["slider_on"]) <= 1),
+        ], a_before=direct, **got)
+
+    def sweep(self):
+        steps = {}
+        for tag, level in (("70", None), ("50", 0.5), ("30", 0.3), ("back", 0.7)):
+            if level is not None:
+                self.move(level)
+            steps.update(self.levels(tag))
+        checks = []
+        for tag in ("50", "30"):
+            fall = steps[f"a_{tag}"] - steps["a_70"]
+            checks.append((f"a_falls_at_{tag}", fall < -1))
+            checks += [(f"{s}_follows_at_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_70"] - fall) <= 1)
+                       for s in self.others()]
+        checks += [(f"{s}_back_0.5dB", abs(steps[f"{s}_back"] - steps[f"{s}_70"]) <= 0.5)
+                   for s in ["a", *self.others()]]
+        self.row("2-sweep-70-50-30-70", checks, **steps)
+
+    def edges(self):
+        host = self.host
+        self.move(0.4)
+        checks, numbers = [], {}
+        for edge, on in (("stop", False), ("start", True)):
+            before = {n: host.played(n) for n in self.names}
+            began = now()
+            host.stream(on)
+            time.sleep(SETTLE + 4)
+            for name in self.names:
+                after = host.played(name)
+                over = host.recordings[name].peak(began, now()) - max(before[name], after)
+                key = f"{name.lower()}_{edge}"
+                numbers.update({f"{key}_before": before[name], f"{key}_after": after, f"{key}_over": over})
+                checks.append((f"{key}_over_1dB", over <= 1))
+            checks.append((f"a_same_over_{edge}", abs(numbers[f"a_{edge}_after"] - before["A"]) <= 1))
+        self.row("3-stop-and-start-at-40", checks, **numbers)
+
+    def default_change(self, streaming):
+        host = self.host
+        self.set_up(0.7)
+        host.launch()
+        steps = self.levels("first")
+        for tag, name in (("other", "C"), ("back", "A")):
+            before = {n: host.played(n) for n in self.names}
+            if not streaming:
+                host.stream(False)
+                time.sleep(3)
+            began = now()
+            host.set_default(host.ids[name])
+            time.sleep(2)
+            if not streaming:
+                host.stream(True)
+            time.sleep(SETTLE + 4)
+            for n in self.names[1:]:
+                steps[f"{n.lower()}_most_over_{tag}"] = host.recordings[n].peak(began, now()) - before[n]
+            steps.update(self.levels(tag))
+        self.row("4a-default-changed-while-streaming" if streaming else "4b-default-changed-between-sessions",
+                 [(f"{s}_still_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_first"]) < 0.5)
+                  for s in self.others() for tag in ("other", "back")], **steps)
+
+    def change_while_streaming(self):
+        self.default_change(True)
+
+    def change_between_sessions(self):
+        self.default_change(False)
+
+    def update(self):
+        host = self.host
+        for master in (27, 100):
+            self.set_up(0.7, master=master, row=60)
+            # What the version before plays: the output's volume, the master and the row.
+            old = {"a": host.volume_db(host.ids["A"]) + gain_db(master) + gain_db(60),
+                   "b": gain_db(master) + gain_db(60), "r": gain_db(master)}
+            host.launch(receiver_row=60)
+            got = self.levels("after")
+            names = ["a", *self.others()]
+            self.row(f"5-update-master-{master}-row-60",
+                     [(f"{s}_same_1dB", abs(got[f"{s}_after"] - old[s]) <= 1) for s in names],
+                     **{f"{s}_before": old[s] for s in names}, **got)
+
+    def silent(self, steps, *tags):
+        return [(f"{s}_silent_{tag}", steps[f"{s}_{tag}"] < SILENT_BELOW)
+                for s in ["a", *self.others()] for tag in tags]
+
+    def start_muted(self):
+        self.set_up(0.7, mute=True)
+        self.host.launch()
+        steps = self.levels("muted")
+        self.move(step=True)
+        steps.update(self.levels("stepped"))
+        self.move(mute=False)
+        steps.update(self.levels("unmuted"))
+        self.row("6a-start-muted", [*self.silent(steps, "muted", "stepped"),
+                                    *((f"{s}_back_1dB", abs(steps[f"{s}_unmuted"]) <= 1) for s in self.others())],
+                 **steps)
+
+    def start_at_zero(self):
+        a = self.host.ids["A"]
+        self.set_up(0.0)
+        self.host.launch()
+        steps = self.levels("zero")
+        self.move(step=True)
+        steps.update(self.levels("stepped"), a_says_stepped=self.host.volume_db(a))
+        self.move(0.7)
+        steps.update(self.levels("70"), a_says_70=self.host.volume_db(a))
+        self.row("6b-start-at-0", [*self.silent(steps, "zero"),
+                                   *((f"{s}_at_slider_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"a_says_{tag}"]) <= 1)
+                                     for s in self.others() for tag in ("stepped", "70"))], **steps)
+
+    def muted_while_streaming(self):
+        self.set_up(0.7)
+        self.host.launch()
+        steps = self.levels("on")
+        for tag, change in (("muted", {"mute": True}), ("unmuted", {"mute": False}), ("zero", {"level": 0.0}),
+                            ("stepped", {"step": True}), ("back", {"level": 0.7})):
+            self.move(**change)
+            steps.update(self.levels(tag))
+        self.row("6c-muted-and-0-while-streaming",
+                 [*self.silent(steps, "muted", "zero"),
+                  *((f"{s}_back_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_on"]) <= 0.5)
+                    for s in ["a", *self.others()] for tag in ("unmuted", "back"))], **steps)
+
+    def run(self, rows):
+        self.calibrate()
+        self.host.start_receiver()
+        if "R" in self.host.recordings:
+            self.names.append("R")
+        # Each list goes on from the session its first row started.
+        plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
+                 "1": [[self.start_at_70, self.sweep, self.edges]],
+                 "4": [[self.change_while_streaming], [self.change_between_sessions]],
+                 "5": [[self.update]]}
+        for steps in (steps for row in rows for steps in plans[row]):
+            for step in steps:
+                try:
+                    step()
+                except (Exception, SystemExit) as error:  # noqa: BLE001 - the other rows still count
+                    self.failed = True
+                    self.line(f"ROW row={step.__name__} verdict=NOT_MEASURED why={type(error).__name__}: {error}")
+                    break
+        self.host.quit()
+        with open(os.path.join(self.host.options.work, "blocks.csv"), "w", encoding="ascii") as out:
+            for recording in self.host.recordings.values():
+                out.writelines(f"{recording.name},{at:.4f},{db:.2f}\n" for at, db in list(recording.blocks))
+        return 1 if self.failed else 0
+
+
+def main():
+    if os.environ.get("GITHUB_ACTIONS") != "true":
+        print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
+        return 2
+    parser = argparse.ArgumentParser()
+    for name in ("a", "b", "c", "app", "work"):
+        parser.add_argument(f"--{name}", required=True)
+    parser.add_argument("--receiver", default="")
+    parser.add_argument("--rows", default="6,1,4,5")
+    parser.add_argument("--new-rules", action="store_true")
+    options = parser.parse_args()
+    host = (make_windows() if WINDOWS else Linux)(options)
+    return Proof(host, options).run(options.rows.split(","))
+
+
+if __name__ == "__main__":
+    try:
+        code = main()
+    except SystemExit as stop:
+        print(stop, file=sys.stderr)
+        code = 1
+    sys.stdout.flush()
+    sys.stderr.flush()
+    # The recording threads sit in blocking calls; they end with the process.
+    os._exit(code)
