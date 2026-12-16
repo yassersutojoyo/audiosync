@@ -184,8 +184,7 @@ impl SystemMaster {
             .map(|stored| stored.unmute.clone())
             .unwrap_or_default();
         self.stored = stored;
-        let live = self.live.as_ref();
-        self.renews = live.is_some_and(|live| live.master.model == MasterModel::SystemVolume);
+        self.renews = self.live.is_some();
         self.check_soon();
     }
 
@@ -387,14 +386,28 @@ impl<D: Driver> Controller<D> {
         }
         self.system_master.leaves(&heard);
         self.system_master.port = self.port_of(&heard.output);
-        let reading = self.read_heard(&heard);
+        let last = self.system_master.live.as_ref();
+        // The file knows nothing of a wait that began before it was read.
+        let held = renews && last.is_some_and(|live| live.master.held);
+        let gain_only = renews
+            && last.is_some_and(|live| {
+                live.heard == heard && live.master.model != MasterModel::SystemVolume
+            });
+        let reading = if gain_only {
+            Err(BackendError::UnsupportedFormat)
+        } else {
+            self.read_heard(&heard)
+        };
         if !streaming {
-            let first = renews || self.system_master.live.is_none();
+            let first = (renews && !held) || self.system_master.live.is_none();
+            if held {
+                self.system_master.holds_the_others();
+            }
             self.master_rests(heard, reading, first);
             return;
         }
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
-        let live = match settled {
+        let mut live = match settled {
             Ok(live) => live,
             Err(error) => {
                 self.log.log(|| {
@@ -407,6 +420,7 @@ impl<D: Driver> Controller<D> {
                 self.gain_master(heard)
             }
         };
+        live.master.held |= held;
         self.system_master.live = Some(live);
         self.start_mirror();
         self.master_moved();
@@ -834,6 +848,13 @@ impl<D: Driver> Controller<D> {
             if was_system {
                 state.in_app = master_for_gain(saved.gain_db);
             }
+        }
+        // Settings read late never raise the slider the user sees.
+        if let Some(live) = &state.live
+            && live.heard == heard
+            && live.master.model == MasterModel::StandInGain
+        {
+            state.in_app = state.in_app.min(live.master.level.position * 100.0);
         }
         // A computer at 0 stays there, so the next step up is a quiet one.
         let position = if zero && heard.stand_in.is_some() {
@@ -1452,14 +1473,15 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// The in-app master as saved: where the system's volume is the master,
-    /// nothing moves.
+    /// The in-app master as saved, no move of the user's: a running stream
+    /// takes it at the next check, where it is the master (S505).
     pub(super) fn take_in_app_master(&mut self, position: f64) {
-        let live = self.system_master.live.as_ref();
-        if live.is_some_and(|live| live.master.model != MasterModel::InAppMaster) {
-            self.system_master.in_app = position;
-        } else {
-            self.move_master(position);
+        self.system_master.in_app = position;
+        let takes = |live: &Live| {
+            live.master.model == MasterModel::InAppMaster && !live.heard.streaming
+        };
+        if self.system_master.live.as_ref().is_none_or(takes) {
+            self.set_others_master(position);
         }
     }
 
