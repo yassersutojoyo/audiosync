@@ -864,6 +864,7 @@ fn relaunched(
     backend.connect_output(DESK, "Desk");
     backend.connect_output(HEADSET, "Headset");
     backend.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+    backend.read_decibels(false);
     backend.set_default_output(default);
     for id in [SPEAKERS, HEADSET, CABLE] {
         let (level, muted) = volume(old, id);
@@ -891,7 +892,6 @@ fn audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch() 
         let saved = saved.expect("the fold is saved at once");
         let heard = gain_db(&backend, DESK);
         let mut next = relaunched(&mut backend, SPEAKERS, Some(saved));
-        next.read_decibels(false);
         let folded = level(&mut next, SPEAKERS);
         assert!(folded < 0.4, "{folded}");
         next.list_outputs().unwrap();
@@ -902,6 +902,36 @@ fn audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch() 
         let apart = heard - gain_db(&next, DESK);
         assert!((-0.02..1.0).contains(&apart), "late {late}: {apart}");
         near(next.policy.settings(SPEAKERS).volume, 100.0);
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were() {
+    for late in [false, true] {
+        let mut backend = updated(50.0);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_default_output(HEADSET);
+        backend.set_output_level(HEADSET, 0.8);
+        backend.list_outputs().unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        silence(&mut backend, HEADSET, true);
+        if late {
+            backend.delay_volume_writes();
+        }
+        let disk = save_folds_on(&mut backend);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        let saved = disk.lock().unwrap().take();
+        let saved = saved.expect("the fold is saved at once");
+        let mut next = relaunched(&mut backend, SPEAKERS, Some(saved));
+        next.list_outputs().unwrap();
+        next.start(&SourceId::WholeSystem).unwrap();
+        next.poll();
+        assert_eq!(gain_of(&next, DESK), Some(0.0), "late {late}");
+        next.set_master_volume(40.0);
+        assert!(gain_of(&next, DESK).unwrap() > 0.0, "late {late}");
     }
 }
 
@@ -1305,6 +1335,8 @@ struct Walk {
     jack: usize,
     /// The default output and jack of the last session's end.
     last: Option<(&'static str, usize)>,
+    /// The outputs a session ran on, whose row isn't folded again.
+    folded: std::collections::BTreeSet<&'static str>,
     /// The user's last position and mute, from any control.
     wanted: (f32, bool),
     /// The level of a fold's write that hasn't shown.
@@ -1359,6 +1391,7 @@ impl Walk {
             default: SPEAKERS,
             jack: 0,
             last: None,
+            folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             folding: None,
             offset: Offset::default(),
@@ -1544,7 +1577,8 @@ impl Walk {
         if self.random.coin() {
             self.backend.poll();
         }
-        let fold = self.written((left, before), arrived.then_some(found));
+        let first = arrived && self.folded.insert(self.default);
+        let fold = self.written((left, before), first.then_some(found));
         if arrived {
             self.arrives(fold.or(jack));
         }
@@ -1764,9 +1798,11 @@ impl Walk {
                     let users = [self.wanted.0, shown.0, before.0, now.0]
                         .iter()
                         .any(|user| (user - level).abs() < ROUNDED);
-                    let folds =
-                        !users && fold.is_none() && found.is_some_and(|found| *level < found);
-                    if folds && id == self.default {
+                    // It may be at a level of the user's by chance.
+                    let folds = id == self.default
+                        && fold.is_none()
+                        && found.is_some_and(|found| *level < found);
+                    if folds {
                         fold = Some(*level);
                     }
                     let keeps = id == left && (before.0 - level).abs() < ROUNDED;
@@ -1814,6 +1850,7 @@ impl Walk {
         self.steps.push("the last move to 0.4".to_owned());
         let id = self.shown();
         self.backend.set_output_level(id, 0.4);
+        self.silent = false;
         self.backend.follow_volumes();
         self.late = false;
         self.lands();
@@ -1873,9 +1910,11 @@ impl Walk {
                 "the others play at only {others} dB where the law gives {law}"
             );
         }
-        // A level the user left before it showed is none the others had.
+        // A level the user left before it showed is none the others had, nor
+        // is one while they wait, which the windows call muted while it is.
         let moved = (self.wanted.0 - position).abs() < ROUNDED;
-        if position > 0.0 && !held && self.folding.is_none() && moved {
+        let waits = held || self.silent;
+        if position > 0.0 && !waits && self.folding.is_none() && moved {
             self.kept = self.law(false);
         }
         if self.default == SPEAKERS && !self.late {
@@ -1912,7 +1951,8 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
                 walk.ends();
             });
             if let Err(panic) = std::panic::catch_unwind(steps) {
-                let why = panic.downcast_ref::<String>().cloned();
+                let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
+                let why = panic.downcast_ref::<String>().cloned().or(words);
                 failed.lock().unwrap().push((walk.steps, seed, why));
             }
         }

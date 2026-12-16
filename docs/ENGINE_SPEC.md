@@ -4870,6 +4870,7 @@ The Mac (logic suite):
 | an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_move_read_on_the_same_output_while_closed_or_idle_ends_the_wait_for_good (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_output_changed_before_the_move_is_read_or_still_muted_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_mute_that_doesnt_read_for_a_moment_still_counts (`desktop/src/audio/controller/system_master_tests.rs`) | S499 |
 | a_silent_speaker_that_refuses_the_start_write_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S498, S505 |
 | a_mute_that_doesnt_read_leaves_the_masters_level_readable (`desktop/src/audio/wasapi/volume.rs`) | S499 |
