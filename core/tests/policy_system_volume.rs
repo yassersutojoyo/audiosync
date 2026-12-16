@@ -227,11 +227,30 @@ fn an_old_master_at_0_takes_the_slider_to_0() {
     assert_eq!(both.lower(), Some(Lower::Zero));
     let settled = both.settle(Some(ZERO)).unwrap();
     assert_eq!((settled.offset.k_db, settled.row), (5.0, None));
+}
 
-    // Headphones aren't written: the others wait for the user instead.
-    let headphones = update(0.0, -5.0, None);
+// covers: S502, S506
+#[test]
+fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_level() {
+    let found = position_db(50.0);
+    let headphones = update(0.0, found, None);
     assert_eq!(headphones.lower(), None);
-    assert!(headphones.settle(None).unwrap().held);
+    let met = headphones.settle(None).unwrap();
+    // A device that refuses the write to 0 is left up the same way.
+    let refused = update(0.0, found, Some(60.0))
+        .settle(Some(at(found)))
+        .unwrap();
+    for settled in [met, refused] {
+        let held = Master {
+            held: settled.held,
+            ..system(found, settled.offset)
+        };
+        assert_eq!(held.gains().others, 0.0);
+        for level in [position_db(52.0), found, position_db(48.0)] {
+            let others = others_db(system(level, settled.offset));
+            assert!(near(others, level, 1e-9), "{others} at {level}");
+        }
+    }
 }
 
 // covers: S506
