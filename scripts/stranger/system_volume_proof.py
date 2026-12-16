@@ -175,6 +175,12 @@ class Host:
         self.stream(True)
         # The network session and the start lead come before steady sound.
         time.sleep(SETTLE + 3)
+        if WINDOWS:
+            # A lost runner keeps only what was printed.
+            with open(self.log, encoding="utf-8", errors="replace") as log:
+                told = [line[:240].rstrip() for line in log
+                        if any(word in line for word in ("captur", "source", "moved to", "dB", "gain"))]
+            print("app log: " + "\napp log: ".join(told[-14:]), flush=True)
 
     def speaker(self, name):
         speakers = (self.state() or {}).get("speakers", [])

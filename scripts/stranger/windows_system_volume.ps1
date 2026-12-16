@@ -60,6 +60,12 @@ if ($hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520'
 $scream = Join-Path $fixture 'Scream4.0'
 Expand-Archive -Force $zip $scream
 $driver = Join-Path $scream 'Install/driver/x64'
+# To this computer as windows_silent_output.ps1 has it: multicast from three
+# cards also goes to the container's network, and runners were lost with it.
+$options = 'HKLM:\SYSTEM\CurrentControlSet\Services\Scream\Options'
+New-Item -Force -Path $options | Out-Null
+Set-ItemProperty -Path $options -Name UnicastIPv4 -Value '127.0.0.1'
+Set-ItemProperty -Path $options -Name UnicastPort -Value 4010 -Type DWord
 # The catalog signed again with a certificate this machine trusts, as windows_default_device.ps1 does.
 $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
 $cer = Join-Path $fixture 'ci-driver.cer'
@@ -87,7 +93,12 @@ if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, 
 
 $rxDir = Split-Path -Parent $Rx
 $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
-$code = Invoke-Bounded 300 'docker' 'pull', '-q', $image
+for ($try = 1; $try -le 4; $try++) {
+  $code = Invoke-Bounded 120 'docker' 'pull', '-q', $image
+  if ($code -eq 0) { break }
+  Note "docker pull failed: $(Get-Content "$Work/bounded.err")"
+  Start-Sleep -Seconds 10
+}
 if ($code -ne 0) { throw "the receiver's image could not be pulled (docker exit $code)" }
 $code = Invoke-Bounded 120 'docker' 'run', '-d', '--name', 'stranger-rx', '--isolation', 'process', '-v', "`"${rxDir}:C:\rx`"", '-i', $image, 'cmd'
 if ($code -ne 0) { throw "the receiver's container did not start (docker exit $code)" }
