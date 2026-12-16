@@ -1,0 +1,98 @@
+name: O1-B3 volume sweep (Windows)
+
+# O1-B3: the level AudioSync's whole-system capture (endpoint loopback with the
+# S480 volume undo) hands on while the output's software volume is swept and
+# stepped, through scripts/stranger/windows_o1_b3_sweep.ps1 on a clean runner.
+# Runs by hand, and on pushes to the branch that adds it.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches:
+      - 'core/held-key-dip-1216'
+  workflow_dispatch:
+
+concurrency:
+  group: o1-b3-sweep.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+
+jobs:
+  skia:
+    uses: ./.github/workflows/skia.yml
+
+  build:
+    name: Build the desktop tests
+    needs: skia
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Build
+        working-directory: desktop
+        run: |
+          cargo test --locked --release --bin audiosync --no-run --target x86_64-pc-windows-msvc --message-format=json > ../tests.json
+          exe=$(python -I -c "import json,sys; print([m['executable'] for m in map(json.loads, open(sys.argv[1], encoding='utf-8')) if m.get('reason') == 'compiler-artifact' and m.get('profile', {}).get('test') and m.get('executable')][-1])" ../tests.json)
+          mkdir -p ../bin
+          cp "$exe" ../bin/desktop-tests.exe
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: o1-b3-tests-bin
+          path: bin
+          retention-days: 1
+
+  sweep:
+    name: Volume sweep and key steps
+    needs: build
+    # Same image as the silent-output proof, where the Scream install is known to work.
+    runs-on: windows-2022
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: o1-b3-tests-bin
+          path: bin
+
+      - name: Scream as the output, volume swept under the capture
+        shell: pwsh
+        run: ./scripts/stranger/windows_o1_b3_sweep.ps1 -Tests bin/desktop-tests.exe -Work sweep-work
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: o1-b3-sweep-log
+          path: sweep-work
+          retention-days: 7
