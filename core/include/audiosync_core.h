@@ -329,6 +329,16 @@ extern "C" {
 #define ASC_DEVICE_VOLUME_MUTED 3         /* muted, at a volume that isn't low or isn't known */
 #define ASC_DEVICE_VOLUME_MUTED_AND_LOW 4 /* muted, and 25 % or less too */
 
+/* What the master is while a default output plays (asc_master_model). */
+#define ASC_MASTER_SYSTEM_VOLUME 0 /* the default output's own system volume */
+#define ASC_MASTER_STAND_IN_GAIN 1 /* the silent stand-in's slider, a gain on every speaker */
+#define ASC_MASTER_IN_APP 2        /* AudioSync's own master, a gain on every speaker */
+
+/* Where an arriving default output comes from (AscMasterArrival.arrival). */
+#define ASC_MASTER_ARRIVAL_FRESH_INSTALL 0 /* saved is ignored */
+#define ASC_MASTER_ARRIVAL_SAME 1          /* the output and SYSTEM_VOLUME are those saved was made under */
+#define ASC_MASTER_ARRIVAL_CHANGED 2       /* another output or model, or the first start after the update */
+
 /* What asc_calibration_estimate found (AscCalibration.status). */
 #define ASC_CALIBRATION_ACCEPTED 0       /* offset_ms is the new offset */
 #define ASC_CALIBRATION_TOO_SHORT 1      /* under the signal plus 100 ms, or the signal isn't the rate's */
@@ -1302,6 +1312,91 @@ bool asc_device_volume_decision_changed(bool has_previous, uint32_t previous, ui
  * "muted and low") as a static string; NULL for a value that is no decision.
  */
 const char *asc_device_volume_decision_name(uint32_t decision_code);
+
+/* ---- The master as the system volume ----------------------------------- */
+/*
+ * The master is the default output's own system volume (S493 to S507). The
+ * host reads and writes volumes and asks here for everything else: at each
+ * start, and when the default output or the model changes, asc_master_lower_to,
+ * the write if any, then asc_master_settle; on each move of the volume or the
+ * mute, asc_master_gains. It stores an AscSavedMaster at each stop with the
+ * default output's ID, and the IDs of the outputs already settled. Levels are
+ * dB from the slider alone; a mute is only ever the flag. Pure functions for
+ * the control thread.
+ */
+
+/* The master as it stands. */
+typedef struct AscMaster {
+    uint32_t model;   /* ASC_MASTER_... */
+    double level_db;  /* SYSTEM_VOLUME: the output's volume in dB; else asc_master_position_db of the master */
+    double k_db;      /* the offset from asc_master_settle; used by SYSTEM_VOLUME only */
+    bool muted;       /* the default output is muted */
+} AscMaster;
+
+/* Linear gains on top of the rows, never over 1. */
+typedef struct AscMasterGains {
+    double default_output;  /* 1 under SYSTEM_VOLUME */
+    double others;          /* every other speaker; 0 while muted */
+} AscMasterGains;
+
+/* What the host stores. */
+typedef struct AscSavedMaster {
+    double k_db;
+    double gain_db;  /* the other speakers' gain, not capped at 0; can be -inf */
+} AscSavedMaster;
+
+/* A default output with a readable volume, at a start or a change. */
+typedef struct AscMasterArrival {
+    uint32_t arrival;      /* ASC_MASTER_ARRIVAL_... */
+    AscSavedMaster saved;  /* the first start after the update: gain_db = asc_master_position_db(old master) */
+    double found_db;       /* the output's volume as found */
+    bool folded;           /* the output was settled before */
+    bool has_row;          /* it had a row before the update or was heard as an AudioSync speaker */
+    double row;            /* that row, 0 to 100 */
+    bool played_direct;    /* it played the original sound itself; always false on the Mac */
+} AscMasterArrival;
+
+/* A level for the host to write, when `writes`. */
+typedef struct AscMasterWrite {
+    bool writes;
+    double level_db;  /* can be -inf: the device's lowest level */
+} AscMasterWrite;
+
+/* What an arrival leaves, when `settled`. */
+typedef struct AscMasterSettled {
+    bool settled;  /* false: a level was silence or not a number, and no offset fits it */
+    double k_db;   /* the new offset */
+    bool has_row;  /* the output's row becomes `row` */
+    double row;
+    bool notice;   /* show the one-time notice */
+} AscMasterSettled;
+
+/* The model: `readable` says the default output's volume can be read, `stand_in` that a silent output took its place. */
+uint32_t asc_master_model(bool readable, bool stand_in);
+
+/* The gains for `master`; an unknown model counts as ASC_MASTER_IN_APP. */
+AscMasterGains asc_master_gains(AscMaster master);
+
+/* What to store at a stop, and to pass on when the default output or the model changes. */
+AscSavedMaster asc_master_saved(AscMaster master);
+
+/* The dB of a master position, 0 to 100; 0 gives -inf. */
+double asc_master_position_db(double position);
+
+/* The master position, 0 to 100, that gives min(0, gain_db), for a change away from SYSTEM_VOLUME. */
+double asc_master_for_gain(double gain_db);
+
+/* The level to lower the arriving output to, at or below it, before asc_master_settle. Never raises it. */
+AscMasterWrite asc_master_lower_to(AscMasterArrival from);
+
+/* The second write when the driver rounded the first up: one step down, no lower than lowest_db. */
+AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, double step_db, double lowest_db);
+
+/* The offset, the row and the notice. `wrote` says read_back_db was read after a write. */
+AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, double read_back_db);
+
+/* The row of a speaker added for the first time, network or local, under gain_db = min(0, level + k). */
+double asc_master_first_row(bool network, double gain_db);
 
 /* ---- When the source app quits ------------------------------------------ */
 
