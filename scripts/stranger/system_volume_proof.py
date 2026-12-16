@@ -524,8 +524,9 @@ def make_windows():
             time.sleep(3)
             if kind.startswith("start-through"):
                 middle = [sys.executable, "-I", os.path.abspath(__file__), "--helper", "middle", "", app]
-                # One line: AudioSync keeps the pipe open after the middle process has ended.
-                print(int(subprocess.Popen(middle, stdout=subprocess.PIPE).stdout.readline()), flush=True)
+                # Not this process's input: `obey` is reading it, and Python hangs at its start on such a pipe.
+                done = subprocess.run(middle, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, timeout=60, check=True)
+                print(int(done.stdout), flush=True)
             else:
                 print(start(), flush=True)
             while True:
