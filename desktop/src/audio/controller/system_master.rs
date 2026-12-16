@@ -1334,7 +1334,8 @@ impl<D: Driver> Controller<D> {
         let arrival = Arrival {
             before: Before::Changed(kept),
             found: reading.level,
-            muted: asked.map_or(reading.muted, |asked| asked.muted),
+            // The jack's own mute counts, and one AudioSync asked for lands on it.
+            muted: reading.muted || asked.is_some_and(|asked| asked.muted),
             lowest_db: reading.lowest_db,
             folded: true,
             row: None,
