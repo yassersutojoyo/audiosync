@@ -1332,6 +1332,73 @@ fn a_computer_at_0_stays_at_0_when_its_speaker_is_unplugged_and_comes_up_from_qu
     }
 }
 
+// covers: S212, S505, S506
+#[test]
+fn a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider() {
+    let file = StoredMaster {
+        output: Some(HEADSET.to_owned()),
+        system_volume: true,
+        gain_db: Some(-20.0),
+        position: 0.8,
+        folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+        ..StoredMaster::default()
+    };
+    for (readable, muted) in [(true, true), (false, true), (false, false)] {
+        let case = format!("readable {readable}, muted {muted}");
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        if !readable {
+            backend.hide_output_volume(HEADSET);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        if muted {
+            silence(&mut backend, SPEAKERS, true);
+        }
+        backend.disconnect_output(SPEAKERS);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.set_stored_master(Some(file.clone()));
+        backend.restore_in_app_master(90.0);
+        follow_default(&mut backend);
+        if muted {
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            assert_eq!(backend.master_view().silence, MasterSilence::Held);
+        }
+        if readable {
+            backend.set_master_volume(40.0);
+            assert!(gain_of(&backend, DESK).unwrap() > 0.0, "{case}");
+        } else {
+            near(backend.master_volume(), master_for_gain(-20.0));
+            near(backend.stored_master().unwrap().gain_db.unwrap(), -20.0);
+        }
+        if !readable && !muted {
+            near(gain_db(&backend, DESK), row_db(60.0, -20.0));
+        }
+    }
+
+    // The stand-in's slider is a gain on every speaker.
+    for position in [0.2, 0.9] {
+        let mut backend = backend(false);
+        let _fakes = with_stand_in(&mut backend);
+        backend.hide_output_volume(SPEAKERS);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_output_level(CABLE, position);
+        backend.follow_volumes();
+        backend.set_stored_master(Some(file.clone()));
+        backend.restore_in_app_master(90.0);
+        follow_default(&mut backend);
+        let stands = f64::from(position).min(master_for_gain(-20.0) / 100.0);
+        near(level(&mut backend, CABLE), stands);
+        near(
+            gain_db(&backend, DESK),
+            row_db(60.0, position_db(stands * 100.0)),
+        );
+    }
+}
+
 struct Random(u64);
 
 impl Random {
