@@ -22530,7 +22530,8 @@ do {
                 if streaming { arrived([], row: nil) }
                 examine()
                 sinceJack = 0
-                if isUnclear || held { pass(0.75) }
+                // On a source at 0 the next raise can be the jack's own volume arriving, so it counts only later.
+                if isUnclear || held || isSilent { pass(0.75) }
                 reread()
             }
 
