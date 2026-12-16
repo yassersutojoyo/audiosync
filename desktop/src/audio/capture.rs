@@ -334,22 +334,20 @@ pub fn system_route(
     })
 }
 
-/// The processes outside AudioSync's tree that play on `endpoint`. A session
-/// at the level of the whole mix only records it where AudioSync's own copy
-/// reads that level too; anywhere else it is an app alone or the loudest one.
+/// The processes outside AudioSync's tree with an active session on
+/// `endpoint`. Recorders count too: no level tells one from an app that
+/// plays alone, and capturing a recorder adds only silence.
 fn players_on(endpoint: &EndpointAudio, own_pid: u32, processes: &ProcessTable) -> Vec<u32> {
-    let own = |pid: u32| processes.in_tree(pid, own_pid);
-    let mix_is_own_copy = endpoint.mix_pids.iter().any(|&pid| own(pid));
     endpoint
         .active_pids
         .iter()
         .copied()
-        .filter(|&pid| !own(pid) && !(mix_is_own_copy && endpoint.mix_pids.contains(&pid)))
+        .filter(|&pid| !processes.in_tree(pid, own_pid))
         .collect()
 }
 
-/// The endpoints of `audio` a process outside AudioSync's tree plays on,
-/// recorders of AudioSync's own copy left out (S480).
+/// The endpoints of `audio` a process outside AudioSync's tree has an active
+/// session on (S480).
 pub fn playing_endpoints<'a>(
     audio: &'a [EndpointAudio],
     own_pid: u32,
