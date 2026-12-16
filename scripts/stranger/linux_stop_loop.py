@@ -582,6 +582,16 @@ class Loop:
                 pause = 3 + loop * 0.037 % 0.5
                 time.sleep(pause)
                 carried, _ = self.heard(sink, 1)
+                muted = self.options.mute_at == loop and sink == speakers and carried <= 900
+                if muted:
+                    # Proof that the loop sees a silent player: this one is muted on purpose.
+                    node = self.graph()[2][name].split()[0].removeprefix("id=")
+                    run("wpctl", "set-mute", node, "1")
+                    time.sleep(1.5)
+                    was, (carried, _) = carried, self.heard(sink, 1)
+                    run("wpctl", "set-mute", node, "0")
+                    self.line(f"MUTED on purpose: node {node}, {was} ms silent of the last second before, {carried} after")
+                    time.sleep(1)
                 if carried > 900:
                     silent.append(f"{loop}{'a' if sink == speakers else 'b'}")
                     player = self.players[name]
@@ -590,7 +600,7 @@ class Loop:
                     sounded = self.ended(sink, pause + 0.5) - self.ended(old, pause + 0.5)
                     self.line(f"{since} loop={loop} to={sink} SILENT exit={player.poll()} "
                               f"sounded {sounded * 1000:.0f} ms after the move")
-                    if len(silent) <= 2:
+                    if not muted and len(silent) <= 3:
                         self.dump(f"silent-{loop}", self.graph()[3])
                         self.stack(name, f"{loop}")
                     if self.options.stop_at_silent:
@@ -706,6 +716,7 @@ def main():
     parser.add_argument("--short-headphones", action="store_true", help="with --long, a short cycle on the third output")
     parser.add_argument("--leave", type=int, default=50, help="with --follow's controls, when the copy leaves, in ms")
     parser.add_argument("--stop-at-silent", action="store_true", help="with --follow, end at the first silence")
+    parser.add_argument("--mute-at", type=int, default=0, help="with --follow, the loop whose player is muted on purpose")
     parser.add_argument("--player-latency", default="", help="the latency pw-play asks for, such as 1024/48000")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()

@@ -74,19 +74,19 @@ jobs:
       max-parallel: 13
       matrix:
         include:
-          - { arm: relink-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
-          - { arm: relink-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
-          - { arm: relink-3, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
-          - { arm: stay-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
-          - { arm: stay-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
-          - { arm: stay-3, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
-          - { arm: relink-nocopy-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control relink }
-          - { arm: relink-nocopy-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control relink }
-          - { arm: early-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 100 --control copy+relink }
-          - { arm: early-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 100 --control copy+relink }
-          - { arm: traced-1, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
-          - { arm: traced-2, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
-          - { arm: traced-3, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
+          - { arm: newer-1, image: 'debian:13', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: newer-2, image: 'debian:13', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: newer-3, image: 'debian:13', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: newer-4, image: 'debian:13', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: newer-5, image: 'debian:13', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: ubuntu-1, image: 'ubuntu:24.04', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+          - { arm: ubuntu-2, image: 'ubuntu:24.04', build: after, app: true, options: --follow --long --loops 90 --players pw-play --mute-at 2 }
+    container:
+      image: ${{ matrix.image }}
+      options: --cap-add SYS_PTRACE
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -101,6 +101,8 @@ jobs:
 
       - name: System packages and the installed package
         run: |
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -q && apt-get install -y --no-install-recommends sudo ca-certificates procps iproute2
           echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
