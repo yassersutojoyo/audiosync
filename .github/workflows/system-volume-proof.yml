@@ -97,7 +97,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows rows ${{ matrix.rows }}, build ${{ matrix.build }}
+    name: Windows rows ${{ matrix.rows }}, build ${{ matrix.build }}, take ${{ matrix.take }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -105,8 +105,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49753215369"]') }}
-        rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4c,4d"]' || '["6","1","4c,4d","5","8"]') }}
+        # A push compares a main without the capture fixes to the build with them.
+        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49753215369","49816824750"]') }}
+        rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4d"]' || '["6","1","4c,4d","5","8"]') }}
+        # The switches twice, since a machine with two test cards can still be lost.
+        take: ${{ fromJSON(github.event_name == 'push' && '[1,2]' || '[1]') }}
+        exclude:
+          - {build: '49753215369', rows: '8'}
+          - {rows: '8', take: 2}
     env:
       # Three test cards lost most runners. The AirPlay receiver is the second
       # speaker; a second card is an output AudioSync doesn't play on.
@@ -144,7 +150,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEARTBEAT_LINES: 200
-          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, build ${{ matrix.build }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, build ${{ matrix.build }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
@@ -158,7 +164,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.build }}
+          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.build }}-${{ matrix.take }}
           path: system-volume
           retention-days: 14
 
