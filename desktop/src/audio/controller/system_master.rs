@@ -54,7 +54,7 @@ struct Live {
     owed: bool,
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
-    ignored: Option<DeviceVolume>,
+    ignored: Option<(DeviceVolume, Duration)>,
 }
 
 /// The fold's one write (S502), until the output shows it.
@@ -1132,7 +1132,7 @@ impl<D: Driver> Controller<D> {
                 return false;
             };
             let moved = live.mirror.seen(reading, own, now);
-            live.ignored = (moved.is_none() && !own).then_some(reading);
+            live.ignored = (moved.is_none() && !own).then_some((reading, now));
             return moved.is_some_and(|moved| self.mirror_move(live, moved));
         }
         if live.heard.output != id || live.master.model != MasterModel::SystemVolume {
@@ -1289,7 +1289,11 @@ impl<D: Driver> Controller<D> {
         if state.fold.is_some_and(|fold| past(fold.at, LATE_FOLD)) {
             state.fold = None;
         }
-        if !asked && fold.is_none() {
+        let live = state.live.as_ref();
+        let ignored = live.and_then(|live| live.ignored);
+        // With nothing asked of the output, no later check would copy it.
+        let ignored = state.asked.is_none() && ignored.is_some_and(|(_, at)| past(at, LATE_WRITE));
+        if !asked && fold.is_none() && !ignored {
             return;
         }
         let Some(mut live) = state.live.take() else {
@@ -1298,7 +1302,8 @@ impl<D: Driver> Controller<D> {
         if asked {
             state.asked = None;
         }
-        if live.master.model == MasterModel::SystemVolume
+        if (asked || fold.is_some())
+            && live.master.model == MasterModel::SystemVolume
             && let Ok(reading) = self.read_master(&live.heard.output, live.still_muted)
         {
             match fold {
@@ -1323,7 +1328,7 @@ impl<D: Driver> Controller<D> {
             }
         }
         let shown = reading_at(live.master.level.position, live.master.muted);
-        if let Some(ignored) = live.ignored.take()
+        if let Some((ignored, _)) = live.ignored.take()
             && !same(ignored, shown)
             && let Some(stand_in) = &live.heard.stand_in
             && self.device_volumes.reading(stand_in) == Some(ignored)
@@ -1455,7 +1460,8 @@ impl<D: Driver> Controller<D> {
             let last = stored.gain_db;
             stored.keep(master.saved(stored.saved()));
             // Nor has a level the user may have left on the stand-in already.
-            let left = |ignored| !same(ignored, reading_at(master.level.position, master.muted));
+            let left =
+                |(ignored, _)| !same(ignored, reading_at(master.level.position, master.muted));
             if live.late || live.ignored.is_some_and(left) {
                 stored.gain_db = last;
             }
