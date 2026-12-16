@@ -10,7 +10,7 @@ name: Linux stop loop
 on:
   push:
     branches: [wip/linux-stop-loop-1216]
-    paths: [desktop/src/audio/pipewire/**, scripts/stranger/linux_stop_loop.*, .github/workflows/linux-stop-loop.yml]
+    paths: [scripts/stranger/linux_stop_loop.*, .github/workflows/linux-stop-loop.yml]
   workflow_dispatch:
     inputs:
       package_run:
@@ -57,50 +57,76 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
-  live:
-    name: live-${{ matrix.build }}
+  loop:
+    name: ${{ matrix.arm }}
+    needs: package
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        build: [fixed, unfixed]
+        include:
+          - { arm: one-pwplay, app: true, options: --players pw-play --source app --long }
+          - { arm: one-paplay, app: true, options: --players paplay --source app --long }
+          - { arm: one-mpv, app: true, options: --players mpv --source app --long }
+          - { arm: one-aplay, app: true, options: --players aplay --source app --long }
+          - { arm: one-gst, app: true, options: --players gst --source app --long }
+          - { arm: one-speaker-too, app: true, options: --players pw-play --source app --speaker --long }
+          - { arm: switched, app: true, options: --players pw-play --switch-default --long }
+          - { arm: control-idle, options: --players pw-play --source app --long }
+          - { arm: control-join, options: --players pw-play --source app --long --control join }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
-      - name: Packages
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: pkg
+          run-id: ${{ inputs.package_run || '49813936916' }}
+          github-token: ${{ github.token }}
+
+      - name: System packages and the installed package
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils mpv pipewire-alsa alsa-utils gstreamer1.0-tools gstreamer1.0-pipewire gstreamer1.0-plugins-base gstreamer1.0-plugins-good gdb dbus dbus-user-session xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 \
+            at-spi2-core python3-gi gir1.2-atspi-2.0
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+
+      - name: The fake AirPlay receiver
+        if: matrix.receiver
         run: |
           rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
-            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse \
-            pulseaudio-utils dbus dbus-user-session
-      - name: Take the fix out
-        if: matrix.build == 'unfixed'
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      - name: Switch streaming off and on
+        timeout-minutes: 32
+        env:
+          WP_DEBUG: ${{ matrix.debug }}
+          CONTROL_PRIORITY: ${{ matrix.priority }}
         run: |
-          sed -i '/"node.latency" => super::stream::NODE_LATENCY,/d' desktop/src/audio/pipewire/registry.rs
-          ! git diff --quiet
-      - name: The live test
-        working-directory: desktop
-        run: |
-          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
-          mkdir -p -m 700 "$XDG_RUNTIME_DIR"
-          dbus-run-session -- bash -euo pipefail -c '
-            pipewire & sleep 1
-            wireplumber & sleep 2
-            pipewire-pulse & sleep 1
-            for sink in a b; do
-              upper=$(echo "$sink" | tr a-z A-Z)
-              pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=as-$sink node.description=\"AudioSync $upper\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }"
-            done
-            sleep 1
-            wpctl status
-            cargo test --locked --no-run
-            (while sleep 1; do date +%T; pw-top -b -n 2; done) > "$RUNNER_TEMP/top.txt" 2>&1 &
-            status=0
-            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests::a_player_plays_on_after_each_session_in_the_own_sink || status=$?
-            head -n 700 "$RUNNER_TEMP/top.txt"
-            exit $status
-          '
+          rx=-
+          [ "${{ matrix.receiver }}" != true ] || rx=airplay/target/release/examples/stranger_rx
+          set -- ${{ matrix.options }}
+          [ "${{ matrix.app }}" != true ] || set -- --app "$(command -v audiosync)" "$@"
+          scripts/stranger/linux_stop_loop.sh stop-loop pkg/desktop/target/release/examples/sni_watcher_stub "$rx" "$@"
+
+      - name: Summary
+        if: always()
+        run: grep SUMMARY stop-loop/checks.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: stop-loop-${{ matrix.arm }}
+          path: |
+            stop-loop/*.txt
+            stop-loop/*.json
+            stop-loop/*.log
+            stop-loop/*.out
+          retention-days: 14

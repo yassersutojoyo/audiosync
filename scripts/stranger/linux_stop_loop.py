@@ -23,6 +23,7 @@ import array
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -78,6 +79,36 @@ class Recorder:
         return 2 * math.hypot(real, imaginary) / count / 32768
 
 
+class LongRecorder(Recorder):
+    """The same through a file, asking for a long cycle: the 20 ms one would keep every player's cycle short."""
+
+    made = 0
+
+    def __init__(self, sink):
+        LongRecorder.made += 1
+        self.path = os.path.join(os.environ["TMPDIR"], f"recorder-{LongRecorder.made}.wav")
+        self.pipe = subprocess.Popen(["pw-record", "--target", sink, "--latency", "8192", "--format", "s16",
+                                      "--channels", "1", "--rate", str(RATE), "-P",
+                                      "{ stream.capture.sink=true node.dont-reconnect=true }", self.path])
+
+    def level(self, pitch):
+        try:
+            with open(self.path, "rb") as file:
+                size = os.fstat(file.fileno()).st_size - 44
+                file.seek(44 + max(0, size - RATE * 2) // 2 * 2)
+                self.held = file.read(RATE * 2)
+        except FileNotFoundError:
+            self.held = b""
+        self.held = self.held[:len(self.held) // 2 * 2]
+        return super().level(pitch)
+
+    def stop(self):
+        self.pipe.kill()
+        self.pipe.wait(5)
+        if os.path.exists(self.path):
+            os.remove(self.path)
+
+
 class Loop:
     def __init__(self, options):
         self.options = options
@@ -87,12 +118,13 @@ class Loop:
         self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
         self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
         self.out = open(os.path.join(options.work, "checks.txt"), "a", encoding="utf-8")
-        self.recorders = {sink: Recorder(sink) for sink in SINKS}
+        self.recorders = {sink: (LongRecorder if options.long else Recorder)(sink) for sink in SINKS}
         self.players = {}
         self.counts = {}
         self.good = set()
         self.silent = {}
         self.died = {}
+        self.died_in = None
         self.parts = []
         threading.Thread(target=self.watch, daemon=True).start()
         for name in options.players.split(","):
@@ -169,11 +201,30 @@ class Loop:
         """Every player heard on the output that carries it now, else a dump."""
         default, configured, found, dump = self.graph()
         # While streaming, AudioSync plays into its own outputs; the control only moves the player away.
-        carrier = SINKS[0] if phase == "on" else self.real
+        # One app plays on in the speaker while AudioSync's copy plays in the second output, unless the speaker
+        # has a copy too, which may cancel it.
+        app_source = self.options.source == "app"
+        if phase == "on" and app_source and self.options.app:
+            carriers = SINKS[1:2] if self.options.speaker else (self.real, SINKS[1])
+        elif phase == "on" and not app_source:
+            carriers = SINKS[:1]
+        else:
+            carriers = (self.real,)
+        if phase == "switched":
+            carriers = (self.real, SINKS[1])
+        carrier = "+".join(carriers)
         quiet = []
         for name, player in self.players.items():
-            level = self.recorders[carrier].level(PITCH[name])
-            if phase == "on" and not self.options.app:
+            level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
+            if level < HEARD and self.options.long:
+                # A recorder can lose its sound the way a player does: ask new ones.
+                for sink in carriers:
+                    self.recorders[sink].stop()
+                    self.recorders[sink] = LongRecorder(sink)
+                time.sleep(1.5)
+                level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
+                self.line(f"{now()} loop={loop} phase={phase} player={name} again with new recorders: {level:.4f}")
+            if phase == "on" and not self.options.app and not app_source:
                 # The control sink has no recorder; a running link is all it can show.
                 level = PEAK if f"links={CONTROL_SINK}:active" in found[name] else 0.0
             self.counts[name] = self.counts.get(name, 0) + 1
@@ -192,6 +243,7 @@ class Loop:
             self.dump(f"good-{loop}-{phase}", dump)
         for name, player in self.players.items():
             if player.poll() is not None:
+                self.died_in = loop
                 self.died.setdefault(name, []).append(f"{loop}{phase}:{player.returncode}")
                 self.players[name] = self.play(name)
                 time.sleep(1)
@@ -220,11 +272,18 @@ class Loop:
 
     def launch(self):
         self.launches += 1
-        if self.launches == 1:
+        if self.launches == 1 or self.options.source == "app":
             os.makedirs(self.data, exist_ok=True)
+            enabled = SINKS[:2]
+            source = {"kind": "system"}
+            if self.options.source == "app":
+                enabled = SINKS[:2] if self.options.speaker else SINKS[1:2]
+                name, player = next(iter(self.players.items()))
+                source = {"kind": "app", "name": name,
+                          "executable": os.path.basename(os.readlink(f"/proc/{player.pid}/exe"))}
             with open(os.path.join(self.data, "settings.json"), "w", encoding="utf-8") as out:
-                json.dump({"version": 3, "show_virtual_devices": True, "master_volume": 100,
-                           "outputs": {s: {"enabled": True, "volume": 100, "delay_ms": 0} for s in SINKS[:2]}}, out)
+                json.dump({"version": 3, "show_virtual_devices": True, "master_volume": 100, "source": source,
+                           "outputs": {s: {"enabled": True, "volume": 100, "delay_ms": 0} for s in enabled}}, out)
         if os.path.exists(self.log):
             os.remove(self.log)
         env = dict(os.environ, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
@@ -253,7 +312,8 @@ class Loop:
             self.switch(True)
 
     def streaming(self):
-        return self.tail().count("moved to the silent endpoint") > self.tail().count("default output: Console")
+        log = self.tail()
+        return len(re.findall(r"start \(\w+\): ", log)) > log.count("session ended: ")
 
     def switch_node(self):
         import gi
@@ -291,6 +351,22 @@ class Loop:
     def control(self, on):
         """Moves the default as AudioSync does, with the parts --control names beside it."""
         parts = self.options.control
+        if self.options.source == "app":
+            # The default stays; with join, a capture of AudioSync's cycle takes the player's own ports.
+            if on and "join" in parts:
+                self.parts.append(subprocess.Popen(
+                    ["pw-record", "--target", "0", "--latency", "1024", "--channels", "2", "--rate", "48000", "-P",
+                     "{ node.name=control-capture }", os.path.join(os.environ["TMPDIR"], "capture.wav")]))
+                time.sleep(0.5)
+                name = next(iter(self.players))
+                for side in ("FL", "FR"):
+                    run("pw-link", f"{NODE.get(name, name)}:output_{side}", f"control-capture:input_{side}")
+            for process in [] if on else self.parts:
+                process.kill()
+                process.wait(5)
+            if not on:
+                self.parts = []
+            return
         if not on:
             for process in self.parts:
                 process.kill()
@@ -369,10 +445,25 @@ class Loop:
                 self.switch(True)
             time.sleep(settle_on)
             self.check(loop, "on")
+            if options.switch_default:
+                self.real = SINKS[2] if self.real == SINKS[0] else SINKS[0]
+                self.set_default(self.real)
+                time.sleep(3)
+                self.check(loop, "switched")
             self.switch(False)
             time.sleep(settle_off)
             self.check(loop, "off")
             done = loop
+            if options.source == "app":
+                if self.app and self.died_in == loop:
+                    # The source quit with its player, so the session went over to the whole system.
+                    self.quit()
+                    self.launch()
+                    self.switch(False)
+                    time.sleep(settle_off)
+                continue
+            if options.switch_default:
+                continue
             # Every third loop the default moves between sessions, as a user picking headphones does.
             if loop % 3 == 0:
                 self.real = SINKS[2] if self.real == SINKS[0] else SINKS[0]
@@ -403,6 +494,11 @@ def main():
                              "all players, bridge (the old output's monitor, until the new one's is linked), own (the "
                              "new output's monitor alone), late (the capture comes 1 s after the move), slow (it asks "
                              "for a long cycle), passive (its links are passive), joined by +")
+    parser.add_argument("--source", default="system", choices=("system", "app"),
+                        help="app: AudioSync takes the one player alone, which plays on in the speaker")
+    parser.add_argument("--speaker", action="store_true", help="with --source app, AudioSync plays in the speaker too")
+    parser.add_argument("--switch-default", action="store_true", help="another default output in each session")
+    parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None
