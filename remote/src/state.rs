@@ -15,6 +15,8 @@ pub struct State {
     pub computer_name: String,
     /// 0 to 100.
     pub master_volume: f64,
+    /// Why speakers are silent at the master's own doing.
+    pub master_silence: MasterSilence,
     pub now_playing: Option<NowPlaying>,
     /// In the app's order.
     pub speakers: Vec<Speaker>,
@@ -35,6 +37,38 @@ pub struct State {
     pub mix_apps: Vec<MixApp>,
     /// The text of each notice the app's window shows, in its order.
     pub notices: Vec<String>,
+}
+
+/// Why the master keeps speakers silent (S494, S500, S506).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MasterSilence {
+    /// It doesn't; also a snapshot that doesn't say.
+    #[default]
+    None,
+    /// The computer is muted.
+    Muted,
+    /// The computer's volume is 0.
+    Zero,
+    /// Every speaker but the computer's own waits for the next move.
+    Held,
+}
+
+impl MasterSilence {
+    const ALL: [MasterSilence; 4] = [
+        MasterSilence::None,
+        MasterSilence::Muted,
+        MasterSilence::Zero,
+        MasterSilence::Held,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            MasterSilence::None => "none",
+            MasterSilence::Muted => "muted",
+            MasterSilence::Zero => "zero",
+            MasterSilence::Held => "held",
+        }
+    }
 }
 
 /// An app the several-apps list offers.
@@ -396,6 +430,16 @@ impl State {
             .as_object()
             .ok_or_else(|| invalid("master is not an object"))?;
         let master_volume = volume_field(master, "volume", "master.")?;
+        let master_silence = match master.get("silent") {
+            None => MasterSilence::None,
+            Some(_) => {
+                let name = text_field(master, "silent", "master.")?;
+                MasterSilence::ALL
+                    .into_iter()
+                    .find(|silence| silence.as_str() == name)
+                    .ok_or_else(|| invalid(format!("master.silent is {name:?}")))?
+            }
+        };
         let now_playing = match root.get("now_playing") {
             None | Some(Value::Null) => None,
             Some(Value::Object(playing)) => Some(NowPlaying {
@@ -499,6 +543,7 @@ impl State {
         Ok(State {
             computer_name,
             master_volume,
+            master_silence,
             now_playing,
             speakers,
             hidden_speakers,
@@ -591,7 +636,7 @@ impl State {
         json!({
             "revision": revision,
             "computer_name": self.computer_name,
-            "master": { "volume": self.master_volume },
+            "master": { "volume": self.master_volume, "silent": self.master_silence.as_str() },
             "now_playing": now_playing,
             "speakers": speakers,
             "hidden_speakers": self.hidden_speakers,
@@ -664,6 +709,8 @@ pub enum Command {
     Master {
         volume: f64,
     },
+    /// Clears the computer's mute and leaves the volume.
+    Unmute,
     Zone {
         id: String,
         change: ZoneChange,
@@ -684,7 +731,7 @@ pub enum Command {
 
 impl Command {
     /// `{"type":"speaker","id":…,"on"?,"volume"?,"delay_ms"?}`,
-    /// `{"type":"master","volume":…}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
+    /// `{"type":"master","volume":…}`, `{"type":"master","unmute":true}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
     /// `{"type":"preset","id":…,"recall":true}`, `{"type":"source","id":…}`
     /// or `{"type":"mix","apps":[…]}`, with only the fields that were posted.
     pub fn to_json(&self) -> String {
@@ -706,6 +753,10 @@ impl Command {
             Command::Master { volume } => {
                 object.insert("type".to_owned(), json!("master"));
                 object.insert("volume".to_owned(), json!(volume));
+            }
+            Command::Unmute => {
+                object.insert("type".to_owned(), json!("master"));
+                object.insert("unmute".to_owned(), json!(true));
             }
             Command::Zone { id, change } => {
                 object.insert("type".to_owned(), json!("zone"));
@@ -783,10 +834,25 @@ pub fn speaker_change_from_body(body: &[u8]) -> Result<SpeakerChange, BodyError>
     Ok(change)
 }
 
-/// Reads `{volume}`; unknown fields are ignored.
-pub fn master_volume_from_body(body: &[u8]) -> Result<f64, BodyError> {
+/// What one `POST /api/master` asks to change; at least one is set.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct MasterChange {
+    pub unmute: bool,
+    pub volume: Option<f64>,
+}
+
+/// Reads `{unmute?, volume?}`; `"unmute": false` asks for nothing, and
+/// unknown fields are ignored.
+pub fn master_change_from_body(body: &[u8]) -> Result<MasterChange, BodyError> {
     let object = body_object(body)?;
-    optional(&object, "volume", Value::as_f64)?.ok_or(BodyError::Empty)
+    let change = MasterChange {
+        unmute: optional(&object, "unmute", Value::as_bool)?.unwrap_or(false),
+        volume: optional(&object, "volume", Value::as_f64)?,
+    };
+    if change == MasterChange::default() {
+        return Err(BodyError::Empty);
+    }
+    Ok(change)
 }
 
 /// Reads `{toggle?, volume?}`; `"toggle": false` asks for nothing, and
@@ -920,6 +986,25 @@ mod tests {
         assert_eq!(written["speakers"][0]["notice"], Value::Null);
         let again = State::from_json(&state.to_json(7)).unwrap();
         assert_eq!(again, state);
+    }
+
+    // covers: S256
+    #[test]
+    fn the_master_says_why_speakers_are_silent_and_a_snapshot_without_it_says_none() {
+        let with = |silent: &str| {
+            let master = format!(r#""master": {{"volume": 70, "silent": {silent}}}"#);
+            State::from_json(&SAMPLE.replacen(r#""master": {"volume": 70}"#, &master, 1))
+        };
+        for silence in MasterSilence::ALL {
+            let state = with(&format!("\"{}\"", silence.as_str())).unwrap();
+            assert_eq!(state.master_silence, silence);
+            let written: Value = serde_json::from_str(&state.to_json(1)).unwrap();
+            assert_eq!(written["master"]["silent"], silence.as_str());
+        }
+        let old = State::from_json(SAMPLE).unwrap();
+        assert_eq!(old.master_silence, MasterSilence::None);
+        assert!(with("\"loud\"").is_err());
+        assert!(with("true").is_err());
     }
 
     // covers: S340
@@ -1153,8 +1238,22 @@ mod tests {
             speaker_change_from_body(b"not json"),
             Err(BodyError::Malformed)
         );
-        assert_eq!(master_volume_from_body(br#"{"volume": 12.5}"#), Ok(12.5));
-        assert_eq!(master_volume_from_body(b"{}"), Err(BodyError::Empty));
+        let master = |unmute, volume| Ok(MasterChange { unmute, volume });
+        assert_eq!(
+            master_change_from_body(br#"{"volume": 12.5}"#),
+            master(false, Some(12.5))
+        );
+        assert_eq!(
+            master_change_from_body(br#"{"unmute": true}"#),
+            master(true, None)
+        );
+        for empty in [&b"{}"[..], br#"{"unmute": false}"#] {
+            assert_eq!(master_change_from_body(empty), Err(BodyError::Empty));
+        }
+        assert_eq!(
+            master_change_from_body(br#"{"unmute": 1}"#),
+            Err(BodyError::Malformed)
+        );
         assert_eq!(
             source_id_from_body(br#"{"id": "app:music", "x": 1}"#),
             Ok("app:music".to_owned())
@@ -1219,6 +1318,8 @@ mod tests {
         let master: Value =
             serde_json::from_str(&Command::Master { volume: 5.0 }.to_json()).unwrap();
         assert_eq!(master, json!({"type": "master", "volume": 5.0}));
+        let unmute: Value = serde_json::from_str(&Command::Unmute.to_json()).unwrap();
+        assert_eq!(unmute, json!({"type": "master", "unmute": true}));
         let zone = Command::Zone {
             id: "z1".to_owned(),
             change: ZoneChange {

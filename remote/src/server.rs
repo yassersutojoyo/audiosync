@@ -1472,14 +1472,22 @@ fn accepted(command: &Command, shared: &Shared) -> Answer {
 }
 
 fn master(request: &Request, shared: &Shared) -> Answer {
-    let volume = match state::master_volume_from_body(&request.body) {
-        Ok(volume) => volume,
+    let change = match state::master_change_from_body(&request.body) {
+        Ok(change) => change,
         Err(problem) => return body_error(problem),
     };
-    if let Err(problem) = state::check_master_volume(volume) {
+    if let Some(Err(problem)) = change.volume.map(state::check_master_volume) {
         return error(range_error(problem));
     }
-    accepted(&Command::Master { volume }, shared)
+    match change.volume {
+        Some(volume) => {
+            if change.unmute && !shared.deliver(&Command::Unmute) {
+                return error(text::not_ready());
+            }
+            accepted(&Command::Master { volume }, shared)
+        }
+        None => accepted(&Command::Unmute, shared),
+    }
 }
 
 fn speaker(request: &Request, id: Option<String>, shared: &Shared) -> Answer {
