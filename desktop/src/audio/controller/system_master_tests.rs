@@ -1192,6 +1192,71 @@ fn an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent() {
     assert!(gain_of(&backend, DESK).unwrap() > 0.0);
 }
 
+/// A session that ended with the speakers at 0, which holds the others.
+fn stopped_at_0() -> MockBackend {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, false);
+    backend.stop();
+    backend
+}
+
+fn others_after_a_start(mut backend: MockBackend) -> f32 {
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    gain_of(&backend, DESK).unwrap()
+}
+
+// covers: S506
+#[test]
+fn a_move_read_on_the_same_output_while_closed_or_idle_ends_the_wait_for_good() {
+    for closed in [true, false] {
+        let mut backend = stopped_at_0();
+        backend.set_output_level(SPEAKERS, 0.4);
+        if closed {
+            backend = relaunched(&mut backend, SPEAKERS, None);
+            backend.list_outputs().unwrap();
+        } else {
+            backend.follow_volumes();
+        }
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        assert!(others_after_a_start(backend) > 0.0, "closed {closed}");
+    }
+}
+
+// covers: S506
+#[test]
+fn an_output_changed_before_the_move_is_read_or_still_muted_keeps_the_others_silent() {
+    // Moved while AudioSync was closed, and another output at the launch.
+    let mut backend = stopped_at_0();
+    backend.set_output_level(SPEAKERS, 0.4);
+    let mut backend = relaunched(&mut backend, HEADSET, None);
+    backend.list_outputs().unwrap();
+    assert_eq!(others_after_a_start(backend), 0.0, "never read");
+
+    // Moved while closed and found muted, then another output.
+    let mut backend = stopped_at_0();
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.mute_output(SPEAKERS, true);
+    let mut backend = relaunched(&mut backend, SPEAKERS, None);
+    backend.list_outputs().unwrap();
+    let mut backend = relaunched(&mut backend, HEADSET, None);
+    backend.list_outputs().unwrap();
+    assert_eq!(others_after_a_start(backend), 0.0, "muted at the launch");
+
+    // Muted and moved while idle, and another output at the next launch.
+    let mut backend = stopped_at_0();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.follow_volumes();
+    let mut backend = relaunched(&mut backend, HEADSET, None);
+    backend.list_outputs().unwrap();
+    assert_eq!(others_after_a_start(backend), 0.0, "muted while idle");
+}
+
 struct Random(u64);
 
 impl Random {
