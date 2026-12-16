@@ -7,7 +7,7 @@
 
 use super::guard;
 use crate::policy::system_volume::{
-    self, Arrival, Before, Level, Lower, Master, MasterModel, Offset, SavedMaster,
+    self, Arrival, Before, Level, Lower, Master, MasterModel, Notice, Offset, SavedMaster,
 };
 
 /// [`MasterModel::SystemVolume`].
@@ -25,6 +25,13 @@ pub const MASTER_ARRIVAL_UPDATE: u32 = 1;
 pub const MASTER_ARRIVAL_SAME: u32 = 2;
 /// [`Before::Changed`]
 pub const MASTER_ARRIVAL_CHANGED: u32 = 3;
+
+/// [`Notice::None`]
+pub const MASTER_NOTICE_NONE: u32 = 0;
+/// [`Notice::LowerNumber`]
+pub const MASTER_NOTICE_LOWER_NUMBER: u32 = 1;
+/// [`Notice::Silent`]
+pub const MASTER_NOTICE_SILENT: u32 = 2;
 
 /// [`Level`]
 #[repr(C)]
@@ -79,6 +86,7 @@ pub struct AscMasterArrival {
     pub old_master: f64,
     pub saved: AscSavedMaster,
     pub found: AscMasterLevel,
+    pub muted: bool,
     pub lowest_db: f64,
     pub folded: bool,
     pub has_row: bool,
@@ -105,7 +113,7 @@ pub struct AscMasterSettled {
     pub saved: AscSavedMaster,
     pub has_row: bool,
     pub row: f64,
-    pub notice: bool,
+    pub notice: u32,
 }
 
 impl From<AscMasterLevel> for Level {
@@ -204,6 +212,7 @@ fn arrival(from: AscMasterArrival) -> Option<Arrival> {
             _ => return None,
         },
         found: from.found.into(),
+        muted: from.muted,
         lowest_db: from.lowest_db,
         folded: from.folded,
         row: from.has_row.then_some(from.row),
@@ -292,7 +301,11 @@ pub extern "C" fn asc_master_settle(
                 saved: settled.saved.into(),
                 has_row: settled.row.is_some(),
                 row: settled.row.unwrap_or(0.0),
-                notice: settled.notice,
+                notice: match settled.notice {
+                    Notice::None => MASTER_NOTICE_NONE,
+                    Notice::LowerNumber => MASTER_NOTICE_LOWER_NUMBER,
+                    Notice::Silent => MASTER_NOTICE_SILENT,
+                },
             })
     })
 }
@@ -324,6 +337,7 @@ mod tests {
             old_master: 27.0,
             saved: AscSavedMaster::default(),
             found: level(-5.33),
+            muted: false,
             lowest_db: -64.5,
             folded: false,
             has_row: true,
@@ -339,8 +353,15 @@ mod tests {
         let again = asc_master_fold_step_down(write.level_db, -52.5, 0.75, -64.5);
         assert_eq!(again.level_db, -53.25);
         let settled = asc_master_settle(update(), true, level(-53.25));
-        assert!(settled.settled && settled.notice && settled.has_row && !settled.held);
+        assert!(settled.settled && settled.has_row && !settled.held);
+        assert_eq!(settled.notice, MASTER_NOTICE_LOWER_NUMBER);
         assert_eq!(settled.row, 100.0);
+        let muted = AscMasterArrival {
+            muted: true,
+            ..update()
+        };
+        let silent = asc_master_settle(muted, true, level(-53.25));
+        assert_eq!(silent.notice, MASTER_NOTICE_SILENT);
         assert!((settled.offset.k_db - 19.13).abs() < 0.01);
         assert_eq!(settled.offset.anchor_db, -53.25);
 
@@ -375,7 +396,7 @@ mod tests {
         };
         assert!(!asc_master_lower(headphones).writes);
         let moved = asc_master_settle(headphones, false, level(0.0));
-        assert!(moved.held && !moved.notice);
+        assert!(moved.held && moved.notice == MASTER_NOTICE_NONE);
         let after = AscMaster {
             level: level(-20.0),
             offset: moved.offset,

@@ -340,6 +340,11 @@ extern "C" {
 #define ASC_MASTER_ARRIVAL_SAME 2          /* a start on the output of the last stop, under SYSTEM_VOLUME then and now */
 #define ASC_MASTER_ARRIVAL_CHANGED 3       /* another output, or another model before */
 
+/* The one-time notice of an arrival (S507). */
+#define ASC_MASTER_NOTICE_NONE 0
+#define ASC_MASTER_NOTICE_LOWER_NUMBER 1 /* the system volume shows a lower number and sounds the same */
+#define ASC_MASTER_NOTICE_SILENT 2       /* the other speakers are silent: the output is muted or at 0 */
+
 /* What asc_calibration_estimate found (AscCalibration.status). */
 #define ASC_CALIBRATION_ACCEPTED 0       /* offset_ms is the new offset */
 #define ASC_CALIBRATION_TOO_SHORT 1      /* under the signal plus 100 ms, or the signal isn't the rate's */
@@ -1368,6 +1373,7 @@ typedef struct AscMasterArrival {
     double old_master;     /* the in-app master before the update, 0 to 100; for UPDATE only */
     AscSavedMaster saved;  /* for SAME and CHANGED */
     AscMasterLevel found;  /* the output's volume as found */
+    bool muted;            /* the output was found muted; counts only for the notice */
     double lowest_db;      /* the output's lowest level above position 0; the fold stops there */
     bool folded;           /* the output was settled before */
     bool has_row;          /* it was ever heard through its own row; false when first met or only played direct */
@@ -1389,7 +1395,7 @@ typedef struct AscMasterSettled {
     AscSavedMaster saved;    /* what the host keeps from here, `last` of the next asc_master_saved */
     bool has_row;            /* the output's row becomes `row` */
     double row;
-    bool notice;             /* show the one-time notice */
+    uint32_t notice;         /* ASC_MASTER_NOTICE_...: which one-time notice to show */
 } AscMasterSettled;
 
 /* The model: `readable` says the default output's volume can be read, `stand_in` that a silent output took its place. */

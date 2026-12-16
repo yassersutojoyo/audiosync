@@ -136,7 +136,12 @@ impl Master {
         let zero = self.level.is_zero();
         SavedMaster {
             offset: self.offset,
-            gain_db: if zero { last.gain_db } else { self.gain_db() },
+            // A held gain was never heard.
+            gain_db: if zero || self.held {
+                last.gain_db
+            } else {
+                self.gain_db()
+            },
             position: self.level.position,
             silent: zero || self.held,
         }
@@ -184,6 +189,8 @@ pub enum Before {
 pub struct Arrival {
     pub before: Before,
     pub found: Level,
+    /// The output was found muted; it counts only for the notice.
+    pub muted: bool,
     /// The output's lowest level above position 0, in dB.
     pub lowest_db: f64,
     /// This output went through [`settle`](Arrival::settle) before.
@@ -202,6 +209,18 @@ pub enum Lower {
     Zero,
 }
 
+/// The one-time notice of an arrival (S507).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notice {
+    #[default]
+    None,
+    /// The system volume shows a lower number and sounds the same.
+    LowerNumber,
+    /// The other speakers are silent, since the output is muted or at
+    /// position 0 at the first start after the update.
+    Silent,
+}
+
 /// What an arrival leaves. The output counts as folded from here on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settled {
@@ -213,8 +232,7 @@ pub struct Settled {
     pub saved: SavedMaster,
     /// The output's new row, or `None` to leave it.
     pub row: Option<f64>,
-    /// Show the one-time notice (S507).
-    pub notice: bool,
+    pub notice: Notice,
 }
 
 /// Slack for float error when a position is rounded down.
@@ -295,10 +313,6 @@ impl Arrival {
             (Before::FreshInstall, _) => Offset::default(),
             (Before::Same(saved), _) => saved.offset,
             (_, Some(gain)) if !level.is_zero() => at(gain, level.db),
-            (Before::Update { .. }, None) if level.is_zero() && !self.found.is_zero() => {
-                let row = self.folding_row().filter(|row| *row > 0.0);
-                at(0.0, self.found.db + row.map_or(0.0, position_db))
-            }
             // No level to keep: the others never come in above the slider's own.
             _ => Offset::default(),
         };
@@ -314,7 +328,9 @@ impl Arrival {
             (Before::Same(_), _) => None,
             (Before::FreshInstall, _) => Some(100.0),
             (_, Some(target)) if !level.is_zero() && target < level.db - DB_SLACK => {
-                Some((master_for_gain(target - level.db) + ROUND_SLACK).floor())
+                // Row 0 would silence the output.
+                let row = (master_for_gain(target - level.db) + ROUND_SLACK).floor();
+                Some(row.max(1.0))
             }
             (_, Some(_)) => (self.row != Some(0.0)).then_some(100.0),
             _ => {
@@ -343,8 +359,15 @@ impl Arrival {
             held,
             saved: master.saved(last),
             row,
-            notice: self.target_db().is_some()
-                && (level.is_zero() || level.db < self.found.db - DB_SLACK),
+            notice: if matches!(self.before, Before::Update { .. })
+                && (self.muted || level.is_zero())
+            {
+                Notice::Silent
+            } else if self.target_db().is_some() && level.db < self.found.db - DB_SLACK {
+                Notice::LowerNumber
+            } else {
+                Notice::None
+            },
         })
     }
 }

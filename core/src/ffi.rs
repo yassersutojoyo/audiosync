@@ -1569,6 +1569,12 @@ mod tests {
                 "ASC_MASTER_ARRIVAL_CHANGED",
                 MASTER_ARRIVAL_CHANGED.to_string(),
             ),
+            ("ASC_MASTER_NOTICE_NONE", MASTER_NOTICE_NONE.to_string()),
+            (
+                "ASC_MASTER_NOTICE_LOWER_NUMBER",
+                MASTER_NOTICE_LOWER_NUMBER.to_string(),
+            ),
+            ("ASC_MASTER_NOTICE_SILENT", MASTER_NOTICE_SILENT.to_string()),
             ("ASC_CALIBRATION_ACCEPTED", CALIBRATION_ACCEPTED.to_string()),
             (
                 "ASC_CALIBRATION_TOO_SHORT",
