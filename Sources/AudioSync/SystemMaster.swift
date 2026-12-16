@@ -203,7 +203,7 @@ final class SystemMaster {
     /// headphone jack changes the source and the volume in either order.
     private struct Swap {
         let id: Int
-        let last: MasterMemory.Last?
+        var last: MasterMemory.Last?
         let levels: [Double]
         /// The balance and the waiting fold of the output then, which the change may have touched.
         let balance: [Double]?
@@ -218,6 +218,10 @@ final class SystemMaster {
     /// The data source changed, and its volume may still follow.
     private var afterSwap: Swap?
     private var swaps = 0
+    /// The mute ended, or the data source changed, within `settleTime`: the
+    /// jack's two sources may each have a mute of their own.
+    private var recent: [Recent: Int] = [:]
+    private enum Recent { case unmute, jack }
     /// How long Core Audio may take, in seconds, to report one change after another.
     private static let settleTime = 0.5
     /// How long a write may take to show; one that shows later counts as the user's.
@@ -324,6 +328,10 @@ final class SystemMaster {
         let sameOutput = next?.isSame(as: output) ?? (output == nil)
         let before = reading?.levels
         let oldKey = output?.key
+        let isJack = !sameOutput && next?.uid == output?.uid
+        let wasMuted = reading?.muted == true || (isJack && recent[.unmute] != nil)
+        let isReplugged = sameOutput && next?.device != output?.device
+        if !sameOutput, !isJack { recent = [:] }
         if !sameOutput {
             queued = nil
             closeFold()
@@ -343,10 +351,10 @@ final class SystemMaster {
             }
         }
         let wasReadable = reading != nil
-        let swapped = !sameOutput && next?.uid == output?.uid
         output = next
-        let now = read()
-        if swapped, let now, now.levels == before {
+        let now = read(mutedBefore: sameOutput && wasMuted)
+        if isJack { note(.jack) }
+        if isJack, let now, now.levels == before {
             if let beforeSwap, beforeSwap.levels == now.levels {
                 if !beforeSwap.inFold { undo(beforeSwap, oldKey) }
             } else if streaming {
@@ -354,8 +362,13 @@ final class SystemMaster {
             }
         }
         if !sameOutput { beforeSwap = nil }
-        if let now, sameOutput, wasReadable { return take(now) }
+        if let now, sameOutput, wasReadable {
+            take(now)
+            if isReplugged, wasMuted, !now.muted { hold() }
+            return
+        }
         if now == nil { closeFold() }
+        if wasMuted { hold() }
         reading = now
         if let next, !sameOutput, written[next.key] != nil { noteWrite() }
         if let now, let next, memory.balances[next.key] == nil { learnBalance(now) }
@@ -363,6 +376,35 @@ final class SystemMaster {
         // Off, only the master's own value moves over; K waits for the next start.
         if streaming || (now == nil && next != nil && memory.last?.systemVolume == true) { arrive() }
         host.changed()
+    }
+
+    /// The output that goes was muted, so the others stay silent until the
+    /// user's next move (S506).
+    private func hold() {
+        held = true
+        afterSwap?.last?.silent = true
+        guard memory.last != nil else { return }
+        memory.last?.silent = true
+        host.save(memory)
+        host.changed()
+    }
+
+    /// The user moved the master or unmuted.
+    private func endHold() {
+        held = false
+        guard !streaming, let reading, reading.position > 0, memory.last?.silent == true,
+              memory.last?.gainDb != nil else { return }
+        memory.last?.silent = false
+        host.save(memory)
+    }
+
+    private func note(_ event: Recent) {
+        swaps += 1
+        let id = swaps
+        recent[event] = id
+        after(Self.settleTime) { [weak self] in
+            if self?.recent[event] == id { self?.recent[event] = nil }
+        }
     }
 
     /// Core Audio's service restarted and dropped its listeners (S335).
@@ -417,12 +459,13 @@ final class SystemMaster {
             return follow(swapped)
         }
         // A device that doesn't answer for a moment keeps its level; one that is gone stops being the default.
-        guard let now = read() else { return }
+        guard let now = read(mutedBefore: reading?.muted == true) else { return }
         take(now)
     }
 
     private func take(_ now: Reading) {
         guard let before = reading, now != before else { return }
+        if before.muted, !now.muted { note(.unmute) }
         let mayBeOwn = isAsked(now) && !askedShown
         if isAsked(now) { askedShown = true }
         if let fold {
@@ -449,7 +492,8 @@ final class SystemMaster {
         // A press of mute on an output without one goes to 0, and is no move.
         let isMute = asked == 0 && zip(now.levels, before.levels).allSatisfy { $0 <= 1e-4 || abs($0 - $1) <= 1e-4 }
         let moved = !isMute && abs(now.position - before.position) > 1e-4
-        if moved || (before.muted && !now.muted) { held = false }
+        let isUnmuted = before.muted && !now.muted
+        if recent[.jack] == nil ? moved || isUnmuted : moved && streaming { endHold() }
         noteShown()
         if streaming { remember() }
         if swap != nil {
@@ -466,7 +510,7 @@ final class SystemMaster {
             return gain
         }
         // Where it can't be told from the user's own move, the quieter one counts.
-        if streaming, !swap.mayBeOwn || gain(swap.last) < gain(memory.last) { memory.last = swap.last }
+        if !swap.mayBeOwn || gain(swap.last) < gain(memory.last) { memory.last = swap.last }
         if let key { memory.balances[key] = swap.balance }
         host.save(memory)
     }
@@ -482,13 +526,14 @@ final class SystemMaster {
         return swap
     }
 
-    private func read() -> Reading? {
+    /// `mutedBefore`: what counts while the mute doesn't answer.
+    private func read(mutedBefore: Bool = false) -> Reading? {
         guard let device = output?.device, !controls.volume.isEmpty else { return nil }
         let volume = controls.read(device, access)
         let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
         guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
               position <= 0 || db.isFinite else { return nil }
-        return Reading(position: position, db: db, muted: volume.muted == true, levels: levels)
+        return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
     }
 
     // MARK: The user's moves
@@ -515,8 +560,7 @@ final class SystemMaster {
             if write(levels, device) { wrote = true } else { asked = nil }
         }
         // A press of mute is no move that ends the held silence.
-        if wrote, level > 0 || source != .mute { held = false }
-        wroteByUser(now)
+        wroteByUser(now, endsHold: wrote && (level > 0 || source != .mute))
         return true
     }
 
@@ -581,8 +625,7 @@ final class SystemMaster {
             }
             return
         }
-        if write(mute: false, device) { held = false }
-        wroteByUser(now)
+        wroteByUser(now, endsHold: write(mute: false, device))
     }
 
     private func heard(_ level: Double) {
@@ -591,8 +634,9 @@ final class SystemMaster {
         memory.lastHeard = level
     }
 
-    private func wroteByUser(_ before: Reading) {
-        reading = read() ?? before
+    private func wroteByUser(_ before: Reading, endsHold: Bool) {
+        reading = read(mutedBefore: before.muted) ?? before
+        if endsHold { endHold() }
         noteShown()
         if asked != nil {
             let write = writes
@@ -664,7 +708,18 @@ final class SystemMaster {
         guard fold != nil else { return }   // a listener showed it already
         let now = read()
         if !wrote || now.map(arriving.isShown) == true { return settle(arriving, now) }
+        keepAsThrough(arriving)
         after(Self.lateTime) { [weak self] in self?.giveUp(arriving.id) }
+    }
+
+    /// The write is on its way, so AudioSync killed from here on must not fold again.
+    private func keepAsThrough(_ fold: Fold) {
+        let settled = asc_master_settle(fold.arrival, true, fold.target.level)
+        guard settled.settled else { return }
+        memory.folded.insert(fold.output.uid)
+        memory.fresh = false
+        keep(settled.saved, fold.output)
+        if settled.has_row { host.setRow(fold.output.uid, settled.row) }
     }
 
     /// The output had its time: what it shows now counts.
