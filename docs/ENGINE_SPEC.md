@@ -4829,6 +4829,7 @@ The Mac (logic suite):
 | the_first_start_after_the_update_says_once_that_the_number_is_lower (`desktop/src/adapter.rs`) | S507 |
 | a_silent_master_says_why_in_both_windows_and_unmutes_the_computer (`desktop/src/view.rs`) | S496, S500, S507 |
 | every_row_says_what_the_master_does_to_it (`desktop/src/view.rs`) | S493, S494, S500, S505 |
+| a_long_master_note_wraps_on_the_flyouts_rows_and_zones (`desktop/src/view.rs`) | S493 |
 | a_preset_without_a_master_leaves_it_out_of_its_summary (`desktop/src/view.rs`) | S503 |
 | a_fold_a_driver_rounds_up_takes_one_step_more_and_stops_at_the_lowest (`desktop/src/audio/wasapi/volume.rs`) | S502 |
 | a_written_slider_reads_back_as_predicted_and_in_the_db_of_its_channel_volume (`desktop/src/audio/pipewire/graph.rs`) | S499, S496 |

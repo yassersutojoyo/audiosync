@@ -17816,6 +17816,46 @@ pub(crate) mod tests {
         assert!(heights.iter().all(|h| *h == 36.0), "{heights:?}");
     }
 
+    // covers: S493
+    #[test]
+    fn a_long_master_note_wraps_on_the_flyouts_rows_and_zones() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = app_over(MockBackend::new());
+        let long = "Silent while the computer is muted, ".repeat(2);
+        let notes = ["Silent", long.as_str()];
+        let speakers = notes.map(|note| SpeakerItem {
+            id: note.into(),
+            name: "Kitchen".into(),
+            master_note: note.into(),
+            ..SpeakerItem::default()
+        });
+        let zones = notes.map(|note| ZoneItem {
+            id: note.into(),
+            name: "Downstairs".into(),
+            master_note: note.into(),
+            ..ZoneItem::default()
+        });
+        app.flyout.set_this_pc(ModelRc::default());
+        app.flyout
+            .set_speakers(ModelRc::new(VecModel::from(speakers.to_vec())));
+        app.flyout
+            .set_zones(ModelRc::new(VecModel::from(zones.to_vec())));
+        app.flyout.show().expect("the flyout shows headless");
+        draw_frames();
+        let height = app.fit_flyout(2000.0);
+        app.flyout
+            .window()
+            .set_size(slint::LogicalSize::new(300.0, height));
+        draw_frames();
+        for kind in ["FlyoutRow", "FlyoutZoneHeader"] {
+            let heights: Vec<f32> = ElementHandle::find_by_element_type_name(&app.flyout, kind)
+                .map(|row| row.size().height)
+                .collect();
+            assert_eq!(heights.len(), 2, "{kind}");
+            assert!(heights[1] >= heights[0] + 10.0, "{kind}: {heights:?}");
+        }
+    }
+
     /// The tray panel with no speakers spaces its volume and buttons as the
     /// Mac panel (MenuBar.swift:1730-1771).
     #[test]
