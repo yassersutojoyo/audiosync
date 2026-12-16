@@ -27,6 +27,9 @@ pub struct StoredMaster {
     /// 0 to 1.
     pub position: f64,
     pub silent: bool,
+    /// Saved before the fold's write was read back, which a device may have
+    /// rounded (S502).
+    pub fold_unread: bool,
     /// The outputs whose row was folded into their system volume (S502).
     pub folded: BTreeSet<String>,
     /// The one-time notice was shown (S507).
@@ -63,6 +66,7 @@ impl StoredMaster {
         self.gain_db = saved.gain_db.is_finite().then_some(saved.gain_db);
         self.position = saved.position;
         self.silent = saved.silent;
+        self.fold_unread = false;
     }
 
     /// Without the values no session can have written.

@@ -2320,6 +2320,7 @@ mod tests {
                 gain_db: Some(-12.25),
                 position: 0.38,
                 silent: true,
+                fold_unread: true,
                 folded: BTreeSet::from(["cx".to_owned()]),
                 notice_shown: true,
             }),

@@ -230,6 +230,7 @@ impl SystemMaster {
             && (!stored.silent || live.master.held || !live.is_silent())
         {
             stored.position = live.master.level.position;
+            stored.fold_unread = false;
         }
     }
 
@@ -492,11 +493,15 @@ impl<D: Driver> Controller<D> {
     ) {
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
+        let unread = state
+            .stored
+            .as_ref()
+            .is_some_and(|stored| stored.fold_unread);
         // After a kill the level of a fold isn't read back yet: it is at the
         // anchor, rounded by the device.
         let folded = |saved: SavedMaster, db: f64| {
             let off = db - saved.offset.anchor_db;
-            saved.position > 0.0 && off > -1.0 && off < 0.25
+            unread && off > -1.0 && off < 0.25
         };
         // Moved while AudioSync was off (S506).
         let mut moved = false;
@@ -695,6 +700,7 @@ impl<D: Driver> Controller<D> {
         let through = self.system_master.fold.map(|fold| fold.target);
         if let Some(settled) = through.and_then(|target| arrival.settle(Some(target))) {
             stored.keep(settled.saved);
+            stored.fold_unread = true;
             row = settled.row.unwrap_or(row);
         }
         let Some(saver) = &mut self.system_master.fold_saver else {
