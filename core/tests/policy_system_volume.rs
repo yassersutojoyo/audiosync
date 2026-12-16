@@ -448,7 +448,7 @@ fn a_first_start_found_at_0_moves_the_row_to_100_and_keeps_the_old_masters_gain(
     };
     assert_eq!(found(27.0).lower(), None);
     let settled = found(27.0).settle(None).unwrap();
-    assert_eq!((settled.row, settled.notice), (Some(100.0), Notice::None));
+    assert_eq!((settled.row, settled.notice), (Some(100.0), Notice::Silent));
 
     // Headphones at -20 dB, then one step up: the old master's gain, not full.
     let headphones = |saved| {

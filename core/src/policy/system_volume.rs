@@ -189,6 +189,8 @@ pub enum Before {
 pub struct Arrival {
     pub before: Before,
     pub found: Level,
+    /// The output was found muted; it counts only for the notice.
+    pub muted: bool,
     /// The output's lowest level above position 0, in dB.
     pub lowest_db: f64,
     /// This output went through [`settle`](Arrival::settle) before.
@@ -207,6 +209,18 @@ pub enum Lower {
     Zero,
 }
 
+/// The one-time notice of an arrival (S507).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Notice {
+    #[default]
+    None,
+    /// The system volume shows a lower number and sounds the same.
+    LowerNumber,
+    /// The other speakers are silent, since the output is muted or at
+    /// position 0 at the first start after the update.
+    Silent,
+}
+
 /// What an arrival leaves. The output counts as folded from here on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settled {
@@ -218,8 +232,7 @@ pub struct Settled {
     pub saved: SavedMaster,
     /// The output's new row, or `None` to leave it.
     pub row: Option<f64>,
-    /// Show the one-time notice (S507).
-    pub notice: bool,
+    pub notice: Notice,
 }
 
 /// Slack for float error when a position is rounded down.
@@ -346,8 +359,15 @@ impl Arrival {
             held,
             saved: master.saved(last),
             row,
-            notice: self.target_db().is_some()
-                && (level.is_zero() || level.db < self.found.db - DB_SLACK),
+            notice: if matches!(self.before, Before::Update { .. })
+                && (self.muted || level.is_zero())
+            {
+                Notice::Silent
+            } else if self.target_db().is_some() && level.db < self.found.db - DB_SLACK {
+                Notice::LowerNumber
+            } else {
+                Notice::None
+            },
         })
     }
 }
