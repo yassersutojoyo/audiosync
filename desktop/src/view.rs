@@ -996,6 +996,13 @@ const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
 #[cfg(all(windows, not(test)))]
 const LEAVING_RETRY: Duration = Duration::from_millis(20);
 
+#[cfg(all(windows, not(test)))]
+thread_local! {
+    /// Whether [`follow_outputs_in`] is already due, so a burst of notices
+    /// shares one check.
+    static FOLLOW_DUE: Cell<bool> = const { Cell::new(false) };
+}
+
 /// Runs on Windows' device notice thread: has the UI thread start and stop
 /// the copies a new default output asks for (S470).
 #[cfg(all(windows, not(test)))]
@@ -1005,7 +1012,11 @@ fn deliver_output_change() {
 
 #[cfg(all(windows, not(test)))]
 fn follow_outputs_in(wait: Duration) {
+    if FOLLOW_DUE.replace(true) {
+        return;
+    }
     Timer::single_shot(wait, || {
+        FOLLOW_DUE.set(false);
         VOLUME_KEY_APP.with(|app| {
             with_app(&app.borrow(), |app| {
                 // Busy only inside a nested loop; the next poll takes it then.
