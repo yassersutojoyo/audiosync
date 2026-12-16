@@ -21197,6 +21197,8 @@ do {
             var position: Double
             var muted = false
             var low = -64.5
+            /// Position 0 reads as minus infinity rather than `low`.
+            var infiniteAtZero = false
             var hasVolume = true
             /// Every write answers with an error and changes nothing.
             var refuses = false
@@ -21234,7 +21236,9 @@ do {
             return write(device, DeviceVolumeControl(part: .volume, element: element), 1 - db / low)
         }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
-            outputs[device].flatMap { $0.hasVolume ? $0.low * (1 - scalar) : nil }
+            outputs[device].flatMap {
+                $0.hasVolume ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
+            }
         }
 
         /// A change from anywhere, which Core Audio reports.
@@ -21470,6 +21474,19 @@ do {
         mac.change(41) { $0.position = 0.5 }
         check(app.master.silence == nil && app.others > 0, "system master: raising an output found at 0 brings the others in",
               "\(app.others)")
+    }
+
+    // covers: S500, S502 (an output that gives minus infinity at position 0)
+    do {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.infiniteAtZero = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && app.rows["built-in"] == 100 && near(app.others, 27),
+              "system master: an output with no lowest dB is lowered like any other", "\(app.rows) \(app.others)")
+        mac.change(41) { $0.position = 0 }
+        check(app.others == 0 && app.master.shown == 0 && app.master.silence == .atZero,
+              "system master: its position 0 silences every speaker", "\(app.others)")
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
