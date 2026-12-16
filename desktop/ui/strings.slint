@@ -6,7 +6,7 @@
 // English only for now. @tr marks each string for Slint's gettext translation
 // when a second language is added.
 
-import { ProductKind, SpeakerKind, Availability, AirPlayProblem, CastList, CastProblem, CastState, DeviceVolumeHint, GuidePage, NoticeKind, PinPhase, RowState, SpeakerGroup, SpeakerItem, UpdateButton } from "types.slint";
+import { ProductKind, SpeakerKind, Availability, AirPlayProblem, CastList, CastProblem, CastState, DeviceVolumeHint, GuidePage, NoticeKind, PinPhase, RowState, SpeakerGroup, SpeakerItem, UpdateButton, MasterSilent } from "types.slint";
 
 export global Strings {
     // The sender's AirPlay 2 session limit, set from Rust (AIRPLAY2_SESSIONS).
@@ -79,6 +79,34 @@ export global Strings {
     out property <string> master-volume: @tr("Master volume");
     out property <string> mute-master: @tr("Mute Master Volume");
     out property <string> unmute-master: @tr("Unmute Master Volume");
+    // Under the master volume where it is the computer's: why speakers are
+    // silent.
+    public pure function master-silent(silent: MasterSilent) -> string {
+        if silent == MasterSilent.muted {
+            return Platform.os == OperatingSystemType.linux ? @tr("System volume is muted, so every speaker is silent.") : @tr("Muted in Windows, so every speaker is silent.");
+        }
+        if silent == MasterSilent.zero {
+            return Platform.os == OperatingSystemType.linux ? @tr("System volume is 0%, so every speaker is silent. Raise Master to hear them.") : @tr("Windows volume is 0%, so every speaker is silent. Raise Master to hear them.");
+        }
+        if silent == MasterSilent.waiting {
+            return @tr("Other speakers are silent until you move Master.");
+        }
+        return "";
+    }
+    // The same on another speaker's row.
+    public pure function silent-note(silent: MasterSilent) -> string {
+        if silent == MasterSilent.muted {
+            return @tr("Silent while the computer is muted");
+        }
+        if silent == MasterSilent.zero {
+            return @tr("Silent while Master is at 0");
+        }
+        if silent == MasterSilent.waiting {
+            return @tr("Silent until you move Master");
+        }
+        return "";
+    }
+    out property <string> unmute-computer: @tr("Unmute");
     out property <string> dismiss-all-notices: @tr("Dismiss All");
     out property <string> notices: @tr("Notices");
     // The button on the double-audio notice that opens its guide.
@@ -796,6 +824,13 @@ export global Strings {
         return @tr("AudioSync couldn't read your AirPlay pairings, so paired speakers ask for a code again. The old file is kept as {}.", file);
     }
 
+    // Shown once: the master is the computer's volume from now on (S507).
+    public pure function notice-master-lower-number(before: int, now: int) -> string {
+        return @tr("Master is your computer's volume now, so it reads {} instead of {}. It sounds the same.", now, before);
+    }
+    out property <string> notice-master-starts-muted: @tr("Master is your computer's volume now. Your computer is muted, so every speaker is silent until you unmute it.");
+    out property <string> notice-master-starts-at-zero: @tr("Master is your computer's volume now. It is at 0, so every speaker is silent until you raise it.");
+
     // A speaker that couldn't start was turned off.
     public pure function notice-speaker-failed(speaker: string) -> string {
         return @tr("{} couldn't start, so it's off.\nClose any app using it, then turn it on again.", speaker);
@@ -1303,6 +1338,9 @@ export global Strings {
         if kind == NoticeKind.pairings-kept-aside {
             return @tr("pairings unreadable, copy kept");
         }
+        if kind == NoticeKind.master {
+            return @tr("Master is your computer's volume");
+        }
         if kind == NoticeKind.no-sound-output {
             return @tr("no sound output");
         }
@@ -1456,6 +1494,9 @@ export global Strings {
     public pure function speaker-note(item: SpeakerItem) -> string {
         if item.state == RowState.taken {
             return root.in-use-by-another-device;
+        }
+        if item.silent != MasterSilent.none {
+            return root.silent-note(item.silent);
         }
         if item.cast && root.cast-note(item.cast-state, item.muted, item.cast-group-note) != "" {
             return root.cast-note(item.cast-state, item.muted, item.cast-group-note);
@@ -2325,7 +2366,11 @@ export global Strings {
     }
 
     // A row's second line in the Presets list: what the preset holds.
+    // `master` is negative for one saved without a master (S503).
     public pure function preset-summary(speakers: int, master: int) -> string {
+        if master < 0 {
+            return speakers == 1 ? @tr("{} speaker", speakers) : @tr("{} speakers", speakers);
+        }
         if speakers == 1 {
             return @tr("{} speaker, master {}%", speakers, master);
         }

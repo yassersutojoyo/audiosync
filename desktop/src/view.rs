@@ -27,6 +27,7 @@ use audiosync_core::policy::device_volume::Hint;
 use audiosync_core::policy::master_mute::MasterUnmute;
 use audiosync_core::policy::presets::new_preset_name;
 use audiosync_core::policy::speakers::MAX_NOTICES;
+use audiosync_core::policy::speakers::SpeakerKey;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, Timer, TimerMode, VecModel};
 
 mod cast_address;
@@ -35,6 +36,7 @@ mod password;
 use crate::ambient::{self, Driver as AmbientDriver};
 use crate::audio::backend::AirPlayGroupKind;
 use crate::audio::calibration::{self, Failure, Missing, Phase, Step, Which};
+use crate::audio::system_master::MasterSilence;
 use crate::backdrop::Frame;
 use crate::debug_log::DebugLog;
 use crate::guide::{self, Guide, GuideStep, SettingsPage};
@@ -56,9 +58,9 @@ use crate::{
     AboutDialog, AirPlayProblem, AmbientLook, AmbientStrand, AmbientStrip, Availability,
     CalibrationRowItem, CastList, CastProblem, CastSheet, CastState, DeviceVolumeHint,
     EqualizerWindow, Fold, GuidePage, GuideStepItem, GuideWindow, HiddenItem, IconLook,
-    KeyboardFocus, LeftOutItem, MainControl, MainWindow, MixAppItem, Motion, NameField, NoticeItem,
-    NoticeKind, OutgoingSong, Palette, PasswordDialog, PinDialog, PinPhase, PresetItem,
-    ProductKind, RowPart, RowState, ScreenReader, SlideLook, SourceLook, SourceRowKind,
+    KeyboardFocus, LeftOutItem, MainControl, MainWindow, MasterSilent, MixAppItem, Motion,
+    NameField, NoticeItem, NoticeKind, OutgoingSong, Palette, PasswordDialog, PinDialog, PinPhase,
+    PresetItem, ProductKind, RowPart, RowState, ScreenReader, SlideLook, SourceLook, SourceRowKind,
     SpeakerGroup, SpeakerItem, SpeakerKind, StatusPop, Strings, Tokens, TrackMotion, TrayFlyout,
     UpdateButton, ZoneChoice, ZoneItem, ZoneNameDialog, ZoneTarget, speaker_names,
 };
@@ -964,10 +966,44 @@ pub struct App {
     volume_key_hook: RefCell<Option<crate::volume_keys::KeyHook>>,
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(not(test))]
 thread_local! {
-    /// The app the keyboard hook's keys go to.
-    static VOLUME_KEY_APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
+    /// The app the audio threads' reports go to.
+    static NOTIFIED_APP: RefCell<Weak<App>> = const { RefCell::new(Weak::new()) };
+}
+
+/// A volume change waits for the UI thread, which takes every change so far
+/// at once.
+#[cfg(not(test))]
+static VOLUME_CHANGE_WAITS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// Runs on the audio system's thread after a volume change: the other
+/// speakers follow it at once rather than at the next poll (S501).
+#[cfg(not(test))]
+fn deliver_volume_change() {
+    use std::sync::atomic::Ordering;
+    if VOLUME_CHANGE_WAITS.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let sent = slint::invoke_from_event_loop(|| {
+        VOLUME_CHANGE_WAITS.store(false, Ordering::Release);
+        NOTIFIED_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                // Not while the backend is away starting; its poll follows.
+                let changed = app
+                    .backend
+                    .try_borrow_mut()
+                    .is_some_and(|mut backend| backend.follow_volumes());
+                if changed {
+                    app.refresh();
+                }
+            });
+        });
+    });
+    if sent.is_err() {
+        VOLUME_CHANGE_WAITS.store(false, Ordering::Release);
+    }
 }
 
 /// Runs on Windows' audio session thread: hands the new session to the UI
@@ -975,7 +1011,7 @@ thread_local! {
 #[cfg(all(windows, not(test)))]
 fn deliver_new_session() {
     let _ = slint::invoke_from_event_loop(|| {
-        VOLUME_KEY_APP.with(|app| {
+        NOTIFIED_APP.with(|app| {
             with_app(&app.borrow(), |app| {
                 // Busy only inside a nested loop; the next poll takes it then.
                 if let Some(mut backend) = app.backend.try_borrow_mut() {
@@ -990,7 +1026,7 @@ fn deliver_new_session() {
 #[cfg(all(windows, not(test)))]
 fn deliver_volume_key(key: VolumeKey) {
     let _ = slint::invoke_from_event_loop(move || {
-        VOLUME_KEY_APP.with(|app| with_app(&app.borrow(), |app| app.volume_key(key)));
+        NOTIFIED_APP.with(|app| with_app(&app.borrow(), |app| app.volume_key(key)));
     });
 }
 
@@ -1488,10 +1524,15 @@ impl App {
         app.main.set_instance_label(
             crate::test_instance::label(crate::test_instance::current()).into(),
         );
+        #[cfg(not(test))]
+        NOTIFIED_APP.with(|slot| *slot.borrow_mut() = Rc::downgrade(&app));
         #[cfg(all(windows, not(test)))]
-        VOLUME_KEY_APP.with(|slot| *slot.borrow_mut() = Rc::downgrade(&app));
-        #[cfg(all(windows, not(test)))]
-        crate::audio::wasapi::on_new_session(deliver_new_session);
+        {
+            crate::audio::wasapi::on_new_session(deliver_new_session);
+            crate::audio::wasapi::on_volume_change(deliver_volume_change);
+        }
+        #[cfg(all(target_os = "linux", not(test)))]
+        crate::audio::pipewire::on_volume_change(deliver_volume_change);
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main
             .global::<Strings>()
@@ -2347,7 +2388,13 @@ impl App {
     /// The master volume's speaker: mutes to 0, or brings back the exact
     /// level a mute press left.
     fn toggle_master_mute(&self) {
-        let master = self.snapshot().master_volume;
+        let state = self.snapshot();
+        let master = state.master_volume;
+        let muted = state.master.silence == MasterSilence::Muted;
+        if state.master.system && (muted || volume_waves(master) > 0) {
+            self.update(|b| b.mute_master(!muted));
+            return;
+        }
         self.master_unmute.borrow_mut().muting(master);
         let muted = volume_waves(master) == 0;
         let target = if muted {
@@ -2997,6 +3044,13 @@ impl App {
                 });
             row.cast_group_note = cast_group_note(&strings, speaker);
             row.group_note = group_note(&strings, speaker);
+            let local = match SpeakerKey::parse(&speaker.id) {
+                Some(SpeakerKey::Local(output)) => Some(output),
+                _ => None,
+            };
+            if row.plays && state.master.silences(local.as_deref()) {
+                row.silent = master_silent(state.master.silence);
+            }
             set_row_status(&strings, &mut row, speaker);
             if let Some(zone) = state.zone_of(&speaker.id) {
                 row.zone_id = zone.id.as_str().into();
@@ -3884,6 +3938,10 @@ impl App {
         let w = weak.clone();
         main.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
         let w = weak.clone();
+        main.on_computer_unmuted(move || {
+            with_app(&w, |app| app.update(|b| b.mute_master(false)));
+        });
+        let w = weak.clone();
         main.on_equalizer_requested(move || with_app(&w, App::show_equalizer));
         let w = weak.clone();
         main.on_now_playing_transport(move |button| {
@@ -4332,6 +4390,10 @@ impl App {
         });
         let w = weak.clone();
         flyout.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
+        let w = weak.clone();
+        flyout.on_computer_unmuted(move || {
+            with_app(&w, |app| app.update(|b| b.mute_master(false)));
+        });
         let w = weak.clone();
         flyout.on_speaker_toggled(move |id| with_app(&w, |app| app.toggle_speaker(&id)));
         let w = weak.clone();
@@ -6185,7 +6247,8 @@ impl WindowState for MainWindow {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_volume_waves(volume_waves(state.master_volume));
+        self.set_master_volume_waves(master_waves(state));
+        self.set_master_silent(master_silent(state.master.silence));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -6213,7 +6276,8 @@ impl WindowState for TrayFlyout {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_volume_waves(volume_waves(state.master_volume));
+        self.set_master_volume_waves(master_waves(state));
+        self.set_master_silent(master_silent(state.master.silence));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -6877,6 +6941,7 @@ pub fn speaker_item(
         // Needs the strings: set by the caller (`App::refresh`).
         cast_group_note: SharedString::default(),
         group_note: SharedString::default(),
+        silent: MasterSilent::None,
         zone_id: SharedString::default(),
         zone_name: SharedString::default(),
         zone_movable: speaker.in_target.is_none(),
@@ -8014,6 +8079,11 @@ fn notice_text(strings: &Strings<'_>, message: &NoticeMessage) -> SharedString {
         NoticeMessage::PairingsKeptAside { file } => {
             strings.invoke_notice_pairings_kept_aside(file.as_str().into())
         }
+        NoticeMessage::MasterLowerNumber { before, now } => {
+            strings.invoke_notice_master_lower_number(*before, *now)
+        }
+        NoticeMessage::MasterStartsMuted => strings.get_notice_master_starts_muted(),
+        NoticeMessage::MasterStartsAtZero => strings.get_notice_master_starts_at_zero(),
         NoticeMessage::NoSoundOutput => strings.get_notice_no_sound_output(),
         NoticeMessage::LaunchAtLoginFailed => strings.get_notice_launch_at_login_failed(),
         NoticeMessage::LaunchAtLoginNotRemoved => strings.get_notice_launch_at_login_not_removed(),
@@ -8121,6 +8191,24 @@ fn preset_left_off(strings: &Strings<'_>, reason: &PresetLeftOff) -> SharedStrin
     }
 }
 
+fn master_silent(silence: MasterSilence) -> MasterSilent {
+    match silence {
+        MasterSilence::None => MasterSilent::None,
+        MasterSilence::Muted => MasterSilent::Muted,
+        MasterSilence::Zero => MasterSilent::Zero,
+        MasterSilence::Held => MasterSilent::Waiting,
+    }
+}
+
+/// The waves on the master's speaker, none while the computer is muted.
+fn master_waves(state: &AppState) -> i32 {
+    if state.master.silence == MasterSilence::Muted {
+        0
+    } else {
+        volume_waves(state.master_volume)
+    }
+}
+
 /// The presets as the Presets card, the Presets row and the flyout list them.
 fn preset_items(state: &AppState) -> Vec<PresetItem> {
     state
@@ -8132,7 +8220,7 @@ fn preset_items(state: &AppState) -> Vec<PresetItem> {
             current: state.current_preset.as_deref() == Some(preset.id.as_str()),
             picked: state.picked_preset.as_deref() == Some(preset.id.as_str()),
             speakers: count(preset.members.len()),
-            master: preset.master,
+            master: preset.master.unwrap_or(-1),
         })
         .collect()
 }
@@ -8228,6 +8316,9 @@ fn notice_title(strings: &Strings<'_>, message: &NoticeMessage) -> SharedString 
         }
         NoticeMessage::SettingsKeptAside { newer: true, .. } => (NoticeKind::SettingsFromNewer, ""),
         NoticeMessage::PairingsKeptAside { .. } => (NoticeKind::PairingsKeptAside, ""),
+        NoticeMessage::MasterLowerNumber { .. }
+        | NoticeMessage::MasterStartsMuted
+        | NoticeMessage::MasterStartsAtZero => (NoticeKind::Master, ""),
         NoticeMessage::NoSoundOutput => (NoticeKind::NoSoundOutput, ""),
         NoticeMessage::LaunchAtLoginFailed => (NoticeKind::LaunchAtLoginFailed, ""),
         NoticeMessage::LaunchAtLoginNotRemoved => (NoticeKind::LaunchAtLoginNotRemoved, ""),
@@ -21399,6 +21490,67 @@ pub(crate) mod tests {
         app.main.invoke_resume_after_sleep_toggled(true);
         assert!(app.main.get_resume_after_sleep());
         assert!(app.snapshot().resume_after_sleep);
+    }
+
+    // covers: S496, S500, S507
+    #[test]
+    fn a_silent_master_says_why_in_both_windows_and_unmutes_the_computer() {
+        use i_slint_backend_testing::ElementHandle;
+        let silences = [
+            (MasterSilence::None, MasterSilent::None),
+            (MasterSilence::Muted, MasterSilent::Muted),
+            (MasterSilence::Zero, MasterSilent::Zero),
+            (MasterSilence::Held, MasterSilent::Waiting),
+        ];
+        for (silence, silent) in silences {
+            let mut backend = MockBackend::new();
+            let first = backend.snapshot().speakers[0].id.clone();
+            Backend::set_master_volume(&mut backend, 64.0);
+            backend.set_speaker_enabled(&first, true);
+            backend.set_running(true);
+            let driven = match SpeakerKey::parse(&first) {
+                Some(SpeakerKey::Local(output)) => output,
+                _ => first.clone(),
+            };
+            backend.set_system_master(Some(&driven), silence);
+            let app = app_over(backend);
+            app.main.show().expect("the main window shows");
+            app.refresh();
+            draw_frames();
+            assert_eq!(app.main.get_master_silent(), silent);
+            assert_eq!(app.flyout.get_master_silent(), silent);
+            let text = app.strings().invoke_master_silent(silent);
+            let line = ElementHandle::find_by_accessible_label(&app.main, &text).next();
+            assert_eq!(line.is_some(), silence != MasterSilence::None);
+            let unmute = || ElementHandle::find_by_accessible_label(&app.main, "Unmute").next();
+            let muted = silence == MasterSilence::Muted;
+            assert_eq!(unmute().is_some(), muted);
+            if muted {
+                assert_eq!(app.main.get_master_volume_waves(), 0);
+                unmute()
+                    .expect("the button")
+                    .invoke_accessible_default_action();
+                assert_eq!(app.snapshot().master.silence, MasterSilence::None);
+                assert_eq!(app.snapshot().master_volume, 64.0, "the number stays");
+                app.main.invoke_master_mute_toggled();
+                assert_eq!(app.snapshot().master.silence, MasterSilence::Muted);
+                assert_eq!(app.snapshot().master_volume, 64.0);
+            }
+        }
+    }
+
+    // covers: S503
+    #[test]
+    fn a_preset_without_a_master_leaves_it_out_of_its_summary() {
+        let mut backend = MockBackend::new();
+        backend.set_system_master(Some("speakers"), MasterSilence::None);
+        let app = app_over(backend);
+        app.save_preset("Evening");
+        let row = app.main.get_presets().row_data(0).expect("a row");
+        assert_eq!(row.master, -1);
+        let strings = app.strings();
+        assert_eq!(strings.invoke_preset_summary(1, -1), "1 speaker");
+        assert_eq!(strings.invoke_preset_summary(3, -1), "3 speakers");
     }
 
     #[test]

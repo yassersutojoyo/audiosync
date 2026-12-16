@@ -772,7 +772,7 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
     assert_eq!(registry.volume_changes(), ["as-a"]);
     assert!(volume_of(&registry, "as-a").muted);
-    registry.unmute("as-a").unwrap();
+    registry.set_mute("as-a", false).unwrap();
     wait();
     assert!(!volume_of(&registry, "as-a").muted);
     registry.set_level("as-a", 0.5).unwrap();

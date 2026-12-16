@@ -7,6 +7,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use audiosync_core::policy::system_volume::{Level, position_db};
+
 use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, ListingNote, form_factor,
@@ -657,6 +659,20 @@ pub fn linear_volume(level: f32) -> f32 {
     level * level * level
 }
 
+/// The slider level a write of `level` reads as.
+pub fn reads_back(level: f32) -> f32 {
+    endpoint_volume(false, &[linear_volume(level)]).level
+}
+
+/// A slider level with its 20 log10 of the channel volume (S499).
+pub fn system_level(level: f32) -> Level {
+    let position = f64::from(level);
+    Level {
+        position,
+        db: position_db(position * 100.0),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,6 +1222,19 @@ mod tests {
         assert!(audio[0].virtual_device);
         assert!(!audio[0].audible());
         assert_eq!(graph.session_pids(&processes), [50, 51, 60, 61]);
+    }
+
+    // covers: S499, S496
+    #[test]
+    fn a_written_slider_reads_back_as_predicted_and_in_the_db_of_its_channel_volume() {
+        for percent in 0..=100_u8 {
+            let level = f32::from(percent) / 100.0;
+            let read = endpoint_volume(false, &[linear_volume(level); 2]).level;
+            assert_eq!(reads_back(level), read);
+            let db = 20.0 * f64::from(linear_volume(level)).log10();
+            let reading = system_level(read);
+            assert!(percent == 0 || (reading.db - db).abs() < 1e-3, "{percent}");
+        }
     }
 
     #[test]

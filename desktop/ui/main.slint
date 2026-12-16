@@ -10,8 +10,8 @@ import { Tokens } from "tokens.slint";
 import { AmbientArt, AmbientLook } from "ambient.slint";
 import { IconLook, IncomingCover, OutgoingSong, SlideLook, SlidLine, TrackMotion } from "track_slide.slint";
 import { Strings } from "strings.slint";
-import { Appearance, CalibrationRowItem, CastList, DeviceVolumeHint, HiddenItem, LeftOutItem, MainControl, MixAppItem, NoticeItem, SourceLook, PresetItem, UpdateButton, RowPart, RowState, SpeakerItem, ZoneItem } from "types.slint";
-import { AirPlayDelayControls, Announcer, MenuDivider, MenuKey, MenuNote, MenuRoom, MenuState, MenuPanel, MenuRepaint, MenuRow, SourceMenuRow, TextField, FadeScrollView, FoldPane, BrandMark, Card, CardTitle, Divider, FocusRing, Fluent, Glyph, Glyphs, IconButton, LevelMeter, ChoiceLine, LinkButton, MarqueeText, MasterVolume, Motion, NoticeStack, OverlayScrollView, PairPicker, PowerSwitch, QuietText, ResizeEdge, ScreenReader, SecondaryText, SmallButton, SpeakerRow, WindowButton, Wordmark, ZoneHeader, ZoneMemberRow, StatusPopover } from "widgets.slint";
+import { Appearance, CalibrationRowItem, CastList, DeviceVolumeHint, HiddenItem, LeftOutItem, MainControl, MixAppItem, NoticeItem, SourceLook, PresetItem, UpdateButton, RowPart, RowState, SpeakerItem, ZoneItem, MasterSilent } from "types.slint";
+import { AirPlayDelayControls, Announcer, MenuDivider, MenuKey, MenuNote, MenuRoom, MenuState, MenuPanel, MenuRepaint, MenuRow, SourceMenuRow, TextField, FadeScrollView, FoldPane, BrandMark, Card, CardTitle, Divider, FocusRing, Fluent, Glyph, Glyphs, IconButton, LevelMeter, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, Motion, NoticeStack, OverlayScrollView, PairPicker, PowerSwitch, QuietText, ResizeEdge, ScreenReader, SecondaryText, SmallButton, SpeakerRow, WindowButton, Wordmark, ZoneHeader, ZoneMemberRow, StatusPopover } from "widgets.slint";
 
 export { AboutDialog } from "about.slint";
 export { EqualizerWindow } from "equalizer.slint";
@@ -3093,6 +3093,7 @@ export component MainWindow inherits Window {
     in property <bool> mix-all-except;
     in property <float> master-volume;
     in property <int> master-volume-waves;
+    in property <MasterSilent> master-silent;
     in property <bool> equalizer-on;
     in property <string> equalizer-curve;
     // The Now Playing card, while a media session counts for the source.
@@ -3223,6 +3224,7 @@ export component MainWindow inherits Window {
     callback mix-mode-selected(bool);
     callback master-volume-changed(float);
     callback master-mute-toggled();
+    callback computer-unmuted();
     callback equalizer-requested();
     // A Now Playing button: 0 Previous, 1 Play or Pause, 2 Next.
     callback now-playing-transport(int);
@@ -3884,7 +3886,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        MasterVolume {
+                        master := MasterVolume {
                             // Past the last digit's bearing, as on the Mac.
                             padding-right: 1px;
                             // The Mac's 6 from the knob at 100 to the number (MainWindow.swift:545).
@@ -3906,6 +3908,16 @@ export component MainWindow inherits Window {
                             }
                             changed(value) => {
                                 root.master-volume-changed(value);
+                            }
+                        }
+
+                        if root.master-silent != MasterSilent.none: MasterSilence {
+                            silent: root.master-silent;
+                            focus-moves => {
+                                master.focus-slider();
+                            }
+                            unmute => {
+                                root.computer-unmuted();
                             }
                         }
                     }

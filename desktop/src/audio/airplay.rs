@@ -1843,6 +1843,12 @@ impl AirPlaySpeakers {
         self.settings.get(id).copied().unwrap_or_default()
     }
 
+    /// Whether speaker `id` was switched on or off or had its volume or delay
+    /// set before (saved ones count).
+    pub fn has_settings(&self, id: &str) -> bool {
+        self.settings.contains_key(id)
+    }
+
     fn entry(&mut self, id: &str) -> &mut Settings {
         self.settings.entry(id.to_owned()).or_default()
     }

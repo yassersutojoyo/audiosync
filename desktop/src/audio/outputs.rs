@@ -483,6 +483,9 @@ pub(crate) const POLL_PERIOD: Duration = Duration::from_millis(500);
 pub struct OutputPolicy {
     settings: BTreeMap<String, OutputSettings>,
     master: f64,
+    /// The output whose own volume the master is, with the master position
+    /// it gets in place of `master` (S494).
+    driven: Option<(String, f64)>,
     /// The zone volume of each endpoint ID in a zone (S249); one not here
     /// is in no zone.
     zones: BTreeMap<String, f64>,
@@ -512,6 +515,7 @@ impl OutputPolicy {
         OutputPolicy {
             settings: BTreeMap::new(),
             master: DEFAULT_MASTER_POSITION,
+            driven: None,
             zones: BTreeMap::new(),
             airplay,
             airplay_adjustment_ms: 0.0,
@@ -764,6 +768,10 @@ impl OutputPolicy {
         }
     }
 
+    pub fn set_driven(&mut self, driven: Option<(String, f64)>) {
+        self.driven = driven;
+    }
+
     /// The master slider position.
     pub fn master(&self) -> f64 {
         self.master
@@ -821,9 +829,13 @@ impl OutputPolicy {
     pub fn params(&self, id: &str) -> OutputParams {
         let settings = self.settings(id);
         let delay_ms = self.hold_back_ms(id);
+        let master = match &self.driven {
+            Some((driven, master)) if driven == id => *master,
+            _ => self.master,
+        };
         OutputParams {
             delay_frames: delay_ms_to_frames(delay_ms, SESSION_RATE).unwrap_or(0),
-            gain: zoned_output_gain(settings.volume, self.zone(id), self.master) as f32,
+            gain: zoned_output_gain(settings.volume, self.zone(id), master) as f32,
         }
     }
 

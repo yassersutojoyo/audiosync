@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use audiosync_core::policy::device_volume::{DeviceVolume, decision_change};
 
-use super::{Controller, Driver, STALL_RETRY_POLLS, label};
+use super::{Controller, Driver, STALL_RETRY_POLLS, VolumeChange, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::routing::EndpointVolume;
 
@@ -103,6 +103,7 @@ impl<D: Driver> Controller<D> {
             .iter()
             .filter(|endpoint| {
                 self.policy.settings(&endpoint.id).enabled
+                    || self.system_master.follows(&endpoint.id)
                     || reference == Some(endpoint.id.as_str())
             })
             .map(|endpoint| endpoint.id.clone())
@@ -180,8 +181,9 @@ impl<D: Driver> Controller<D> {
     /// [`BackendEvent::DeviceVolumeChanged`]; one whose decision changed
     /// gets a line in the log, others none (S201).
     pub(super) fn read_device_volume_changes(&mut self) {
-        for id in self.driver.endpoint_volume_changes() {
-            self.read_device_volume_again(id);
+        for VolumeChange { id, own } in self.driver.endpoint_volume_changes() {
+            self.read_device_volume_again(id.clone());
+            self.follow_master(&id, own);
         }
     }
 
@@ -317,7 +319,7 @@ impl<D: Driver> Controller<D> {
         // A level write that didn't answer leaves Windows audio hung: the
         // unmute would only wait and fail too.
         let level_hung = matches!(&level, Some((_, Err(BackendError::NotResponding))));
-        let unmuted = (fix.unmute && !level_hung).then(|| self.driver.unmute_endpoint(id));
+        let unmuted = (fix.unmute && !level_hung).then(|| self.driver.set_endpoint_mute(id, false));
         self.log.log(|| {
             let mut written = Vec::new();
             if let Some((volume, result)) = &level {
@@ -419,13 +421,18 @@ impl<D: Driver> Controller<D> {
         let Some(reading) = self.device_volumes.reading(id) else {
             return false;
         };
+        // The two are one volume, with the stand-in's slider to move too.
+        if self.system_master.drives(id) {
+            self.move_master(level * 100.0);
+            return true;
+        }
         if !level.is_finite() {
             return false;
         }
         let level = level.clamp(0.0, 1.0);
         // The Mac's order: a level set on a muted output alone stays silent.
         if reading.muted == Some(true) {
-            let _ = self.driver.unmute_endpoint(id);
+            let _ = self.driver.set_endpoint_mute(id, false);
         }
         let result = self.driver.set_endpoint_level(id, level as f32);
         if let Err(error) = &result {

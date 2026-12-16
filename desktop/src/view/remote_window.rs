@@ -556,6 +556,7 @@ impl App {
                             }
                             Action::Delay { id, ms } => backend.set_speaker_delay(&id, ms),
                             Action::AirPlayDelay { ms } => backend.set_airplay_delay(ms),
+                            Action::UnmuteMaster => backend.mute_master(false),
                             Action::Master { volume } => {
                                 backend.set_master_volume_by(volume, MasterSource::Remote);
                             }

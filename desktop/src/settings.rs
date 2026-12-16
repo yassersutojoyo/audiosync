@@ -65,6 +65,7 @@ use crate::audio::default_output::Record as DefaultRecord;
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::default_output::RecordStore;
 use crate::audio::local_volume::LocalVolumes;
+use crate::audio::system_master::StoredMaster;
 use crate::data_folder;
 use crate::remote::RemoteSettings;
 use crate::ui_model::{UpdateRecord, WindowFrame, WindowPlace};
@@ -954,6 +955,10 @@ pub struct Settings {
         deserialize_with = "or_default"
     )]
     pub local_volumes: LocalVolumes,
+    /// The master as the default output's system volume (spec S506); none
+    /// in a file from before it was.
+    #[serde(default, deserialize_with = "master_or_fresh")]
+    pub system_master: Option<StoredMaster>,
     /// The fields this build doesn't know, written back as read so a newer
     /// build's settings survive a downgrade or a restored copy (S212).
     #[serde(flatten)]
@@ -1014,6 +1019,16 @@ where
 {
     let value = serde_json::Value::deserialize(deserializer)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+/// A damaged master is a fresh install's, not an update's: an update would
+/// fold the volume down once more (spec S502).
+fn master_or_fresh<'de, D>(deserializer: D) -> Result<Option<StoredMaster>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).unwrap_or_else(|_| Some(StoredMaster::default())))
 }
 
 pub(crate) fn bool_or_false<'de, D: serde::Deserializer<'de>>(
@@ -1125,6 +1140,7 @@ impl Default for Settings {
             default_output: None,
             app_output: None,
             local_volumes: LocalVolumes::default(),
+            system_master: Some(StoredMaster::default()),
             other_fields: BTreeMap::new(),
         }
     }
@@ -1467,6 +1483,7 @@ impl Settings {
             default_output: self.default_output,
             app_output: self.app_output,
             local_volumes: self.local_volumes.clamped(),
+            system_master: self.system_master.map(StoredMaster::clamped),
             // Capped as every list is, so a damaged file's thousands of stray keys aren't carried on.
             other_fields: self.other_fields.into_iter().take(MAX_ENTRIES).collect(),
         }
@@ -1680,6 +1697,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("default_output", reads::<Option<DefaultRecord>>),
         ("app_output", reads::<Option<AppRecord>>),
         ("local_volumes", reads::<LocalVolumes>),
+        ("system_master", reads::<Option<StoredMaster>>),
     ];
     let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
@@ -2252,6 +2270,7 @@ mod tests {
                 console: "{0.0.0.00000000}.speakers".to_owned(),
                 multimedia: "{0.0.0.00000000}.speakers".to_owned(),
                 silent: "{0.0.0.00000000}.cable".to_owned(),
+                stand_in: None,
             }),
             app_output: Some(AppRecord {
                 silent: crate::audio::app_output::render_interface("{0.0.0.00000000}.cable"),
@@ -2268,6 +2287,17 @@ mod tests {
                 found: BTreeMap::from([("cx".to_owned(), 0.18)]),
                 left: BTreeMap::from([("cx".to_owned(), 0.18)]),
             },
+            system_master: Some(StoredMaster {
+                output: Some("cx".to_owned()),
+                system_volume: true,
+                k_db: -3.0,
+                anchor_db: -9.5,
+                gain_db: Some(-12.25),
+                position: 0.38,
+                silent: true,
+                folded: BTreeSet::from(["cx".to_owned()]),
+                notice_shown: true,
+            }),
             other_fields: BTreeMap::new(),
         }
     }
@@ -2777,6 +2807,7 @@ mod tests {
             default_output,
             app_output,
             local_volumes,
+            system_master,
             release_when_quiet,
             release_minutes,
             other_fields: _,
@@ -2827,6 +2858,7 @@ mod tests {
         assert_ne!(default_output, default.default_output);
         assert_ne!(app_output, default.app_output);
         assert_ne!(local_volumes, default.local_volumes);
+        assert_ne!(system_master, default.system_master);
         assert_ne!(release_when_quiet, default.release_when_quiet);
         assert_ne!(release_minutes, default.release_minutes);
     }
@@ -4215,6 +4247,20 @@ mod tests {
             {"id": "p1", "name": "Evening", "gains_db": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]}]}"#;
         let (read, _) = Settings::from_json(older).expect("read");
         assert_eq!(read.speaker_presets[0].master_volume, Some(100.0));
+    }
+
+    // covers: S506, S507
+    #[test]
+    fn only_a_file_from_before_the_system_master_reads_as_an_update() {
+        let master = |text: &str| Settings::from_json(text).expect("read").0.system_master;
+        assert_eq!(master(r#"{"version": 2, "master_volume": 27}"#), None);
+        assert_eq!(master(r#"{"version": 2, "system_master": null}"#), None);
+        let fresh = Some(StoredMaster::default());
+        assert_eq!(Settings::default().system_master, fresh);
+        for damaged in ["7", "\"loud\"", r#"{"position": "loud"}"#] {
+            let text = format!(r#"{{"version": 2, "system_master": {damaged}}}"#);
+            assert_eq!(master(&text), fresh, "{damaged}");
+        }
     }
 
     // covers: S469

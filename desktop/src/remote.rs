@@ -16,6 +16,7 @@ use audiosync_remote::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::audio::system_master::MasterSilence;
 use crate::now_playing_card::{CardTrack, app_name};
 use crate::ui_model::{
     AppState, Availability, MAX_DELAY_MS, MIN_DELAY_MS, NoticeMessage, SourceKind, Speaker,
@@ -268,6 +269,12 @@ pub fn snapshot(
     State {
         computer_name: computer_name.to_owned(),
         master_volume: volume(state.master_volume),
+        master_silence: match state.master.silence {
+            MasterSilence::None => audiosync_remote::MasterSilence::None,
+            MasterSilence::Muted => audiosync_remote::MasterSilence::Muted,
+            MasterSilence::Zero => audiosync_remote::MasterSilence::Zero,
+            MasterSilence::Held => audiosync_remote::MasterSilence::Held,
+        },
         now_playing: track.map(|track| NowPlaying {
             title: track.title.clone(),
             artist: track.artist.clone(),
@@ -364,6 +371,8 @@ fn zones(state: &AppState, listed_now: &[&Speaker]) -> Vec<RemoteZone> {
 /// One change a command makes, as a control in the window would.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
+    /// Unmutes the computer, whose volume is the master (S496).
+    UnmuteMaster,
     Enable {
         id: String,
         on: bool,
@@ -477,6 +486,7 @@ pub fn actions(
         Command::Master { volume: position } => Ok(vec![Action::Master {
             volume: volume(*position),
         }]),
+        Command::Unmute => Ok(vec![Action::UnmuteMaster]),
         Command::Source { id } => {
             let picked = || {
                 state
@@ -991,6 +1001,7 @@ pub(crate) mod tests {
             mix_apps: Vec::new(),
             mix_all_except: false,
             master_volume: 70.0,
+            master: crate::audio::system_master::MasterView::default(),
             master_unmute: None,
             speakers: vec![
                 desk,
@@ -1521,14 +1532,14 @@ pub(crate) mod tests {
                 name: "Evening".into(),
                 current: true,
                 members: vec!["desk".into()],
-                master: 50,
+                master: Some(50),
             },
             PresetItem {
                 id: "preset:b".into(),
                 name: "Party".into(),
                 current: false,
                 members: vec!["tv".into(), "kitchen".into()],
-                master: 50,
+                master: Some(50),
             },
         ];
         state

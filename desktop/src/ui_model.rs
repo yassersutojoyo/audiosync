@@ -17,7 +17,6 @@ use audiosync_core::policy::presets as policy_presets;
 use audiosync_core::policy::presets::{Preset, Scene, SpeakerNow};
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::compare_names;
-use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{self, ClickAction, MemberKind, Situation, Zone, Zones};
 #[cfg(any(test, feature = "mock-backend"))]
 use audiosync_core::volume;
@@ -29,6 +28,9 @@ use audiosync_core::calibrate_all::{AirPlayMoves, AirPlayShared, Class, EndReaso
 pub use crate::audio::backend::{CastMembers, InTarget, ProductKind};
 use crate::audio::calibration::{Failure, Missing, Phase};
 pub use crate::audio::outputs::MicKind;
+#[cfg(test)]
+use crate::audio::system_master::MasterSilence;
+use crate::audio::system_master::MasterView;
 
 pub use crate::settings::Appearance;
 
@@ -783,6 +785,14 @@ pub enum NoticeMessage {
     /// could be read again, it was kept aside as `file`, in the app's data
     /// folder, before the first write over it.
     PairingsKeptAside { file: String },
+    /// The master became the system volume and reads `now` instead of
+    /// `before` at the same loudness (S507).
+    MasterLowerNumber { before: i32, now: i32 },
+    /// The first start with the system volume as the master found the
+    /// computer muted.
+    MasterStartsMuted,
+    /// The same at volume 0.
+    MasterStartsAtZero,
     /// Windows has no active sound output while an AirPlay or Cast speaker is
     /// on, so apps have nowhere to play and nothing reaches the speaker.
     /// Clears itself once an output is back or no AirPlay or Cast speaker is
@@ -978,7 +988,7 @@ pub fn current_preset(
         on,
         zones: &zones,
         master: state.master_volume,
-        master_model: MasterModel::InAppMaster,
+        master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
     presets
@@ -1006,7 +1016,7 @@ pub fn capture_preset(id: &str, name: &str, state: &AppState) -> Option<Preset> 
         on: &on,
         zones: &zones,
         master: state.master_volume,
-        master_model: MasterModel::InAppMaster,
+        master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
     Some(Preset::capture(id, name, &scene))
@@ -1030,8 +1040,7 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            // Without one a recall leaves the master where it is.
-            master: preset.master.unwrap_or(state.master_volume).round() as i32,
+            master: preset.master.map(|master| master.round() as i32),
         })
         .collect();
 }
@@ -1111,6 +1120,8 @@ pub struct AppState {
     pub mix_all_except: bool,
     /// 0 to 100.
     pub master_volume: f64,
+    /// Whose volume the master is, and why speakers are silent (S493).
+    pub master: MasterView,
     /// The level the master's unmute brings back, as last kept (S489).
     pub master_unmute: Option<f64>,
     /// The speakers listed; a hidden one never is.
@@ -1182,8 +1193,9 @@ pub struct PresetItem {
     pub current: bool,
     /// The stored members' keys, in order.
     pub members: Vec<String>,
-    /// Its master volume, 0 to 100, rounded as the Presets list shows it.
-    pub master: i32,
+    /// Its master volume, 0 to 100, rounded as the Presets list shows it;
+    /// none where a recall leaves the master as it is (S503).
+    pub master: Option<i32>,
 }
 
 /// Calibrate All Speakers (spec S235 to S240): where a run stands and the
@@ -1777,6 +1789,14 @@ pub trait Backend {
     /// [`Backend::set_master_volume`], naming the source for the debug log.
     fn set_master_volume_by(&mut self, volume: f64, _by: MasterSource) {
         self.set_master_volume(volume);
+    }
+    /// Mutes or unmutes the computer where its volume is the master (S496).
+    fn mute_master(&mut self, muted: bool);
+    /// Follows the volume changes the system just reported, and says
+    /// whether anything shown changed (S501).
+    #[cfg_attr(test, allow(dead_code))]
+    fn follow_volumes(&mut self) -> bool {
+        false
     }
     /// Keeps the level the master's unmute brings back, to save it (S489).
     fn keep_master_unmute(&mut self, level: f64);
@@ -2406,6 +2426,7 @@ impl MockBackend {
             ],
             mix_all_except: false,
             master_volume: volume::DEFAULT_MASTER_POSITION,
+            master: MasterView::default(),
             master_unmute: None,
             speakers,
             hidden: Vec::new(),
@@ -2509,6 +2530,17 @@ impl MockBackend {
     /// AirPlay discovery has found nothing for a while: Connected Speakers
     /// shows its note.
     #[cfg(test)]
+    /// The computer's own volume as the master (S493), `silent` for a reason
+    /// or not, and the output it belongs to.
+    pub fn set_system_master(&mut self, output: Option<&str>, silence: MasterSilence) {
+        self.state.master = MasterView {
+            system: true,
+            output: output.map(str::to_owned),
+            silence,
+            notice: None,
+        };
+    }
+
     pub fn set_airplay_none_found(&mut self, on: bool) {
         self.state.airplay_none_found = on;
     }
@@ -2930,6 +2962,14 @@ impl Backend for MockBackend {
         self.state.master_volume = volume::clamp_position(position);
     }
 
+    fn mute_master(&mut self, muted: bool) {
+        self.state.master.silence = if muted {
+            MasterSilence::Muted
+        } else {
+            MasterSilence::None
+        };
+    }
+
     fn keep_master_unmute(&mut self, level: f64) {
         self.state.master_unmute = Some(level);
     }
@@ -3307,7 +3347,8 @@ impl Backend for MockBackend {
                     zones.set_volume(&zone, volume);
                 }
             });
-            if let Some(master) = policy_presets::recall_master(&preset, MasterModel::InAppMaster) {
+            if let Some(master) = policy_presets::recall_master(&preset, self.state.master.model())
+            {
                 self.state.master_volume = master;
             }
             self.state.equalizer.gains_db = preset.gains_db;

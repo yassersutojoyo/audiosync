@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -121,9 +121,19 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Called on the graph thread after each change of a followed output.
+static ON_CHANGE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `notify` called after each change, so the gains follow at once
+/// (S501); only the first call counts.
+#[cfg_attr(test, expect(dead_code, reason = "only the app has a UI thread"))]
+pub fn on_volume_change(notify: fn()) {
+    let _ = ON_CHANGE.set(notify);
+}
+
 /// A change to an output's own volume.
 enum Change {
-    Unmute,
+    Mute(bool),
     Level(f32),
 }
 
@@ -259,8 +269,8 @@ impl Registry {
         self.set_volume(id, Change::Level(level))
     }
 
-    pub fn unmute(&self, id: &str) -> Result<(), BackendError> {
-        self.set_volume(id, Change::Unmute)
+    pub fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
+        self.set_volume(id, Change::Mute(muted))
     }
 }
 
@@ -781,7 +791,7 @@ fn set_volume(
     };
     let node = bound.get(&id).ok_or(BackendError::DeviceGone)?;
     let property = match *change {
-        Change::Unmute => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(false)),
+        Change::Mute(muted) => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(muted)),
         Change::Level(level) => {
             let channels = (*node.channels.borrow()).max(1);
             Property::new(
@@ -883,6 +893,9 @@ fn bind_node(
                             drop(graph);
                             if locked(&shared.watched).contains(&name) {
                                 locked(&shared.volume_changes).insert(name);
+                                if let Some(notify) = ON_CHANGE.get() {
+                                    notify();
+                                }
                             }
                         }
                     }

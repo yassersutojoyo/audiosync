@@ -92,7 +92,6 @@ use audiosync_core::policy::session::{
 };
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::{NoticeSubject, Notices, SpeakerKey, compare_names};
-use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{self, CastLeftOff, MemberKind, Situation, Step, Zone, Zones};
 use audiosync_core::reader::DRIFT_TOLERANCE_MS;
 use audiosync_core::volume::row_level;
@@ -115,6 +114,7 @@ use crate::audio::capture::{WHOLE_SYSTEM_NAME, describe_pair};
 use crate::audio::outputs::{MicKind, unnumbered};
 use crate::audio::routing::{DirectPath, DirectReason};
 use crate::audio::silent_output::{Platform as SilentPlatform, SilentInstall};
+use crate::audio::system_master::MasterNotice;
 use crate::data_folder;
 use crate::debug_log::DebugLog;
 use crate::settings::{
@@ -954,6 +954,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
+        self.audio.set_stored_master(saved.system_master.clone());
         self.audio.set_master_volume(saved.master_volume);
         self.master_unmute = saved.master_unmute;
         // Nothing came before the saved level, so it is both ends.
@@ -1260,7 +1261,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }),
                 _ => None,
             },
-            master_volume: self.audio.master_volume(),
+            master_volume: self.audio.in_app_master(),
             master_unmute: self.master_unmute,
             outputs,
             airplay,
@@ -1320,6 +1321,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             default_output: self.audio.default_output_record(),
             app_output: self.audio.app_output_record(),
             local_volumes: self.audio.local_volumes(),
+            system_master: self.audio.stored_master(),
             other_fields: self.saved.other_fields.clone(),
         }
         .clamped()
@@ -3019,7 +3021,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .log(|| format!("the user recalled preset \"{}\"", preset.name));
         // Before any member goes on, so a speaker that starts plays at the
         // preset's master, its zone level and its own volume.
-        if let Some(master) = presets::recall_master(&preset, MasterModel::InAppMaster) {
+        if let Some(master) = presets::recall_master(&preset, self.audio.master_view().model()) {
             self.set_master_volume_by(master, MasterSource::Preset);
         }
         for (zone, volume) in presets::recall_zone_volumes(&preset, &self.zones) {
@@ -4917,6 +4919,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     NoticeMessage::AirPlayPtpPortsTaken,
                 );
             }
+            BackendEvent::MasterChanged => self.show_master_notice(),
             // The next snapshot shows it; no notice, no focus change (S198).
             BackendEvent::DeviceVolumeChanged { .. } | BackendEvent::HeldOutChanged => {}
             // Told once while the writes keep failing (the backend reports
@@ -4935,6 +4938,26 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     NoticeMessage::PairingsKeptAside { file },
                 );
             }
+        }
+    }
+
+    /// The one-time notice about the master, while there is one (S507).
+    fn show_master_notice(&mut self) {
+        let number = |level: f64| level.round() as i32;
+        let message = match self.audio.master_view().notice {
+            None => {
+                self.notices.clear(&[NoticeSubject::Master]);
+                return;
+            }
+            Some(MasterNotice::LowerNumber { before, now }) => NoticeMessage::MasterLowerNumber {
+                before: number(before),
+                now: number(now),
+            },
+            Some(MasterNotice::Muted) => NoticeMessage::MasterStartsMuted,
+            Some(MasterNotice::Zero) => NoticeMessage::MasterStartsAtZero,
+        };
+        if self.notices.get(&NoticeSubject::Master).is_none() {
+            self.post(NoticeSubject::Master, message);
         }
     }
 
@@ -5400,6 +5423,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             mix_apps: self.mix_apps(),
             mix_all_except: mix_mode(&self.chosen, self.mix_mode) == MixMode::AllExcept,
             master_volume: self.audio.master_volume(),
+            master: self.audio.master_view(),
             master_unmute: self.master_unmute,
             speakers,
             absent,
@@ -5631,6 +5655,22 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             by,
             at: Instant::now(),
         });
+    }
+
+    fn mute_master(&mut self, muted: bool) {
+        self.log.log(|| {
+            format!(
+                "the user {} the computer at the master",
+                if muted { "muted" } else { "unmuted" }
+            )
+        });
+        self.audio.mute_master(muted);
+        self.take_events();
+    }
+
+    fn follow_volumes(&mut self) -> bool {
+        self.audio.follow_volumes();
+        self.take_events()
     }
 
     fn keep_master_unmute(&mut self, level: f64) {
@@ -6149,6 +6189,9 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             if subject == NoticeSubject::DoubleAudio {
                 self.remember_heard_twice_dismissal();
             }
+            if subject == NoticeSubject::Master {
+                self.audio.dismiss_master_notice();
+            }
             self.notices.clear(&[subject]);
         }
     }
@@ -6158,6 +6201,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         if self.notices.get(&NoticeSubject::DoubleAudio).is_some() {
             self.remember_heard_twice_dismissal();
         }
+        self.audio.dismiss_master_notice();
         self.notices.clear_all();
     }
 
@@ -19794,6 +19838,79 @@ mod tests {
             started.last(),
             Some(&(HEADPHONES.to_owned(), preset_gain)),
             "{started:?}"
+        );
+    }
+
+    /// The adapter of [`adapter`] with the speakers' own volume, at 70%, as
+    /// the master, restored from `saved`.
+    fn system_master_adapter(saved: Settings) -> AudioAdapter<MockBackend> {
+        let mut adapter = adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.restore(saved);
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        turn_on(&mut adapter, HEADPHONES);
+        adapter.poll();
+        adapter
+    }
+
+    // covers: S503
+    #[test]
+    fn a_preset_saved_on_the_system_volume_has_no_master_and_none_recalls_one() {
+        let mut adapter = system_master_adapter(Settings {
+            speaker_presets: vec![SavedPreset {
+                master_volume: Some(30.0),
+                gains_db: [0.0; audiosync_core::eq::BAND_COUNT],
+                ..saved_preset(&[(key(SPEAKERS), None), (key(HEADPHONES), None)])
+            }],
+            ..Settings::default()
+        });
+        adapter.save_preset("Desk").expect("speakers are on");
+        let state = adapter.snapshot();
+        assert_eq!(state.master_volume.round(), 70.0);
+        let masters: Vec<_> = state.presets.iter().map(|preset| preset.master).collect();
+        assert_eq!(masters, [Some(30), None], "the old one keeps its number");
+        adapter
+            .recall_preset("preset:1")
+            .expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume.round(), 70.0);
+    }
+
+    // covers: S507
+    #[test]
+    fn the_first_start_after_the_update_says_once_that_the_number_is_lower() {
+        let old = Settings {
+            master_volume: 27.0,
+            system_master: None,
+            ..Settings::default()
+        };
+        let mut adapter = system_master_adapter(old);
+        let notices = |adapter: &AudioAdapter<MockBackend>| {
+            let state = adapter.snapshot();
+            state
+                .notices
+                .into_iter()
+                .filter(|notice| matches!(notice.message, NoticeMessage::MasterLowerNumber { .. }))
+                .collect::<Vec<_>>()
+        };
+        let shown = notices(&adapter);
+        let now = adapter.snapshot().master_volume.round() as i32;
+        assert_eq!(
+            shown.iter().map(|n| &n.message).collect::<Vec<_>>(),
+            [&NoticeMessage::MasterLowerNumber { before: 27, now }]
+        );
+        assert!(now < 27, "{now}");
+        adapter.dismiss_notice(shown[0].id);
+        adapter.poll();
+        assert!(notices(&adapter).is_empty());
+        let saved = adapter.current_settings();
+        assert_eq!(saved.master_volume, 27.0, "AudioSync's own, as it was");
+        assert!(
+            saved
+                .system_master
+                .is_some_and(|master| master.notice_shown)
         );
     }
 

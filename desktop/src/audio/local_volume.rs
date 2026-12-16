@@ -135,6 +135,15 @@ impl LocalVolumeMemory {
         self.stored.found.remove(id);
     }
 
+    /// Output `id`'s own volume is the master now (S494): it is neither set
+    /// nor put back.
+    pub fn master_takes(&mut self, id: &str) {
+        self.unread.remove(id);
+        self.playing.remove(id);
+        self.stored.found.remove(id);
+        self.stored.left.remove(id);
+    }
+
     /// The device reports `level`: while the output plays, that is the
     /// level to remember.
     pub fn reported(&mut self, id: &str, level: f64) {

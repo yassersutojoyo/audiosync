@@ -26,6 +26,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_core::eq::EqProcessor;
+use audiosync_core::policy::system_volume::{Level, Lower, position_db};
 use audiosync_core::reader::Reader;
 use audiosync_core::render::{Renderer, RendererControl};
 use audiosync_core::ring::{Ring, RingWriter};
@@ -37,7 +38,8 @@ use super::capture::{
     CAPTURE_ATTEMPTS, CaptureAttempt, CaptureTarget, Feeds, LoopbackMode, NameReader, SystemRoute,
 };
 use super::controller::{
-    CaptureHandle, CaptureState, Controller, Driver, FEED_FADE, PowerNotice, RendererHandle,
+    CaptureHandle, CaptureState, Controller, Driver, FEED_FADE, MasterReading, PowerNotice,
+    RendererHandle, VolumeChange,
 };
 use super::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, RenderFormat,
@@ -70,6 +72,9 @@ const EXPLORER_PID: u32 = 900;
 /// administrator is opened for a wait.
 const ACCESS_DENIED: i32 = 0x8007_0005_u32 as i32;
 
+/// The lowest level above 0 of a mock output, in dB.
+const MOCK_LOWEST_DB: f64 = -65.25;
+
 /// How a mock output starts: unmuted, at full volume.
 const FULL_VOLUME: EndpointVolume = EndpointVolume {
     muted: false,
@@ -83,6 +88,8 @@ pub enum VolumeWrite {
     Level { id: String, level: f32 },
     /// `SetMute(false)`.
     Unmute { id: String },
+    /// `SetMute(true)`.
+    Mute { id: String },
 }
 
 /// What the mock driver records of the outputs' own volumes: the outputs
@@ -126,7 +133,13 @@ struct DeviceVolumes {
     record: VolumeRecord,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
-    changed: BTreeSet<String>,
+    changed: BTreeMap<String, bool>,
+    /// The outputs' volumes read in dB too, so the master is the default
+    /// output's (S493), on this curve: 60 log10 of the position, in steps of
+    /// 0.75 down to -65.25.
+    decibels: bool,
+    /// Writes change nothing and read back later, as PipeWire's.
+    untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
     ignore_writes: bool,
     /// Writes fail with this error.
@@ -137,7 +150,7 @@ struct DeviceVolumes {
     /// Notifications wait in `held` until a test lets them through, as
     /// Windows' come some time after the change.
     hold: bool,
-    held: BTreeSet<String>,
+    held: BTreeMap<String, bool>,
 }
 
 /// What a mock capture shares with the driver.
@@ -682,7 +695,7 @@ impl MockDriver {
 
     /// Output `id`'s mute or volume changed: Windows notifies its listener,
     /// now or once a test lets held notifications through.
-    fn notify_volume(&mut self, id: &str) {
+    fn notify_volume(&mut self, id: &str, own: bool) {
         if self.device_volumes.record.lock().watched.contains(id) {
             let volumes = &mut self.device_volumes;
             let queue = if volumes.hold {
@@ -690,7 +703,7 @@ impl MockDriver {
             } else {
                 &mut volumes.changed
             };
-            queue.insert(id.to_owned());
+            *queue.entry(id.to_owned()).or_insert(true) &= own && !volumes.untagged;
         }
     }
 
@@ -702,7 +715,9 @@ impl MockDriver {
         change: impl FnOnce(Option<EndpointVolume>) -> EndpointVolume,
     ) -> Result<(), BackendError> {
         let id = match &write {
-            VolumeWrite::Level { id, .. } | VolumeWrite::Unmute { id } => id.clone(),
+            VolumeWrite::Level { id, .. }
+            | VolumeWrite::Unmute { id }
+            | VolumeWrite::Mute { id } => id.clone(),
         };
         self.device_volumes.record.lock().writes.push(write);
         if self.device_volumes.stall {
@@ -717,7 +732,7 @@ impl MockDriver {
         if !self.device_volumes.ignore_writes {
             let volume = change(self.volume_of(&id));
             self.volumes.insert(id.clone(), Some(volume));
-            self.notify_volume(&id);
+            self.notify_volume(&id, true);
         }
         Ok(())
     }
@@ -860,9 +875,10 @@ impl Driver for MockDriver {
         std::mem::take(&mut self.new_sessions)
     }
 
-    fn endpoint_volume_changes(&mut self) -> Vec<String> {
+    fn endpoint_volume_changes(&mut self) -> Vec<VolumeChange> {
         std::mem::take(&mut self.device_volumes.changed)
             .into_iter()
+            .map(|(id, own)| VolumeChange { id, own })
             .collect()
     }
 
@@ -891,12 +907,51 @@ impl Driver for MockDriver {
         })
     }
 
-    fn unmute_endpoint(&mut self, id: &str) -> Result<(), BackendError> {
-        let write = VolumeWrite::Unmute { id: id.to_owned() };
+    fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
+        let id = id.to_owned();
+        let write = if muted {
+            VolumeWrite::Mute { id }
+        } else {
+            VolumeWrite::Unmute { id }
+        };
         self.write_volume(write, |volume| EndpointVolume {
-            muted: false,
+            muted,
             level: volume.map_or(1.0, |volume| volume.level),
         })
+    }
+
+    fn master_reading(&mut self, id: &str) -> Result<MasterReading, BackendError> {
+        if !self.device_volumes.decibels {
+            return Err(BackendError::UnsupportedFormat);
+        }
+        let volume = self.endpoint_volume(id)?;
+        let position = f64::from(volume.level);
+        Ok(MasterReading {
+            level: Level {
+                position,
+                db: position_db(position * 100.0),
+            },
+            muted: volume.muted,
+            lowest_db: MOCK_LOWEST_DB,
+        })
+    }
+
+    fn lower_endpoint(
+        &mut self,
+        id: &str,
+        lower: Lower,
+        _found: Level,
+    ) -> Result<Level, BackendError> {
+        let level = match lower {
+            Lower::Zero => 0.0,
+            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+        };
+        self.set_endpoint_level(id, level as f32)?;
+        self.master_reading(id).map(|reading| reading.level)
+    }
+
+    fn level_reads_back(&self, level: f32) -> Option<f32> {
+        self.device_volumes.untagged.then_some(level)
     }
 
     fn start_capture(
@@ -1566,7 +1621,15 @@ impl Controller<MockDriver> {
         driver
             .volumes
             .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
-        driver.notify_volume(id);
+        driver.notify_volume(id, false);
+    }
+
+    /// Lets the outputs' volumes read in dB, so the master is the default
+    /// output's (S493); `untagged` as on Linux, whose events carry no tag.
+    pub fn read_decibels(&mut self, untagged: bool) {
+        let volumes = &mut self.driver_mut().device_volumes;
+        volumes.decibels = true;
+        volumes.untagged = untagged;
     }
 
     /// Sets the master volume of output `id`, 0 to 1, as Windows' Sound
@@ -1577,13 +1640,13 @@ impl Controller<MockDriver> {
         driver
             .volumes
             .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
-        driver.notify_volume(id);
+        driver.notify_volume(id, false);
     }
 
     /// Notifies output `id`'s volume listener without changing anything, as
     /// Windows does for a change AudioSync doesn't show (a channel's volume).
     pub fn notify_volume(&mut self, id: &str) {
-        self.driver_mut().notify_volume(id);
+        self.driver_mut().notify_volume(id, false);
     }
 
     /// Makes later writes to the outputs' own volumes work without changing

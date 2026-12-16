@@ -9,7 +9,7 @@
 import { Button, ComboBox } from "std-widgets.slint";
 import { Tokens } from "tokens.slint";
 import { Strings } from "strings.slint";
-import { Availability, CastState, DeviceVolumeHint, NoticeItem, RowPart, UpdateButton, RowState, SourceLook, SourceRowKind, ProductKind, SpeakerItem, SpeakerKind, ZoneItem } from "types.slint";
+import { Availability, CastState, DeviceVolumeHint, NoticeItem, RowPart, UpdateButton, RowState, SourceLook, SourceRowKind, ProductKind, SpeakerItem, SpeakerKind, ZoneItem, MasterSilent } from "types.slint";
 
 import "../../brand/fonts/Poppins-Medium.ttf";
 import "../res/fonts/Inter-Regular.ttf";
@@ -2327,6 +2327,38 @@ export component VolumeSlider inherits HorizontalLayout {
     }
 }
 
+// Why speakers are silent, under the master volume, and the computer's
+// unmute.
+export component MasterSilence inherits HorizontalLayout {
+    in property <MasterSilent> silent;
+    callback unmute();
+    // The button goes with the line: the keyboard focus moves on first.
+    callback focus-moves();
+
+    spacing: 4px;
+
+    SecondaryText {
+        horizontal-stretch: 1;
+        text: Strings.master-silent(root.silent);
+    }
+
+    if root.silent == MasterSilent.muted: VerticalLayout {
+        alignment: start;
+
+        unmute-button := LinkButton {
+            text: Strings.unmute-computer;
+            label: Strings.unmute-computer;
+            text-color: Tokens.secondary-text;
+            clicked => {
+                if self.keyboard-focused {
+                    root.focus-moves();
+                }
+                root.unmute();
+            }
+        }
+    }
+}
+
 // The master volume: its speaker, which shows the level and mutes or
 // unmutes on a click, then the slider and its value.
 export component MasterVolume inherits HorizontalLayout {
@@ -2343,6 +2375,10 @@ export component MasterVolume inherits HorizontalLayout {
     out property <bool> slider-focused: slider.slider-focused;
     callback changed(float);
     callback mute-toggled();
+
+    public function focus-slider() {
+        slider.focus-slider();
+    }
 
     spacing: 4px;
     height: root.row-height;

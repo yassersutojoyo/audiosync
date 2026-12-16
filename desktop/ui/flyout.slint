@@ -9,8 +9,8 @@ import { Tokens } from "tokens.slint";
 import { AmbientArt, AmbientLook } from "ambient.slint";
 import { IncomingCover, OutgoingSong, SlideLook, SlidLine, TrackMotion } from "track_slide.slint";
 import { Strings } from "strings.slint";
-import { Availability, CastList, CastState, DeviceVolumeHint, NoticeItem, PresetItem, UpdateButton, RowState, SourceLook, SpeakerItem, SpeakerKind, ZoneItem } from "types.slint";
-import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
+import { Availability, CastList, CastState, DeviceVolumeHint, NoticeItem, PresetItem, UpdateButton, RowState, SourceLook, SpeakerItem, SpeakerKind, ZoneItem, MasterSilent } from "types.slint";
+import { Announcer, BrandMark, DeviceIcons, Divider, FocusRing, Fluent, Glyph, Glyphs, KindIcon, LabelTip, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, MenuDivider, MenuPanel, MenuRepaint, MenuRoom, MenuRow, SourceMenuRow, MenuState, NoticeStack, OverlayScrollView, PairPicker, QuietText, SecondaryText, SpeakerBadge, PowerSwitch, Wordmark, ZoneArrowFocus, Motion, FoldPane } from "widgets.slint";
 
 // The Mac panel's row text size, smaller than the window's on Windows.
 global PanelText {
@@ -929,6 +929,7 @@ export component TrayFlyout inherits Window {
     in property <string> live-input-hint;
     in property <float> master-volume;
     in property <int> master-volume-waves;
+    in property <MasterSilent> master-silent;
     // The speakers in no zone: this PC's, then the connected ones.
     in property <[SpeakerItem]> this-pc;
     in property <[SpeakerItem]> speakers;
@@ -974,6 +975,7 @@ export component TrayFlyout inherits Window {
     callback input-pair-selected(int);
     callback master-volume-changed(float);
     callback master-mute-toggled();
+    callback computer-unmuted();
     callback speaker-toggled(string);
     callback zone-toggled(string);
     // A zone's speakers shown (true) or hidden; the flyout keeps its own
@@ -1499,7 +1501,7 @@ export component TrayFlyout inherits Window {
                                 padding-top: root.presets.length > 0 ? -16px : -5px;
                                 spacing: -1px;
 
-                                MasterVolume {
+                                master := MasterVolume {
                                     volume: root.master-volume;
                                     waves: root.master-volume-waves;
                                     // Brand.secondaryText in the panel (MenuBar.swift:2978).
@@ -1516,6 +1518,17 @@ export component TrayFlyout inherits Window {
                                     }
                                     changed(value) => {
                                         root.master-volume-changed(value);
+                                    }
+                                }
+
+                                if root.master-silent != MasterSilent.none: MasterSilence {
+                                    padding-right: 15px;
+                                    silent: root.master-silent;
+                                    focus-moves => {
+                                        master.focus-slider();
+                                    }
+                                    unmute => {
+                                        root.computer-unmuted();
                                     }
                                 }
 
