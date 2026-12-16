@@ -2006,10 +2006,11 @@ mod tests {
 
     // covers: S480
     #[test]
-    fn audiosyncs_tree_and_recorders_do_not_count_as_playing() {
-        let mut cable = render("cable", false, &[200, OWN_PID, 777]);
-        cable.mix_pids = vec![OWN_PID, 777];
-        let audio = [cable, render("speakers", true, &[OWN_PID, 401])];
+    fn audiosyncs_tree_does_not_count_as_playing() {
+        let audio = [
+            render("cable", false, &[200, OWN_PID]),
+            render("speakers", true, &[OWN_PID, 401]),
+        ];
         assert_eq!(
             full_route(&audio, &[], Some("speakers")),
             Some(SystemRoute {
@@ -2021,12 +2022,18 @@ mod tests {
 
     // covers: S480
     #[test]
-    fn an_app_playing_alone_or_loudest_on_another_endpoint_is_no_recorder() {
+    fn an_app_at_the_level_of_another_endpoints_mix_is_playing() {
         // Alone, an app's level is the endpoint's level; beside a quieter
-        // app, the loudest one's is.
+        // app, the loudest one's is. AudioSync reads it too where its own
+        // copy is silent, since its process loopback taps every endpoint.
         let processes = desktop();
-        for (players, mix) in [(vec![200], vec![200]), (vec![200, 500], vec![500])] {
+        for (players, mix) in [
+            (vec![200], vec![200]),
+            (vec![200, 500], vec![500]),
+            (vec![200], vec![200, OWN_PID]),
+        ] {
             let mut headphones = render("headphones", false, &players);
+            headphones.active_pids.push(OWN_PID);
             headphones.mix_pids = mix;
             let audio = [render("speakers", true, &[]), headphones];
             assert_eq!(
