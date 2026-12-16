@@ -136,7 +136,12 @@ impl Master {
         let zero = self.level.is_zero();
         SavedMaster {
             offset: self.offset,
-            gain_db: if zero { last.gain_db } else { self.gain_db() },
+            // A held gain was never heard.
+            gain_db: if zero || self.held {
+                last.gain_db
+            } else {
+                self.gain_db()
+            },
             position: self.level.position,
             silent: zero || self.held,
         }
@@ -295,10 +300,6 @@ impl Arrival {
             (Before::FreshInstall, _) => Offset::default(),
             (Before::Same(saved), _) => saved.offset,
             (_, Some(gain)) if !level.is_zero() => at(gain, level.db),
-            (Before::Update { .. }, None) if level.is_zero() && !self.found.is_zero() => {
-                let row = self.folding_row().filter(|row| *row > 0.0);
-                at(0.0, self.found.db + row.map_or(0.0, position_db))
-            }
             // No level to keep: the others never come in above the slider's own.
             _ => Offset::default(),
         };
@@ -314,7 +315,9 @@ impl Arrival {
             (Before::Same(_), _) => None,
             (Before::FreshInstall, _) => Some(100.0),
             (_, Some(target)) if !level.is_zero() && target < level.db - DB_SLACK => {
-                Some((master_for_gain(target - level.db) + ROUND_SLACK).floor())
+                // Row 0 would silence the output.
+                let row = (master_for_gain(target - level.db) + ROUND_SLACK).floor();
+                Some(row.max(1.0))
             }
             (_, Some(_)) => (self.row != Some(0.0)).then_some(100.0),
             _ => {

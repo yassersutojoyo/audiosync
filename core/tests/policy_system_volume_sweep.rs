@@ -153,9 +153,7 @@ impl Host {
             };
             heard + (level - start).max(0.0) * steeper.max(1.0)
         } else {
-            // After an old master of 0: the slider's own level, or up to
-            // where an old master of 100 would have been folded.
-            level + offset.k_db.max(0.0)
+            level
         };
         assert!(
             now <= most + SLACK,
@@ -216,10 +214,14 @@ fn first_start(system: System, position: f64, master: f64, row: Option<f64>) -> 
         assert!((now - old).abs() < SLACK, "{arrival:?} to {host:?}");
     }
     if let (Some(old), Some(row), true) = (old, row, position > 0.0) {
-        // The output itself is never louder than it was.
+        // The output itself is never louder than it was, down to row 1.
         let before = arrival.found.db + old + position_db(row);
         let now = host.master.level.db + position_db(host.row.unwrap());
-        assert!(now <= before + SLACK, "{arrival:?} to {host:?}");
+        let lowest_row = host.row == Some(1.0);
+        assert!(
+            now <= before + SLACK || lowest_row,
+            "{arrival:?} to {host:?}"
+        );
     }
     host
 }
