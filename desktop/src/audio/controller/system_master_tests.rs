@@ -1287,6 +1287,31 @@ fn an_output_changed_before_the_move_is_read_or_still_muted_keeps_the_others_sil
     assert_eq!(others_after_a_start(backend), 0.0, "muted while idle");
 }
 
+// covers: S506
+#[test]
+fn a_level_set_on_a_muted_output_before_a_kill_is_the_gain_to_keep() {
+    let [stays, killed] = [false, true].map(|killed| {
+        let mut backend = stopped_at_0();
+        backend.mute_output(SPEAKERS, true);
+        backend.follow_volumes();
+        backend.set_output_level(SPEAKERS, 0.1);
+        backend.follow_volumes();
+        if killed {
+            backend = relaunched(&mut backend, SPEAKERS, None);
+            backend.list_outputs().unwrap();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "killed {killed}");
+        backend.set_output_level(HEADSET, 0.4);
+        backend.follow_volumes();
+        gain_db(&backend, DESK)
+    });
+    near(killed, stays);
+}
+
 struct Random(u64);
 
 impl Random {
