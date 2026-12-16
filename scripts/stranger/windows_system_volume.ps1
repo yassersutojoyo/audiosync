@@ -11,8 +11,8 @@ param(
   # Without it the AirPlay speaker isn't measured.
   [string] $Rx = '',
   [string] $Rows = '6,1,4,5',
-  # With one card the AirPlay receiver is the second speaker.
-  [ValidateSet(1, 3)] [int] $Cards = 3,
+  # With one or two the AirPlay receiver is the second speaker; the second card is C.
+  [ValidateSet(1, 2, 3)] [int] $Cards = 3,
   [switch] $NewRules
 )
 $ErrorActionPreference = 'Stop'
@@ -121,7 +121,7 @@ Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyCont
 
 $ids = @(Get-Scream | Sort-Object Id | ForEach-Object Id)
 if ($ids.Count -ne $Cards) { throw "$($ids.Count) Scream outputs after the install" }
-$more = @(if ($NewRules) { '--new-rules' }; if ($Cards -eq 3) { '--b'; $ids[1]; '--c'; $ids[2] })
+$more = @(if ($NewRules) { '--new-rules' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {

@@ -17,7 +17,8 @@ Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
 adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
 on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
 tone in every channel of the captured output, and row 8 starts AudioSync from an
-app that plays on another output. Without --new-rules a row only
+app that plays on another output. Row 4c, Windows only, prints the default's move
+to C and back second by second. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -405,12 +406,21 @@ def make_windows():
                 capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
                 call(client, 10)
                 size, held, due = rate // 100 * channels, array.array("f"), 0.0
+                got = empty = 0
+                told = now()
                 while True:
+                    if now() - told >= 1:
+                        # Told with no frames too, so a recorder that stopped isn't taken for silence.
+                        print(f"status frames={got} empty={empty}", flush=True)
+                        got = empty = 0
+                        told = now()
                     data, frames, flags, position = c_void_p(), c_uint(), c_ulong(), c_longlong()
                     if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), byref(position)) != 0:
                         time.sleep(0.004)
                         continue
                     at, count = position.value / 1e7, frames.value * channels
+                    got += frames.value
+                    empty += frames.value if flags.value & 2 else 0
                     if held and abs(at - due) > 0.02:
                         held = array.array("f")
                     if flags.value & 2:
@@ -431,7 +441,7 @@ def make_windows():
 
     every_channel = threading.Event()
 
-    def play(fixed=None):
+    def play(fixed=None, tells=False):
         """The tone on the default output, moving with it as apps do: in front left and right as
         Windows places a stereo app, or in every channel while `every_channel` is set. On the
         output `fixed` when given."""
@@ -445,7 +455,11 @@ def make_windows():
                 render, size = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
                 call(client, 4, byref(size))
                 call(client, 10)
+                wrote, told = 0, now()
                 while (fixed or default_id(enumerator)) == sink:
+                    if tells and now() - told >= 1:
+                        print(f"status sink={sink} wrote={wrote}", flush=True)
+                        wrote, told = 0, now()
                     padding, data = c_uint(), c_void_p()
                     call(client, 6, byref(padding))
                     frames = min(size.value, 2400) - padding.value
@@ -457,6 +471,7 @@ def make_windows():
                         ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
                         call(render, 4, c_uint(frames), c_ulong(0))
                         phase = (phase + frames) % 48
+                        wrote += frames
                     time.sleep(0.005)
                 call(client, 11)
                 release(render)
@@ -499,7 +514,7 @@ def make_windows():
                 print(start(), flush=True)
             while True:
                 time.sleep(60)
-        play()
+        play(tells=True)
 
     def start_helper(*words, env=None):
         return subprocess.Popen([sys.executable, "-I", "-u", os.path.abspath(__file__), "--helper", *words],
@@ -507,9 +522,13 @@ def make_windows():
 
     def start_recorder(recording, sink):
         process = start_helper("record", sink)
+        recording.status = (0.0, "")
 
         def read():
             for line in process.stdout:
+                if line.startswith("status "):
+                    recording.status = (now(), line[7:].strip())
+                    continue
                 try:
                     at, db = map(float, line.split())
                 except ValueError:
@@ -556,7 +575,17 @@ def make_windows():
 
         def play_again(self):
             if not self.player or self.player.poll() is not None:
-                self.player = start_helper("play")
+                self.player = player = start_helper("play")
+                self.player_status = (0.0, "")
+
+                def read():
+                    for line in player.stdout:
+                        if line.startswith("status "):
+                            self.player_status = (now(), line[7:].strip())
+                        else:
+                            print(line.strip(), flush=True)
+
+                threading.Thread(target=read, daemon=True).start()
 
         def silence(self):
             self.player.kill()
@@ -582,6 +611,41 @@ def make_windows():
                 release(device)
             release(found)
             return [sink for sink in sinks if sink not in self.ids.values()]
+
+        def label(self, sink):
+            return next((name for name, found in self.ids.items() if found == sink), f"other-{(sink or 'none')[-7:-1]}")
+
+        def playing(self):
+            """The processes with an active session on each output, as Windows lists them."""
+            names = {self.player.pid: "player", self.app.pid: "app"}
+            told = []
+            for sink in [*self.ids.values(), *self.others()]:
+                manager, sessions, count = activate(sink, "{77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F}"), c_void_p(), c_int()
+                call(manager, 5, byref(sessions))
+                call(sessions, 3, byref(count))
+                found = []
+                for i in range(count.value):
+                    session, control, state, pid = c_void_p(), c_void_p(), c_int(), c_ulong()
+                    call(sessions, 4, c_int(i), byref(session))
+                    call(session, 3, byref(state))
+                    call(session, 0, byref(guid("{BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D}")), byref(control))
+                    call(control, 14, byref(pid))
+                    release(control)
+                    release(session)
+                    if state.value == 1:
+                        found.append(names.get(pid.value, str(pid.value)))
+                release(sessions)
+                release(manager)
+                told.append(f"{self.label(sink)}:{'+'.join(sorted(found)) or '-'}")
+            return " ".join(told)
+
+        def new_log_lines(self, seen):
+            """The app's log lines past the first `seen` on its route, default output and stand-in."""
+            with open(self.log, encoding="utf-8", errors="replace") as log:
+                lines = log.read().splitlines()
+            words = ("captur", "default", "whole system", "silent", "endpoint", "sound", "level:", "started", "stopped",
+                     "session", "error", "failed", "muted")
+            return len(lines), [line for line in lines[seen:] if any(word in line for word in words)]
 
         def facts(self, sink):
             """What decides how AudioSync treats a capture of this output."""
@@ -909,6 +973,42 @@ class Proof:
     def change_while_streaming(self):
         self.default_change(True)
 
+    def timeline(self):
+        """Second by second, the default moved to an output AudioSync doesn't play on and back: what each
+        speaker plays, whether its recorder still gets frames, where the player plays, and the app's log."""
+        host = self.host
+        self.set_up(0.7)
+        host.launch()
+        seen, _ = host.new_log_lines(0)
+        silent = {}
+        for tag, name, seconds in (("before", None, 5), ("other", "C", 30), ("back", "A", 30)):
+            if name:
+                host.set_default(host.ids[name])
+            began = now()
+            print(f"TL default set to {name or 'nothing new'}", flush=True)
+            for second in range(seconds):
+                time.sleep(max(0, began + second + 1.15 - now()))
+                told = []
+                for who in [*self.names, "C"]:
+                    recording = host.recordings[who]
+                    blocks = recording.span(began + second, began + second + 1)
+                    level = statistics.median(blocks) if blocks else None
+                    at, status = getattr(recording, "status", (now(), ""))
+                    alive = f" {status} {'' if now() - at < 3 else 'RECORDER STOPPED'}" if status else ""
+                    told.append(f"{who}={'none' if level is None else f'{level:.1f}'} blocks={len(blocks)}{alive}")
+                    if who != "C" and (level is None or level < SILENT_BELOW):
+                        silent.setdefault(f"{who.lower()}_silent_s_{tag}", []).append(second)
+                at, status = host.player_status
+                wrote = status.split("wrote=")[-1] if now() - at < 3 else "STOPPED"
+                print(f"TL {tag} +{second:02} {time.strftime('%H:%M:%S', time.gmtime())}Z {'; '.join(told)}; "
+                      f"default={host.label(host.default())} player_wrote={wrote} on {host.playing()}", flush=True)
+                seen, lines = host.new_log_lines(seen)
+                for line in lines:
+                    print(f"TL app {line[:330]}", flush=True)
+        self.row("4c-default-changed-second-by-second",
+                 [("no_speaker_silent", not silent)],
+                 **({key: ",".join(map(str, found)) for key, found in silent.items()} or {"silent_s": "none"}))
+
     def change_between_sessions(self):
         self.default_change(False)
 
@@ -981,6 +1081,7 @@ class Proof:
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
+                 "4c": [[self.timeline]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
                  "8": [[self.started_by_a_player], [self.started_through_another]]}

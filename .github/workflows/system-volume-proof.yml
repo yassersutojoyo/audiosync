@@ -103,13 +103,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Three test cards lost most runners, one leaves the AirPlay receiver as the second speaker.
+        # Three test cards lost most runners, two leave the AirPlay receiver as the second speaker.
         row: ${{ fromJSON(format('[{0}]', inputs.rows || '8,6')) }}
         cards: [1]
         package: [0]
         include:
           # The build that keeps AudioSync's own sound out of its capture.
           - {row: 8, cards: 1, package: 49801982196}
+          # The second card is the output AudioSync doesn't play on.
+          - {row: 4c, cards: 2, package: 0}
     permissions:
       actions: read
       contents: read
@@ -127,7 +129,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: The fake AirPlay receiver
-        if: matrix.cards == 1
+        if: matrix.cards < 3
         shell: bash
         # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
         env:
@@ -143,9 +145,10 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_LINES: 200
           HEARTBEAT_NAME: System volume heartbeat, row ${{ matrix.row }}, ${{ matrix.cards }} card, build ${{ matrix.package || env.PACKAGE_RUN }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if (${{ matrix.cards }} -eq 1) { '-Cards'; '1'; '-Rx'; 'bin/stranger_rx.exe' })
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if (${{ matrix.cards }} -lt 3) { '-Cards'; '${{ matrix.cards }}'; '-Rx'; 'bin/stranger_rx.exe' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
             -Setup pkg/AudioSync-Setup.exe -Rows '${{ matrix.row }}' @more
 

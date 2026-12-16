@@ -37,7 +37,9 @@ while ($true) {
   $alive = $harness -and (Get-Process -Id ([int] $harness) -ErrorAction SilentlyContinue)
   $poll = Get-Content (Join-Path $Work 'deadline-poll.txt') -ErrorAction SilentlyContinue
   $services = (Get-Service Audiosrv, AudioEndpointBuilder -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Status)" }) -join ', '
-  $tail = (Get-Content (Join-Path $Work 'harness-output.txt') -Tail 40 -ErrorAction SilentlyContinue) -join "`n"
+  $tail = (Get-Content (Join-Path $Work 'harness-output.txt') -Tail $(if ($env:HEARTBEAT_LINES) { $env:HEARTBEAT_LINES } else { 40 }) -ErrorAction SilentlyContinue) -join "`n"
+  # A check run takes 65535 characters.
+  if ($tail.Length -gt 60000) { $tail = $tail.Substring($tail.Length - 60000) }
   $fields = @{ output = @{
       title = "beat $beat at $((Get-Date).ToUniversalTime().ToString('HH:mm:ss'))Z"
       summary = "harness $(if ($alive) { 'running' } else { 'not running' }); step shell last polled $poll; $services"
