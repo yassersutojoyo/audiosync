@@ -210,12 +210,16 @@ impl SystemMaster {
         };
         if self.live.as_ref().filter(goes).is_some() {
             self.holds_the_others();
+            if let Some(live) = &mut self.live {
+                live.master.held = true;
+            }
+            self.note_rest();
         }
     }
 
     /// The level of the output of the last session, at rest: a start that
     /// finds it there keeps the others silent, and one that doesn't had a
-    /// move in between (S506).
+    /// move in between (S506). A move on a muted output stays to be found.
     fn note_rest(&mut self) {
         let Some(live) = self.live.as_ref().filter(|live| !live.heard.streaming) else {
             return;
@@ -224,6 +228,7 @@ impl SystemMaster {
             && live.master.model == MasterModel::SystemVolume
             && let Some(stored) = &mut self.stored
             && stored.output.as_ref() == Some(&live.heard.output)
+            && (!stored.silent || live.master.held || !live.is_silent())
         {
             stored.position = live.master.level.position;
         }
@@ -480,16 +485,16 @@ impl<D: Driver> Controller<D> {
             saved.position > 0.0 && off > -1.0 && off < 0.25
         };
         // Moved while AudioSync was off (S506).
+        let mut moved = false;
         if first
             && let (Before::Same(saved), Ok(now)) = (before, &reading)
             && (saved.position - now.level.position).abs() > POSITION_SLACK
             && !folded(saved, now.level.db)
             && now.mute_known
-            && !now.muted
-            && now.level.position > 0.0
             && let Some(stored) = &mut state.stored
         {
-            stored.silent = false;
+            moved = true;
+            stored.silent &= now.muted || now.level.position <= 0.0;
         }
         let shown = match (&heard.stand_in, &state.live, &reading) {
             (Some(_), Some(live), _) => live.master,
@@ -504,7 +509,7 @@ impl<D: Driver> Controller<D> {
         };
         let mirror = state.live.take().map(|live| live.mirror);
         let master = state.asked_for(Master {
-            held: state.stored.as_ref().is_some_and(|stored| stored.silent),
+            held: !moved && state.stored.as_ref().is_some_and(|stored| stored.silent),
             ..shown
         });
         state.live = Some(Live {
@@ -1254,10 +1259,17 @@ impl<D: Driver> Controller<D> {
         if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
             let kept = match self.system_master.before_swap.take() {
-                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => SavedMaster {
-                    silent: kept.silent || live.is_silent(),
-                    ..kept
-                },
+                Some((kept, at)) if now.saturating_sub(at) <= PORT_SWAP => {
+                    // The change was the user's mute, and the port's volume may
+                    // still follow.
+                    if !kept.silent && live.is_silent() {
+                        self.system_master.port_swapped = Some(now);
+                    }
+                    SavedMaster {
+                        silent: kept.silent || live.is_silent(),
+                        ..kept
+                    }
+                }
                 _ => {
                     self.system_master.port_swapped = Some(now);
                     self.system_master.left(&live)
