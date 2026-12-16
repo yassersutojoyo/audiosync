@@ -112,6 +112,10 @@ export global Strings {
         return @tr("System volume. {} follows it.", name);
     }
     out property <string> master-own: @tr("AudioSync's own");
+    // The main window has room for why: the default output's name.
+    public pure function master-own-over(name: string) -> string {
+        return Platform.os == OperatingSystemType.linux ? @tr("AudioSync's own. {} has no system volume.", name) : @tr("AudioSync's own. {} has no Windows volume.", name);
+    }
     // On the row of the output whose volume it is, and on the others.
     out property <string> its-volume-is-master: Platform.os == OperatingSystemType.linux ? @tr("Its system volume is Master") : @tr("Its Windows volume is Master");
     public pure function follows-master(db: int) -> string {

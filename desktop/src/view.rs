@@ -6175,7 +6175,7 @@ impl WindowState for MainWindow {
         self.set_master_volume(state.master_volume as f32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
-        self.set_master_line(master_line(&self.global::<Strings>(), state));
+        self.set_master_line(master_line(&self.global::<Strings>(), state, false));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -6205,7 +6205,7 @@ impl WindowState for TrayFlyout {
         self.set_master_volume(state.master_volume as f32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
-        self.set_master_line(master_line(&self.global::<Strings>(), state));
+        self.set_master_line(master_line(&self.global::<Strings>(), state, true));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -8131,7 +8131,10 @@ fn master_silent(silence: MasterSilence) -> MasterSilent {
 
 /// Whether the master is the own volume of the speaker `id`.
 fn driven_by_master(master: &MasterView, id: &str) -> bool {
-    let output = master.output.as_ref();
+    is_output(id, master.output.as_ref())
+}
+
+fn is_output(id: &str, output: Option<&String>) -> bool {
     matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if output == Some(&id))
 }
 
@@ -8161,16 +8164,21 @@ fn master_note(
 }
 
 /// Whose volume the master is, empty while the default output isn't listed.
-fn master_line(strings: &Strings<'_>, state: &AppState) -> SharedString {
-    if state.master.own.is_some() {
-        return strings.get_master_own();
-    }
+/// `panel`: in the flyout, which has no room to say why it is AudioSync's own.
+fn master_line(strings: &Strings<'_>, state: &AppState, panel: bool) -> SharedString {
+    let master = &state.master;
+    let output = master.own.as_ref().or(master.output.as_ref());
     let shown = state.speakers.iter().map(|s| (&s.id, &s.name));
-    shown
+    let name = shown
         .chain(state.hidden.iter().map(|s| (&s.id, &s.name)))
-        .find(|(id, _)| driven_by_master(&state.master, id))
-        .map(|(_, name)| strings.invoke_master_follows(name.as_str().into()))
-        .unwrap_or_default()
+        .find(|(id, _)| is_output(id, output))
+        .map(|(_, name)| SharedString::from(name.as_str()));
+    match name {
+        Some(name) if master.own.is_none() => strings.invoke_master_follows(name),
+        Some(name) if !panel => strings.invoke_master_own_over(name),
+        _ if master.own.is_some() => strings.get_master_own(),
+        _ => SharedString::default(),
+    }
 }
 
 /// The waves on the master's speaker, none while the computer is muted.
