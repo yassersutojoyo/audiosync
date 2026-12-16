@@ -17473,6 +17473,13 @@ mod tests {
     /// holds it), with the user's settings, master 64, the player as the
     /// source and the speakers on with auto-connect, waiting in `held`.
     fn launch_with_settings_held(name: &str) -> (AudioAdapter<MockBackend>, PathBuf, PathBuf) {
+        launch_held_over(launch_audio(), name)
+    }
+
+    fn launch_held_over(
+        audio: MockBackend,
+        name: &str,
+    ) -> (AudioAdapter<MockBackend>, PathBuf, PathBuf) {
         let dir = test_dir(name);
         let path = dir.join(settings::FILE_NAME);
         let users = Settings {
@@ -17493,7 +17500,7 @@ mod tests {
         };
         std::fs::write(dir.join("held"), users.to_json()).expect("written");
         std::fs::create_dir(&path).expect("the folder is made");
-        (launch(launch_audio(), &path), dir, path)
+        (launch(audio, &path), dir, path)
     }
 
     // covers: S212
@@ -17623,12 +17630,13 @@ mod tests {
         use crate::audio::mock::VolumeWrite;
         use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
         for streams in [false, true] {
-            let (mut adapter, dir, path) =
-                launch_with_settings_held(&format!("adapter-settings-held-volume-{streams}"));
-            adapter.audio.read_decibels(false);
-            adapter.audio.set_default_output(SPEAKERS);
-            adapter.audio.set_output_level(SPEAKERS, 0.3);
-            adapter.audio.mute_output(SPEAKERS, true);
+            let mut audio = launch_audio();
+            audio.read_decibels(false);
+            audio.set_default_output(SPEAKERS);
+            audio.set_output_level(SPEAKERS, 0.3);
+            audio.mute_output(SPEAKERS, true);
+            let name = format!("adapter-settings-held-volume-{streams}");
+            let (mut adapter, dir, path) = launch_held_over(audio, &name);
             if streams {
                 turn_on(&mut adapter, SPEAKERS);
             }
