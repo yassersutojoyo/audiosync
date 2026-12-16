@@ -17,6 +17,8 @@ struct MasterMemory: Codable, Equatable {
         var source: UInt32?
         /// The master was that output's volume, not AudioSync's own.
         var systemVolume: Bool
+        /// `position` is what a fold wrote; the output may have rounded it since.
+        var isUnread: Bool?
     }
 
     /// nil before the first start that keeps one.
@@ -398,6 +400,7 @@ final class SystemMaster {
         memory.last?.silent = true
         if let position, last.systemVolume, last.output == left?.uid, last.source == left?.source {
             memory.last?.position = position   // found there again, it wasn't moved in between
+            memory.last?.isUnread = nil
         }
         host.save(memory)
         host.changed()
@@ -418,7 +421,10 @@ final class SystemMaster {
         guard !streaming, let output, let reading, let last = memory.last, last.silent,
               arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME),
               abs(last.position - reading.position) > 1e-4 else { return }
-        endHold()
+        guard last.isUnread == true, abs(last.position - reading.position) < Self.halfStep else { return endHold() }
+        memory.last?.position = reading.position   // AudioSync's own fold, not a move
+        memory.last?.isUnread = nil
+        host.save(memory)
     }
 
     private func note(_ event: Recent) {
@@ -454,6 +460,7 @@ final class SystemMaster {
             let move = queued
             queued = nil
             settle(waiting, waiting.target)
+            markUnread()
             fold = waiting
             queued = move
             reading = read() ?? reading
@@ -747,7 +754,13 @@ final class SystemMaster {
         memory.folded.insert(fold.output.uid)
         memory.fresh = false
         keep(settled.saved, fold.output)
+        markUnread()
         if settled.has_row { host.setRow(fold.output.uid, settled.row) }
+    }
+
+    private func markUnread() {
+        memory.last?.isUnread = true
+        host.save(memory)
     }
 
     /// The output had its time: what it shows now counts.
@@ -765,6 +778,7 @@ final class SystemMaster {
         let now = read()
         if let now, fold.isShown(now) { return settle(fold, now) }
         settle(fold, fold.target)
+        markUnread()
         leftFolds[fold.output.key] = fold
     }
 
