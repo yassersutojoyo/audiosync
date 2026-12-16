@@ -21200,6 +21200,8 @@ do {
             /// Position 0 reads as minus infinity rather than `low`.
             var infiniteAtZero = false
             var hasVolume = true
+            /// What the headphone jack changes on an output that keeps its UID.
+            var source: UInt32?
             /// The volume of channels 1 and 2, on an output that has none for both.
             var channels: [AudioObjectPropertyElement: Double] = [:]
             /// Every write answers with an error and changes nothing.
@@ -21220,6 +21222,7 @@ do {
             return control.part == .volume ? output.channels[control.element] ?? output.position : output.muted ? 1 : 0
         }
         func preferredStereoChannels(_ device: AudioDeviceID) -> [AudioObjectPropertyElement]? { nil }
+        func dataSource(_ device: AudioDeviceID) -> UInt32? { outputs[device]?.source }
         func write(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ value: Double) -> OSStatus {
             if control.part == .volume { volumeWrites += 1 } else { muteWrites += 1 }
             guard outputs[device]?.refuses == false else { return OSStatus(kAudioHardwareIllegalOperationError) }
@@ -21270,6 +21273,13 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var notices: [MasterNotice] = []
+        /// What waits for time to pass.
+        private var timers: [() -> Void] = []
+        func timeOut() {
+            let due = timers
+            timers = []
+            due.forEach { $0() }
+        }
         private(set) lazy var master: SystemMaster = {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
@@ -21278,7 +21288,8 @@ do {
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.save = { [unowned self] in self.kept = $0 }
             host.notice = { [unowned self] in self.notices.append($0) }
-            return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() }, log: { _ in })
+            return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
+                                after: { [unowned self] in self.timers.append($1) }, log: { _ in })
         }()
         /// The master position every speaker but the default output plays with.
         var others: Double { master.position(for: nil) }
@@ -21517,6 +21528,45 @@ do {
         _ = app.master.set(100, by: .slider)
         check(near(channel(1), 100) && near(channel(2), 50), "system master: and where the louder channel is at its top",
               "\(channel(1)) \(channel(2))")
+    }
+
+    // covers: S506 (the headphone jack of an output that keeps its UID)
+    for order in ["source first", "volume first", "volume first, source still the old one"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let jack = SystemMaster.Output(uid: "built-in", device: 41, source: 2)
+        let app = FakeApp(mac, rows: ["built-in": 70], kept: MasterMemory(fresh: true))
+        app.master.start(inside)
+        app.rows["built-in"] = 70
+        mac.change(41) { $0.position = 0.6 }
+        app.timeOut()
+        let before = app.others
+        switch order {
+        case "source first":
+            mac.outputs[41]?.source = 2
+            mac.outputs[41]?.position = 0.2
+            app.master.follow(jack)
+        case "volume first":
+            mac.outputs[41]?.source = 2
+            mac.change(41) { $0.position = 0.2 }
+            app.master.follow(jack)
+        default:
+            mac.change(41) { $0.position = 0.2 }
+            mac.outputs[41]?.source = 2
+            app.master.follow(jack)
+        }
+        check(near(app.others, before) && near(app.master.shown, 20) && app.rows["built-in"] == 70 && mac.volumeWrites == 0,
+              "system master: plugging headphones into the jack moves no other speaker, \(order)", "\(app.others) \(before)")
+        mac.change(41) { $0.position = 0.1 }
+        check(near(app.others, position(db(before) - 6.45)), "system master: and the next move carries them, \(order)", "\(app.others)")
+        app.timeOut()
+        app.master.stop()
+        let next = app.relaunched()
+        mac.outputs[41]?.source = 1
+        mac.outputs[41]?.position = 0.6
+        next.master.start(inside)
+        check(near(next.others, app.others), "system master: nor does unplugging them between sessions, \(order)", "\(next.others)")
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
