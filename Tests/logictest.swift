@@ -21283,10 +21283,6 @@ do {
         func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
         }
-        func writeDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement, _ db: Double) -> OSStatus {
-            guard let low = outputs[device]?.low else { return OSStatus(kAudioHardwareBadDeviceError) }
-            return write(device, DeviceVolumeControl(part: .volume, element: element), 1 - db / low)
-        }
         func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
             outputs[device].flatMap {
                 $0.hasVolume ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
