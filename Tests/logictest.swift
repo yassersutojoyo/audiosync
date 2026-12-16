@@ -21711,8 +21711,8 @@ do {
         mac.deliver()
         let writes = mac.volumeWrites
         again.master.follow(speakers)
+        mac.outputs[52]?.muted = false   // before it is the default again, so it is no unmute of the master
         again.master.follow(next)
-        mac.outputs[52]?.muted = false
         again.master.start(next)
         check(writes == 1 && mac.volumeWrites == 1 && again.others == 0,
               "system master: a fold the output rounded is no move of the user's after a kill, so the others stay silent\(name)",
