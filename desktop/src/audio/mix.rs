@@ -981,6 +981,37 @@ mod tests {
 
     // covers: S480
     #[test]
+    fn a_held_volume_key_trails_by_the_last_changes_only() {
+        const KEY_HNS: u64 = 330_000;
+        let start = 10_000_000;
+        // 1 dB down per repeat for 25 repeats, then 1 dB up for 25.
+        let level = |at: u64| {
+            let keys = at.checked_sub(start).map_or(0, |held| held / KEY_HNS + 1);
+            let keys = keys.min(50) as f32;
+            (keys - 25.0).abs() - 25.0
+        };
+        let mut undo = VolumeUndo::default();
+        undo.change([0.0, 0.0], [0.0, 0.0], true, 0);
+        for ms in 0..2_000 {
+            let now = start + ms * 10_000;
+            if level(now) != level(now - 10_000) {
+                let passed = level(now).max(level(now - 10_000));
+                undo.change([level(now); 2], [passed; 2], true, now);
+            }
+            let loudest = (0..=150)
+                .map(|back| level(now - back * 10_000))
+                .fold(f32::MIN, f32::max);
+            let expected = 10_f32.powf(-loudest / 20.0);
+            let gains = undo.gains(Some(now));
+            assert!(
+                close(gains, [expected; 2]),
+                "{ms} ms: {gains:?}, {expected}"
+            );
+        }
+    }
+
+    // covers: S480
+    #[test]
     fn a_volume_below_the_floor_is_not_brought_back_up() {
         let mut undo = VolumeUndo::default();
         undo.change([-45.0, -10.0], [-45.0, -10.0], true, 0);
