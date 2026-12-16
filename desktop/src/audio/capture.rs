@@ -1810,6 +1810,26 @@ mod tests {
         assert_eq!(out(&ring, &mut converter, 2), [0.5, -0.5, 0.25, 0.125]);
     }
 
+    // covers: S492, S26
+    #[test]
+    fn a_hot_seven_one_fold_never_leaves_over_full_scale_with_the_equalizer_off() {
+        let format = StreamFormat {
+            sample: SampleType::F32,
+            rate: SESSION_RATE,
+            channels: 8,
+        };
+        let (ring, writer) = session_ring_after_lead_in();
+        let mut converter = new_converter(format, writer)
+            .expect("float at the session rate is accepted")
+            .folding(Some(0x63F));
+        // Every channel at -3 dBFS: L and R each sum four of them, about +9 dBFS.
+        let hot = vec![0.708_f32; 8 * 480];
+        converter.push(&f32_bytes(&hot), 480, false);
+        let played = out(&ring, &mut converter, 480);
+        let peak = played.iter().fold(0.0_f32, |peak, s| peak.max(s.abs()));
+        assert!(peak <= 1.0, "the fold left at {peak}");
+    }
+
     // covers: S10
     #[test]
     fn the_whole_system_excludes_audiosyncs_own_tree() {
