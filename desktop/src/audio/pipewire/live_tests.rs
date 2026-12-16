@@ -643,6 +643,57 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     );
 }
 
+// A link made to a player while the session manager moves it can leave the
+// player silent, or crash it, on PipeWire 1.0.5.
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_player_keeps_playing_through_every_start_and_default_change() {
+    set_default("as-a");
+    let path = tone("moves", 440.0, 0.5, 120.0);
+    let app = Player(detached(&format!("pw-play {}", path.display())));
+    if let Err(failure) = wait_until_in(app.0, "as-a") {
+        panic!("{failure}");
+    }
+    let ids = ["as-a", "as-b"].map(|name| node_id(name).to_string());
+    let mut silent = Vec::new();
+    for round in 0..20 {
+        // As at a start: the capture comes up while the player still moves.
+        run("wpctl", &["set-default", &ids[1]]);
+        let ring = Ring::for_rate(SESSION_RATE).unwrap();
+        let (_control, processor) = equalizer();
+        let capture = stream::start_plan(
+            stream::Plan {
+                wiring: stream::Wiring::Links,
+                filter: Some(graph::Filter::Except(std::process::id())),
+                serial: None,
+            },
+            ring.writer().unwrap(),
+            processor,
+            Feeds::default(),
+        )
+        .unwrap();
+        for (step, id) in [("start", None), ("change", Some(&ids[0]))] {
+            if let Some(id) = id {
+                run("wpctl", &["set-default", id]);
+            }
+            std::thread::sleep(Duration::from_millis(800));
+            ring.take_peak();
+            std::thread::sleep(Duration::from_millis(200));
+            let peak = ring.take_peak();
+            if peak < 0.1 {
+                silent.push(format!("{step} {round}: {peak}"));
+            }
+        }
+        drop(capture);
+    }
+    let alive = std::path::Path::new(&format!("/proc/{}", app.0)).exists();
+    drop(app);
+    assert!(
+        silent.is_empty() && alive,
+        "silent after {silent:?}; the player still runs: {alive}"
+    );
+}
+
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn one_app_is_captured_alone_and_followed() {
