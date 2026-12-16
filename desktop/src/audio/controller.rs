@@ -8787,6 +8787,23 @@ mod tests {
 
     // covers: S474
     #[test]
+    fn the_guards_retry_takes_the_notice_so_the_next_one_wakes_it() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (_, store) = with_app_outputs(&mut backend, None);
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        assert!(store.0.borrow().record.is_some());
+        backend.open_session(PLAYER_PID, SPEAKERS);
+        backend.retry_recorded_apps();
+        assert!(!backend.driver_mut().new_audio_sessions());
+    }
+
+    // covers: S474
+    #[test]
     fn the_guard_stops_waiting_thirty_days_after_the_move_and_keeps_the_record() {
         let days_ago = |days: u64| {
             let mut backend = backend();

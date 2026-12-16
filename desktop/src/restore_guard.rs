@@ -5,6 +5,8 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Child;
+use std::sync::OnceLock;
+use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::time::Duration;
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
@@ -29,7 +31,8 @@ const RESTORE_ARG: &str = "--restore-outputs";
 const SIGN_IN_ARG: &str = "--restore-at-sign-in";
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
-/// How often a waiting guard looks for the closed app.
+/// How often a waiting guard looks for the closed app when Windows tells of
+/// no new audio session.
 const APP_LOOK: Duration = Duration::from_secs(3);
 
 #[derive(Debug, PartialEq, Eq)]
@@ -64,9 +67,9 @@ pub fn run(command: Command) {
         audio: None,
     };
     match command {
-        Command::Guard(parent) => guard(parent, &mut records, &mut ThisSession),
+        Command::Guard(parent) => guard(parent, &mut records, &mut ThisSession::new()),
         Command::Restore => restore(&mut records, &mut RunEntry),
-        Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession),
+        Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession::new()),
     }
     log.flush(crate::LOG_FLUSH_AT_EXIT);
 }
@@ -344,7 +347,32 @@ impl Records for SettingsRecords {
     }
 }
 
-struct ThisSession;
+/// Waits for a notice, or `every` when none comes.
+fn wait_for_notice(_notices: &Receiver<()>, every: Duration) {
+    std::thread::sleep(every);
+}
+
+/// Told on Windows' thread of a new audio session, which it only passes on.
+static NOTICE: OnceLock<SyncSender<()>> = OnceLock::new();
+
+fn notice() {
+    if let Some(notice) = NOTICE.get() {
+        let _ = notice.try_send(());
+    }
+}
+
+struct ThisSession {
+    notices: Receiver<()>,
+}
+
+impl ThisSession {
+    fn new() -> ThisSession {
+        let (sender, notices) = sync_channel(1);
+        let _ = NOTICE.set(sender);
+        crate::audio::wasapi::on_new_session(notice);
+        ThisSession { notices }
+    }
+}
 
 impl Session for ThisSession {
     fn claim(&mut self) -> bool {
@@ -356,13 +384,14 @@ impl Session for ThisSession {
     }
 
     fn pause(&mut self) {
-        std::thread::sleep(APP_LOOK);
+        wait_for_notice(&self.notices, APP_LOOK);
     }
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
+    use std::time::Instant;
 
     use super::*;
 
@@ -527,6 +556,30 @@ mod tests {
         guard(parent.id(), &mut records, &mut desk);
         assert_eq!((desk.pauses, records.present), (3, false));
         parent.wait().expect("cmd ended");
+    }
+
+    // covers: S474
+    #[test]
+    fn a_new_audio_session_makes_the_guard_look_at_once() {
+        let (sender, notices) = sync_channel(1);
+        sender.try_send(()).unwrap();
+        let started = Instant::now();
+        wait_for_notice(&notices, Duration::from_secs(3));
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    // covers: S474
+    #[test]
+    fn without_notices_the_guard_looks_at_its_interval() {
+        let every = Duration::from_millis(50);
+        let (sender, notices) = sync_channel(1);
+        let started = Instant::now();
+        wait_for_notice(&notices, every);
+        assert!(started.elapsed() >= every, "nothing came");
+        drop(sender);
+        let started = Instant::now();
+        wait_for_notice(&notices, every);
+        assert!(started.elapsed() >= every, "nothing can come");
     }
 
     // covers: S474
