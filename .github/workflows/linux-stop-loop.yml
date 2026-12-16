@@ -1,11 +1,12 @@
 name: Linux stop loop
 
 # Whether music keeps playing each time streaming is switched off and on:
-# scripts/stranger/linux_stop_loop.py switches it over and over on the package
-# a Stranger run built, with several players at once and alone, beside a
-# control that moves the default output the same way without AudioSync.
+# scripts/stranger/linux_stop_loop.py switches it over and over on this
+# commit's package, or on one a Stranger run built, with several players at
+# once and alone, beside controls that move the default output without
+# AudioSync: alone, and with the capture linked to the player as it moves.
 #
-#   gh workflow run linux-stop-loop.yml -f package_run=<Stranger run id>
+#   gh workflow run linux-stop-loop.yml [-f package_run=<Stranger run id>]
 on:
   push:
     branches: [fix/linux-silent-after-stop-1216]
@@ -14,28 +15,68 @@ on:
     inputs:
       package_run:
         description: Stranger run whose package is measured (kept one day)
-        required: true
+        default: ''
 
 permissions:
   actions: read
   contents: read
 
 jobs:
+  package:
+    name: Package
+    if: inputs.package_run == ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Build, as stranger.yml does
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cd desktop
+          cargo build --locked --release
+          cargo build --locked --release --example sni_watcher_stub
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt 0.0.1 ../dist/AudioSync-0.0.1-amd64.deb
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: stranger-linux-package
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
   loop:
     name: ${{ matrix.arm }}
+    needs: package
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { arm: app-pwplay, app: true, options: --players pw-play --loops 15 }
-          - { arm: control-direct, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control direct' }
-          - { arm: control-direct-alone, options: --players pw-play --loops 80 --control direct }
-          - { arm: control-before, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control before' }
-          - { arm: control-before-alone, options: --players pw-play --loops 80 --control before }
-          - { arm: control-after, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control after' }
-          - { arm: control-after-alone, options: --players pw-play --loops 80 --control after }
+          - { arm: app-pwplay-1, app: true, options: --players pw-play }
+          - { arm: app-pwplay-2, app: true, options: --players pw-play }
+          - { arm: app-pwplay-3, app: true, options: --players pw-play }
+          - { arm: app-all-1, app: true, options: '' }
+          - { arm: app-all-2, app: true, options: '' }
+          - { arm: app-all-receiver, app: true, receiver: true, options: '' }
+          - { arm: control, options: --loops 80 }
+          - { arm: control-direct, options: --loops 40 --players pw-play --control direct }
+          - { arm: control-every, options: --loops 80 --control after+every }
+          - { arm: control-every-others, options: '--loops 80 --players paplay,mpv,aplay,gst --control after+every' }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -45,7 +86,7 @@ jobs:
         with:
           name: stranger-linux-package
           path: pkg
-          run-id: ${{ inputs.package_run || '49753215369' }}
+          run-id: ${{ inputs.package_run || github.run_id }}
           github-token: ${{ github.token }}
 
       - name: System packages and the installed package
@@ -90,3 +131,22 @@ jobs:
             stop-loop/*.log
             stop-loop/*.out
           retention-days: 14
+
+  newer:
+    name: control-newer-pipewire
+    runs-on: ubuntu-24.04
+    container: fedora:43
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: System packages
+        run: |
+          dnf install -y -q pipewire pipewire-utils wireplumber pipewire-pulseaudio pulseaudio-utils dbus-daemon \
+            xorg-x11-server-Xvfb python3 gdb sudo
+
+      - name: The control with the capture linked to the player
+        run: |
+          scripts/stranger/linux_stop_loop.sh stop-loop - - --players pw-play,paplay --loops 80 --control after+every

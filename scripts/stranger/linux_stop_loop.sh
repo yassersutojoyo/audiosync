@@ -31,7 +31,7 @@ mkdir -p "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG
 chmod 700 "$XDG_RUNTIME_DIR"
 # A player that crashes leaves a core, whose stack is written out at the end.
 ulimit -c unlimited
-echo "$TMPDIR/core.%e.%p" | sudo tee /proc/sys/kernel/core_pattern > /dev/null
+echo "$TMPDIR/core.%e.%p" | sudo tee /proc/sys/kernel/core_pattern > /dev/null || true
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 

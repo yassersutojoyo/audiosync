@@ -90,6 +90,7 @@ class Loop:
         self.recorders = {sink: Recorder(sink) for sink in SINKS}
         self.players = {}
         self.counts = {}
+        self.good = set()
         self.silent = {}
         self.died = {}
         self.parts = []
@@ -175,7 +176,10 @@ class Loop:
             self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} heard={heard} on={carrier} "
                       f"default={default} configured={configured} exit={player.poll()} {found[name]}")
         if quiet:
-            self.dump(f"{loop}-{phase}", dump)
+            self.dump(f"silent-{loop}-{phase}", dump)
+        elif phase not in self.good:
+            self.good.add(phase)
+            self.dump(f"good-{loop}-{phase}", dump)
         for name, player in self.players.items():
             if player.poll() is not None:
                 self.died.setdefault(name, []).append(f"{loop}{phase}:{player.returncode}")
@@ -189,9 +193,9 @@ class Loop:
                           "set debuginfod enabled on", "-batch", "-ex", "thread apply all bt full", timeout=180))
 
     def dump(self, tag, graph):
-        with open(os.path.join(self.options.work, f"silent-{tag}.json"), "w", encoding="utf-8") as out:
+        with open(os.path.join(self.options.work, f"{tag}.json"), "w", encoding="utf-8") as out:
             json.dump(graph, out, indent=1)
-        with open(os.path.join(self.options.work, f"silent-{tag}.txt"), "w", encoding="utf-8") as out:
+        with open(os.path.join(self.options.work, f"{tag}.txt"), "w", encoding="utf-8") as out:
             out.write(now() + "\n")
             for words in (("pw-link", "-l", "-I"), ("wpctl", "status", "-n"), ("pw-metadata", "0"),
                           ("pw-top", "-b", "-n", "3"), ("pactl", "list", "sink-inputs")):
@@ -305,15 +309,18 @@ class Loop:
                 if "control-capture" in run("pw-link", "-i"):
                     break
                 time.sleep(0.005)
-            for side in ("FL", "FR"):
-                run("pw-link", "-L", f"pw-play:output_{side}", f"control-capture:input_{side}")
+            linked = [NODE.get(name, name) for name in (self.players if "every" in parts else ["pw-play"])]
+            for player in linked:
+                for side in ("FL", "FR"):
+                    run("pw-link", "-L", f"{player}:output_{side}", f"control-capture:input_{side}")
             if "before" in parts:
                 time.sleep(1)
                 self.set_default(CONTROL_SINK)
             time.sleep(1 if "before" in parts or "after" in parts else 0.1)
             for side in ("FL", "FR"):
                 run("pw-link", "-L", f"{CONTROL_SINK}:monitor_{side}", f"control-capture:input_{side}")
-                run("pw-link", "-d", f"pw-play:output_{side}", f"control-capture:input_{side}")
+                for player in linked:
+                    run("pw-link", "-d", f"{player}:output_{side}", f"control-capture:input_{side}")
         if "outputs" in parts:
             for sink in SINKS[:2]:
                 self.parts.append(subprocess.Popen(
@@ -377,7 +384,8 @@ def main():
     parser.add_argument("--loops", type=int, default=60)
     parser.add_argument("--minutes", type=float, default=25)
     parser.add_argument("--control", default="", help="capture, outputs and one of direct (the player linked as it moves), before (linked through the "
-                             "whole move) and after (linked once it has moved), joined by +")
+                             "whole move) and after (linked once it has moved), each for pw-play, or with every for "
+                             "all players, joined by +")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None
