@@ -227,21 +227,29 @@ fn an_old_master_at_0_takes_the_slider_to_0() {
     assert_eq!(muted.lower(), Some(Lower::Zero));
     let settled = muted.settle(Some(ZERO)).unwrap();
     assert_eq!((settled.row, settled.notice), (Some(100.0), true));
-    assert!(near(settled.offset.k_db, 5.0 - position_db(60.0), 1e-9));
+    assert_eq!(settled.offset, Offset::default());
     let master = Master {
         level: ZERO,
         ..system(0.0, settled.offset)
     };
     assert_eq!(master.gains().others, 0.0);
-    // Raised to where the fold of an old master at 100 would have left it.
-    let full = others_db(system(-5.0 + position_db(60.0), settled.offset));
-    assert!(near(full, 0.0, 1e-9));
+    // Raised, the others follow the slider's own law.
+    for level in [LOWEST + STEP, -20.0, -5.0, 0.0] {
+        assert!(near(others_db(system(level, settled.offset)), level, 1e-9));
+    }
 
     // At row 0 too, the slider goes to 0 and the row stays.
     let both = update(0.0, -5.0, Some(0.0));
     assert_eq!(both.lower(), Some(Lower::Zero));
     let settled = both.settle(Some(ZERO)).unwrap();
-    assert_eq!((settled.offset.k_db, settled.row), (5.0, None));
+    assert_eq!((settled.offset, settled.row), (Offset::default(), None));
+}
+
+// covers: S502
+#[test]
+fn a_remainder_under_one_percent_leaves_row_1_and_never_silences_the_output() {
+    let (level, settled) = fold(update(27.0, -60.0, Some(1.0)));
+    assert_eq!((level, settled.row), (FLOOR, Some(1.0)));
 }
 
 // covers: S502, S506
