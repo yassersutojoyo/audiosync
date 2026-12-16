@@ -18280,10 +18280,12 @@ do {
     check(PermissionSetup.next([.localNetwork: .allowed, .audioCapture: .notAsked]) == .audioCapture,
           "setup: a permission already allowed is skipped")
 
-    check(PermissionSetup.offersSettings(.denied) && PermissionSetup.offersSettings(.askedUnknown)
-            && !PermissionSetup.offersSettings(.allowed) && !PermissionSetup.offersSettings(.notAsked)
-            && !PermissionSetup.offersSettings(.waiting),
+    let settingsLink = { (state: SetupRowState) in Permission.allCases.filter { PermissionSetup.offersSettings($0, state) } }
+    check(settingsLink(.denied) == Permission.allCases && settingsLink(.askedUnknown) == Permission.allCases
+            && settingsLink(.allowed).isEmpty && settingsLink(.waiting).isEmpty,
           "setup: a refused row, or one macOS can't report after asking, offers its Settings link")
+    check(settingsLink(.notAsked) == [.accessibility],
+          "setup: the Accessibility row offers it before macOS asks too, since that may never happen")
 
     var asks = PermissionAsks(explained: [], usedBefore: false)
     PermissionSetup.required.forEach { asks.accept($0) }
