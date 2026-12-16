@@ -5309,7 +5309,14 @@ impl<D: Driver> Controller<D> {
             }
             // Off the regular check a stream may not have moved yet, and an
             // app taken by process loopback could then reach the endpoint too.
-            if report || route.as_ref().is_some_and(|route| route.apps.is_empty()) {
+            // With no endpoint to take, process loopback alone can't double.
+            let left = route.is_none()
+                && self.system_endpoint.is_none()
+                && self.routing.route.as_ref().is_some_and(|old| {
+                    let default = endpoints.iter().find(|endpoint| endpoint.is_default);
+                    default.is_none_or(|endpoint| endpoint.id != old.endpoint)
+                });
+            if report || left || route.as_ref().is_some_and(|route| route.apps.is_empty()) {
                 self.route_system(route);
             }
         }
