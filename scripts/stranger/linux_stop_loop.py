@@ -6,9 +6,10 @@ Steady tones, one per player and each at its own pitch, play to the default
 output while streaming is switched on and off. After every switch each
 player's level on the output that should carry it is read beside what
 PipeWire says of it: its links, its target and the default output. A player
-that isn't heard leaves a dump of the whole graph.
+that isn't heard leaves a dump of the whole graph and its own stack, and one that
+ended is started again, so each check is of a live player.
 
-  linux_stop_loop.py --work DIR [--app EXE] [--loops 60] [--players pw-play,paplay,mpv]
+  linux_stop_loop.py --work DIR [--app EXE] [--loops 60] [--players pw-play,paplay,mpv,aplay,gst]
                      [--receiver COMMAND] [--player-debug]
 
 Without --app nothing but the default output moves, between a real output and
@@ -34,11 +35,12 @@ from remote import Remote, pairing_code, wait  # noqa: E402
 
 RATE = 48000
 PORT = 18731
-PEAK = 0.1
+PEAK = 0.08
 HEARD = 0.004
 SINKS = ("proof-speakers", "proof-second", "proof-headphones")
 CONTROL_SINK = "control-silent"
-PITCH = {"pw-play": 1000, "paplay": 700, "mpv": 1500}
+PITCH = {"pw-play": 1000, "paplay": 700, "mpv": 1500, "aplay": 2100, "gst": 2700}
+BINARY = {"gst": "gst-launch-1.0"}
 RECEIVER = "Stranger Receiver"
 
 
@@ -89,6 +91,7 @@ class Loop:
         self.players = {}
         self.counts = {}
         self.silent = {}
+        self.died = {}
         for name in options.players.split(","):
             self.players[name] = self.play(name)
 
@@ -99,20 +102,24 @@ class Loop:
 
     def play(self, name):
         tone = os.path.join(os.environ["TMPDIR"], f"{name}.wav")
-        cycle = array.array("h", [round(32767 * PEAK * math.sin(2 * math.pi * PITCH[name] * i / RATE))
-                                  for i in range(RATE // 10)])
+        cycle = array.array("h", [round(32767 * PEAK * math.sin(2 * math.pi * PITCH[name] * (i // 2) / RATE))
+                                  for i in range(RATE // 5)])
         with wave.open(tone, "wb") as out:
-            out.setnchannels(1)
+            out.setnchannels(2)
             out.setsampwidth(2)
             out.setframerate(RATE)
             for _ in range(60 * 60):
                 out.writeframes(cycle.tobytes() * 10)
         command = {"pw-play": ["pw-play", tone], "paplay": ["paplay", tone],
-                   "mpv": ["mpv", "--no-config", "--no-video", "--ao=pipewire", tone]}[name]
+                   "mpv": ["mpv", "--no-config", "--no-video", "--ao=pipewire", tone],
+                   "aplay": ["aplay", "-q", "-D", "pipewire", tone],
+                   "gst": ["gst-launch-1.0", "-q", "filesrc", f"location={tone}", "!", "wavparse", "!",
+                           "audioconvert", "!", "pipewiresink",
+                           "stream-properties=props,media.class=Stream/Output/Audio,node.name=gst"]}[name]
         env = dict(os.environ)
         if self.options.player_debug:
             env["PIPEWIRE_DEBUG"] = "pw.stream:4,pw.context:4"
-        out = open(os.path.join(self.options.work, f"player-{name}.log"), "wb")
+        out = open(os.path.join(self.options.work, f"player-{name}.log"), "ab")
         return subprocess.Popen(command, env=env, stdout=out, stderr=out)
 
     def set_default(self, sink):
@@ -137,7 +144,7 @@ class Loop:
         found = {}
         for name in self.players:
             mine = [i for i, n in nodes.items() if n["props"].get("media.class") == "Stream/Output/Audio"
-                    and name in (n["props"].get("node.name", ""), n["props"].get("application.name", ""),
+                    and BINARY.get(name, name) in (n["props"].get("node.name", ""), n["props"].get("application.name", ""),
                                  n["props"].get("application.process.binary", ""))]
             links = [f"{names.get(o['info']['input-node-id'])}:{o['info']['state']}" for o in dump
                      if o["type"].endswith(":Link") and o.get("info") and o["info"]["output-node-id"] in mine]
@@ -161,12 +168,24 @@ class Loop:
             heard = level >= HEARD
             if not heard:
                 quiet.append(name)
+                if player.poll() is None and len(self.silent.get(name, [])) < 3:
+                    self.stack(name, f"{loop}-{phase}")
                 self.silent.setdefault(name, []).append(f"{loop}{phase}")
             self.line(f"{now()} loop={loop} phase={phase} player={name} level={level:.4f} heard={heard} on={carrier} "
                       f"default={default} configured={configured} exit={player.poll()} {found[name]}")
         if quiet:
             self.dump(f"{loop}-{phase}", dump)
+        for name, player in self.players.items():
+            if player.poll() is not None:
+                self.died.setdefault(name, []).append(f"{loop}{phase}:{player.returncode}")
+                self.players[name] = self.play(name)
+                time.sleep(1)
         return quiet
+
+    def stack(self, name, tag):
+        with open(os.path.join(self.options.work, f"stack-{name}-{tag}.txt"), "w", encoding="utf-8") as out:
+            out.write(run("sudo", "-E", "gdb", "-p", str(self.players[name].pid), "-batch", "-ex",
+                          "set debuginfod enabled on", "-ex", "thread apply all bt full", timeout=180))
 
     def dump(self, tag, graph):
         with open(os.path.join(self.options.work, f"silent-{tag}.json"), "w", encoding="utf-8") as out:
@@ -295,8 +314,8 @@ class Loop:
             self.quit()
         self.line(f"SUMMARY loops={done} app={bool(options.app)} receiver={bool(options.receiver)} "
                   + " ".join(f"{n}={len(self.silent.get(n, []))}/{c}" for n, c in self.counts.items())
-                  + f" silent={json.dumps(self.silent)}")
-        return 1 if self.silent else 0
+                  + f" silent={json.dumps(self.silent)} died={json.dumps(self.died)}")
+        return 1 if self.silent or self.died else 0
 
 
 def main():
@@ -307,7 +326,7 @@ def main():
     parser.add_argument("--work", required=True)
     parser.add_argument("--app", default="")
     parser.add_argument("--receiver", default="")
-    parser.add_argument("--players", default="pw-play,paplay,mpv")
+    parser.add_argument("--players", default="pw-play,paplay,mpv,aplay,gst")
     parser.add_argument("--loops", type=int, default=60)
     parser.add_argument("--minutes", type=float, default=25)
     parser.add_argument("--player-debug", action="store_true")

@@ -4,7 +4,7 @@
 # the fake AirPlay receiver in a network namespace, Xvfb, the tray stand-in and
 # the accessibility bus, then linux_stop_loop.py.
 #
-#   scripts/stranger/linux_stop_loop.sh <work folder> <sni_watcher_stub> <stranger_rx or -> [linux_stop_loop.py options]
+#   scripts/stranger/linux_stop_loop.sh <work folder> <sni_watcher_stub or -> <stranger_rx or -> [linux_stop_loop.py options]
 #
 # WP_DEBUG, when set, is WirePlumber's log setting.
 set -euo pipefail
@@ -13,7 +13,7 @@ set -euo pipefail
 self=$(realpath "$0")
 here=$(dirname "$self")
 if [ "${1:-}" != --inside ]; then
-  [ $# -ge 3 ] || { echo "usage: $0 <work folder> <sni_watcher_stub> <stranger_rx or -> [options]" >&2; exit 2; }
+  [ $# -ge 3 ] || { echo "usage: $0 <work folder> <sni_watcher_stub or -> <stranger_rx or -> [options]" >&2; exit 2; }
   mkdir -p "$1"
   exec dbus-run-session -- "$self" --inside "$@"
 fi
@@ -23,9 +23,13 @@ shift 3
 
 export XDG_RUNTIME_DIR="$work/xdg-runtime" TMPDIR="$RUNNER_TEMP/stop-loop" XDG_STATE_HOME="$work/state" \
   XDG_CONFIG_HOME="$work/config" XDG_DATA_HOME="$work/data" XDG_CACHE_HOME="$work/cache" DISPLAY=:73 \
+  DEBUGINFOD_URLS="${DEBUGINFOD_URLS:-https://debuginfod.ubuntu.com}" \
   SLINT_BACKEND=winit-software
 mkdir -p "$XDG_RUNTIME_DIR" "$TMPDIR" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME"
 chmod 700 "$XDG_RUNTIME_DIR"
+# A player that crashes leaves a core, whose stack is written out at the end.
+ulimit -c unlimited
+echo "$TMPDIR/core.%e.%p" | sudo tee /proc/sys/kernel/core_pattern > /dev/null
 pids=()
 trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
@@ -44,14 +48,15 @@ for name in proof-speakers proof-second proof-headphones control-silent; do
   pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name node.description=\"$name\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }" > /dev/null
 done
 sleep 1
-wpctl --version > "$work/versions.txt" 2>&1 || true
-dpkg-query -W pipewire wireplumber pipewire-pulse mpv >> "$work/versions.txt" || true
+{ pipewire --version; wireplumber --version; } > "$work/versions.txt" 2>&1 || true
 cat "$work/versions.txt"
 
-"$stub" > "$work/tray-host.out" 2>&1 &
-pids+=($!)
-dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set \
-  string:org.a11y.Status string:IsEnabled variant:boolean:true > /dev/null
+if [ "$stub" != - ]; then
+  "$stub" > "$work/tray-host.out" 2>&1 &
+  pids+=($!)
+  dbus-send --session --print-reply --dest=org.a11y.Bus /org/a11y/bus org.freedesktop.DBus.Properties.Set \
+    string:org.a11y.Status string:IsEnabled variant:boolean:true > /dev/null
+fi
 
 receiver=()
 if [ "$rx" != - ]; then
@@ -70,4 +75,12 @@ fi
 status=0
 python3 -I -u "$here/linux_stop_loop.py" --work "$work" "${receiver[@]}" "$@" || status=$?
 [ "$rx" = - ] || sudo pkill -f "$rx" || true
+shopt -s nullglob
+cores=("$TMPDIR"/core.*)
+for core in "${cores[@]:0:3}"; do
+  name=$(basename "$core")
+  program=$(echo "$name" | cut -d. -f2)
+  timeout 300 gdb -batch -ex 'set debuginfod enabled on' -ex 'thread apply all bt full' "$(command -v "$program" || command -v pw-cat)" "$core" \
+    > "$work/$name.txt" 2>&1 || true
+done
 exit "$status"
