@@ -520,7 +520,7 @@ impl<D: Driver> Controller<D> {
         // anchor, rounded by the device.
         let folded = |saved: SavedMaster, db: f64| {
             let off = db - saved.offset.anchor_db;
-            unread && off > -1.0 && off < 0.25
+            unread && saved.position > 0.0 && off > -1.0 && off < 0.25
         };
         // Moved while AudioSync was off (S506).
         let mut moved = false;
