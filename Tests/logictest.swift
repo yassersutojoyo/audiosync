@@ -21309,6 +21309,7 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var notices: [MasterNotice] = []
+        var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
         private var clock = 0.0
@@ -21327,6 +21328,7 @@ do {
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
+            host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
             host.save = { [unowned self] in self.kept = $0 }
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
@@ -21571,6 +21573,74 @@ do {
         mac.outputs[41] = nil
         app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
         check(app.others == 0, "system master: an output at 0 plugged in again above 0 leaves the others silent", "\(app.others)")
+    }
+    for others in ["playing", "muted", "held silent"] {
+        for order in ["LSR", "SLR", "LRS", "RSL", "SRL", "SL+R", "L+SR", "LS+R", "MLSR", "LMSR", "SMLR", "LRMS"] {
+            let mac = macWith(0.3)
+            mac.outputs[41]?.source = 1
+            mac.outputs[41]?.channels = [1: 0.3, 2: 0.3]
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+            app.master.start(others == "held silent" ? headphones : inside)
+            mac.change(52) { $0.position = 0 }
+            app.master.follow(inside)
+            if others == "muted" { mac.change(41) { $0.muted = true } }
+            app.timeOut()
+            let before = others == "playing" ? app.others : 0
+            var together = false
+            for part in order {
+                if part == "+" {
+                    together = true
+                    continue
+                }
+                let edit = { (output: inout FakeMac.Output) in
+                    switch part {
+                    case "L": output.channels[1] = 0.8
+                    case "R": output.channels[2] = 0.8
+                    case "M": output.muted = false
+                    default: output.source = 2
+                    }
+                }
+                // What comes together is there when the first of them is told.
+                if !together, let at = order.firstIndex(of: part), order[order.index(after: at)...].first == "+" {
+                    if var output = mac.outputs[41] { edit(&output); mac.outputs[41] = output }
+                } else {
+                    mac.change(41, edit)
+                }
+                together = false
+            }
+            check(near(app.others, before),
+                  "system master: a jack whose channels, mute and source come one by one moves no other speaker, \(order), \(others)",
+                  "\(app.others) \(before)")
+        }
+    }
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(headphones)
+        mac.change(52) { $0.position = 0 }
+        app.master.follow(speakers)
+        mac.outputs[77] = mac.outputs[41]
+        mac.outputs[77]?.position = 0.8
+        mac.outputs[41] = nil
+        app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
+        check(app.others == 0, "system master: the others held silent stay so when the output is listed again at another level", "\(app.others)")
+        mac.change(77) { $0.position = 0.7 }
+        check(app.others > 0, "system master: and a move there brings them back", "\(app.others)")
+    }
+    for silence in ["at 0", "muted"] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        let before = app.others
+        mac.change(41) { if silence == "muted" { $0.muted = true } else { $0.position = 0 } }
+        app.master.follow(hdmi)
+        check(app.inApp == 0 && app.others == 0 && near(app.unmuteTo ?? -1, before),
+              "system master: an output without a volume after one \(silence) starts AudioSync's own master at 0, and unmuting goes to the level before",
+              "\(app.inApp) \(app.others) \(app.unmuteTo ?? -1)")
+        app.inApp = 3
+        app.master.inAppMoved()
+        check(app.others == 3, "system master: and one step up plays the others one step up from 0", "\(app.others)")
     }
     for silence in ["muted", "at 0"] {
         let mac = macWith(0.5)
@@ -21897,6 +21967,7 @@ do {
         }
         check(near(app.others, before) && near(app.master.shown, 20) && app.rows["built-in"] == 70 && mac.volumeWrites == 0,
               "system master: plugging headphones into the jack moves no other speaker, \(order)", "\(app.others) \(before)")
+        app.timeOut()
         mac.change(41) { $0.position = 0.1 }
         check(near(app.others, position(db(before) - 6.45)), "system master: and the next move carries them, \(order)", "\(app.others)")
         app.timeOut()
@@ -22231,7 +22302,7 @@ do {
                 ceiling = nil
                 guard readable else {
                     if let kept {
-                        if kept.key != nil { own = min(0, kept.gain ?? -.infinity) }
+                        if kept.key != nil { own = kept.silent ? -.infinity : min(0, kept.gain ?? -.infinity) }
                         held = kept.silent
                     }
                     fresh = false
@@ -22502,7 +22573,7 @@ do {
             func jack() {
                 guard hasJack, output.uid == "built-in", let old = output.source, let parked = mac.parked[3 - old],
                       let real = mac.outputs[41] else { return }
-                let order = random.below(4)
+                let order = random.below(5)
                 // A move just before the source changes can't be told from the volume the new source brings.
                 let same = {
                     guard let parked = self.mac.parked[3 - old], let real = self.mac.outputs[41] else { return false }
@@ -22513,7 +22584,7 @@ do {
                 let isNear = { (position: Double) -> Bool in abs(position - next) < 0.04 }
                 var looksAsked = mac.waiting > 0 && next < level && isNear(app.master.shown / 100)
                 if let pending, isNear(mean(pending.wanted)) { looksAsked = true }
-                if (order == 3 && (sinceMove < 0.75 || mac.waiting > 0)) || same() || looksAsked {
+                if (order >= 3 && sinceMove < 0.75) || (order >= 2 && mac.waiting > 0) || same() || looksAsked {
                     land(.max)
                     pass(0.75)
                 }
@@ -22531,6 +22602,8 @@ do {
                     made.channels = parked.channels
                     if remutes { made.muted.toggle() }
                 }
+                let toMute = muted != remutes   // the mute the new source has
+                var leftSilent = false
                 output.source = 3 - old
                 _ = perform("jack \(3 - old), order \(order)", .none) {
                     mac.parked[old] = (real.position, real.channels)
@@ -22545,15 +22618,26 @@ do {
                         mac.change(41, swapVolume)
                         mac.outputs[41]?.source = 3 - old
                         app.master.follow(output)
-                    default:
+                    case 3:
                         mac.outputs[41]?.source = 3 - old
                         app.master.follow(output)
                         mac.change(41, swapVolume)
+                    default:   // the source, the mute and each channel one by one, in any order
+                        var parts: [(inout FakeMac.Output) -> Void] = [{ $0.source = 3 - old }, { $0.muted = toMute }]
+                        if real.channels.isEmpty { parts.append { $0.position = parked.position } }
+                        for (element, level) in parked.channels { parts.append { $0.channels[element] = level } }
+                        var at = Array(parts.indices).sorted()
+                        while !at.isEmpty {
+                            let next = at.remove(at: random.below(at.count))
+                            steps.append("part \(next)")
+                            if next == 0 { leftSilent = isSilent }
+                            mac.change(41, parts[next])
+                        }
                     }
                 }
                 learn()
                 kept = last
-                if order == 2, isSilent {   // its volume came first, so the output left counts as silent
+                if leftSilent || (order == 2 && isSilent) {   // its volume came first, so the output left counts as silent
                     kept?.silent = true
                     if let restedAt { kept?.position = restedAt }
                 }
@@ -22561,7 +22645,7 @@ do {
                 examine()
                 sinceJack = 0
                 // On a source at 0 the next raise can be the jack's own volume arriving, so it counts only later.
-                if isUnclear || held || isSilent { pass(0.75) }
+                if isUnclear || held || isSilent || order == 2 || order == 4 { pass(0.75) }
                 reread()
             }
 

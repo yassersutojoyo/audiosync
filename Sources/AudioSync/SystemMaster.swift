@@ -179,6 +179,8 @@ final class SystemMaster {
         /// AudioSync's own master, 0 to 100.
         var inAppMaster: () -> Double = { 100 }
         var setInAppMaster: (Double) -> Void = { _ in }
+        /// The level unmuting AudioSync's own master goes to.
+        var setInAppUnmute: (Double) -> Void = { _ in }
         var save: (MasterMemory) -> Void = { _ in }
         /// A gain, the master or the model may have changed.
         var changed: () -> Void = {}
