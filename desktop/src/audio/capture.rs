@@ -304,14 +304,7 @@ pub fn system_route(
     local_outputs: &[String],
     named: Option<&str>,
 ) -> Option<SystemRoute> {
-    let players = |endpoint: &EndpointAudio| -> Vec<u32> {
-        endpoint
-            .active_pids
-            .iter()
-            .copied()
-            .filter(|&pid| !processes.in_tree(pid, own_pid) && !endpoint.mix_pids.contains(&pid))
-            .collect()
-    };
+    let players = |endpoint: &EndpointAudio| players_on(endpoint, own_pid, processes);
     let endpoint = audio.iter().find(|endpoint| match named {
         Some(named) => endpoint.id == named || endpoint.name == named,
         None => endpoint.is_default,
@@ -341,19 +334,30 @@ pub fn system_route(
     })
 }
 
+/// The processes outside AudioSync's tree that play on `endpoint`. A session
+/// at the level of the whole mix only records it where AudioSync's own copy
+/// reads that level too; anywhere else it is an app alone or the loudest one.
+fn players_on(endpoint: &EndpointAudio, own_pid: u32, processes: &ProcessTable) -> Vec<u32> {
+    let own = |pid: u32| processes.in_tree(pid, own_pid);
+    let mix_is_own_copy = endpoint.mix_pids.iter().any(|&pid| own(pid));
+    endpoint
+        .active_pids
+        .iter()
+        .copied()
+        .filter(|&pid| !own(pid) && !(mix_is_own_copy && endpoint.mix_pids.contains(&pid)))
+        .collect()
+}
+
 /// The endpoints of `audio` a process outside AudioSync's tree plays on,
-/// recorders of an endpoint's mix left out (S480).
+/// recorders of AudioSync's own copy left out (S480).
 pub fn playing_endpoints<'a>(
     audio: &'a [EndpointAudio],
     own_pid: u32,
     processes: &'a ProcessTable,
 ) -> impl Iterator<Item = &'a EndpointAudio> {
-    audio.iter().filter(move |endpoint| {
-        endpoint
-            .active_pids
-            .iter()
-            .any(|&pid| !processes.in_tree(pid, own_pid) && !endpoint.mix_pids.contains(&pid))
-    })
+    audio
+        .iter()
+        .filter(move |endpoint| !players_on(endpoint, own_pid, processes).is_empty())
 }
 
 /// The name to show for an executable: its file name without `.exe`, with a
