@@ -296,10 +296,23 @@ final class AppModel: ObservableObject {
     @Published var masterOutput: String?
     /// The master's speaker button shows it muted.
     var masterMuted: Bool { masterSilence == .muted || MasterMute.isMuted(master) }
-    /// Why `speaker` is silent though its row plays.
-    func silence(of speaker: Speaker) -> MasterSilence? {
-        guard state(of: speaker) == .playing, speaker.isAirPlay || speaker.isCast || speaker.id != masterOutput else { return nil }
-        return masterSilence
+    /// How far under their rows the other speakers play (`SystemMaster.othersUnderDb`).
+    @Published var othersUnderDb: Int?
+    @Published var masterLine: MasterLine?
+    /// `speaker` is the output whose own volume the master is.
+    func isMasterOutput(_ speaker: Speaker) -> Bool { !speaker.isAirPlay && !speaker.isCast && speaker.id == masterOutput }
+    func masterNote(of speaker: Speaker) -> MasterRowNote? {
+        guard masterOutput != nil else { return nil }
+        return MasterRowNote.of(isMasterOutput: isMasterOutput(speaker), state: state(of: speaker), silence: masterSilence,
+                   underDb: othersUnderDb)
+    }
+    /// What the master does to the zone's speakers that play, its own output aside.
+    func masterNote(of zone: Zone) -> MasterRowNote? {
+        guard masterOutput != nil else { return nil }
+        for member in zone.members {
+            if let speaker = speaker(of: member), let note = masterNote(of: speaker), note != .isMaster { return note }
+        }
+        return nil
     }
     /// Shared by the main window and the panel, so either one unmutes what the other muted.
     private var masterUnmute = MasterUnmute() {
@@ -1744,7 +1757,7 @@ struct MenuBarView: View {
         places.append("\(model.notices.items.count) \(showsNoSpeakerOn) \(PresetPanel.showsRow(model.presets))")
         places.append(model.airPlayProblem ?? "")
         places.append(model.liveInputAirPlayHint ?? "")
-        places.append(model.masterSilence.map(model.text.masterSilence) ?? "")
+        places.append(model.masterSilence.map(model.text.masterSilence) ?? (model.masterLine == nil ? "" : "line"))
         return places
     }
 
@@ -1756,7 +1769,8 @@ struct MenuBarView: View {
                            airPlayNote: model.airPlayProblem != nil || model.localNetworkHint != .none,
                            presets: PresetPanel.showsRow(model.presets),
                            liveInputHint: model.liveInputAirPlayHint != nil, noSpeakerOn: showsNoSpeakerOn,
-                           masterSilence: model.masterSilence != nil)
+                           masterSilence: model.masterSilence != nil,
+                           masterLine: model.masterSilence == nil && model.masterLine != nil)
     }
 
     private var showsNoSpeakerOn: Bool {
@@ -1789,6 +1803,10 @@ struct MenuBarView: View {
                     MasterSilenceLine(silence: silence, model: model, text: t,
                                       unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
                         .padding(.leading, PanelLayout.textColumn)   // under the slider
+                        .padding(.top, 4)
+                } else if let line = model.masterLine {
+                    MasterLineText(text: t.masterLine(line, panel: true))
+                        .padding(.leading, PanelLayout.textColumn)
                         .padding(.top, 4)
                 }
                 thisMacRows(t)
@@ -1956,9 +1974,10 @@ struct MenuBarView: View {
         if !thisMac.isEmpty {
             VStack(spacing: 0) {
                 ForEach(thisMac) { speaker in
-                    let silent = model.silence(of: speaker).map(t.rowSilence)
+                    let masterNote = model.masterNote(of: speaker)
                     CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
-                               text: t, height: rowHeight, hint: silent, shownNote: silent, renamedFrom: speaker.renamedFrom,
+                               text: t, height: rowHeight, hint: masterNote.map(t.masterRowNote), masterNote: masterNote,
+                               renamedFrom: speaker.renamedFrom,
                                deviceVolume: model.deviceVolume(of: speaker).map { DeviceVolumeGlyph($0, text: t) }) {
                         model.actions.setLocalEnabled(speaker.id, model.state(of: speaker).clickTurnsOn, .user)
                     }
@@ -2027,13 +2046,15 @@ struct MenuBarView: View {
                                  taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
                                  unannounced: speaker.unannounced, target: speaker.airPlayTarget,
                                  availability: speaker.availability, standby: speaker.standby)
-        let silent = model.silence(of: speaker).map(t.rowSilence)
+        let masterNote = model.masterNote(of: speaker)
         let castWaits = speaker.cast?.status == .connecting || speaker.cast?.status == .reconnecting
         let connecting = model.state(of: speaker) != .off && (castWaits || speaker.cast == nil && speaker.reconnecting)
         return CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
                           text: t, height: rowHeight,
-                          hint: hint ?? silent ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
-                          shownNote: status?.word ?? t.panelRowNote(note) ?? silent, connecting: connecting, taken: speaker.taken,
+                          hint: hint ?? masterNote.map(t.masterRowNote)
+                              ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
+                          shownNote: status?.word ?? t.panelRowNote(note), masterNote: masterNote,
+                          connecting: connecting, taken: speaker.taken,
                           renamedFrom: speaker.renamedFrom,
                           value: t.rowValue(model.state(of: speaker), offline: speaker.unannounced, taken: speaker.taken),
                           kind: speaker.tag, airPlay2: speaker.airPlay2, product: speaker.product,
@@ -2063,6 +2084,8 @@ private struct CompactRow: View {
     var hint: String? = nil
     /// The part of `hint` shown in the row, before its availability note.
     var shownNote: String? = nil
+    /// Under the name; read in `hint`.
+    var masterNote: MasterRowNote? = nil
     /// Draws the amber connecting arc and colours the note amber.
     var connecting = false
     /// Another device took it: the badge shows it on, not playing (S482).
@@ -2095,12 +2118,15 @@ private struct CompactRow: View {
                 SpeakerBadge(symbol: symbol, state: .look(state, taken: taken), size: PanelLayout.iconBox, ring: true,
                              connecting: connecting)
                 // The name goes before the availability note when both don't fit.
-                ScrollingTitle(text: name)
-                    .font(.body)
-                    .layoutPriority(2)
-                    .help(text.panelNameHelp(name: name, renamedFrom: renamedFrom))
-                    // The button's own label reads the name; the tooltip would repeat it.
-                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    ScrollingTitle(text: name)
+                        .font(.body)
+                        .help(text.panelNameHelp(name: name, renamedFrom: renamedFrom))
+                    if let masterNote { MasterNoteText(note: masterNote, text: text).lineLimit(1) }
+                }
+                .layoutPriority(2)
+                // The button's own label reads the name; the tooltip would repeat it.
+                .accessibilityHidden(true)
                 if let kind {
                     SpeakerTypeIcon(kind: kind, state: state, text: text, airPlay2: airPlay2, muted: true)
                 }

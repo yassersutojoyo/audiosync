@@ -45,6 +45,31 @@ struct DeviceVolumeLine: View {
     }
 }
 
+/// The line under the master volume while nothing is silent.
+struct MasterLineText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Brand.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .layarKey(text)
+    }
+}
+
+/// What the master does to a speaker or a zone, under its name or slider.
+struct MasterNoteText: View {
+    let note: MasterRowNote
+    let text: UIStrings
+
+    var body: some View {
+        Text(text.masterRowNote(note))
+            .font(.caption)
+            .foregroundStyle(note == .atItsNumber ? Brand.tealText : Brand.secondaryText)
+    }
+}
+
 /// Why every other speaker is silent, under the master volume's slider in the
 /// main window and the panel, with the unmute while the Mac is muted.
 struct MasterSilenceLine: View {

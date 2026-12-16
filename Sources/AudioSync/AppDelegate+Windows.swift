@@ -646,6 +646,8 @@ extension AppDelegate {
         publish(\.master, systemMaster.shown)
         publish(\.masterSilence, systemMaster.silence)
         publish(\.masterOutput, systemMaster.systemOutputUID)
+        publish(\.othersUnderDb, systemMaster.othersUnderDb)
+        publish(\.masterLine, masterLine())
         // Hidden speakers leave the rows here, so every list built from them loses them.
         let hiddenKey = { (s: AppModel.Speaker) in HiddenSpeakers.key(id: s.id, tag: s.tag) }
         let airplay = hiddenSpeakers.partition(airplaySnapshot(), key: hiddenKey)
@@ -852,6 +854,13 @@ extension AppDelegate {
                                     calibrationLeftOut: calibrationLeftOut(uid),
                                     isReference: uid == localReference)
         }
+    }
+
+    /// The line under the master; nil while the Mac has no output.
+    private func masterLine() -> MasterLine? {
+        guard let output = systemMaster.output else { return nil }
+        let name = shownName(local: output.uid, system: localDevices[output.uid]?.name ?? output.name)
+        return systemMaster.isSystemVolume ? .systemVolume(of: name) : .own(output: name)
     }
 
     /// The built-in speakers' macOS volume their row's button shows.

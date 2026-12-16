@@ -57,6 +57,11 @@ struct UIStrings {
     let volumeKeys = "Volume Keys Control AudioSync"
     let volumeKeysOn = "While streaming is on, the volume keys change AudioSync's master volume."
     let volumeKeysOff = "When this is off, they change the Mac's volume as usual."
+    /// In their place while the master is the volume of `output`.
+    func volumeKeysFollowMaster(_ output: String) -> String {
+        "Master is the macOS volume of \(output), so the volume keys change it without Accessibility access."
+    }
+    let volumeKeysWithoutVolume = "On an output without its own volume, such as HDMI, this switch lets AudioSync take the keys."
     let volumeKeysNeedAccess = "The keys stay with macOS until AudioSync has Accessibility access."
     /// The label of the level pop-up a volume key shows.
     let volumePopupName = "AudioSync master volume"
@@ -1333,6 +1338,13 @@ struct UIStrings {
     let masterVolume = "Master volume"
     let muteMaster = "Mute Master Volume"
     let unmuteMaster = "Unmute Master Volume"
+    /// Under the master volume: whose volume it is; `panel`: in the menu bar panel.
+    func masterLine(_ line: MasterLine, panel: Bool) -> String {
+        switch line {
+        case .systemVolume(let output): return "macOS volume of \(output)"
+        case .own(let output): return panel ? "AudioSync's own" : "AudioSync's own. \(output) has no macOS volume."
+        }
+    }
     /// Under the master volume while every other speaker is silent.
     func masterSilence(_ silence: MasterSilence) -> String {
         switch silence {
@@ -1348,6 +1360,14 @@ struct UIStrings {
         case .muted: return "Silent while the computer is muted"
         case .atZero: return "Silent while Master is at 0"
         case .held: return "Silent until you move Master"
+        }
+    }
+    func masterRowNote(_ note: MasterRowNote) -> String {
+        switch note {
+        case .isMaster: return "Its macOS volume is Master"
+        case .silent(let silence): return rowSilence(silence)
+        case .follows(let db): return "Follows Master, \(db) dB under its number"
+        case .atItsNumber: return "At its number, the most it plays"
         }
     }
     let openApp = "Open AudioSync"
@@ -1569,7 +1589,7 @@ struct UIStrings {
         case .audioCapture: return "Capture your Mac's audio"
         case .microphone: return "Use the microphone or an input"
         case .automation: return "Show Now Playing for Spotify and Music"
-        case .accessibility: return "Let the volume keys change AudioSync's volume"
+        case .accessibility: return "Let the volume keys change Master on HDMI and similar outputs"
         }
     }
     func permissionReason(_ permission: Permission) -> String {
@@ -1607,7 +1627,7 @@ struct UIStrings {
         case .automation:
             return "Shows the track playing in Spotify or Music. macOS asks once for each app."
         case .accessibility:
-            return "Only while Volume Keys Control AudioSync is on in Settings. In System Settings → Privacy & Security → Accessibility."
+            return "Only for an output without its own macOS volume, while Volume Keys Control AudioSync is on in Settings. Other outputs need nothing. In System Settings → Privacy & Security → Accessibility."
         }
     }
     func setupState(_ state: SetupRowState) -> String {
@@ -1650,7 +1670,7 @@ struct UIStrings {
         case (.audioCapture, .askedUnknown):
             return "Asked. macOS doesn't report the answer, so this turns to Allowed the first time AudioSync hears your Mac's audio."
         case (.accessibility, .notAsked):
-            return "Not asked yet. macOS asks the first time you start streaming with this switch on."
+            return "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
         case (.accessibility, .denied):
             return "Not allowed. The volume keys keep changing the Mac's volume."
         case (_, .denied):

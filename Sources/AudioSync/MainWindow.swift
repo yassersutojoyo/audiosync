@@ -552,6 +552,8 @@ struct MainView: View {
                 MasterSilenceLine(silence: silence, model: model, text: t,
                                   unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
                     .padding(.leading, QuickRowIcon.slot + 8)   // under the slider
+            } else if let line = model.masterLine {
+                MasterLineText(text: t.masterLine(line, panel: false)).padding(.leading, QuickRowIcon.slot + 8)
             }
         }
     }
@@ -2104,6 +2106,7 @@ private struct ZoneCard: View {
                 }
                 countLine(t)
                     .onTapGesture { hit(.count) }
+                if let note = model.masterNote(of: zone) { MasterNoteText(note: note, text: t) }
             }
             // In a slim column the name and count take room from the slider first.
             .layoutPriority(1)
@@ -2436,11 +2439,14 @@ struct SpeakerRow: View {
 
     /// The built-in speakers' macOS volume, nil on every other row and while it isn't settable.
     private var systemLevel: Double? {
-        SystemVolumeCue.shown(isReference: speaker.isReference, level: model.builtInVolume) ? model.builtInVolume : nil
+        SystemVolumeCue.shown(isReference: speaker.isReference, level: builtInLevel) ? builtInLevel : nil
     }
 
+    /// nil while that volume is the master, which shows it.
+    private var builtInLevel: Double? { model.isMasterOutput(speaker) ? nil : model.builtInVolume }
+
     private var systemPanelOpen: Bool {
-        SystemVolumeCue.panelOpen(toggled: showSync, isReference: speaker.isReference, level: model.builtInVolume)
+        SystemVolumeCue.panelOpen(toggled: showSync, isReference: speaker.isReference, level: builtInLevel)
     }
 
     private var state: SpeakerState { model.state(of: speaker) }
@@ -2574,9 +2580,7 @@ struct SpeakerRow: View {
                             model.actions.fixDeviceVolume(speaker.id)
                         }
                     }
-                    if let silence = model.silence(of: speaker) {
-                        Text(t.rowSilence(silence)).font(.caption).foregroundStyle(Brand.secondaryText)
-                    }
+                    if let note = model.masterNote(of: speaker) { MasterNoteText(note: note, text: t) }
                     if let cast = speaker.cast, cast.live { castButtons(cast, t) }
                 }
             }
