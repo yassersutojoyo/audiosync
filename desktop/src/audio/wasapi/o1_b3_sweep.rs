@@ -111,14 +111,17 @@ fn play(playing: &AtomicBool) {
     }
 }
 
-/// How far, in dB, the volume moved in the [`TRAIL`] before `t`; `levels` holds
-/// when each level was set, oldest first.
+/// How far, in dB, the volume moved from [`TRAIL`] before the block whose first
+/// frame is at `t` to its last frame, 10 ms on; `levels` holds when each level
+/// was set, oldest first.
 fn moved(levels: &[(f64, f64)], t: f64) -> f64 {
     let from = levels
         .iter()
         .rposition(|level| level.0 <= t - TRAIL)
         .unwrap_or(0);
-    let heard = levels[from..].iter().take_while(|level| level.0 <= t);
+    let heard = levels[from..]
+        .iter()
+        .take_while(|level| level.0 <= t + 0.01);
     let (low, high) = heard.fold((f64::MAX, f64::MIN), |(low, high), level| {
         (low.min(level.1), high.max(level.1))
     });
@@ -292,7 +295,7 @@ fn o1_b3_volume_sweep_never_overshoots() {
         }
         let sum: f64 = out.iter().map(|s| f64::from(*s).powi(2)).sum();
         let rms = (sum / out.len() as f64).sqrt();
-        // The block left the capture about READ_DELAY before it was read.
+        // The block's first frame left the capture about READ_DELAY before it was read.
         let at = origin.elapsed().as_secs_f64() - READ_DELAY as f64 / f64::from(SESSION_RATE);
         blocks.push((at, db(rms)));
     }
