@@ -71,20 +71,22 @@ jobs:
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      max-parallel: 12
+      max-parallel: 13
       matrix:
         include:
-          - { arm: plain-1, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: same-1, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
-          - { arm: plain-2, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: same-2, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
-          - { arm: plain-3, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: same-3, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
-          - { arm: plain-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: same-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
-          - { arm: copy-1, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
-          - { arm: copy-2, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
-          - { arm: copy-3, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
+          - { arm: relink-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
+          - { arm: relink-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
+          - { arm: relink-3, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+relink }
+          - { arm: stay-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
+          - { arm: stay-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
+          - { arm: stay-3, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control copy+stay }
+          - { arm: relink-nocopy-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control relink }
+          - { arm: relink-nocopy-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 350 --control relink }
+          - { arm: early-1, build: after, options: --follow --long --loops 90 --players pw-play --leave 100 --control copy+relink }
+          - { arm: early-2, build: after, options: --follow --long --loops 90 --players pw-play --leave 100 --control copy+relink }
+          - { arm: traced-1, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
+          - { arm: traced-2, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
+          - { arm: traced-3, build: after, app: true, trace: '3,pw.link:4,pw.node:4,pw.port:4,pw.context:4,mod.client-node:4,pw.node.driver:4', options: --follow --long --loops 90 --players pw-play --player-debug --stop-at-silent }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -117,6 +119,7 @@ jobs:
         timeout-minutes: 32
         env:
           WP_DEBUG: ${{ matrix.debug }}
+          PW_DEBUG: ${{ matrix.trace }}
           CONTROL_PRIORITY: ${{ matrix.priority }}
         run: |
           rx=-

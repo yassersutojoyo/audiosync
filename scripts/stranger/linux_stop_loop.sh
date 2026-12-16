@@ -37,7 +37,7 @@ trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
 
 Xvfb :73 -screen 0 1280x800x24 -nolisten tcp > "$work/xvfb.out" 2>&1 &
 pids+=($!)
-pipewire > "$work/pipewire.out" 2>&1 &
+env ${PW_DEBUG:+PIPEWIRE_DEBUG="$PW_DEBUG"} pipewire > "$work/pipewire.out" 2>&1 &
 pids+=($!)
 sleep 1
 env ${WP_DEBUG:+WIREPLUMBER_DEBUG="$WP_DEBUG"} wireplumber > "$work/wireplumber.out" 2>&1 &

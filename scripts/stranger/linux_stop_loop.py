@@ -506,6 +506,20 @@ class Loop:
                 return round(1000 * (day(stamp) - day(since)))
         return None
 
+    def take(self, source, linked):
+        """Links the control's capture to `source`'s two ports, or unlinks it."""
+        for side in ("FL", "FR"):
+            run("pw-link", *([] if linked else ["-d"]), f"{source}_{side}", f"control-capture:input_{side}")
+
+    def ended(self, sink, seconds):
+        """When the last loud sample of the last `seconds` came from `sink`, in seconds from that window's start."""
+        with open(self.recorders[sink].path, "rb") as file:
+            count = round(RATE * seconds)
+            file.seek(44 + max(0, (os.fstat(file.fileno()).st_size - 44) // 2 - count) * 2)
+            samples = array.array("h", file.read(count * 2))
+        loud = [at for at, sample in enumerate(samples) if abs(sample) > PEAK * 32768 / 4]
+        return loud[-1] / RATE if loud else 0.0
+
     def copy(self, sink):
         """A silent stream in `sink` with the quantum AudioSync's copy asks for."""
         path = os.path.join(os.environ["TMPDIR"], "copy.wav")
@@ -531,19 +545,39 @@ class Loop:
         name = next(iter(self.players))
         numbers = {"start": [], "stop": [], "hole": [], "double": [], "third": []}
         silent = []
-        copy = self.copy(speakers) if self.options.control == "copy" else None
+        control = self.options.control
+        copy = self.copy(speakers) if "copy" in control else None
+        if "relink" in control or "stay" in control:
+            # AudioSync's capture: on the player as it moves, then on its new output's monitor once the copy left.
+            self.parts.append(subprocess.Popen(
+                ["pw-record", "--target", "0", "--latency", "1024", "--format", "s16", "--channels", "2", "--rate",
+                 str(RATE), "-P", "{ node.name=control-capture node.passive=true }",
+                 os.path.join(os.environ["TMPDIR"], "capture.wav")]))
+            time.sleep(1)
+            self.take(f"{name}:output" if "stay" in control else f"{headphones}:monitor", True)
         for loop in range(1, self.options.loops + 1):
             for sink in (speakers, headphones):
                 since = now()
+                began = time.time()
                 self.set_default(sink)
-                if copy and sink == speakers:
-                    # AudioSync's copy leaves about this long after the player came.
-                    time.sleep(0.05)
-                    copy.kill()
-                    copy.wait(5)
-                elif copy:
-                    time.sleep(0.05)
-                    copy = self.copy(speakers)
+                if control and sink == speakers:
+                    if "relink" in control:
+                        self.take(f"{name}:output", True)
+                        self.take(f"{headphones}:monitor", False)
+                    # The app takes the faded copy away at its next 500 ms poll.
+                    time.sleep(max(0, self.options.leave / 1000 - (time.time() - began)))
+                    if copy:
+                        copy.kill()
+                        copy.wait(5)
+                    if "relink" in control:
+                        self.take(f"{speakers}:monitor", True)
+                        self.take(f"{name}:output", False)
+                elif control:
+                    if "relink" in control:
+                        self.take(f"{headphones}:monitor", True)
+                        self.take(f"{speakers}:monitor", False)
+                    if copy:
+                        copy = self.copy(speakers)
                 # Off the poll's beat, so the waits spread over its 500 ms.
                 pause = 3 + loop * 0.037 % 0.5
                 time.sleep(pause)
@@ -551,12 +585,23 @@ class Loop:
                 if carried > 900:
                     silent.append(f"{loop}{'a' if sink == speakers else 'b'}")
                     player = self.players[name]
-                    self.line(f"{since} loop={loop} to={sink} SILENT exit={player.poll()}")
+                    # The player left its old output as the default moved: both recorders run equally late.
+                    old = headphones if sink == speakers else speakers
+                    sounded = self.ended(sink, pause + 0.5) - self.ended(old, pause + 0.5)
+                    self.line(f"{since} loop={loop} to={sink} SILENT exit={player.poll()} "
+                              f"sounded {sounded * 1000:.0f} ms after the move")
+                    if len(silent) <= 2:
+                        self.dump(f"silent-{loop}", self.graph()[3])
+                        self.stack(name, f"{loop}")
+                    if self.options.stop_at_silent:
+                        break
                     player.kill()
                     player.wait(5)
                     self.players[name] = self.play(name)
                     time.sleep(4)
                     continue
+                if control and "relink" in control and loop == 1:
+                    self.dump(f"control-{'speakers' if sink == speakers else 'headphones'}", self.graph()[3])
                 if not self.options.app:
                     continue
                 third, _ = self.heard(second, pause + 0.3)
@@ -566,6 +611,8 @@ class Loop:
                 numbers[key].append(self.logged(since, speakers, what))
                 numbers["double" if sink == speakers else "hole"].append(off if sink == speakers else hole)
                 self.line(f"{since} loop={loop} to={sink} {key}={numbers[key][-1]} hole={hole} off={off} third={third} ms")
+            if silent and self.options.stop_at_silent:
+                break
         if self.app:
             self.quit()
         if copy and copy.poll() is None:
@@ -657,6 +704,8 @@ def main():
     parser.add_argument("--loudness", action="store_true", help="judge one lone player by loudness, not by its pitch")
     parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
     parser.add_argument("--short-headphones", action="store_true", help="with --long, a short cycle on the third output")
+    parser.add_argument("--leave", type=int, default=50, help="with --follow's controls, when the copy leaves, in ms")
+    parser.add_argument("--stop-at-silent", action="store_true", help="with --follow, end at the first silence")
     parser.add_argument("--player-latency", default="", help="the latency pw-play asks for, such as 1024/48000")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
