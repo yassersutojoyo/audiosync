@@ -8,6 +8,8 @@ use audiosync_core::policy::system_volume::*;
 /// A Windows output whose driver rounds to its 0.75 dB steps.
 const STEP: f64 = 0.75;
 const LOWEST: f64 = -65.25;
+/// The lowest level above position 0.
+const FLOOR: f64 = LOWEST + STEP;
 
 fn driver_rounds(db: f64) -> f64 {
     ((db - LOWEST) / STEP).round().max(0.0) * STEP + LOWEST
@@ -22,9 +24,10 @@ fn near(a: f64, b: f64, within: f64) -> bool {
     (a - b).abs() <= within
 }
 
-/// A level above position 0.
+/// The level at `db`; the range's lowest is position 0.
 fn at(db: f64) -> Level {
-    Level { position: 0.5, db }
+    let position = if db == LOWEST { 0.0 } else { 0.5 };
+    Level { position, db }
 }
 
 /// Position 0, with the finite dB Windows and the Mac report there.
@@ -46,6 +49,7 @@ fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
     Arrival {
         before: Before::Update { master },
         found: at(found_db),
+        lowest_db: FLOOR,
         folded: false,
         row,
     }
@@ -87,7 +91,7 @@ fn target(arrival: Arrival) -> f64 {
 fn fold(arrival: Arrival) -> (f64, Settled) {
     let target = target(arrival);
     let mut level = driver_rounds(target);
-    if let Some(lower) = fold_step_down(target, level, STEP, LOWEST) {
+    if let Some(lower) = fold_step_down(target, level, STEP, FLOOR) {
         level = driver_rounds(lower);
     }
     (level, arrival.settle(Some(at(level))).unwrap())
@@ -132,8 +136,11 @@ fn a_linux_fold_rounds_the_slider_down_to_a_percent() {
 #[test]
 fn a_linux_slider_under_a_percent_is_never_raised() {
     let found = 0.005;
-    let arrival = update(100.0, position_db(0.5), Some(60.0));
-    assert_eq!(slider_at_or_below(target(arrival), found), found);
+    let arrival = Arrival {
+        lowest_db: position_db(1.0),
+        ..update(100.0, position_db(0.5), Some(60.0))
+    };
+    assert_eq!(slider_at_or_below(-150.0, found), found);
     let settled = arrival.settle(Some(arrival.found)).unwrap();
     assert_eq!((settled.row, settled.notice), (Some(60.0), false));
 }
@@ -143,12 +150,20 @@ fn a_linux_slider_under_a_percent_is_never_raised() {
 fn what_the_output_cannot_go_down_to_stays_on_its_row() {
     let target = -60.0 + position_db(60.0);
     let (level, settled) = fold(update(100.0, -60.0, Some(60.0)));
-    assert_eq!(level, LOWEST);
+    assert_eq!(level, FLOOR);
     let row = settled.row.unwrap();
     assert_eq!(row, row.floor());
     assert!(level + position_db(row) <= target);
     assert!(level + position_db(row + 1.0) > target);
-    assert_eq!(settled.offset.k_db, -LOWEST);
+    assert_eq!(settled.offset.k_db, -FLOOR);
+
+    // Below the range: position 0 would silence every other speaker.
+    let (level, settled) = fold(update(27.0, -20.0, Some(60.0)));
+    assert_eq!(level, FLOOR);
+    let target = -20.0 + position_db(27.0) + position_db(60.0);
+    assert!(level + position_db(settled.row.unwrap()) <= target);
+    let others = others_db(system(level, settled.offset));
+    assert!(near(others, position_db(27.0), 1e-9));
 
     // A device that refuses the write: the whole fold stays on the row.
     let refused = update(100.0, -5.0, Some(60.0))
@@ -164,7 +179,7 @@ fn a_float32_read_back_at_the_target_leaves_row_100() {
     let target = target(folding);
     let settled = folding.settle(Some(at(target + 2e-6))).unwrap();
     assert_eq!(settled.row, Some(100.0));
-    assert_eq!(fold_step_down(target, target + 2e-6, STEP, LOWEST), None);
+    assert_eq!(fold_step_down(target, target + 2e-6, STEP, FLOOR), None);
 }
 
 // covers: S502, S507
@@ -282,10 +297,11 @@ fn a_change_that_leaves_the_others_low_lets_them_reach_0_db_at_the_top() {
         assert!(near(gain(db) - gain(db - STEP), STEP, 1e-9));
     }
     // Louder at every step up, and the same at each position on the way down.
-    let up: Vec<f64> = levels().into_iter().map(gain).collect();
+    let heard = &levels()[1..];
+    let up: Vec<f64> = heard.iter().map(|db| gain(*db)).collect();
     assert!(up.windows(2).all(|pair| pair[0] < pair[1]));
-    for (db, up) in levels().into_iter().zip(&up).rev() {
-        assert!(near(gain(db), *up, 0.1));
+    for (db, up) in heard.iter().zip(&up).rev() {
+        assert!(near(gain(*db), *up, 0.1));
     }
     // The line is kept over a stop and a start.
     let saved = system(-2.0, line).saved(SavedMaster::default());
@@ -369,6 +385,40 @@ fn position_0_is_a_flag_and_its_db_counts_nowhere() {
     }
 }
 
+// covers: S502, S506
+#[test]
+fn a_first_start_found_at_0_moves_the_row_to_100_and_keeps_the_old_masters_gain() {
+    let found = |master| Arrival {
+        found: ZERO,
+        ..update(master, 0.0, Some(60.0))
+    };
+    assert_eq!(found(27.0).lower(), None);
+    let settled = found(27.0).settle(None).unwrap();
+    assert_eq!((settled.row, settled.notice), (Some(100.0), false));
+
+    // Headphones at -20 dB, then one step up: the old master's gain, not full.
+    let headphones = |saved| {
+        let arrival = Arrival {
+            before: Before::Changed(saved),
+            ..change(0.0, -20.0, None)
+        };
+        let settled = arrival.settle(None).unwrap();
+        assert!(settled.held);
+        others_db(system(-20.0, settled.offset))
+    };
+    assert!(near(headphones(settled.saved), position_db(27.0), 1e-9));
+    // After an old master at 0 there is no such gain, only the slider's law.
+    let silenced = found(0.0).settle(None).unwrap();
+    assert!(near(headphones(silenced.saved), -20.0, 1e-9));
+}
+
+// covers: S500
+#[test]
+fn an_anchor_a_float32_under_the_top_is_the_top() {
+    let line = offset(-20.0, -2e-6);
+    assert!(near(others_db(system(0.0, line)), -20.0, 1e-4));
+}
+
 // covers: S506
 #[test]
 fn a_new_default_found_at_0_starts_without_an_offset() {
@@ -379,7 +429,9 @@ fn a_new_default_found_at_0_starts_without_an_offset() {
         };
         assert_eq!(arrival.lower(), None);
         let settled = arrival.settle(None).unwrap();
-        assert_eq!((settled.offset, settled.row), (Offset::default(), None));
+        assert_eq!(settled.offset, Offset::default());
+        assert_eq!(settled.row, Some(100.0));
+        assert_eq!(settled.saved.gain_db, -20.0);
     }
 }
 
@@ -478,15 +530,10 @@ fn a_fresh_install_starts_at_row_100_and_no_offset() {
         ..change(0.0, -20.0, Some(60.0))
     };
     assert_eq!(fresh.lower(), None);
-    assert_eq!(
-        fresh.settle(None),
-        Some(Settled {
-            offset: Offset::default(),
-            held: false,
-            row: Some(100.0),
-            notice: false
-        })
-    );
+    let settled = fresh.settle(None).unwrap();
+    assert_eq!(settled.offset, Offset::default());
+    assert_eq!((settled.row, settled.held), (Some(100.0), false));
+    assert!(!settled.notice);
 }
 
 // covers: S503

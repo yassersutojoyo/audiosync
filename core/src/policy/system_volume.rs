@@ -173,6 +173,8 @@ pub enum Before {
 pub struct Arrival {
     pub before: Before,
     pub found: Level,
+    /// The output's lowest level above position 0, in dB.
+    pub lowest_db: f64,
     /// This output went through [`settle`](Arrival::settle) before.
     pub folded: bool,
     /// The output's own row, 0 to 100, when it was ever heard through it;
@@ -196,6 +198,8 @@ pub struct Settled {
     /// The other speakers stay silent until the user's next volume move or
     /// unmute (S506).
     pub held: bool,
+    /// What the host keeps from here, to pass to [`Master::saved`].
+    pub saved: SavedMaster,
     /// The output's new row, or `None` to leave it.
     pub row: Option<f64>,
     /// Show the one-time notice (S507).
@@ -297,9 +301,17 @@ impl Arrival {
             (_, Some(_)) => (self.row != Some(0.0)).then_some(100.0),
             _ => (!self.folded && self.row.is_none()).then_some(100.0),
         };
+        let master = Master {
+            model: MasterModel::SystemVolume,
+            level,
+            offset,
+            muted: false,
+            held,
+        };
         (offset.k_db.is_finite() && offset.anchor_db.is_finite()).then_some(Settled {
             offset,
             held,
+            saved: master.saved(SavedMaster::default()),
             row,
             notice: self.target_db().is_some()
                 && (level.is_zero() || level.db < self.found.db - DB_SLACK),

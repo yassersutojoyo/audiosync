@@ -79,6 +79,7 @@ pub struct AscMasterArrival {
     pub old_master: f64,
     pub saved: AscSavedMaster,
     pub found: AscMasterLevel,
+    pub lowest_db: f64,
     pub folded: bool,
     pub has_row: bool,
     pub row: f64,
@@ -101,6 +102,7 @@ pub struct AscMasterSettled {
     pub settled: bool,
     pub offset: AscMasterOffset,
     pub held: bool,
+    pub saved: AscSavedMaster,
     pub has_row: bool,
     pub row: f64,
     pub notice: bool,
@@ -129,6 +131,17 @@ impl From<Offset> for AscMasterOffset {
         AscMasterOffset {
             k_db: offset.k_db,
             anchor_db: offset.anchor_db,
+        }
+    }
+}
+
+impl From<SavedMaster> for AscSavedMaster {
+    fn from(saved: SavedMaster) -> Self {
+        AscSavedMaster {
+            offset: saved.offset.into(),
+            gain_db: saved.gain_db,
+            position: saved.position,
+            silent: saved.silent,
         }
     }
 }
@@ -191,6 +204,7 @@ fn arrival(from: AscMasterArrival) -> Option<Arrival> {
             _ => return None,
         },
         found: from.found.into(),
+        lowest_db: from.lowest_db,
         folded: from.folded,
         row: from.has_row.then_some(from.row),
     })
@@ -223,15 +237,7 @@ pub extern "C" fn asc_master_gains(master: AscMaster) -> AscMasterGains {
 /// [`Master::saved`]
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_saved(master: AscMaster, last: AscSavedMaster) -> AscSavedMaster {
-    guard(last, || {
-        let saved = Master::from(master).saved(last.into());
-        AscSavedMaster {
-            offset: saved.offset.into(),
-            gain_db: saved.gain_db,
-            position: saved.position,
-            silent: saved.silent,
-        }
-    })
+    guard(last, || Master::from(master).saved(last.into()).into())
 }
 
 /// [`system_volume::position_db`]
@@ -283,6 +289,7 @@ pub extern "C" fn asc_master_settle(
                 settled: true,
                 offset: settled.offset.into(),
                 held: settled.held,
+                saved: settled.saved.into(),
                 has_row: settled.row.is_some(),
                 row: settled.row.unwrap_or(0.0),
                 notice: settled.notice,
@@ -317,6 +324,7 @@ mod tests {
             old_master: 27.0,
             saved: AscSavedMaster::default(),
             found: level(-5.33),
+            lowest_db: -64.5,
             folded: false,
             has_row: true,
             row: 60.0,
@@ -328,7 +336,7 @@ mod tests {
     fn an_update_then_a_default_change_cross_the_boundary() {
         let write = asc_master_lower(update());
         assert!(write.writes && !write.to_zero && (write.level_db + 52.76).abs() < 0.01);
-        let again = asc_master_fold_step_down(write.level_db, -52.5, 0.75, -65.25);
+        let again = asc_master_fold_step_down(write.level_db, -52.5, 0.75, -64.5);
         assert_eq!(again.level_db, -53.25);
         let settled = asc_master_settle(update(), true, level(-53.25));
         assert!(settled.settled && settled.notice && settled.has_row && !settled.held);
@@ -348,7 +356,8 @@ mod tests {
         assert!((gains.others - 0.27f64.powi(3)).abs() < 1e-9);
 
         // Dragged to 0 and then headphones: the gain from before, held.
-        let heard = asc_master_saved(master, AscSavedMaster::default());
+        let heard = asc_master_saved(master, settled.saved);
+        assert_eq!(heard, settled.saved);
         let zero = AscMaster {
             level: AscMasterLevel {
                 position: 0.0,

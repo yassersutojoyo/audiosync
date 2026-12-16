@@ -1367,6 +1367,7 @@ typedef struct AscMasterArrival {
     double old_master;     /* the in-app master before the update, 0 to 100; for UPDATE only */
     AscSavedMaster saved;  /* for SAME and CHANGED */
     AscMasterLevel found;  /* the output's volume as found */
+    double lowest_db;      /* the output's lowest level above position 0; the fold stops there */
     bool folded;           /* the output was settled before */
     bool has_row;          /* it was ever heard through its own row; false when first met or only played direct */
     double row;            /* that row, 0 to 100 */
@@ -1384,6 +1385,7 @@ typedef struct AscMasterSettled {
     bool settled;            /* false: a level above position 0 had no finite dB; treat the output as unreadable */
     AscMasterOffset offset;  /* the new offset */
     bool held;               /* the others stay silent until the user next moves the volume or unmutes */
+    AscSavedMaster saved;    /* what the host keeps from here, `last` of the next asc_master_saved */
     bool has_row;            /* the output's row becomes `row` */
     double row;
     bool notice;             /* show the one-time notice */
@@ -1407,7 +1409,7 @@ double asc_master_for_gain(double gain_db);
 /* What to lower the arriving output to before asc_master_settle. Never raises it. */
 AscMasterWrite asc_master_lower(AscMasterArrival from);
 
-/* The second write when the driver rounded the first up: one step down, no lower than lowest_db. */
+/* The second write when the driver rounded the first up: one step down, no lower than the arrival's lowest_db. */
 AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, double step_db, double lowest_db);
 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
