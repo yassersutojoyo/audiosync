@@ -40,7 +40,7 @@ HEARD = 0.004
 SINKS = ("proof-speakers", "proof-second", "proof-headphones")
 CONTROL_SINK = "control-silent"
 PITCH = {"pw-play": 1000, "paplay": 700, "mpv": 1500, "aplay": 2100, "gst": 2700}
-BINARY = {"gst": "gst-launch-1.0"}
+NODE = {"aplay": "alsa_playback.aplay"}
 RECEIVER = "Stranger Receiver"
 
 
@@ -145,7 +145,7 @@ class Loop:
         found = {}
         for name in self.players:
             mine = [i for i, n in nodes.items() if n["props"].get("media.class") == "Stream/Output/Audio"
-                    and BINARY.get(name, name) in (n["props"].get("node.name", ""), n["props"].get("application.name", ""),
+                    and NODE.get(name, name) in (n["props"].get("node.name", ""), n["props"].get("application.name", ""),
                                  n["props"].get("application.process.binary", ""))]
             links = [f"{names.get(o['info']['input-node-id'])}:{o['info']['state']}" for o in dump
                      if o["type"].endswith(":Link") and o.get("info") and o["info"]["output-node-id"] in mine]
@@ -185,8 +185,8 @@ class Loop:
 
     def stack(self, name, tag):
         with open(os.path.join(self.options.work, f"stack-{name}-{tag}.txt"), "w", encoding="utf-8") as out:
-            out.write(run("sudo", "-E", "gdb", "-p", str(self.players[name].pid), "-batch", "-ex",
-                          "set debuginfod enabled on", "-ex", "thread apply all bt full", timeout=180))
+            out.write(run("sudo", "-E", "gdb", "-p", str(self.players[name].pid), "-iex",
+                          "set debuginfod enabled on", "-batch", "-ex", "thread apply all bt full", timeout=180))
 
     def dump(self, tag, graph):
         with open(os.path.join(self.options.work, f"silent-{tag}.json"), "w", encoding="utf-8") as out:
@@ -285,17 +285,21 @@ class Loop:
             time.sleep(0.02)
             self.set_default(self.real)
             return
-        if "capture" not in parts and "direct" not in parts and "outputs" not in parts:
+        if not parts:
             self.set_default(CONTROL_SINK)
             return
-        self.set_default(CONTROL_SINK)
-        if "capture" in parts or "direct" in parts:
-            target = "0" if "direct" in parts else CONTROL_SINK
+        direct = any(part in parts for part in ("direct", "before", "after"))
+        if "before" not in parts:
+            self.set_default(CONTROL_SINK)
+        if "after" in parts:
+            time.sleep(1)
+        if "capture" in parts or direct:
+            target = "0" if direct else CONTROL_SINK
             self.parts.append(subprocess.Popen(
                 ["pw-record", "--target", target, "--latency", "1024", "--channels", "2", "--rate", "48000", "-P",
                  "{ node.name=control-capture stream.capture.sink=true node.passive=true }",
                  os.path.join(os.environ["TMPDIR"], "capture.wav")]))
-        if "direct" in parts:
+        if direct:
             # The player's own links into the capture, as AudioSync makes them until the player is in the new default.
             for _ in range(50):
                 if "control-capture" in run("pw-link", "-i"):
@@ -303,7 +307,10 @@ class Loop:
                 time.sleep(0.005)
             for side in ("FL", "FR"):
                 run("pw-link", "-L", f"pw-play:output_{side}", f"control-capture:input_{side}")
-            time.sleep(0.1)
+            if "before" in parts:
+                time.sleep(1)
+                self.set_default(CONTROL_SINK)
+            time.sleep(1 if "before" in parts or "after" in parts else 0.1)
             for side in ("FL", "FR"):
                 run("pw-link", "-L", f"{CONTROL_SINK}:monitor_{side}", f"control-capture:input_{side}")
                 run("pw-link", "-d", f"pw-play:output_{side}", f"control-capture:input_{side}")
@@ -369,7 +376,8 @@ def main():
     parser.add_argument("--players", default="pw-play,paplay,mpv,aplay,gst")
     parser.add_argument("--loops", type=int, default=60)
     parser.add_argument("--minutes", type=float, default=25)
-    parser.add_argument("--control", default="", help="capture, direct, outputs, joined by +")
+    parser.add_argument("--control", default="", help="capture, outputs and one of direct (the player linked as it moves), before (linked through the "
+                             "whole move) and after (linked once it has moved), joined by +")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None

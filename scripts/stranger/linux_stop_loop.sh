@@ -84,8 +84,7 @@ shopt -s nullglob
 cores=("$TMPDIR"/core.*)
 for core in "${cores[@]:0:3}"; do
   name=$(basename "$core")
-  program=$(echo "$name" | cut -d. -f2)
-  timeout 300 gdb -batch -ex 'set debuginfod enabled on' -ex 'thread apply all bt full' "$(command -v "$program" || command -v pw-cat)" "$core" \
+  timeout 300 gdb -iex 'set debuginfod enabled on' -batch -ex 'thread apply all bt full' "$(command -v pw-cat)" "$core" \
     > "$work/$name.txt" 2>&1 || true
 done
 exit "$status"

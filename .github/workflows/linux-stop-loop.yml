@@ -29,13 +29,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: app-pwplay, app: true, options: --players pw-play --loops 30 }
-          - { arm: control-priority, options: --players pw-play --loops 80, priority: '0' }
-          - { arm: control-capture, options: --players pw-play --loops 80 --control capture }
-          - { arm: control-priority-capture, options: --players pw-play --loops 80 --control capture, priority: '0' }
-          - { arm: control-direct, options: --players pw-play --loops 80 --control direct, priority: '0' }
-          - { arm: control-outputs, options: --players pw-play --loops 80 --control outputs, priority: '0' }
-          - { arm: control-all, options: --players pw-play --loops 80 --control direct+outputs, priority: '0' }
+          - { arm: app-pwplay, app: true, options: --players pw-play --loops 15 }
+          - { arm: control-direct, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control direct' }
+          - { arm: control-direct-alone, options: --players pw-play --loops 80 --control direct }
+          - { arm: control-before, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control before' }
+          - { arm: control-before-alone, options: --players pw-play --loops 80 --control before }
+          - { arm: control-after, options: '--players pw-play,paplay,mpv,aplay,gst --loops 80 --control after' }
+          - { arm: control-after-alone, options: --players pw-play --loops 80 --control after }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
