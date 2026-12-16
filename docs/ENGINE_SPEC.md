@@ -4880,6 +4880,7 @@ The Mac (logic suite):
 | a_computer_at_0_starts_the_master_at_0_on_an_output_without_a_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
 | a_silent_computer_starts_at_0_on_an_output_without_a_volume_and_unmutes_to_the_old_level (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
 | a_level_passed_before_the_stand_ins_own_move_is_known_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
+| a_move_of_the_stand_in_right_after_the_start_reaches_the_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_mute_the_last_jack_took_mutes_no_other_jack (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
 | a_jack_found_muted_right_after_a_move_of_the_master_silences_the_others (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_small_step_made_while_closed_ends_the_wait (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
