@@ -14554,6 +14554,25 @@ mod tests {
         }
     }
 
+    /// The new default is an output AudioSync plays on, so no endpoint is
+    /// left to capture: the capture leaves the old one at once.
+    // covers: S480
+    #[cfg(windows)]
+    #[test]
+    fn a_default_moved_to_an_output_audiosync_plays_on_moves_the_capture_at_once() {
+        let mut backend = routed_to_the_speakers();
+        backend.poll();
+        backend.set_default_output(HEADPHONES);
+        backend.move_session(PLAYER_PID, SPEAKERS, HEADPHONES);
+        backend.poll();
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&None),
+            "{:?}",
+            backend.driver().capture_routes()
+        );
+    }
+
     /// Windows' notice of a new default can come before the player's stream
     /// moves: the capture keeps its route rather than take the player twice,
     /// by the new endpoint and by process loopback.

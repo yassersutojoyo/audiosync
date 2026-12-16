@@ -4852,6 +4852,7 @@ The Mac (logic suite):
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_speaker_above_100_percent_keeps_its_channel_volumes_through_a_stream (`desktop/src/audio/controller/system_master_tests.rs`) | S498 |
 | a_level_the_channels_already_read_as_writes_them_as_they_are (`desktop/src/audio/pipewire/graph.rs`) | S498 |
+| a_default_moved_to_an_output_audiosync_plays_on_moves_the_capture_at_once (`desktop/src/audio/controller.rs`) | S480 |
 | past_100_percent_the_slider_stops_and_the_decibels_go_on (`desktop/src/audio/pipewire/graph.rs`) | S499 |
 | a_running_stream_takes_the_master_a_late_settings_file_had (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_late_read_never_moves_or_unmutes_the_computers_volume (`desktop/src/adapter.rs`) | S212, S493 |
