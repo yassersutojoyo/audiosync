@@ -1089,6 +1089,10 @@ pub trait AudioBackend {
     /// from before the update.
     fn set_stored_master(&mut self, stored: Option<StoredMaster>);
 
+    /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
+    /// that reads only once the app runs: the system's volume never moves.
+    fn restore_in_app_master(&mut self, position: f64);
+
     /// Follows the volume changes the system reported since the last call,
     /// at once instead of at the next poll (S501).
     fn follow_volumes(&mut self);

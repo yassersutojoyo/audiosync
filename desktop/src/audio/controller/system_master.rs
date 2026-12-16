@@ -95,6 +95,9 @@ pub(super) struct SystemMaster {
     pub(super) in_app: f64,
     live: Option<Live>,
     checked: Option<Instant>,
+    /// A running stream takes what a late settings file had at the next
+    /// check, as at a start.
+    renews: bool,
     notice: Option<MasterNotice>,
     /// What the windows were last told: the position and the rest.
     told: Option<(f64, MasterView)>,
@@ -124,6 +127,7 @@ impl Default for SystemMaster {
             in_app: audiosync_core::volume::DEFAULT_MASTER_POSITION,
             live: None,
             checked: None,
+            renews: false,
             notice: None,
             told: None,
             unmute: UnmuteLevels::default(),
@@ -180,6 +184,9 @@ impl SystemMaster {
             .map(|stored| stored.unmute.clone())
             .unwrap_or_default();
         self.stored = stored;
+        let live = self.live.as_ref().filter(|live| live.heard.streaming);
+        self.renews = live.is_some_and(|live| live.master.model == MasterModel::SystemVolume);
+        self.check_soon();
     }
 
     fn kept(&self) -> SavedMaster {
@@ -327,11 +334,13 @@ impl<D: Driver> Controller<D> {
             stand_in,
             streaming,
         };
-        if self
-            .system_master
-            .live
-            .as_ref()
-            .is_some_and(|live| live.heard == heard)
+        let renews = std::mem::take(&mut self.system_master.renews);
+        if !renews
+            && self
+                .system_master
+                .live
+                .as_ref()
+                .is_some_and(|live| live.heard == heard)
         {
             self.write_owed();
             return;
@@ -1240,6 +1249,7 @@ impl<D: Driver> Controller<D> {
         let known = master.level.position <= 0.0 || master.level.db.is_finite();
         if live.heard.streaming
             && known
+            && !state.renews
             && let Some(stored) = state.stored.as_mut()
         {
             let last = stored.gain_db;
@@ -1348,6 +1358,17 @@ impl<D: Driver> Controller<D> {
                 self.system_master.in_app = position;
                 self.set_others_master(position);
             }
+        }
+    }
+
+    /// The in-app master as saved: where the system's volume is the master,
+    /// nothing moves.
+    pub(super) fn take_in_app_master(&mut self, position: f64) {
+        let live = self.system_master.live.as_ref();
+        if live.is_some_and(|live| live.master.model != MasterModel::InAppMaster) {
+            self.system_master.in_app = position;
+        } else {
+            self.move_master(position);
         }
     }
 

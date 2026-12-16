@@ -955,10 +955,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
         self.audio.set_stored_master(saved.system_master.clone());
-        self.audio.set_master_volume(saved.master_volume);
+        self.audio.restore_in_app_master(saved.master_volume);
         self.master_unmute = saved.master_unmute;
         // Nothing came before the saved level, so it is both ends.
-        let restored = self.audio.master_volume();
+        let restored = self.audio.in_app_master();
         self.log
             .log(|| master_volume_line(restored, restored, MasterSource::Restore));
         self.audio.set_local_volumes(saved.local_volumes.clone());

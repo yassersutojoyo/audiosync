@@ -5841,6 +5841,12 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.system_master.restore(stored);
     }
 
+    fn restore_in_app_master(&mut self, position: f64) {
+        if let Some(position) = sanitize_position(position) {
+            self.take_in_app_master(position);
+        }
+    }
+
     fn follow_volumes(&mut self) {
         // A jack's change comes with the outputs', before or after its volume.
         self.refresh_if_needed(false);

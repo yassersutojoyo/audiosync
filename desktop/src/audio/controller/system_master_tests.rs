@@ -922,6 +922,26 @@ fn a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check() {
     near(gain_db(&backend, DESK), row_db(60.0, position_db(30.0)));
 }
 
+// covers: S212, S506
+#[test]
+fn a_running_stream_takes_the_master_a_late_settings_file_had() {
+    let (mut before, ..) = started();
+    before.set_master_volume(50.0);
+    let mut file = before.stored_master().unwrap();
+    file.k_db = -6.0;
+    let (mut backend, ..) = started();
+    backend.set_stored_master(Some(file));
+    backend.restore_in_app_master(90.0);
+    near(backend.in_app_master(), 90.0);
+    backend.set_output_level(CABLE, 0.6);
+    backend.follow_volumes();
+    backend.poll();
+    let others = position_db(60.0) - 6.0;
+    near(gain_db(&backend, DESK), row_db(60.0, others));
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.6, false));
+    assert_eq!(volume(&mut backend, CABLE), (0.6, false));
+}
+
 // covers: S496
 #[test]
 fn a_stand_in_the_listing_leaves_out_is_followed_too() {
