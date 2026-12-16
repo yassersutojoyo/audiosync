@@ -121,6 +121,9 @@ class Host:
     def play_again(self):
         """Only Linux needs a new player per row."""
 
+    def save_state(self, why):
+        """Only Linux has a sound server to ask."""
+
     def start_receiver(self):
         if not self.options.receiver:
             return
@@ -242,6 +245,21 @@ class Linux(Host):
             self.player.kill()
             self.player.wait(10)
         self.player = subprocess.Popen(["pw-play", self.tone])
+
+    def save_state(self, why):
+        """The sound server's whole graph and links at a moment nothing played."""
+        name = os.path.join(self.options.work, f"silent-{self.options.rows}-{time.strftime('%H%M%S')}")
+        player = self.player.poll()
+        print(f"silent: {why}; player {'running' if player is None else f'ended {player}'}; "
+              f"default {self.default()}; {os.path.basename(name)}", flush=True)
+        for command, ending in ((["pw-dump"], "pw-dump.json"), (["pw-link", "-l", "-I"], "links.txt"),
+                                (["wpctl", "status"], "wpctl.txt"),
+                                (["pactl", "list", "sink-inputs"], "sink-inputs.txt")):
+            try:
+                with open(f"{name}-{ending}", "wb") as out:
+                    subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, timeout=20, check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                print(f"silent: {command[0]}: {error}", flush=True)
 
     def pactl(self, *words):
         return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -686,6 +704,8 @@ class Proof:
         """Every speaker's level, the slider's position and the master the app shows."""
         host = self.host
         found = {f"{name.lower()}_{tag}": host.played(name) for name in self.names}
+        if all(found[f"{name.lower()}_{tag}"] < SILENT_BELOW for name in self.names):
+            host.save_state(f"no speaker plays at {tag}")
         found[f"slider_{tag}"] = 100 * host.volume(host.default())
         found[f"a_volume_{tag}"] = 100 * host.volume(host.ids["A"])
         found[f"master_{tag}"] = float(host.state()["master"]["volume"])
@@ -708,6 +728,7 @@ class Proof:
         heard = host.played("A")
         # Without this a dead player would read as every speaker silent.
         if volume > 0 and abs(heard - host.volume_db(host.ids["A"])) > 0.5:
+            host.save_state("the tone before AudioSync starts")
             raise RuntimeError(f"the tone plays at {heard:.2f} dB on the default output before AudioSync starts")
         host.set_mute(host.ids["A"], mute)
         time.sleep(1)
@@ -746,6 +767,7 @@ class Proof:
         off = [t for t in ("100", "70", "30")
                if abs(seen[t] - (seen[f"{t}_says"] if host.volume_recorded else 0)) > 0.5]
         if off or abs(seen["follows_c"]) > 0.5 or seen["left_a"] > SILENT_BELOW:
+            host.save_state("the calibration")
             raise SystemExit(f"the recordings don't show what the outputs play: {off or 'the default move'}")
 
     def outputs(self):

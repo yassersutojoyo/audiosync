@@ -89,6 +89,7 @@ jobs:
           path: |
             system-volume/*.txt
             system-volume/*.csv
+            system-volume/*.json
             system-volume/*.log
             system-volume/*.out
           retention-days: 14
