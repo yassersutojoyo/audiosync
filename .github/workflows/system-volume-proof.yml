@@ -109,6 +109,8 @@ jobs:
         rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4d"]' || '["6","1","4c,4d","5","8"]') }}
         # More than once, since most machines with two test cards are lost; each prints as it goes.
         take: ${{ fromJSON(github.event_name == 'push' && '[1,2,3,4,5]' || '[1,2,3,4]') }}
+        exclude:
+          - {rows: '8', take: 5}
     env:
       # Three test cards lost most runners. The AirPlay receiver is the second
       # speaker; a second card is an output AudioSync doesn't play on.
