@@ -14413,8 +14413,10 @@ mod tests {
             "{:?}",
             backend.driver().capture_routes()
         );
+        // No session notice comes with the move: the checks run every 250 ms
+        // for a while after the default changed.
         backend.move_session(PLAYER_PID, SPEAKERS, TV);
-        backend.check_routing_now();
+        backend.routing.last_check = Instant::now().checked_sub(START_ROUTING_INTERVAL);
         backend.poll();
         assert_eq!(
             backend.driver().capture_routes().last(),
