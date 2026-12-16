@@ -212,7 +212,7 @@ class Loop:
         else:
             carriers = (self.real,)
         if phase == "switched":
-            carriers = (self.real, SINKS[1])
+            carriers = (self.real, SINKS[1]) if self.options.app else (self.real,)
         carrier = "+".join(carriers)
         quiet = []
         if self.options.long:
@@ -226,7 +226,8 @@ class Loop:
                     self.recorders[sink] = LongRecorder(sink)
                 time.sleep(1.5)
                 level = min(self.recorders[sink].level(PITCH[name]) for sink in carriers)
-                self.line(f"{now()} loop={loop} phase={phase} player={name} again with new recorders: {level:.4f}")
+                each = " ".join(f"{sink}={self.recorders[sink].level(PITCH[name]):.4f}" for sink in carriers)
+                self.line(f"{now()} loop={loop} phase={phase} player={name} again with new recorders: {each}")
             if phase == "on" and not self.options.app and not app_source:
                 # The control sink has no recorder; a running link is all it can show.
                 level = PEAK if f"links={CONTROL_SINK}:active" in found[name] else 0.0
@@ -367,7 +368,7 @@ class Loop:
             # The default stays; with join, a capture of AudioSync's cycle takes the player's own ports.
             if on and "join" in parts:
                 self.parts.append(subprocess.Popen(
-                    ["pw-record", "--target", "0", "--latency", "1024", "--channels", "2", "--rate", "48000", "-P",
+                    ["pw-record", "--target", "0", "--latency", "8192" if "slow" in parts else "1024", "--channels", "2", "--rate", "48000", "-P",
                      "{ node.name=control-capture }", os.path.join(os.environ["TMPDIR"], "capture.wav")]))
                 time.sleep(0.5)
                 name = next(iter(self.players))

@@ -67,11 +67,15 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: unfixed-system-long, app: true, package: '49753215369', options: --players pw-play --long }
-          - { arm: unfixed-system-mixed, app: true, package: '49753215369', options: --players pw-play --switch-default --long --short-headphones }
-          - { arm: switched-mixed, app: true, options: --players pw-play --switch-default --long --short-headphones }
-          - { arm: one-switched-mixed, app: true, options: --players pw-play --source app --switch-default --long --short-headphones }
-          - { arm: one-switched-mixed-gst, app: true, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: control-none-gst-1, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: control-none-gst-2, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: control-join-gst, options: --players gst --source app --switch-default --long --short-headphones --control join }
+          - { arm: control-none-pwplay-1, options: --players pw-play --source app --switch-default --long --short-headphones }
+          - { arm: control-none-pwplay-2, options: --players pw-play --source app --switch-default --long --short-headphones }
+          - { arm: control-join-pwplay, options: --players pw-play --source app --switch-default --long --short-headphones --control join }
+          - { arm: control-slow-gst, options: --players gst --source app --switch-default --long --short-headphones --control join+slow }
+          - { arm: one-gst-again, app: true, options: --players gst --source app --switch-default --long --short-headphones }
+          - { arm: system-again, app: true, options: --players pw-play --switch-default --long --short-headphones }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
