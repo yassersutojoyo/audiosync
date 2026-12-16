@@ -4872,6 +4872,7 @@ The Mac (logic suite):
 | an_output_changed_before_the_move_is_read_or_still_muted_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_level_set_on_a_muted_output_before_a_kill_is_the_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_jack_found_muted_right_after_a_move_of_the_master_silences_the_others (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_small_step_made_while_closed_ends_the_wait (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S505, S506 |

@@ -1438,6 +1438,52 @@ fn a_jack_found_muted_right_after_a_move_of_the_master_silences_the_others() {
     near(gain_db(&backend, DESK), heard);
 }
 
+// covers: S506
+#[test]
+fn a_jack_whose_volume_and_mute_come_one_by_one_keeps_the_others_silent() {
+    for streams in [true, false] {
+        for volume_first in [true, false] {
+            let mut backend = backend(false);
+            plug(&mut backend, form_factor::SPEAKERS);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            if !streams {
+                backend.stop();
+            }
+            silence(&mut backend, SPEAKERS, true);
+            for (jack, level) in [(form_factor::HEADPHONES, 0.4), (form_factor::SPEAKERS, 0.7)] {
+                backend.hold_ui_loop(LATE_WRITE * 2);
+                backend.follow_volumes();
+                if !volume_first {
+                    plug(&mut backend, jack);
+                    backend.follow_volumes();
+                }
+                backend.set_output_level(SPEAKERS, level);
+                backend.follow_volumes();
+                if volume_first {
+                    plug(&mut backend, jack);
+                    backend.follow_volumes();
+                }
+                backend.mute_output(SPEAKERS, false);
+                backend.follow_volumes();
+                if jack == form_factor::HEADPHONES {
+                    backend.mute_output(SPEAKERS, true);
+                    backend.follow_volumes();
+                }
+            }
+            if !streams {
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            let case = format!("streams {streams}, volume first {volume_first}");
+            assert_eq!(gain_of(&backend, DESK), Some(0.0), "{case}");
+            backend.hold_ui_loop(LATE_WRITE * 2);
+            backend.set_output_level(SPEAKERS, 0.5);
+            backend.follow_volumes();
+            assert!(gain_of(&backend, DESK).unwrap() > 0.0, "{case}");
+        }
+    }
+}
+
 struct Random(u64);
 
 impl Random {
