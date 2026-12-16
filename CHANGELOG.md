@@ -10,6 +10,10 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Changed
 
+- On the Mac, Master is now your Mac's own volume, so the slider, the volume keys and the Sound menu all move the same thing and the other speakers follow. After the update the Mac's volume may read a lower number once, and everything sounds the same as before. On an output without its own volume, such as HDMI, Master stays AudioSync's own.
+- On the Mac, muting the computer or turning its volume down to 0 silences every speaker, and a line under Master says why.
+- On the Mac, a preset no longer brings back an overall loudness while Master is the Mac's volume. It still sets each speaker's own volume.
+- On the Mac, the volume keys need Accessibility access only for an output without its own volume. Settings and Setup say so.
 - On the Mac, Windows and Linux, each speaker row shows its status as a short word, like Waiting, Needs password or In use, and an info button next to it opens a popover with the rest.
 - On Windows and Linux, the About dialog's text sizes and copyright color, the Guide's headings and list spacing, the Save Curve item's indent, the Add by Address item's position, a missing group member's badge, and the AirPlay Delay row's padding and timer size now match the Mac.
 - On the Mac, Windows and Linux, the note shown when no speaker is found names one fix: on Windows, setting a Public network to Private, otherwise checking that the computer is on the same network as your speakers; on the Mac, allowing Local Network access.
