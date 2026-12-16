@@ -128,6 +128,8 @@ struct AppSettings: Equatable {
         /// True once a first install's device list was seen, whether or not
         /// it switched This Mac on (`SettingsStore.speakerOnAtInstall`).
         static let speakerOnAtInstall = "thisMacOnAtInstall"
+        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys.
+        static let metSpeakers = "metSpeakerKeys"
         /// Every local output UID listed so far, for the Bluetooth seed's
         /// first listing (S455); missing until a build with the seed lists one.
         static let seenLocalOutputs = "seenLocalOutputUIDs"
@@ -615,6 +617,7 @@ struct SettingsStore {
         write(airPlayDelay.adjustmentMs, Keys.nativeAirPlayAdjustment)
     }
 
+    var metSpeakers: Set<String>? { read(Keys.metSpeakers).map { AppSettings.ids($0) } }
     /// The local outputs listed so far (S455), or nil when none was noted yet.
     var seenLocalOutputs: Set<String>? { read(Keys.seenLocalOutputs).map { AppSettings.ids($0) } }
 

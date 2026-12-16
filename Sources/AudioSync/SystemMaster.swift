@@ -30,6 +30,64 @@ struct MasterMemory: Codable, Equatable {
 /// output is muted, it is at 0, or they wait for the user's next move.
 enum MasterSilence: Equatable { case muted, atZero, held }
 
+/// The line under the master volume while nothing is silent.
+enum MasterLine: Equatable {
+    /// The master is the macOS volume of this output.
+    case systemVolume(of: String)
+    /// The default output has no macOS volume, so the master is AudioSync's own.
+    case own(output: String)
+
+    /// The output whose volume the master is.
+    var driven: String? {
+        guard case .systemVolume(let name) = self else { return nil }
+        return name
+    }
+}
+
+/// What a speaker's row says about the master; none while AudioSync's own counts.
+enum MasterRowNote: Equatable {
+    /// The master is this output's own volume.
+    case isMaster
+    case silent(MasterSilence)
+    /// It plays this many whole dB under its row's number.
+    case follows(Int)
+    case atItsNumber
+
+    static func of(isMasterOutput: Bool, state: SpeakerState, silence: MasterSilence?, underDb: Int?) -> MasterRowNote? {
+        if isMasterOutput { return state == .off ? nil : .isMaster }
+        guard state == .playing else { return nil }
+        if let silence { return .silent(silence) }
+        return underDb.map { $0 > 0 ? .follows($0) : .atItsNumber }
+    }
+}
+
+/// The speakers whose row a later switch-on keeps, by speaker key (S503).
+struct MetSpeakers: Equatable {
+    private(set) var keys: Set<String>
+    /// The first launch after an update can't tell a new speaker from one
+    /// that played at the default 60, so every speaker it lists counts as met.
+    private let countsListed: Bool
+
+    /// `known`: the speakers earlier settings name.
+    init(stored: Set<String>?, fresh: Bool, known: Set<String>) {
+        keys = stored ?? (fresh ? [] : known)
+        countsListed = stored == nil && !fresh
+    }
+
+    mutating func listed(_ keys: [String]) {
+        if countsListed { self.keys.formUnion(keys) }
+    }
+
+    /// Whether `key` is new, as it is about to play; `hasRow`: its level is stored.
+    mutating func switchedOn(_ key: String, hasRow: Bool) -> Bool {
+        keys.insert(key).inserted && !hasRow
+    }
+
+    mutating func moved(_ old: String, to new: String) {
+        if keys.contains(old) { keys.insert(new) }
+    }
+}
+
 /// The one-time notice of S507.
 enum MasterNotice: Equatable {
     /// The Mac's volume went down to what the master reads `now`; it read `before`.
@@ -52,6 +110,8 @@ final class SystemMaster {
     struct Output: Equatable {
         let uid: String
         let device: AudioDeviceID
+        /// macOS's name for it.
+        var name = ""
     }
 
     struct Reading: Equatable {
@@ -129,6 +189,22 @@ final class SystemMaster {
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
         let gains = asc_master_gains(master())
         return VolumeCurve.position(gain: isDefault ? gains.default_output : gains.others)
+    }
+
+    /// How far under their rows the others play, in whole dB; nil while they
+    /// are silent and where the master is AudioSync's own.
+    var othersUnderDb: Int? {
+        guard isSystemVolume else { return nil }
+        let db = asc_master_position_db(position(for: nil))
+        return db.isFinite ? Int((-db).rounded()) : nil
+    }
+
+    /// The row of a speaker that plays for the first time (S503), `uid` nil
+    /// for an AirPlay one; nil for the default output, whose row the fold
+    /// sets, and where the master is AudioSync's own.
+    func firstRow(of uid: String?) -> Double? {
+        guard isSystemVolume, uid == nil || uid != output?.uid else { return nil }
+        return asc_master_first_row(uid == nil, asc_master_saved(master(), Self.saved(memory.last)).gain_db)
     }
 
     private func master() -> AscMaster {

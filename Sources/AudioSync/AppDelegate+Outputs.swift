@@ -171,7 +171,18 @@ extension AppDelegate {
     /// macOS's default output, whose volume is the master where it has one.
     func defaultOutput() -> SystemMaster.Output? {
         guard let device = devices.defaultOutputDevice(), !device.uid.isEmpty else { return nil }
-        return SystemMaster.Output(uid: device.uid, device: device.id)
+        return SystemMaster.Output(uid: device.uid, device: device.id, name: device.name)
+    }
+
+    /// The speakers in `ids` are about to play: each new one gets its first row (S503).
+    func giveFirstRows(_ ids: some Sequence<String>, airplay: Bool) {
+        for id in ids {
+            let hasRow = (airplay ? airplayVolume[id] : localVolume[id]) != nil
+            guard metSpeakers.switchedOn(SpeakerKey.make(id: id, airplay: airplay), hasRow: hasRow),
+                  let row = systemMaster.firstRow(of: airplay ? nil : id) else { continue }
+            if airplay { airplayVolume[id] = row } else { localVolume[id] = row }
+            DebugTrace.log("[AudioSync] \(id) plays for the first time: its row starts at \(String(format: "%.1f", row))")
+        }
     }
 
     @objc private func logMasterGains() {
@@ -450,6 +461,7 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
+        metSpeakers.listed(localOrder.map { SpeakerKey.make(id: $0, airplay: false) })
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()
@@ -508,6 +520,7 @@ extension AppDelegate {
             let current = appeared.first { $0.uid == new }.flatMap { deviceVolumes.level($0.id) }
             localVolumeMemory.moved(old, to: new, current: current)
             systemMaster.moved(old, to: new)
+            metSpeakers.moved(SpeakerKey.make(id: old, airplay: false), to: SpeakerKey.make(id: new, airplay: false))
             localDevices[old] = nil   // its UID counts as new if the device comes back to that port
         }
         groups = saved.groups
@@ -564,7 +577,9 @@ extension AppDelegate {
         }
         followLocalVolumes(listing: listing)   // before the renderers start
         let afterStall = stallRetry.afterStall(formatReopens: formatReopens)
-        let applied = LocalOutputSync.apply(enabled: attachableLocal(nowS: now), listing: listing,
+        let attachable = attachableLocal(nowS: now)
+        giveFirstRows(attachable.intersection(listed), airplay: false)
+        let applied = LocalOutputSync.apply(enabled: attachable, listing: listing,
                                             to: engine,
                                             bound: localBoundDevices, relinked: { noteRelinked($0) },
                                             holdBacks: localHoldBackTargets(), gain: { effectiveGain($0) })

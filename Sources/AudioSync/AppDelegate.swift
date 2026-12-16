@@ -53,6 +53,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) lazy var systemMaster = makeSystemMaster()
     /// What `systemMaster` starts with; a fresh install says so until it has streamed.
     let masterMemoryAtLaunch: MasterMemory
+    var metSpeakers: MetSpeakers {
+        didSet { if metSpeakers != oldValue { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) } }
+    }
     /// The outputs saved as on, so they were heard through AudioSync before this launch.
     let localOnAtLaunch: Set<String>
     /// Each local output's remembered and found macOS volume (`LocalVolumeMemory`).
@@ -395,6 +398,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         localOnAtLaunch = saved.enabledLocal
         let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
         masterMemoryAtLaunch = masterMemory
+        let metBefore = store.metSpeakers
+        var known = saved.autoConnect.union(saved.speakerNames.custom.keys)
+        for id in saved.enabledAirPlay { known.insert(SpeakerKey.make(id: id, airplay: true)) }
+        for uid in saved.enabledLocal.union(store.seenLocalOutputs ?? []) { known.insert(SpeakerKey.make(id: uid, airplay: false)) }
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall, known: known)
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
@@ -423,6 +431,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         // didSet doesn't run in init, so the moved Cast names are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
         if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
+        if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
     }
