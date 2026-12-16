@@ -44,6 +44,9 @@ struct Live {
     /// The output heard last read as muted, which counts while a write
     /// hasn't shown.
     still_muted: bool,
+    /// The level last read isn't the one asked for yet, so the gain at it is
+    /// none to keep (S506).
+    late: bool,
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
     ignored: Option<DeviceVolume>,
@@ -181,6 +184,13 @@ impl SystemMaster {
             self.unmute.outputs.insert(key, level);
             self.unmute.last = Some(level);
         }
+    }
+
+    /// Whether the output at `position` still has to show the level last
+    /// asked of it.
+    fn awaits_other_than(&self, position: f64) -> bool {
+        self.asked
+            .is_some_and(|asked| (asked.position - position).abs() > ROUNDED)
     }
 
     /// `master` at what AudioSync last asked of the output, while that may
@@ -365,6 +375,7 @@ impl<D: Driver> Controller<D> {
             master,
             mirror: mirror.unwrap_or_default(),
             still_muted: master.muted,
+            late: false,
             ignored: None,
         });
         self.follow_device_volumes();
@@ -470,6 +481,7 @@ impl<D: Driver> Controller<D> {
             master: self.system_master.asked_for(master),
             mirror: self.mirror_so_far(),
             still_muted: found.muted,
+            late: self.system_master.awaits_other_than(master.level.position),
             ignored: None,
         })
     }
@@ -535,6 +547,7 @@ impl<D: Driver> Controller<D> {
             master: self.system_master.asked_for(master),
             mirror: self.mirror_so_far(),
             still_muted: found.muted,
+            late: self.system_master.awaits_other_than(master.level.position),
             ignored: None,
         })
     }
@@ -596,7 +609,13 @@ impl<D: Driver> Controller<D> {
         stored.port.clone_from(&self.system_master.port);
         stored.system_volume = true;
         stored.folded.insert(output.to_owned());
+        let last = stored.gain_db;
         stored.keep(saved);
+        if matches!(arrival.before, Before::Same(_))
+            && self.system_master.awaits_other_than(level.position)
+        {
+            stored.gain_db = last;
+        }
         if !stored.notice_shown {
             let shown = match notice {
                 Notice::None => None,
@@ -672,6 +691,7 @@ impl<D: Driver> Controller<D> {
             },
             mirror,
             still_muted: false,
+            late: false,
             ignored: None,
         }
     }
@@ -743,6 +763,8 @@ impl<D: Driver> Controller<D> {
     /// with, except the level a fold still waits to leave.
     fn heard_reads(&mut self, live: &mut Live, reading: MasterReading) {
         live.still_muted = reading.muted;
+        let position = reading.level.position;
+        live.late = self.system_master.awaits_other_than(position);
         let folding = self
             .system_master
             .fold
@@ -939,6 +961,7 @@ impl<D: Driver> Controller<D> {
             ..master
         };
         live.still_muted = muted;
+        live.late = self.system_master.awaits_other_than(level.position);
         if live.heard.streaming {
             self.show_on_stand_in(live);
         }
@@ -1077,6 +1100,7 @@ impl<D: Driver> Controller<D> {
         };
         live.master = master;
         live.still_muted = reading.muted;
+        live.late = false;
         self.show_on_stand_in(live);
         true
     }
@@ -1098,7 +1122,11 @@ impl<D: Driver> Controller<D> {
             && known
             && let Some(stored) = state.stored.as_mut()
         {
+            let last = stored.gain_db;
             stored.keep(master.saved(stored.saved()));
+            if live.late {
+                stored.gain_db = last;
+            }
         }
         if !master.muted
             && master.level.position > 0.0
@@ -1299,6 +1327,9 @@ impl Fold {
 
 /// Slack for a position read back as a float32.
 const POSITION_SLACK: f64 = 1e-4;
+
+/// Half a 0.25 dB step near the top of the slider, which a device may round by.
+const ROUNDED: f64 = 0.005;
 
 fn reading_at(position: f64, muted: bool) -> DeviceVolume {
     DeviceVolume {
