@@ -67,12 +67,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: app-pwplay, app: true, options: --players pw-play --loops 30 }
-          - { arm: app-all, app: true, options: --loops 30 }
-          - { arm: control-bridge, options: --players pw-play --control bridge }
-          - { arm: control-bridge-outputs, options: --players pw-play --control bridge+outputs }
-          - { arm: control-own, options: --players pw-play --control own }
-          - { arm: control-own-outputs, options: --players pw-play --control own+outputs }
+          - { arm: control-capture, options: --players pw-play --loops 40 --control capture }
+          - { arm: control-capture-late, options: --players pw-play --loops 40 --control capture+late }
+          - { arm: control-capture-late-slow, options: --players pw-play --loops 40 --control capture+late+slow }
+          - { arm: control-own, options: --players pw-play --loops 40 --control own }
+          - { arm: control-own-slow, options: --players pw-play --loops 40 --control own+slow }
+          - { arm: control-own-passive, options: --players pw-play --loops 40 --control own+passive }
+          - { arm: control-own-passive-slow, options: --players pw-play --loops 40 --control own+passive+slow }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

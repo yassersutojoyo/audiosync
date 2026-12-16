@@ -305,12 +305,12 @@ class Loop:
         direct = any(part in parts for part in ("direct", "before", "after", "bridge", "own"))
         if "before" not in parts:
             self.set_default(CONTROL_SINK)
-        if "after" in parts:
+        if "after" in parts or "late" in parts:
             time.sleep(1)
         if "capture" in parts or direct:
             target = "0" if direct else CONTROL_SINK
             self.parts.append(subprocess.Popen(
-                ["pw-record", "--target", target, "--latency", "1024", "--channels", "2", "--rate", "48000", "-P",
+                ["pw-record", "--target", target, "--latency", "8192" if "slow" in parts else "1024", "--channels", "2", "--rate", "48000", "-P",
                  "{ node.name=control-capture stream.capture.sink=true node.passive=true }",
                  os.path.join(os.environ["TMPDIR"], "capture.wav")]))
         if direct:
@@ -332,7 +332,8 @@ class Loop:
                 self.set_default(CONTROL_SINK)
             time.sleep(1 if "before" in parts or "after" in parts else 0.1)
             for side in ("FL", "FR"):
-                run("pw-link", "-L", f"{CONTROL_SINK}:monitor_{side}", f"control-capture:input_{side}")
+                run("pw-link", "-L", *(["-P"] if "passive" in parts else []), f"{CONTROL_SINK}:monitor_{side}",
+                    f"control-capture:input_{side}")
                 for player in linked:
                     run("pw-link", "-d", f"{player}_{side}", f"control-capture:input_{side}")
         if "outputs" in parts:
@@ -400,7 +401,8 @@ def main():
     parser.add_argument("--control", default="", help="capture, outputs and one of direct (the player linked as it moves), before (linked through the "
                              "whole move) and after (linked once it has moved), each for pw-play, or with every for "
                              "all players, bridge (the old output's monitor, until the new one's is linked), own (the "
-                             "new output's monitor alone), joined by +")
+                             "new output's monitor alone), late (the capture comes 1 s after the move), slow (it asks "
+                             "for a long cycle), passive (its links are passive), joined by +")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None
