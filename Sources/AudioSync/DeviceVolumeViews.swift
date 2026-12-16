@@ -45,6 +45,71 @@ struct DeviceVolumeLine: View {
     }
 }
 
+/// The line under the master volume while nothing is silent.
+struct MasterLineText: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(Brand.secondaryText)
+            .fixedSize(horizontal: false, vertical: true)
+            .layarKey(text)
+    }
+}
+
+/// What the master does to a speaker or a zone, under its name or slider.
+struct MasterNoteText: View {
+    let note: MasterRowNote
+    let text: UIStrings
+
+    var body: some View {
+        Text(text.masterRowNote(note))
+            .font(.caption)
+            .foregroundStyle(note == .atItsNumber ? Brand.tealText : Brand.secondaryText)
+    }
+}
+
+/// Why every other speaker is silent, under the master volume's slider in the
+/// main window and the panel, with the unmute while the Mac is muted.
+struct MasterSilenceLine: View {
+    let silence: MasterSilence
+    let model: AppModel
+    let text: UIStrings
+    let unmuteFocused: FocusState<Bool>.Binding
+    /// Keyboard focus on the unmute moves to the slider before the button goes.
+    let focusSlider: () -> Void
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(text.masterSilence(silence))
+                .fixedSize(horizontal: false, vertical: true)
+            if silence == .muted {
+                Button {
+                    if unmuteFocused.wrappedValue { focusSlider() }
+                    model.actions.unmuteMac()
+                } label: {
+                    Text(text.unmuteMac)
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.primary)
+                        .padding(.vertical, 4)
+                        .padding(.horizontal, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                // The larger target leaves the line as it was.
+                .padding(.vertical, -4)
+                .padding(.horizontal, -6)
+                .focused(unmuteFocused)
+                .layarKey(text.unmuteMac)
+            }
+        }
+        .font(.caption)
+        .foregroundStyle(Brand.secondaryText)
+    }
+}
+
 /// The compact panel's glyph for a switched-on local output, in the slot of
 /// the availability note: information, not a warning, and no button (the
 /// fix is in the main window). The row's VoiceOver hint carries the text.

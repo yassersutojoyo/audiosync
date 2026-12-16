@@ -196,8 +196,9 @@ enum PermissionSetup {
         required.first { rows[$0, default: .notAsked] == .notAsked }
     }
 
-    static func offersSettings(_ state: SetupRowState) -> Bool {
-        state == .denied || state == .askedUnknown
+    static func offersSettings(_ permission: Permission, _ state: SetupRowState) -> Bool {
+        // macOS asks for Accessibility only at an output without a volume, so maybe never.
+        state == .denied || state == .askedUnknown || (permission == .accessibility && state == .notAsked)
     }
 
     /// The Automation row's players: macOS asks once for each.

@@ -301,6 +301,7 @@ extension AppDelegate {
         let players = setupPlayers()
         if model.players != players { model.players = players }
         if model.volumeKeys != volumeKeys { model.volumeKeys = volumeKeys }
+        if model.keysNeedNoAccess != systemMaster.isSystemVolume { model.keysNeedNoAccess = systemMaster.isSystemVolume }
         if model.asking != setupAsking { model.asking = setupAsking }
         if setupAsking, localNetworkProbe.access != .unknown { setupAskCapture() }
     }
@@ -392,6 +393,7 @@ extension AppDelegate {
         a.toggleMixApp = { [weak self] id in self?.toggleMixApp(id) }
         a.setMixMode = { [weak self] mode in self?.setMixMode(mode) }
         a.setMaster = { [weak self] position, source in self?.setMasterVolume(position, by: source) }
+        a.unmuteMac = { [weak self] in self?.systemMaster.unmute() }
         a.saveMasterUnmute = { [weak self] level in self?.store.save(masterUnmute: level) }
         a.setAirPlayEnabled = { [weak self] id, on, origin in self?.setNativeAirPlayEnabled(id, on, origin: origin) }
         a.setAirPlayVolume = { [weak self] id, volume in self?.setNativeAirPlayVolume(id, volume) }
@@ -637,7 +639,16 @@ extension AppDelegate {
             streaming: engine.isRunning, enabledAirPlay: playableAirPlay.union(castSwitchedOn), enabledLocal: enabledLocal))
         publish(\.sourceID, audioSource.defaultsValue)
         publish(\.inputPair, currentInputPair)
-        publish(\.master, masterVolume)
+        publish(\.masterOutput, systemMaster.systemOutputUID)   // before `master`, which asks whose it is
+        publish(\.master, systemMaster.shown)
+        // In another app macOS itself tells of the mute.
+        if NSApp.isActive, let words = text.masterAnnouncement(from: appModel.masterSilence, to: systemMaster.silence,
+                                                               line: masterLine()) {
+            AccessibilityNotification.Announcement(words).post()
+        }
+        publish(\.masterSilence, systemMaster.silence)
+        publish(\.othersUnderDb, systemMaster.othersUnderDb)
+        publish(\.masterLine, masterLine())
         // Hidden speakers leave the rows here, so every list built from them loses them.
         let hiddenKey = { (s: AppModel.Speaker) in HiddenSpeakers.key(id: s.id, tag: s.tag) }
         let airplay = hiddenSpeakers.partition(airplaySnapshot(), key: hiddenKey)
@@ -844,6 +855,13 @@ extension AppDelegate {
                                     calibrationLeftOut: calibrationLeftOut(uid),
                                     isReference: uid == localReference)
         }
+    }
+
+    /// The line under the master; nil while the Mac has no output.
+    private func masterLine() -> MasterLine? {
+        guard let output = systemMaster.output else { return nil }
+        let name = shownName(local: output.uid, system: localDevices[output.uid]?.name ?? output.name)
+        return systemMaster.isSystemVolume ? .systemVolume(of: name) : .own(output: name)
     }
 
     /// The built-in speakers' macOS volume their row's button shows.

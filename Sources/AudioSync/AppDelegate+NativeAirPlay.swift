@@ -69,7 +69,7 @@ extension AppDelegate {
         let airPlay2Line = asc_airplay2_auto()
             ? ", AirPlay 2 on by the flag, preferred"
             : (airPlay2On ? ", AirPlay 2 on" : ", AirPlay 2 off")
-        native.start(master: masterVolume) { [weak self] started in
+        native.start(master: systemMaster.position(for: nil)) { [weak self] started in
             DebugTrace.log("[AudioSync] native AirPlay: "
                 + (started ? "the sender and its discovery started" : "the sender or its discovery could not start")
                 + airPlay2Line)
@@ -180,6 +180,9 @@ extension AppDelegate {
         presets = migrated.presets
         autoConnect = migrated.autoConnect
         enabledAirPlay = migrated.enabledAirPlay
+        for (old, new) in renames {
+            metSpeakers.moved(SpeakerKey.make(id: old, airplay: true), to: SpeakerKey.make(id: new, airplay: true))
+        }
     }
 
     private func nativeSpeakerEvent(_ event: NativeSpeakerEvent, _ outcome: NativeAirPlayOutcome?) {
@@ -491,6 +494,7 @@ extension AppDelegate {
             DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) stays off, it asks for a code every time")
         }
         airplayOrder = rows
+        metSpeakers.listed(rows.map { SpeakerKey.make(id: $0, airplay: true) })
         nativeAirPlay?.model.appearanceSeen(adoption.asking.map(\.id))
         updatePtpPortNotice { $0.listed(rows) }
         airplayEmptySince = rows.isEmpty ? (airplayEmptySince ?? Date()) : nil
@@ -539,12 +543,13 @@ extension AppDelegate {
         }
         // The plan's own streaming input: stopEngine stops the engine before it syncs.
         let appeared = plan.changesRows ? adoptNativeRows(native.model, stopped: !engine.isRunning) : nil
+        giveFirstRows(plan.add.map(NativeAirPlayID.app), airplay: true)
         for id in plan.add {
             let volume = NativeAirPlayModel.ownVolume(NativeAirPlayID.app(id), stored: airplayVolume)
             // It starts at the level its row shows, one its remote set included, as on Windows.
             native.add(id, volume: volume)
             let level = sendNativeRowLevel(NativeAirPlayID.app(id))
-            DebugTrace.log("[AudioSync] native AirPlay: added \(nativeLabel(id)) at level \(Int(level.rounded(.down))), volume \(Int(volume.rounded())), master \(Int(masterVolume.rounded()))")
+            DebugTrace.log("[AudioSync] native AirPlay: added \(nativeLabel(id)) at level \(Int(level.rounded(.down))), volume \(Int(volume.rounded())), master \(Int(systemMaster.position(for: nil).rounded()))")
         }
         retimeLocalOutputs()
         for off in plan.turnOff {

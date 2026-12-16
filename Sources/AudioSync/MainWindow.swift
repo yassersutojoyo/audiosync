@@ -233,6 +233,8 @@ struct MainView: View {
     @StateObject private var slide = TrackSlideState()
     @Environment(\.displayScale) private var displayScale
     @FocusState private var modeFocus: TransportMode?
+    @FocusState private var masterFocused: Bool
+    @FocusState private var masterUnmuteFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
@@ -536,7 +538,7 @@ struct MainView: View {
             HStack(spacing: 8) {
                 MasterMuteButton(model: model, text: t)
                 HStack(spacing: 6) {
-                    MasterSlider(model: model, text: t)
+                    MasterSlider(model: model, text: t, focus: $masterFocused)
                     Text(t.volumeValue(model.master))
                         .font(.body.monospacedDigit())
                         .foregroundStyle(.primary)
@@ -545,6 +547,13 @@ struct MainView: View {
                 }
                 // Past the last digit's bearing, its ink ends on the chevrons' right edge.
                 .padding(.trailing, 1)
+            }
+            if let silence = model.masterSilence {
+                MasterSilenceLine(silence: silence, model: model, text: t,
+                                  unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
+                    .padding(.leading, QuickRowIcon.slot + 8)   // under the slider
+            } else if let line = model.masterLine {
+                MasterLineText(text: t.masterLine(line, panel: false)).padding(.leading, QuickRowIcon.slot + 8)
             }
         }
     }
@@ -2097,6 +2106,7 @@ private struct ZoneCard: View {
                 }
                 countLine(t)
                     .onTapGesture { hit(.count) }
+                if let note = model.masterNote(of: zone) { MasterNoteText(note: note, text: t) }
             }
             // In a slim column the name and count take room from the slider first.
             .layoutPriority(1)
@@ -2429,11 +2439,14 @@ struct SpeakerRow: View {
 
     /// The built-in speakers' macOS volume, nil on every other row and while it isn't settable.
     private var systemLevel: Double? {
-        SystemVolumeCue.shown(isReference: speaker.isReference, level: model.builtInVolume) ? model.builtInVolume : nil
+        SystemVolumeCue.shown(isReference: speaker.isReference, level: builtInLevel) ? builtInLevel : nil
     }
 
+    /// nil while that volume is the master, which shows it.
+    private var builtInLevel: Double? { model.isMasterOutput(speaker) ? nil : model.builtInVolume }
+
     private var systemPanelOpen: Bool {
-        SystemVolumeCue.panelOpen(toggled: showSync, isReference: speaker.isReference, level: model.builtInVolume)
+        SystemVolumeCue.panelOpen(toggled: showSync, isReference: speaker.isReference, level: builtInLevel)
     }
 
     private var state: SpeakerState { model.state(of: speaker) }
@@ -2567,6 +2580,7 @@ struct SpeakerRow: View {
                             model.actions.fixDeviceVolume(speaker.id)
                         }
                     }
+                    if let note = model.masterNote(of: speaker) { MasterNoteText(note: note, text: t) }
                     if let cast = speaker.cast, cast.live { castButtons(cast, t) }
                 }
             }

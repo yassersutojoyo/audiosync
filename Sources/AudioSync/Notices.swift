@@ -43,6 +43,10 @@ struct Notice: Identifiable, Equatable {
     static let pairings = "pairings"    // the AirPlay sender keeps pairings only until AudioSync quits
     static let pairingsIgnored = "pairings-ignored"   // the pairings file was in the wrong format
     static let zones = "zones"          // the groups became zones at this launch (S248)
+    // The Mac's volume became the master (S507): lowered for it, or found muted or at 0.
+    static let masterLower = "master-lower"
+    static let masterMuted = "master-muted"
+    static let masterAtZero = "master-at-zero"
     static let presets = "presets"      // a preset recall left speakers off (S265)
     /// A Google Cast speaker, by its device ID.
     static func cast(_ device: String) -> String { CastID.app(device) }

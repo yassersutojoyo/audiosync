@@ -7,7 +7,8 @@ extension AppDelegate {
     /// and macOS allows it. True while the switch waits on Accessibility access.
     func followVolumeKeys() -> Bool {
         let trusted = volumeKeyTap != nil || AXIsProcessTrusted()
-        let wanted = VolumeKeys.taken(switchOn: volumeKeys, streaming: engine.isRunning) && trusted
+        let wanted = VolumeKeys.taken(switchOn: volumeKeys, streaming: engine.isRunning,
+                                      systemVolume: systemMaster.isSystemVolume) && trusted
         if wanted, volumeKeyTap == nil, !volumeKeyTapRefused {
             volumeKeyTap = VolumeKeyTap(deliver: { [weak self] key in self?.volumeKeyPressed(key) },
                                         observe: { [weak self] key in self?.appModel.pressTrack(key.direction) })
@@ -22,7 +23,7 @@ extension AppDelegate {
                 DebugTrace.log("[AudioSync] volume keys: the event tap gave the volume keys back")
             }
         }
-        return volumeKeys && !trusted
+        return volumeKeys && !trusted && !systemMaster.isSystemVolume
     }
 
     func setVolumeKeys(_ on: Bool) {
@@ -32,11 +33,12 @@ extension AppDelegate {
         pushModel()
     }
 
-    /// At a stream start with the switch on: the Accessibility explanation,
+    /// At a stream start with the switch on, while the default output has no
+    /// volume of its own: the Accessibility explanation,
     /// offered in the window and the panel rather than as an alert, since
     /// the stream is already playing.
     func offerVolumeKeysAccess() {
-        guard volumeKeys, !permissions.explained.contains(.accessibility), !AXIsProcessTrusted() else { return }
+        guard volumeKeys, !systemMaster.isSystemVolume, !permissions.explained.contains(.accessibility), !AXIsProcessTrusted() else { return }
         _ = permissionAllows(.accessibility, state: .notAsked, origin: .automatic)
     }
 

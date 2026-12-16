@@ -914,22 +914,30 @@ do {
           "presets: stored presets keep one Cast key, one preset per ID, levels within range (an AirPlay or Cast own volume may pass 100)",
           "\(store.load().presets)")
 
-    // covers: S251 (an own volume that isn't a number is none, a master that isn't one is 100, a preset without ten gains is dropped alone)
+    // covers: S251 (an own volume that isn't a number is none, a master that isn't one is 100, a null or missing one is none, a preset without ten gains is dropped alone)
     stored.values[Keys.presets] = Data(#"""
         [{"id":"p1","name":"Bad levels","members":[{"key":"lc:a","volume":"loud"},{"key":7,"volume":5},{"key":"lc:b","volume":40}],
-          "zones":[{"id":"z1","volume":"half"},{"id":"z2","volume":30}],"master":null,"gains":[0,0,0,0,0,0,0,0,0,0]},
+          "zones":[{"id":"z1","volume":"half"},{"id":"z2","volume":30}],"master":"loud","gains":[0,0,0,0,0,0,0,0,0,0]},
          {"id":"p2","name":"No gains","members":[],"zones":[],"master":50},
          {"id":"p3","name":"Bad gain","members":[],"zones":[],"master":50,"gains":[0,0,0,0,"x",0,0,0,0,0]},
          "junk",
-         {"id":"p4","name":"Fine","members":[{"key":"lc:c","volume":null}],"zones":[],"master":60,"gains":[0,0,0,0,0,0,0,0,0,0]}]
+         {"id":"p4","name":"Fine","members":[{"key":"lc:c","volume":null}],"zones":[],"master":60,"gains":[0,0,0,0,0,0,0,0,0,0]},
+         {"id":"p5","name":"Null master","members":[],"zones":[],"master":null,"gains":[0,0,0,0,0,0,0,0,0,0]},
+         {"id":"p6","name":"No master","members":[],"zones":[],"gains":[0,0,0,0,0,0,0,0,0,0]}]
         """#.utf8)
     let oneBad = store.load().presets
     check(oneBad == [SpeakerPreset(id: "p1", name: "Bad levels",
                                    members: [.init(key: "lc:a", volume: nil), .init(key: "lc:b", volume: 40)],
                                    zones: [.init(id: "z1", volume: 100), .init(id: "z2", volume: 30)], master: 100, gains: flat),
                      SpeakerPreset(id: "p4", name: "Fine", members: [.init(key: "lc:c", volume: nil)], zones: [],
-                                   master: 60, gains: flat)],
+                                   master: 60, gains: flat),
+                     SpeakerPreset(id: "p5", name: "Null master", members: [], zones: [], master: nil, gains: flat),
+                     SpeakerPreset(id: "p6", name: "No master", members: [], zones: [], master: nil, gains: flat)],
           "presets: a stored value that can't be read loses only that value, or its preset, never the others", "\(oneBad)")
+    store.save(presets: Array(oneBad.suffix(1)))
+    let noMasterJSON = (stored.values[Keys.presets] as? Data).flatMap { String(data: $0, encoding: .utf8) } ?? ""
+    check(noMasterJSON.contains(#""master":null"#) && store.load().presets == Array(oneBad.suffix(1)),
+          "presets: a preset without a master is stored with a null one and reads back without", noMasterJSON)
     stored.values[Keys.presets] = Data(#"{"id":"p1"}"#.utf8)
     check(store.load().presets.isEmpty, "presets: stored presets that aren't a list read as none")
 
@@ -7380,11 +7388,14 @@ do {
     check(VolumeKeys.master(after: .up, level: 0, remembered: 64) == 64
           && VolumeKeys.master(after: .down, level: 0, remembered: 64) == 0,
           "volume keys: volume up at 0 brings back the remembered level, volume down stays at 0")
-    check(VolumeKeys.taken(switchOn: true, streaming: true)
-          && !VolumeKeys.taken(switchOn: true, streaming: false)
-          && !VolumeKeys.taken(switchOn: false, streaming: true)
-          && !VolumeKeys.taken(switchOn: false, streaming: false),
+    check(VolumeKeys.taken(switchOn: true, streaming: true, systemVolume: false)
+          && !VolumeKeys.taken(switchOn: true, streaming: false, systemVolume: false)
+          && !VolumeKeys.taken(switchOn: false, streaming: true, systemVolume: false)
+          && !VolumeKeys.taken(switchOn: false, streaming: false, systemVolume: false),
           "volume keys: the keys are taken only while streaming with the switch on")
+    // covers: S493
+    check(!VolumeKeys.taken(switchOn: true, streaming: true, systemVolume: true),
+          "volume keys: the keys stay with macOS while the master is the default output's own volume")
     check(AppSettings.load { _ in nil }.volumeKeys
             && !AppSettings.load { key -> Any? in key == AppSettings.Keys.volumeKeys ? false : nil }.volumeKeys,
           "volume keys: the switch is on unless turned off")
@@ -8927,6 +8938,22 @@ do {
             && saved.first == firstSaved.first && saved.last?.zones == [SpeakerPreset.ZoneVolume(id: "z1", volume: 60)],
           "presets: a save appends, so the other shortcuts keep their keys", "\(saved.map(\.name))")
 
+    // covers: S251, S252, S253 (the master is the default output's volume, so no preset holds or compares one)
+    let systemModel = UInt32(ASC_MASTER_SYSTEM_VOLUME), inAppModel = UInt32(ASC_MASTER_IN_APP)
+    var onSystemVolume = evening
+    onSystemVolume.masterModel = systemModel
+    let withoutMaster = onSystemVolume.capture(id: "p8", name: "Evening")
+    check(withoutMaster != nil && withoutMaster?.master == nil && evening.capture(id: "p8", name: "Evening")?.master == 80,
+          "presets: a save keeps the master only where it is AudioSync's own", "\(String(describing: withoutMaster))")
+    check(PresetCore.master(80, model: systemModel) == nil && PresetCore.master(80, model: inAppModel) == 80
+            && PresetCore.master(nil, model: inAppModel) == nil,
+          "presets: a recall sets a stored master only where it is AudioSync's own, and none for a preset without one")
+    var otherVolume = onSystemVolume
+    otherVolume.master = 20
+    check(firstSaved.first.map { PresetCore.matches($0, otherVolume) } == true
+            && withoutMaster.map { PresetCore.matches($0, evening) } == true,
+          "presets: the preset in use stays marked whatever the volume is, where either side has no master")
+
     var louder = evening
     louder.master = 50
     let updated = PresetEdit.updating("p1", scene: louder, in: saved) ?? []
@@ -9125,6 +9152,8 @@ do {
                 && presetText.presetSummary(speakers: 1, master: 39.6) == "1 speaker, master 40%",
               "presets list: a row's second line says how many speakers and which master volume the preset holds",
               presetText.presetSummary(speakers: 1, master: 39.6))
+        check(presetText.presetSummary(speakers: 2, master: nil) == "2 speakers",
+              "presets list: a preset without a master leaves it out of the second line")
 
         let partOfEvening = PresetScene(on: [.init(key: "lc:usb:out", volume: 40)], zones: [livingZone], master: 80,
                                         gains: presetFlat)
@@ -9479,19 +9508,19 @@ do {
         .components(separatedBy: "\n}\n").first ?? ""
     check(quickIconSource.contains(".font(.system(size: QuickRowIcon.point))"),
           "main window: the Presets, Equalizer and Calibrate icons share one size, the menu bar panel's icons' too")
-    check(muteSource.contains("Image(systemName: MasterMute.symbol(level: model.master))\n                .font(.system(size: QuickRowIcon.point))")
+    check(muteSource.contains("Image(systemName: MasterMute.symbol(level: model.masterMuted ? 0 : model.master))\n                .font(.system(size: QuickRowIcon.point))")
             && muteSource.contains(".frame(width: panel ? PanelLayout.iconBox : QuickRowIcon.slot, height: 18, alignment: .leading)")
             && !muteSource.contains("variableValue") && !muteSource.contains(".hidden()") && !muteSource.contains(".caption"),
           "master volume icon: the preset icons' size and slot, the panel's box and the main window rows' 20 pt one, both left-aligned, with no faded waves")
     let mainMaster = mainSource.components(separatedBy: "private func masterVolume(").dropFirst().first?
         .components(separatedBy: "\n    }\n").first ?? ""
     let numberStyle = ".font(.body.monospacedDigit())\n                    .foregroundStyle(.primary)\n                    .frame(width: MasterTrack.numberWidth, alignment: .trailing)"
-    check(mainMaster.contains("HStack(spacing: 8) {\n                MasterMuteButton(model: model, text: t)\n                HStack(spacing: 6) {\n                    MasterSlider(model: model, text: t)\n")
+    check(mainMaster.contains("HStack(spacing: 8) {\n                MasterMuteButton(model: model, text: t)\n                HStack(spacing: 6) {\n                    MasterSlider(model: model, text: t, focus: $masterFocused)\n")
             && mainMaster.contains(numberStyle.replacingOccurrences(of: "\n                    ", with: "\n                        "))
             && mainMaster.contains(".padding(.trailing, 1)")
             && !mainMaster.contains("Slider(value:") && !mainSource.contains("masterDrag"),
           "main window master volume source: icon, drawn slider on the title column, then 6 pt and the number in the row titles' style on the chevrons' edge")
-    check(masterRowSource.contains("HStack(spacing: PanelLayout.iconGap) {\n                MasterSlider(model: model, text: t)")
+    check(masterRowSource.contains("HStack(spacing: PanelLayout.iconGap) {\n                MasterSlider(model: model, text: t, focus: $masterFocused)")
             && masterRowSource.contains(numberStyle)
             && !masterRowSource.contains("Slider(value:") && !bar.contains("numberGap"),
           "menu bar panel master volume source: the same drawn slider and number, the number as far from the track as the icon box is")
@@ -9989,7 +10018,7 @@ do {
     // covers: S251, S290
     check(nanPresets.map(\.members) == [[.init(key: "lc:usb:out", volume: 40), .init(key: "lc:desk", volume: nil),
                                          .init(key: "ap:den", volume: 130)]]
-            && nanPresets.allSatisfy { $0.master.isFinite && $0.zones.allSatisfy { $0.volume.isFinite } },
+            && nanPresets.allSatisfy { $0.master?.isFinite == true && $0.zones.allSatisfy { $0.volume.isFinite } },
           "settings: a preset with levels that aren't finite is still saved: an own volume becomes none (S251), the master and zone volumes finite, an AirPlay own volume above 100 stays (S290)",
           "\(nanPresets)")
     // covers: S212 (unreadable groups fall back to their defaults, one group or member at a time)
@@ -16305,6 +16334,15 @@ do {
     // covers: S343
     check(named && noTrack && master == 80 && ids == rows.map(\.id),
           "web remote: the snapshot has the name, the master volume, no track and the rows in order")
+    func silentField(_ silence: MasterSilence?) -> String? {
+        let shown = RemoteSnapshot(computerName: "Mac", master: 38, silence: silence, nowPlaying: nil, rows: [])
+        let root = (try? JSONSerialization.jsonObject(with: Data(shown.json.utf8))) as? [String: Any]
+        return (root?["master"] as? [String: Any])?["silent"] as? String
+    }
+    // covers: S256
+    let silences: [MasterSilence?] = [nil, .muted, .atZero, .held]
+    check(silences.map(silentField) == ["none", "muted", "zero", "held"],
+          "web remote: the snapshot says why speakers are silent")
     let clamped = field("builtin", "volume") as? Double == 100
     // covers: S343, S76, S181
     check(clamped && range("builtin") == [0, 0, 0],
@@ -16549,6 +16587,9 @@ do {
     let masterClamped = plan("{\"type\":\"master\",\"volume\":150}") == [.setMaster(position: 100)]
     // covers: S76 (the master volume), S348
     check(offFirst && masterClamped, "web remote: a speaker turned off keeps the phone's volume; the master volume is clamped")
+    // covers: S376
+    check(plan("{\"type\":\"master\",\"unmute\":true}") == [.unmute] && plan("{\"type\":\"master\",\"unmute\":false}").isEmpty,
+          "web remote: the phone's Unmute unmutes the computer")
     // covers: S348
     check(plan("{\"type\":\"speaker\",\"id\":\"hp\",\"volume\":30}") == [.setVolume(id: "hp", position: 30)],
           "web remote: an AirPlay volume equal to the shown row still moves the row")
@@ -18239,10 +18280,12 @@ do {
     check(PermissionSetup.next([.localNetwork: .allowed, .audioCapture: .notAsked]) == .audioCapture,
           "setup: a permission already allowed is skipped")
 
-    check(PermissionSetup.offersSettings(.denied) && PermissionSetup.offersSettings(.askedUnknown)
-            && !PermissionSetup.offersSettings(.allowed) && !PermissionSetup.offersSettings(.notAsked)
-            && !PermissionSetup.offersSettings(.waiting),
+    let settingsLink = { (state: SetupRowState) in Permission.allCases.filter { PermissionSetup.offersSettings($0, state) } }
+    check(settingsLink(.denied) == Permission.allCases && settingsLink(.askedUnknown) == Permission.allCases
+            && settingsLink(.allowed).isEmpty && settingsLink(.waiting).isEmpty,
           "setup: a refused row, or one macOS can't report after asking, offers its Settings link")
+    check(settingsLink(.notAsked) == [.accessibility],
+          "setup: the Accessibility row offers it before macOS asks too, since that may never happen")
 
     var asks = PermissionAsks(explained: [], usedBefore: false)
     PermissionSetup.required.forEach { asks.accept($0) }
@@ -18293,9 +18336,12 @@ do {
             && PermissionSetup.shows(.microphone, volumeKeys: false),
           "setup check: the volume keys row shows only while Volume Keys Control AudioSync is on")
     check(t.setupState(.accessibility, .notAsked)
-            == "Not asked yet. macOS asks the first time you start streaming with this switch on."
+            == "Not asked yet. macOS asks the first time you stream to such an output with this switch on."
             && t.setupState(.accessibility, .denied) == "Not allowed. The volume keys keep changing the Mac's volume.",
           "setup check: the volume keys row says when macOS asks, and what a refusal leaves the keys doing")
+    check(t.permissionTitle(.accessibility) == "Let the volume keys change Master on HDMI and similar outputs"
+            && t.setupDetail(.accessibility) == "Only for an output without its own macOS volume, while Volume Keys Control AudioSync is on in Settings. Other outputs need nothing. In System Settings → Privacy & Security → Accessibility.",
+          "setup check: the volume keys row says which outputs need Accessibility access")
     check(t.setupState(.audioCapture, .allowed).contains("heard")
             && t.setupState(.audioCapture, .askedUnknown).contains("doesn't report"),
           "setup check: audio capture says it is allowed because AudioSync heard sound, and why it can't say before")
@@ -18829,6 +18875,10 @@ do {
     let card = PanelChrome.height(notices: 0, permissionCard: true) - bare
     // covers: S406
     check(card >= 120, "panel chrome: the permission card's room is kept", "\(card)")
+    check(PanelChrome.height(notices: 0, masterSilence: true) - bare >= 32,
+          "panel chrome: the room for two lines under the master is kept")
+    check(PanelChrome.height(notices: 0, masterLine: true) - bare >= 18,
+          "panel chrome: the room for the master's usual line is kept")
 }
 
 // MARK: The panel's v3.1 look: song in the hero, Open AudioSync by Quit, one row motion (MenuBar.swift)
@@ -21139,6 +21189,1616 @@ do {
     check([stackedOutput, newerMac, unread].allSatisfy { $0.factor == 1 && $0.line != nil },
           "make-up: a stacked output, a newer macOS and an unreadable output get 1 with a log line",
           "\(stackedOutput), \(newerMac), \(unread)")
+}
+
+// MARK: The master is the default output's own volume (SystemMaster.swift)
+do {
+    /// The Mac's outputs: a volume whose dB runs in a straight line from `low` at position 0 to 0 at 1, and a mute.
+    final class FakeMac: SystemVolumeAccess {
+        struct Output {
+            var position: Double
+            var muted = false
+            var low = -64.5
+            /// Position 0 reads as minus infinity rather than `low`.
+            var infiniteAtZero = false
+            var hasVolume = true
+            /// What the headphone jack changes on an output that keeps its UID.
+            var source: UInt32?
+            /// The volume of channels 1 and 2, on an output that has none for both.
+            var channels: [AudioObjectPropertyElement: Double] = [:]
+            /// The mute is there and doesn't answer.
+            var hidesMute = false
+            /// Every write answers with an error and changes nothing.
+            var refuses = false
+            /// A written volume goes to the nearest of this many steps.
+            var steps: Double?
+        }
+        var outputs: [AudioDeviceID: Output] = [:]
+        var volumeWrites = 0, muteWrites = 0
+        /// Writes answer at once and count only at `deliver`, as Core Audio may do.
+        var late = false
+        private var undelivered: [() -> Void] = []
+        var waiting: Int { undelivered.count }
+        func deliver(_ count: Int = .max) {
+            let due = undelivered.prefix(count)
+            undelivered.removeFirst(due.count)
+            due.forEach { $0() }
+        }
+        /// The writes on their way change nothing after all.
+        func lose() { undelivered = [] }
+        /// Every volume write, with the one the output had then.
+        var written: [(from: Double, to: Double)] = []
+        /// The volumes an output keeps for the data sources not in use.
+        var parked: [UInt32: (position: Double, channels: [AudioObjectPropertyElement: Double])] = [:]
+        private var listeners: [AudioDeviceID: [DeviceVolumeControl: () -> Void]] = [:]
+        var listened: Set<AudioDeviceID> { Set(listeners.filter { !$0.value.isEmpty }.keys) }
+
+        func isSettable(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Bool {
+            guard let output = outputs[device], output.hasVolume else { return false }
+            return control.part == .volume && !output.channels.isEmpty
+                ? output.channels[control.element] != nil : control.element == kAudioObjectPropertyElementMain
+        }
+        func read(_ device: AudioDeviceID, _ control: DeviceVolumeControl) -> Double? {
+            guard isSettable(device, control), let output = outputs[device],
+                  control.part == .volume || !output.hidesMute else { return nil }
+            return control.part == .volume ? output.channels[control.element] ?? output.position : output.muted ? 1 : 0
+        }
+        func preferredStereoChannels(_ device: AudioDeviceID) -> [AudioObjectPropertyElement]? { nil }
+        func dataSource(_ device: AudioDeviceID) -> UInt32? { outputs[device]?.source }
+        func write(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ value: Double) -> OSStatus {
+            if control.part == .volume { volumeWrites += 1 } else { muteWrites += 1 }
+            guard outputs[device]?.refuses == false else { return OSStatus(kAudioHardwareIllegalOperationError) }
+            let source = outputs[device]?.source
+            if control.part == .volume { written.append((read(device, control) ?? 0, value)) }
+            let edit = { (output: inout Output) in
+                let level = output.steps.map { (value * $0).rounded() / $0 } ?? value
+                if control.part == .mute {
+                    output.muted = value > 0.5
+                } else if output.channels[control.element] != nil {
+                    output.channels[control.element] = level
+                } else {
+                    output.position = level
+                }
+            }
+            if late {
+                undelivered.append { [unowned self] in
+                    if control.part == .volume, let source, self.outputs[device]?.source != source {
+                        guard self.parked[source]?.channels[control.element] == nil else {
+                            self.parked[source]?.channels[control.element] = value
+                            return
+                        }
+                        self.parked[source]?.position = value
+                    } else {
+                        self.change(device, edit)
+                    }
+                }
+            } else {
+                change(device, edit)
+            }
+            return OSStatus(kAudioHardwareNoError)
+        }
+        func listen(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ changed: @escaping () -> Void) -> Bool {
+            listeners[device, default: [:]][control] = changed
+            return true
+        }
+        func stopListening(_ device: AudioDeviceID, _ control: DeviceVolumeControl) { listeners[device]?[control] = nil }
+
+        func readDb(_ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
+            outputs[device].flatMap { db(at: $0.channels[element] ?? $0.position, device, element) }
+        }
+        func db(at scalar: Double, _ device: AudioDeviceID, _ element: AudioObjectPropertyElement) -> Double? {
+            outputs[device].flatMap {
+                $0.hasVolume ? ($0.infiniteAtZero && scalar <= 0 ? -.infinity : $0.low * (1 - scalar)) : nil
+            }
+        }
+
+        /// A change from anywhere, which Core Audio reports.
+        func change(_ device: AudioDeviceID, _ edit: (inout Output) -> Void) {
+            if var output = outputs[device] {
+                edit(&output)
+                outputs[device] = output
+            }
+            listeners[device]?.values.forEach { $0() }
+        }
+    }
+
+    /// The app around the master, on that Mac.
+    final class FakeApp {
+        let mac: FakeMac
+        var rows: [String: Double]
+        var inApp: Double
+        var kept: MasterMemory
+        var notices: [MasterNotice] = []
+        var unmuteTo: Double?
+        /// What waits for time to pass.
+        private var timers: [(due: Double, run: () -> Void)] = []
+        private var clock = 0.0
+        func timeOut(_ seconds: Double = 10) {
+            let end = clock + seconds
+            while let next = timers.indices.min(by: { timers[$0].due < timers[$1].due }), timers[next].due <= end {
+                let timer = timers.remove(at: next)
+                clock = timer.due
+                timer.run()
+            }
+            clock = end
+        }
+        private(set) lazy var master: SystemMaster = {
+            var host = SystemMaster.Host()
+            host.row = { [unowned self] in self.rows[$0] }
+            host.setRow = { [unowned self] in self.rows[$0] = $1 }
+            host.inAppMaster = { [unowned self] in self.inApp }
+            host.setInAppMaster = { [unowned self] in self.inApp = $0 }
+            host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
+            host.save = { [unowned self] in self.kept = $0 }
+            host.notice = { [unowned self] in self.notices.append($0) }
+            return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
+                                after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
+        }()
+        /// The master position every speaker but the default output plays with.
+        var others: Double { master.position(for: nil) }
+        /// Local speaker `uid`'s row and master together, 0 to 100.
+        func loudness(of uid: String) -> Double { (rows[uid] ?? 100) * master.position(for: uid) / 100 }
+
+        init(_ mac: FakeMac, rows: [String: Double] = [:], inApp: Double = 100, kept: MasterMemory = MasterMemory()) {
+            self.mac = mac
+            self.rows = rows
+            self.inApp = inApp
+            self.kept = kept
+        }
+
+        /// AudioSync again, with what its settings hold.
+        func relaunched() -> FakeApp {
+            let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
+            return FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
+        }
+    }
+
+    let speakers = SystemMaster.Output(uid: "built-in", device: 41)
+    let headphones = SystemMaster.Output(uid: "headphones", device: 52)
+    let hdmi = SystemMaster.Output(uid: "hdmi", device: 63)
+    func macWith(_ position: Double, muted: Bool = false) -> FakeMac {
+        let mac = FakeMac()
+        mac.outputs = [41: .init(position: position, muted: muted), 52: .init(position: 0.4),
+                       63: .init(position: 0, hasVolume: false)]
+        return mac
+    }
+    func db(_ position: Double) -> Double { 60 * log10(position / 100) }
+    func position(_ db: Double) -> Double { 100 * pow(10, min(0, db) / 60) }
+    func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.01 }
+
+    // covers: S493, S494, S502, S507 (the first start after the update, on the Mac)
+    for (old, late) in [(27.0, false), (100, false), (27, true), (100, true)] {
+        let mac = macWith(0.9)
+        mac.late = late
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: old)
+        app.master.follow(speakers)
+        check(mac.volumeWrites == 0 && app.notices.isEmpty && near(app.master.shown, 90),
+              "system master: before a start the master shows the Mac's volume and nothing is written", "\(app.master.shown)")
+        app.master.start(speakers)
+        if late {
+            check(near(app.others, old) && near(app.loudness(of: "built-in"), old * 0.6)
+                    && app.notices.isEmpty,
+                  "system master: at master \(Int(old)) every speaker keeps its gain until the output shows the lower volume",
+                  "\(app.others) \(app.rows)")
+            mac.deliver()
+        }
+        let now = mac.outputs[41]?.position ?? 0
+        check(near(-64.5 * (1 - now), -6.45 + db(old) + db(60)) && mac.volumeWrites == 1 && app.rows["built-in"] == 100,
+              "system master: the first start after the update at master \(Int(old)) lowers the Mac's volume once by the master and its row, which becomes 100",
+              "\(now) \(app.rows)")
+        check(near(app.others, old) && app.master.position(for: "built-in") == 100 && app.master.position(for: "usb") == app.others,
+              "system master: at master \(Int(old)) the other speakers keep their gain and the default output gets none", "\(app.others)")
+        check(app.notices == [.lower(now: app.master.shown, before: old)],
+              "system master: the notice names the lower number and the old one", "\(app.notices)")
+
+        mac.change(41) { $0.position = now + 10 / 64.5 }
+        check(near(app.others, position(db(old) + 10)), "system master: a move in macOS carries the other speakers", "\(app.others)")
+        mac.change(41) { $0.position = now }
+        check(near(app.others, old), "system master: and coming back gives them the gain they had there", "\(app.others)")
+
+        let writes = mac.volumeWrites
+        app.master.stop()
+        app.master.start(speakers)
+        check(mac.volumeWrites == writes && near(app.others, old) && app.notices.count == 1,
+              "system master: a stop and the next start write nothing and change no speaker", "\(mac.volumeWrites) \(app.others)")
+        app.master.stop()
+        let next = app.relaunched()
+        next.master.follow(speakers)
+        next.master.start(speakers)
+        check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
+              "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S493, S500 (the user's moves from AudioSync)
+    for late in [false, true] {
+        let mac = macWith(0.5)
+        mac.late = late
+        let app = FakeApp(mac, rows: ["built-in": 100], inApp: 100)
+        app.master.start(speakers)
+        let took = app.master.set(30, by: .slider)
+        check(near(app.master.shown, 30), "system master: the slider stays where it was put", "\(app.master.shown)")
+        mac.deliver()
+        check(took && mac.outputs[41]?.position == 0.3 && near(app.master.shown, 30)
+                && near(app.others, position(-64.5 * 0.2)),
+              "system master: the slider moves the Mac's volume, and the others by the same dB", "\(app.others)")
+        mac.outputs[41]?.refuses = true
+        check(app.master.set(60, by: .slider) && near(app.master.shown, 30) && near(app.others, position(-64.5 * 0.2)),
+              "system master: a write the output refuses leaves the master and the others where they are", "\(app.master.shown)")
+    }
+
+    // covers: S500, S506 (the mute)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        mac.change(41) { $0.muted = true }
+        check(app.others == 0 && app.master.silence == .muted && near(app.master.shown, 50),
+              "system master: a mute in macOS silences the others and keeps the number")
+        mac.change(41) { $0.muted = false }
+        check(near(app.others, 100) && app.master.silence == nil, "system master: unmuting in macOS brings them back as they were")
+        let writes = mac.volumeWrites
+        _ = app.master.set(0, by: .mute)
+        check(mac.outputs[41]?.muted == true && app.others == 0 && mac.volumeWrites == writes,
+              "system master: the speaker button mutes the output and leaves its level")
+        app.master.unmute()
+        check(mac.outputs[41]?.muted == false && near(app.others, 100) && mac.volumeWrites == writes,
+              "system master: Unmute clears the mute alone")
+        mac.change(41) { $0.muted = true }
+        _ = app.master.set(40, by: .slider)
+        check(mac.outputs[41]?.muted == false && near(app.master.shown, 40), "system master: moving the master unmutes too")
+    }
+
+    // covers: S506 (a change of the default output)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        let writes = mac.volumeWrites
+        app.master.follow(headphones)
+        check(mac.volumeWrites == writes && near(app.others, 27) && app.rows["headphones"] == 100
+                && near(app.master.shown, 40) && app.notices.count == 1 && mac.listened == [52],
+              "system master: an output met for the first time takes over with no write, and the others stay", "\(app.others) \(app.rows)")
+        app.master.follow(speakers)
+        check(mac.volumeWrites == writes && near(app.others, 27), "system master: and so does the way back", "\(app.others)")
+        app.master.stop()
+        let next = app.relaunched()
+        next.master.follow(headphones)
+        next.master.start(headphones)
+        check(mac.volumeWrites == writes && near(next.others, 27),
+              "system master: a change between sessions moves no speaker either", "\(next.others)")
+        next.master.follow(nil)
+        check(near(next.others, 27) && near(next.inApp, 27), "system master: a default output that goes leaves the others at their gain",
+              "\(next.others) \(next.inApp)")
+        next.master.follow(speakers)
+        check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
+    }
+
+    // covers: S499, S506 (a muted default output that goes)
+    for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        let before = app.others
+        mac.change(41) { $0.muted = true }
+        mac.outputs[41] = nil
+        mac.change(41) { _ in }
+        check(app.others == 0, "system master: a muted output that stops answering leaves the others silent, \(name)", "\(app.others)")
+        app.master.follow(speakers)
+        app.master.follow(next)
+        check(app.others == 0 && mac.volumeWrites == 0 && mac.muteWrites == 0,
+              "system master: unplugging a muted output leaves the others silent and writes nothing, \(name)", "\(app.others)")
+        guard next == headphones else { continue }
+        app.master.stop()
+        app.master.start(headphones)
+        check(app.others == 0, "system master: also after a stop and a start", "\(app.others)")
+        mac.change(52) { $0.position = 0.3 }
+        check(near(app.others, position(db(before) - 6.45)), "system master: and the next move brings them back at the level they had",
+              "\(app.others) \(before)")
+    }
+    do {
+        let mac = macWith(0.5, muted: true)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.change(41) { $0.hidesMute = true; $0.position = 0.6 }
+        check(app.others == 0, "system master: a mute that doesn't answer for a moment still counts", "\(app.others)")
+        mac.change(41) { $0.hidesMute = false }
+        mac.outputs[41]?.refuses = true
+        app.master.unmute()
+        check(app.others == 0 && app.master.silence == .muted, "system master: an unmute the output refuses brings nobody back", "\(app.others)")
+        mac.outputs[77] = mac.outputs[41]
+        mac.outputs[77]?.refuses = false
+        mac.outputs[77]?.muted = false
+        mac.outputs[41] = nil
+        app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
+        check(app.others == 0, "system master: a muted output plugged in again unmuted leaves the others silent", "\(app.others)")
+        app.master.unmute()
+        _ = app.master.set(50, by: .slider)
+        check(app.others > 0, "system master: until the user moves the master", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.stop()
+        mac.change(41) { $0.muted = true }
+        app.master.follow(headphones)
+        app.master.start(headphones)
+        check(app.others == 0, "system master: a muted output left while nothing plays keeps the others silent too", "\(app.others)")
+        app.master.stop()
+        mac.change(52) { $0.position = 0.3 }
+        app.master.follow(speakers)
+        mac.change(41) { $0.muted = false }
+        app.master.start(speakers)
+        check(app.others > 0, "system master: and a move while nothing plays ends it", "\(app.others)")
+    }
+    for next in [headphones, hdmi, nil] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        app.master.stop()
+        mac.change(41) { $0.position = 0 }
+        mac.outputs[41] = nil
+        app.master.follow(next)
+        app.master.start(next)
+        check(app.others == 0 && mac.volumeWrites == 0,
+              "system master: an output at 0 that goes while nothing plays keeps the others silent", "\(app.others)")
+        _ = app.master.set(50, by: .slider)
+        if next == headphones { check(app.others > 0, "system master: and the next move brings them back", "\(app.others)") }
+    }
+    for order in ["source first", "volume first"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        app.master.stop()
+        mac.change(41) { $0.position = 0 }
+        app.timeOut()
+        if order == "source first" {
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.position = 0.4 }
+        } else {
+            mac.change(41) { $0.position = 0.4 }
+            mac.change(41) { $0.source = 2 }
+        }
+        app.timeOut()
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 2))
+        check(app.others == 0, "system master: headphones in the jack of a Mac at 0 leave the others silent, \(order)", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.outputs[77] = mac.outputs[41]
+        mac.outputs[77]?.position = 0.5
+        mac.outputs[41] = nil
+        app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
+        check(app.others == 0, "system master: an output at 0 plugged in again above 0 leaves the others silent", "\(app.others)")
+    }
+    for others in ["playing", "muted", "held silent"] {
+        for order in ["LSR", "SLR", "LRS", "RSL", "SRL", "SL+R", "L+SR", "LS+R", "MLSR", "LMSR", "SMLR", "LRMS"] {
+            let mac = macWith(0.3)
+            mac.outputs[41]?.source = 1
+            mac.outputs[41]?.channels = [1: 0.3, 2: 0.3]
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+            app.master.start(others == "held silent" ? headphones : inside)
+            mac.change(52) { $0.position = 0 }
+            app.master.follow(inside)
+            if others == "muted" { mac.change(41) { $0.muted = true } }
+            app.timeOut()
+            let before = others == "playing" ? app.others : 0
+            var together = false
+            for part in order {
+                if part == "+" {
+                    together = true
+                    continue
+                }
+                let edit = { (output: inout FakeMac.Output) in
+                    switch part {
+                    case "L": output.channels[1] = 0.8
+                    case "R": output.channels[2] = 0.8
+                    case "M": output.muted = false
+                    default: output.source = 2
+                    }
+                }
+                // What comes together is there when the first of them is told.
+                if !together, let at = order.firstIndex(of: part), order[order.index(after: at)...].first == "+" {
+                    if var output = mac.outputs[41] { edit(&output); mac.outputs[41] = output }
+                } else {
+                    mac.change(41, edit)
+                }
+                together = false
+            }
+            check(near(app.others, before),
+                  "system master: a jack whose channels, mute and source come one by one moves no other speaker, \(order), \(others)",
+                  "\(app.others) \(before)")
+        }
+    }
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(headphones)
+        mac.change(52) { $0.position = 0 }
+        app.master.follow(speakers)
+        mac.outputs[77] = mac.outputs[41]
+        mac.outputs[77]?.position = 0.8
+        mac.outputs[41] = nil
+        app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
+        check(app.others == 0, "system master: the others held silent stay so when the output is listed again at another level", "\(app.others)")
+        mac.change(77) { $0.position = 0.7 }
+        check(app.others > 0, "system master: and a move there brings them back", "\(app.others)")
+    }
+    for silence in ["at 0", "muted"] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        let before = app.others
+        mac.change(41) { if silence == "muted" { $0.muted = true } else { $0.position = 0 } }
+        app.master.follow(hdmi)
+        check(app.inApp == 0 && app.others == 0 && near(app.unmuteTo ?? -1, before),
+              "system master: an output without a volume after one \(silence) starts AudioSync's own master at 0, and unmuting goes to the level before",
+              "\(app.inApp) \(app.others) \(app.unmuteTo ?? -1)")
+        app.inApp = 3
+        app.master.inAppMoved()
+        check(app.others == 3, "system master: and one step up plays the others one step up from 0", "\(app.others)")
+    }
+    for silence in ["muted", "at 0"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        mac.change(41) { $0.position = 0.6 }
+        mac.change(41) { if silence == "muted" { $0.muted = true } else { $0.position = 0 } }
+        mac.change(41) { $0.source = 2 }
+        mac.change(41) { $0.position = 0.3; $0.muted = false }
+        app.timeOut()
+        check(app.others == 0, "system master: a move, then \(silence), then the jack within half a second leaves the others silent",
+              "\(app.others)")
+        mac.change(41) { $0.position = 0.4 }
+        check(app.others > 0, "system master: and the next move after it brings them back", "\(app.others)")
+    }
+    for (name, plays) in [("moved", true), ("moved with the output still muted", false), ("left at 0", false),
+                          ("moved, but another output came first", false)] {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        mac.change(41) { $0.position = 0 }
+        app.master.stop()
+        let next = app.relaunched()
+        if name != "left at 0" { mac.outputs[41]?.position = 0.3 }
+        mac.outputs[41]?.muted = name == "moved with the output still muted"
+        if name != "moved, but another output came first" { next.master.follow(speakers) }
+        next.master.follow(headphones)
+        next.master.start(headphones)
+        check((next.others > 0) == plays && mac.volumeWrites == 0,
+              "system master: an output silent at the last stop and \(name) while AudioSync was closed counts as it was read, then another output",
+              "\(next.others)")
+    }
+    for order in ["source first", "volume first", "both at once"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        _ = app.master.set(60, by: .slider)
+        switch order {
+        case "source first":
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.position = 0.4; $0.muted = true }
+        case "volume first":
+            mac.change(41) { $0.position = 0.4; $0.muted = true }
+            mac.change(41) { $0.source = 2 }
+        default:
+            mac.change(41) { $0.position = 0.4; $0.muted = true; $0.source = 2 }
+        }
+        check(app.others == 0 && app.master.silence == .muted,
+              "system master: a jack onto a muted source right after a move leaves the others silent, \(order)", "\(app.others)")
+        app.timeOut()
+        app.master.unmute()
+        check(app.others > 0, "system master: and its unmute brings them back, \(order)", "\(app.others)")
+    }
+    for way in ["another output", "the jack, source first", "the jack, volume first", "a jack onto a muted source, volume first"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(inside)
+        app.master.stop()
+        mac.change(41) { $0.position = 0.3 }
+        mac.change(41) { $0.muted = true }
+        app.timeOut()
+        switch way {
+        case "another output": app.master.follow(headphones)
+        case "a jack onto a muted source, volume first":
+            mac.change(41) { $0.position = 0.6 }
+            mac.change(41) { $0.source = 2 }
+        case "the jack, source first":
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.position = 0.6; $0.muted = false }
+        default:
+            mac.change(41) { $0.position = 0.6; $0.muted = false }
+            mac.change(41) { $0.source = 2 }
+        }
+        app.timeOut()
+        mac.outputs[41]?.position = 0.3
+        mac.outputs[41]?.muted = false
+        mac.outputs[41]?.source = 1
+        app.master.follow(inside)
+        app.timeOut()
+        app.master.start(inside)
+        check(app.others == 0, "system master: an output moved and muted while nothing plays, left for \(way) and back, keeps the others silent",
+              "\(app.others)")
+    }
+    for order in ["source first", "mute first", "both at once"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let jack = SystemMaster.Output(uid: "built-in", device: 41, source: 2)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        mac.change(41) { $0.muted = true }
+        app.timeOut()
+        switch order {
+        case "source first":
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.muted = false }
+        case "mute first":
+            mac.change(41) { $0.muted = false }
+            mac.change(41) { $0.source = 2 }
+        default:
+            mac.outputs[41]?.muted = false
+            mac.change(41) { $0.source = 2 }
+        }
+        app.master.follow(jack)
+        check(app.others == 0, "system master: headphones in the jack of a muted Mac leave the others silent, \(order)", "\(app.others)")
+    }
+
+    // covers: S502 (killed before the lower volume shows)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        let next = app.relaunched()
+        mac.deliver()
+        let low = mac.outputs[41]?.position ?? 0
+        next.master.follow(speakers)
+        next.master.start(speakers)
+        mac.deliver()
+        check(mac.volumeWrites == 1 && mac.outputs[41]?.position == low && near(next.others, 27) && next.rows["built-in"] == 100,
+              "system master: AudioSync killed before the lower volume shows doesn't lower it again at the next launch",
+              "\(mac.volumeWrites) \(next.others) \(next.rows)")
+    }
+
+    // covers: S502, S506 (killed before a fold is read back, the others held silent)
+    for (name, next) in [("", speakers), (", even when another output comes first", headphones)] {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.steps = 16
+        let app = FakeApp(mac, rows: ["built-in": 60], kept: MasterMemory(fresh: true))
+        app.master.start(headphones)
+        mac.change(52) { $0.muted = true }
+        mac.late = true
+        app.master.follow(speakers)
+        let again = app.relaunched()
+        mac.deliver()
+        let writes = mac.volumeWrites
+        again.master.follow(speakers)
+        mac.outputs[52]?.muted = false   // before it is the default again, so it is no unmute of the master
+        again.master.follow(next)
+        again.master.start(next)
+        check(writes == 1 && mac.volumeWrites == 1 && again.others == 0,
+              "system master: a fold the output rounded is no move of the user's after a kill, so the others stay silent\(name)",
+              "\(writes) \(mac.volumeWrites) \(again.others)")
+    }
+
+    // covers: S502 (a device that refuses the fold)
+    do {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.refuses = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        let row = app.rows["built-in"] ?? -1
+        check(row <= 100 * pow(10, (db(27) + db(60)) / 60) && row > 15 && app.others < 27.01 && near(app.others, 27)
+                && app.notices.isEmpty,
+              "system master: an output that refuses the fold keeps the rest on its row, so nothing gets louder", "\(row) \(app.others)")
+    }
+
+    // covers: S505 (an output without a volume)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["hdmi": 60], inApp: 64)
+        app.master.follow(hdmi)
+        app.master.start(hdmi)
+        check(!app.master.isSystemVolume && app.master.shown == 64 && app.master.position(for: "hdmi") == 64 && app.others == 64
+                && app.master.silence == nil && app.notices.isEmpty && app.rows == ["hdmi": 60] && mac.volumeWrites == 0,
+              "system master: on an output without a volume the master stays AudioSync's own, for every speaker")
+        check(!app.master.set(30, by: .key) && app.inApp == 64, "system master: and the app sets it itself")
+        app.inApp = 30
+        app.master.inAppMoved()
+        app.master.follow(speakers)
+        check(near(app.others, 30), "system master: going to an output with a volume keeps the others where that master had them",
+              "\(app.others)")
+    }
+
+    // covers: S503 (the Mac host's first start on a fresh install)
+    do {
+        let mac = macWith(0.9)
+        let first = FakeApp(mac, kept: MasterMemory(fresh: true))
+        first.master.follow(speakers)
+        let app = first.relaunched()   // opened twice before it ever streamed
+        app.master.follow(speakers)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 0 && app.notices.isEmpty && app.rows["built-in"] == 100 && near(app.others, position(-6.45)),
+              "system master: a fresh install writes nothing, shows no notice and brings the others in at the Mac's level", "\(app.others)")
+    }
+
+    // covers: S502, S506, S507 (a Mac found muted or at 0 after the update)
+    do {
+        let mac = macWith(0.9, muted: true)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(app.others == 0 && app.master.silence == .muted && app.notices == [.muted] && mac.muteWrites == 0,
+              "system master: a Mac found muted silences every speaker, says so once and stays muted", "\(app.notices)")
+        app.master.unmute()
+        check(near(app.others, 27) && app.master.silence == nil,
+              "system master: unmuting brings the others in at the gain they had", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(app.others == 0 && app.master.silence == .atZero && app.notices == [.atZero] && mac.outputs[41]?.position == 0,
+              "system master: a Mac found at 0 silences every speaker, says so once and stays at 0", "\(app.notices)")
+        mac.change(41) { $0.position = 1.0 / 16 }
+        check(app.others > 0 && near(app.others, position(-64.5 * 15 / 16)) && app.master.silence == nil,
+              "system master: the first volume-up brings the others in at the Mac's own level, never above it", "\(app.others)")
+    }
+
+    // covers: S506 (the others held silent until the user's next move)
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        mac.change(41) { $0.position = 0 }
+        app.master.follow(headphones)
+        check(app.others == 0 && app.master.position(for: "headphones") == 100 && app.master.silence == .held,
+              "system master: from an output at 0 to one that isn't, the others wait in silence")
+        mac.change(52) { $0.muted = true }
+        check(app.master.silence == .muted, "system master: the mute comes before the wait")
+        mac.change(52) { $0.muted = false }
+        check(near(app.others, 100) && app.master.silence == nil, "system master: unmuting ends the wait", "\(app.others)")
+        mac.change(52) { $0.position = 0 }
+        app.master.follow(speakers)
+        mac.change(41) { $0.position = 0.5 }
+        check(app.master.silence == nil && app.others > 0, "system master: raising an output found at 0 brings the others in",
+              "\(app.others)")
+    }
+
+    // covers: S500, S502 (an output that gives minus infinity at position 0)
+    do {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.infiniteAtZero = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && app.rows["built-in"] == 100 && near(app.others, 27),
+              "system master: an output with no lowest dB is lowered like any other", "\(app.rows) \(app.others)")
+        mac.change(41) { $0.position = 0 }
+        check(app.others == 0 && app.master.shown == 0 && app.master.silence == .atZero,
+              "system master: its position 0 silences every speaker", "\(app.others)")
+    }
+
+    // covers: S493 (an output with one volume per channel)
+    do {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.channels = [1: 0.6, 2: 0.3]
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        func channel(_ element: AudioObjectPropertyElement) -> Double { (mac.outputs[41]?.channels[element] ?? -1) * 100 }
+        _ = app.master.set(30, by: .slider)
+        check(near(channel(1), 40) && near(channel(2), 20) && near(app.master.shown, 30),
+              "system master: the slider keeps the balance of an output with one volume per channel", "\(channel(1)) \(channel(2))")
+        _ = app.master.set(0, by: .slider)
+        _ = app.master.set(45, by: .slider)
+        check(near(channel(1), 60) && near(channel(2), 30), "system master: also through 0", "\(channel(1)) \(channel(2))")
+        _ = app.master.set(100, by: .slider)
+        check(near(channel(1), 100) && near(channel(2), 50), "system master: and where the louder channel is at its top",
+              "\(channel(1)) \(channel(2))")
+    }
+
+    // covers: S493 (the balance is the user's, never read back from AudioSync's own writes)
+    do {
+        let mac = macWith(0.8)
+        mac.outputs[41]?.channels = [1: 0.8, 2: 0.8]
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        func channel(_ element: AudioObjectPropertyElement) -> Double { (mac.outputs[41]?.channels[element] ?? -1) * 100 }
+        mac.late = true
+        _ = app.master.set(40, by: .slider)
+        mac.deliver(1)
+        _ = app.master.set(38, by: .slider)
+        mac.deliver()
+        app.timeOut()
+        check(near(channel(1), 38) && near(channel(2), 38),
+              "system master: a drag over an output that shows one channel late keeps the balance", "\(channel(1)) \(channel(2))")
+        mac.late = false
+        mac.change(41) { $0.channels = [1: 0.2, 2: 0.4] }
+        _ = app.master.set(60, by: .slider)
+        check(near(channel(1), 40) && near(channel(2), 80), "system master: a balance set in macOS is kept from then on",
+              "\(channel(1)) \(channel(2))")
+    }
+    do {
+        let mac = macWith(0.45)
+        mac.outputs[41]?.channels = [1: 0.6, 2: 0.3]
+        mac.outputs[41]?.steps = 64
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        _ = app.master.set(1, by: .slider)
+        app.timeOut()
+        _ = app.master.set(45, by: .slider)
+        let channels = mac.outputs[41]?.channels ?? [:]
+        let balanced: [AudioObjectPropertyElement: Double] = [1: 0.59375, 2: 0.296875]
+        check(channels == balanced,
+              "system master: a channel that rounds to 0 at a low volume comes back with the next move", "\(channels)")
+    }
+
+    // covers: S506 (the headphone jack of an output that keeps its UID)
+    for order in ["source first", "volume first", "volume first, source still the old one"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let jack = SystemMaster.Output(uid: "built-in", device: 41, source: 2)
+        let app = FakeApp(mac, rows: ["built-in": 70], kept: MasterMemory(fresh: true))
+        app.master.start(inside)
+        app.rows["built-in"] = 70
+        mac.change(41) { $0.position = 0.6 }
+        app.timeOut()
+        let before = app.others
+        switch order {
+        case "source first":
+            mac.outputs[41]?.source = 2
+            mac.outputs[41]?.position = 0.2
+            app.master.follow(jack)
+        case "volume first":
+            mac.outputs[41]?.source = 2
+            mac.change(41) { $0.position = 0.2 }
+            app.master.follow(jack)
+        default:
+            mac.change(41) { $0.position = 0.2 }
+            mac.outputs[41]?.source = 2
+            app.master.follow(jack)
+        }
+        check(near(app.others, before) && near(app.master.shown, 20) && app.rows["built-in"] == 70 && mac.volumeWrites == 0,
+              "system master: plugging headphones into the jack moves no other speaker, \(order)", "\(app.others) \(before)")
+        app.timeOut()
+        mac.change(41) { $0.position = 0.1 }
+        check(near(app.others, position(db(before) - 6.45)), "system master: and the next move carries them, \(order)", "\(app.others)")
+        app.timeOut()
+        app.master.stop()
+        let next = app.relaunched()
+        mac.outputs[41]?.source = 1
+        mac.outputs[41]?.position = 0.6
+        next.master.start(inside)
+        check(near(next.others, app.others), "system master: nor does unplugging them between sessions, \(order)", "\(next.others)")
+    }
+
+    // covers: S493 (unmuting a volume that is at 0)
+    do {
+        let mac = macWith(0)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 100)
+        app.master.start(inside)
+        app.master.unmute()
+        check(near(app.master.shown, VolumeKeys.step),
+              "system master: unmuting at 0 goes up by one step where no level is known, never to the old in-app one",
+              "\(app.master.shown)")
+        app.master.follow(headphones)
+        mac.change(52) { $0.position = 0 }
+        app.master.unmute()
+        check(near(app.master.shown, 40), "system master: unmuting at 0 brings back the level this output had", "\(app.master.shown)")
+        mac.outputs[41]?.position = 0
+        app.master.follow(inside)
+        app.master.unmute()
+        check(near(app.master.shown, 40), "system master: or else the last one the master had on any output", "\(app.master.shown)")
+        mac.change(41) { $0.position = 0.25 }
+        mac.change(41) { $0.position = 0.02 }
+        mac.change(41) { $0.position = 0 }
+        let next = app.relaunched()
+        next.master.follow(inside)
+        next.master.unmute()
+        check(near(next.master.shown, 25), "system master: a drag down to 0 leaves the last level at 5 or above, also after a restart",
+              "\(next.master.shown)")
+    }
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 0)
+        app.master.start(speakers)
+        app.master.unmute()
+        check(near(app.master.shown, VolumeKeys.step),
+              "system master: after an old master of 0 unmuting doesn't jump to the level macOS had", "\(app.master.shown)")
+        let panel = (try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? ""
+        check(panel.contains("didSet { if masterOutput == nil { masterUnmute.moved(master) } }"),
+              "master mute: the level AudioSync's own master unmutes to never learns the Mac's volume")
+    }
+
+    // covers: S502 (a fold the output shows late)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.timeOut(2)
+        check(near(app.others, 27) && near(app.loudness(of: "built-in"), 27 * 0.6),
+              "system master: an output that shows nothing for a while keeps every gain", "\(app.rows) \(app.others)")
+        mac.deliver()
+        check(near(app.others, 27) && app.rows["built-in"] == 100 && app.notices.count == 1 && mac.volumeWrites == 1,
+              "system master: and when the lower volume shows, it is AudioSync's own and lowers nothing twice",
+              "\(app.rows) \(app.others)")
+        let now = mac.outputs[41]?.position ?? 0
+        mac.change(41) { $0.position = now + 10 / 64.5 }
+        check(near(app.others, position(db(27) + 10)), "system master: the next move is the user's", "\(app.others)")
+    }
+    do {
+        let mac = macWith(14.0 / 16)
+        mac.outputs[41]?.steps = 16
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 100], inApp: position(-1.5))
+        app.master.start(speakers)
+        mac.deliver()
+        app.timeOut()
+        check(near(app.others, position(-1.5)) && near(app.rows["built-in"] ?? 0, position(-1.5).rounded(.down)),
+              "system master: an output that rounds a small fold back to where it was keeps the rest on its row",
+              "\(app.others) \(app.rows)")
+        mac.change(41) { $0.position = 13.0 / 16 }
+        check(near(app.others, position(-1.5 - 64.5 / 16)), "system master: and the next volume-down is the user's", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.master.stop()
+        app.master.start(speakers)
+        check(near(app.others, 27), "system master: a stop and a start before the lower volume shows raise no speaker", "\(app.others)")
+        mac.deliver()
+        check(near(app.others, 27) && app.rows["built-in"] == 100 && mac.volumeWrites == 1,
+              "system master: and once it shows, every speaker is where it was", "\(app.others) \(app.rows)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(app.master.set(50, by: .slider) && near(app.master.shown, 50),
+              "system master: a move before the lower volume shows waits for it", "\(app.master.shown)")
+        mac.deliver()
+        mac.deliver()
+        check(mac.outputs[41]?.position == 0.5 && near(app.others, position(db(27) - 32.25 + 6.45 - db(27) - db(60))),
+              "system master: and then carries the others from there", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.master.stop()
+        mac.deliver()
+        app.timeOut()
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && near(app.others, 27) && app.rows["built-in"] == 100,
+              "system master: a stop before the lower volume shows doesn't lower it again at the next start",
+              "\(mac.volumeWrites) \(app.others)")
+        let moved = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 27)
+        moved.mac.late = true
+        moved.master.start(speakers)
+        moved.master.follow(headphones)
+        moved.mac.deliver()
+        moved.timeOut()
+        check(near(moved.others, 27) && moved.rows["built-in"] == 100,
+              "system master: nor does a change of the default output before it shows", "\(moved.others) \(moved.rows)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: position(-6))
+        app.master.start(speakers)
+        check(near(app.master.firstRow(of: nil) ?? 0, 80),
+              "system master: a new speaker switched on before the lower volume shows gets the row for the old master's gain",
+              "\(String(describing: app.master.firstRow(of: nil)))")
+    }
+
+    // covers: S493, S494, S500, S502, S506 (any order of events, on outputs that show a write late, rounded or channel by channel)
+    do {
+        struct SeededRandom {   // SplitMix64
+            var state: UInt64
+            mutating func next() -> Double {
+                state &+= 0x9E37_79B9_7F4A_7C15
+                var z = state
+                z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+                z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+                return Double((z ^ (z >> 31)) >> 11) / Double(1 << 53)
+            }
+            mutating func below(_ count: Int) -> Int { Int(next() * Double(count)) }
+            mutating func chance(_ share: Double) -> Bool { next() < share }
+        }
+        /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
+        final class Sequence {
+            struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
+            enum Move { case set(endsHold: Bool), unmute }
+            enum Writes { case none, fold, user }
+
+            let mac = FakeMac()
+            var app: FakeApp
+            var random: SeededRandom
+            var steps: [String] = []
+            var problem: String?
+            let losesWrites: Bool
+            let hasJack: Bool
+            var ages: [Double] = []
+            var balances: [String: [Double]] = [:]
+
+            var output = SystemMaster.Output(uid: "built-in", device: 41)
+            var streaming = false
+            var fresh: Bool
+            /// AudioSync's own master in dB.
+            var own: Double
+            var kept: Kept?
+            var offset = AscMasterOffset()
+            var held = false
+            var pending: Pending?
+            /// Those left by a change of the default output before they showed.
+            var left: [String: Pending] = [:]
+            var folded: Set<String> = []
+            var queued: Move?
+            /// The most the default output may play at until the next move, in dB.
+            var ceiling: Double?
+            var (sinceUnmute, sinceJack, sinceMove) = (10.0, 10.0, 10.0)
+            var unplugged: [String: FakeMac.Output] = [:]
+
+            init(seed: UInt64) {
+                random = SeededRandom(state: seed)
+                mac.late = random.chance(0.7)
+                losesWrites = random.chance(0.15)
+                hasJack = random.chance(0.5)
+                fresh = random.chance(0.15)
+                for device in [AudioDeviceID(41), 52] {
+                    var made = FakeMac.Output(position: random.chance(0.1) ? 0 : 0.15 + 0.85 * random.next())
+                    made.muted = random.chance(0.1)
+                    made.infiniteAtZero = random.chance(0.3)
+                    made.steps = [nil, 64, 16][random.below(3)]
+                    if random.chance(0.5) { made.channels = [1: 0.3 + 0.7 * random.next(), 2: 0.3 + 0.7 * random.next()] }
+                    if let steps = made.steps {
+                        made.position = (made.position * steps).rounded() / steps
+                        made.channels = made.channels.mapValues { ($0 * steps).rounded() / steps }
+                    }
+                    if device == 41, hasJack { made.source = 1 }
+                    mac.outputs[device] = made
+                }
+                mac.outputs[63] = .init(position: 0, hasVolume: false)
+                if hasJack, let inside = mac.outputs[41] {
+                    let round = { (value: Double) in inside.steps.map { (value * $0).rounded() / $0 } ?? value }
+                    let levels = [round(0.3 + 0.7 * random.next()), round(0.3 + 0.7 * random.next())]
+                    mac.parked[2] = (round(0.4), inside.channels.isEmpty ? [:] : [1: levels[0], 2: levels[1]])
+                }
+                var rows: [String: Double] = [:]
+                for uid in ["built-in", "headphones"] where random.chance(0.8) { rows[uid] = (20 + 80 * random.next()).rounded() }
+                let inApp = random.chance(0.05) ? 0 : 5 + 95 * random.next()
+                own = 60 * log10(inApp / 100)
+                app = FakeApp(mac, rows: rows, inApp: inApp, kept: MasterMemory(fresh: fresh))
+                output.source = mac.outputs[41]?.source
+                learn()
+                app.master.follow(output)
+            }
+
+            // What the Mac really has.
+            var key: String { "\(output.uid)/\(output.source ?? 0)" }
+            var levels: [Double] { mac.outputs[output.device].map(channels) ?? [] }
+            func channels(_ real: FakeMac.Output) -> [Double] {
+                guard real.hasVolume else { return [] }
+                guard !real.channels.isEmpty else { return [real.position] }
+                let (left, right): (Double, Double) = (real.channels[1] ?? 0, real.channels[2] ?? 0)
+                return [left, right]
+            }
+            var readable: Bool { !levels.isEmpty }
+            var muted: Bool { mac.outputs[output.device]?.muted == true }
+            func mean(_ levels: [Double]) -> Double {
+                let sum: Double = levels.reduce(0, +)
+                return sum / Double(max(1, levels.count))
+            }
+            var level: Double { mean(levels) }
+            var levelDb: Double { mac.db(at: level, output.device, 1) ?? -.infinity }
+            func learn() { if levels.count > 1, balances[key] == nil { balances[key] = levels } }
+
+            // The law.
+            var gain: Double {
+                if !readable { return own }
+                let raised = offset.k_db < 0 && offset.anchor_db < -1e-3 && levelDb > offset.anchor_db
+                return raised ? (offset.anchor_db + offset.k_db) * levelDb / offset.anchor_db : levelDb + offset.k_db
+            }
+            var allowed: Double {
+                if held || (readable && (muted || level <= 0)) { return -.infinity }
+                return min(0, pending?.gain ?? gain)
+            }
+            func keep() {
+                let silent = held || (readable ? level <= 0 : own == -.infinity)
+                kept = Kept(gain: silent ? kept?.gain : pending?.gain ?? gain, silent: silent,
+                            position: level, key: readable ? key : nil)
+            }
+            func anchor(_ gain: Double?, at position: Double? = nil) {
+                offset = AscMasterOffset()
+                let position = position ?? level
+                if let gain, gain.isFinite, position > 0, let db = mac.db(at: position, output.device, 1) {
+                    offset = AscMasterOffset(k_db: gain - db, anchor_db: db)
+                }
+            }
+            func isShown(_ fold: Pending, at levels: [Double]? = nil) -> Bool {
+                let levels = levels ?? self.levels
+                if fold.wanted.allSatisfy({ $0 == 0 }) { return levels.allSatisfy { $0 <= 1e-4 } }
+                for (level, (wanted, found)) in zip(levels, zip(fold.wanted, fold.found)) {
+                    let off: Double = abs(level - wanted)
+                    let isNearer = off < abs(level - found) || found <= 0
+                    guard off < 0.032, isNearer else { return false }
+                }
+                return true
+            }
+            /// The fold is through, or had its time.
+            /// A queued move goes out at once, so the fold landed at `position` rather than at the level now.
+            func landed(_ fold: Pending, at position: Double? = nil, wasMuted: Bool = false) {
+                let position = position ?? level
+                pending = nil
+                anchor(fold.gain, at: position)
+                if fold.update { held = !fold.gain.isFinite && position > 0 }
+                let silent = held || position <= 0
+                kept = Kept(gain: silent ? kept?.gain : fold.gain, silent: silent, position: position, key: key)
+                let move = queued
+                queued = nil
+                switch move {
+                case .set(let endsHold)?: moved(endsHold: endsHold)
+                case .unmute?: moved(endsHold: muted || wasMuted || level < 0.005)
+                case nil: return
+                }
+            }
+            var refuses: Bool { mac.outputs[output.device]?.refuses == true }
+            var isSilent: Bool { readable && (muted || level <= 0) }
+            /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
+            func leave() {
+                let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
+                defer {
+                    if isSilent {
+                        kept?.silent = true
+                        if let restedAt { kept?.position = restedAt }
+                    }
+                }
+                queued = nil
+                guard let fold = pending else { return }
+                left[key] = fold
+                pending = nil
+                let position = mean(fold.wanted)
+                if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
+                    offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
+                }
+                kept = Kept(gain: fold.gain.isFinite ? fold.gain : kept?.gain, silent: fold.held || position <= 0,
+                            position: position, key: key)
+            }
+            func endHold() {
+                held = false
+                if !streaming, !isSilent, kept?.gain?.isFinite == true { kept?.silent = false }
+            }
+            /// Nothing streams: an output back at another level than it was left silent at was moved by the user.
+            func reread() {
+                guard !streaming, readable, let last = kept, last.silent, last.key == key, abs(last.position - level) > 1e-4 else { return }
+                if let fold = left[key], isShown(fold) {   // AudioSync's own, as the output rounded it
+                    kept?.position = level
+                } else {
+                    endHold()
+                }
+            }
+            func moved(endsHold: Bool) {
+                guard !refuses else { return }
+                ceiling = nil
+                if endsHold { endHold() }
+                if streaming { keep() }
+            }
+            func arrived(_ wrote: ArraySlice<(from: Double, to: Double)>, row: Double?) {
+                ceiling = nil
+                guard readable else {
+                    if let kept {
+                        if kept.key != nil { own = kept.silent ? -.infinity : min(0, kept.gain ?? -.infinity) }
+                        held = kept.silent
+                    }
+                    fresh = false
+                    return keep()
+                }
+                defer { folded.insert(output.uid) }
+                let returned = left.removeValue(forKey: key)
+                if let same = kept, same.key == key {
+                    guard pending == nil else { return }
+                    if var fold = returned, !isShown(fold) {
+                        fold.age = 0
+                        held = fold.held
+                        pending = fold
+                        return keep()
+                    }
+                    held = same.silent && abs(same.position - level) <= 1e-4
+                    return keep()
+                }
+                if kept == nil, fresh {
+                    fresh = false
+                    return keep()
+                }
+                let before = kept.map { min(0, $0.gain ?? -.infinity) } ?? own
+                let update = kept == nil
+                held = kept?.silent ?? (before == -.infinity && level > 0)
+                if !wrote.isEmpty {
+                    let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
+                    if before.isFinite, mac.waiting <= wrote.count {   // no move of the user's is still on its way
+                        let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
+                        ceiling = foundDb + before + rowDb
+                    }
+                    if !isShown(fold) {
+                        held = fold.held
+                        pending = fold
+                    }
+                } else if var fold = returned, !isShown(fold) {
+                    (fold.gain, fold.update, fold.held, fold.age) = (before, false, held, 0)
+                    pending = fold
+                }
+                if pending == nil { anchor(before) }
+                keep()
+                if kept?.silent == true, before.isFinite { kept?.gain = before }
+            }
+
+            // The events.
+            func perform(_ name: String, _ allowed: Writes, _ run: () -> Void) -> ArraySlice<(from: Double, to: Double)> {
+                steps.append(name)
+                let (before, wasSilent, found) = (mac.written.count, isSilent, levels)
+                run()
+                if levels != found { sinceMove = 0 }
+                if wasSilent, !isSilent { sinceUnmute = 0 }
+                ages += Array(repeating: 0, count: max(0, mac.waiting - ages.count))
+                let wrote = mac.written[before...]
+                let fine: Bool
+                switch allowed {
+                case .none: fine = wrote.isEmpty
+                case .fold: fine = wrote.isEmpty || !folded.contains(output.uid) && wrote.count <= levels.count
+                    && wrote.allSatisfy { $0.to <= $0.from + 1e-9 }
+                case .user: fine = wrote.count <= levels.count
+                }
+                if !fine { fail("wrote \(wrote.map { "\($0.from) to \($0.to)" })") }
+                return wrote
+            }
+            func fail(_ what: String) { if problem == nil { problem = what } }
+            func examine() {
+                guard streaming, problem == nil else { return }
+                let others = 60 * log10(app.others / 100)
+                if others > allowed + 0.02 { fail("the others at \(others) dB, the law gives \(allowed)") }
+                if others < allowed - 0.02 { fail("the others only at \(others) dB, the law gives \(allowed)") }
+                if let ceiling, !muted, level > 0 {
+                    let row: Double = app.rows[output.uid] ?? 100
+                    let here: Double = levelDb + 60 * log10(row / 100 * app.master.position(for: output.uid) / 100)
+                    // Row 1 is the lowest there is; under -100 dB nothing is heard.
+                    if here > max(ceiling, -100) + 0.02 { fail("the default output at \(here) dB, it was at \(ceiling)") }
+                }
+            }
+            /// The Mac's volume changed, by AudioSync's write or from outside.
+            func changed() {
+                if let fold = pending {
+                    if isShown(fold) { landed(fold) }
+                } else if streaming {
+                    keep()
+                }
+                examine()
+            }
+            func land(_ count: Int) {
+                for _ in 0..<min(count, mac.waiting) {
+                    let (before, wasMuted, found) = (level, muted, levels)
+                    let (waited, toZero) = (pending != nil, app.master.shown == 0)
+                    ages.removeFirst()
+                    _ = perform("a write shows", queued == nil ? .none : .user) { mac.deliver(1) }
+                    // One channel of two at 0 is a move to 0 half done.
+                    let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
+                    if !waited, (abs(level - before) > 1e-4 && !isHalf) || (wasMuted && !muted) { endHold() }
+                    changed()
+                }
+            }
+            func pass(_ seconds: Double) {
+                steps.append("\(seconds) s")
+                for _ in 0..<Int(seconds / 0.25) {
+                    ages = ages.map { $0 + 0.25 }
+                    sinceUnmute += 0.25
+                    sinceJack += 0.25
+                    sinceMove += 0.25
+                    if losesWrites, ages.first ?? 0 >= 2.5 {
+                        mac.lose()
+                        ages = []
+                    }
+                    while ages.first ?? 0 >= 2.5 { land(1) }
+                    let (before, wasMuted) = (level, muted)
+                    _ = perform("time", queued == nil ? .none : .user) { app.timeOut(0.25) }
+                    steps.removeLast()
+                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 3 }
+                    pending?.age += 0.25
+                    if let fold = pending, fold.age >= 3 { landed(fold, at: before, wasMuted: wasMuted) }
+                    examine()
+                }
+            }
+            func start() {
+                let row = app.rows[output.uid]
+                let wrote = perform("start", .fold) { app.master.start(output) }
+                streaming = true
+                arrived(wrote, row: row)
+            }
+            func stop() {
+                if sinceJack < 0.75 { pass(0.75) }   // a move just after the jack may still be the new source's
+                _ = perform("stop", .none) { app.master.stop() }
+                streaming = false
+                ceiling = nil
+            }
+            func go(to next: SystemMaster.Output) {
+                let row = app.rows[next.uid]
+                leave()
+                output = next
+                learn()
+                let wrote = perform("output \(next.uid) \(next.source ?? 0)", streaming ? .fold : .none) { app.master.follow(next) }
+                if streaming || (!readable && kept?.key != nil) { arrived(wrote, row: row) }
+                reread()
+            }
+            func settle() {
+                for _ in 0..<2 {   // a fold that lands can let a move of the user's go out
+                    land(.max)
+                    pass(3.25)
+                }
+            }
+            func restart() {
+                if streaming { stop() }
+                settle()
+                steps.append("restart")
+                app = app.relaunched()
+                (pending, left) = (nil, [:])
+                app.master.follow(output)
+                reread()
+            }
+            func set(_ level: Double, _ source: MasterSource) {
+                guard readable else {
+                    steps.append("own master \(level)")
+                    app.inApp = level
+                    own = 60 * log10(level / 100)
+                    held = false
+                    app.master.inAppMoved()
+                    if kept != nil, kept?.key == nil { keep() }
+                    return
+                }
+                let endsHold = level > 0 || source != .mute
+                let waits = pending != nil
+                // The unmute shows before the volume moves, so the others had that level for a moment.
+                if muted, !refuses, !waits, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
+                _ = perform("\(source.rawValue) \(level)", waits ? .none : .user) { _ = app.master.set(level, by: source) }
+                if waits { queued = .set(endsHold: endsHold) } else { moved(endsHold: endsHold) }
+            }
+            func unmute() {
+                guard readable else { return }
+                let waits = pending != nil
+                let endsHold = muted || MasterMute.isMuted(app.master.shown)
+                _ = perform("unmute", waits ? .none : .user) { app.master.unmute() }
+                if waits { queued = .unmute } else { moved(endsHold: endsHold) }
+            }
+            func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {
+                let (before, wasMuted) = (level, muted)
+                let waits = pending != nil
+                var between: [Double] = []
+                _ = perform(name, queued == nil ? .none : .user) {
+                    mac.change(output.device) {
+                        edit(&$0)
+                        between = self.channels($0)
+                    }
+                }
+                ceiling = nil
+                if !waits, abs(level - before) > 1e-4 || (wasMuted && !muted) { endHold() }
+                if let fold = pending, isShown(fold, at: between) {
+                    landed(fold, at: mean(between))
+                    examine()
+                } else {
+                    changed()
+                }
+            }
+            /// What macOS's own slider does: the channels move together.
+            func volume(_ position: Double, _ made: inout FakeMac.Output) {
+                let round = { [steps = made.steps] (value: Double) in steps.map { (value * $0).rounded() / $0 } ?? value }
+                guard let balance = balances[key], let top = balance.max() else { return made.position = round(position) }
+                let factor = min(position * 2 / (balance[0] + balance[1]), 1 / top)
+                made.channels = [1: round(balance[0] * factor), 2: round(balance[1] * factor)]
+            }
+            func rebalance() {
+                guard levels.count > 1 else { return }
+                settle()
+                let next = [0.3 + 0.7 * random.next(), 0.3 + 0.7 * random.next()]
+                outside("balance \(next)") { made in
+                    let round = { [steps = made.steps] (value: Double) in steps.map { (value * $0).rounded() / $0 } ?? value }
+                    made.channels = [1: round(next[0]), 2: round(next[1])]
+                }
+                balances[key] = levels
+            }
+            /// AudioSync is killed and starts again; what it wrote last still arrives.
+            func kill() {
+                steps.append("kill")
+                let wasSilent = isSilent
+                let (silent, position) = (kept?.silent, pending == nil ? kept?.position : nil)
+                leave()
+                if let position { kept?.position = position }
+                if wasSilent, let silent { kept?.silent = silent }
+                if kept?.gain == -.infinity {
+                    kept?.gain = nil
+                    kept?.silent = true
+                }
+                (streaming, ceiling) = (false, nil)
+                app = app.relaunched()
+                mac.deliver()
+                ages = []
+                held = kept?.silent ?? false
+                app.master.follow(output)
+                reread()
+                left = [:]
+            }
+            /// The default output goes, and macOS picks another, in any order of notices.
+            func unplug() {
+                guard readable, let real = mac.outputs[output.device] else { return }
+                leave()
+                let (old, order) = (output, random.below(4))
+                unplugged[old.uid] = real
+                mac.outputs[old.device] = nil
+                output = SystemMaster.Output(uid: "none", device: 99)
+                if order == 1 { mac.change(old.device) { _ in } }
+                _ = perform("unplug \(old.uid), order \(order)", .none) {
+                    if order > 1 { app.master.follow(order == 2 ? nil : old) }
+                }
+                if order > 1, streaming || (order == 3 && kept?.key != nil) { arrived([], row: nil) }
+                if order > 1 { examine() }
+                go(to: outputs[random.below(outputs.count)])
+            }
+            func replug() {
+                for (uid, real) in unplugged {
+                    let device: AudioDeviceID = uid == "built-in" ? 41 : 52
+                    steps.append("replug \(uid)")
+                    mac.outputs[device] = real
+                    if random.chance(0.5) { mac.outputs[device]?.muted = false }
+                }
+                unplugged = [:]
+            }
+            /// What macOS could play to now.
+            var outputs: [SystemMaster.Output] {
+                let all = [SystemMaster.Output(uid: "built-in", device: 41, source: mac.outputs[41]?.source),
+                           SystemMaster.Output(uid: "headphones", device: 52), SystemMaster.Output(uid: "hdmi", device: 63)]
+                return all.filter { mac.outputs[$0.device] != nil }
+            }
+            /// Headphones go in or out: the source and its volume change in either order.
+            func jack() {
+                guard hasJack, output.uid == "built-in", let old = output.source, let parked = mac.parked[3 - old],
+                      let real = mac.outputs[41] else { return }
+                let order = random.below(5)
+                // A move just before the source changes can't be told from the volume the new source brings.
+                let same = {
+                    guard let parked = self.mac.parked[3 - old], let real = self.mac.outputs[41] else { return false }
+                    return parked.channels == real.channels && (!real.channels.isEmpty || parked.position == real.position)
+                }
+                // Nor can one on its way to the new source's volume; the app then takes the quieter of the two.
+                let next = real.channels.isEmpty ? parked.position : mean(Array(parked.channels.values))
+                let isNear = { (position: Double) -> Bool in abs(position - next) < 0.04 }
+                var looksAsked = mac.waiting > 0 && next < level && isNear(app.master.shown / 100)
+                if let pending, isNear(mean(pending.wanted)) { looksAsked = true }
+                if (order >= 3 && sinceMove < 0.75) || (order >= 2 && mac.waiting > 0) || same() || looksAsked {
+                    land(.max)
+                    pass(0.75)
+                }
+                // Nor can the user's own unmute just before it be told from the new source's.
+                let mayUnmute = mac.waiting > 0 && (isSilent || held)
+                if mayUnmute { land(.max) }
+                if mayUnmute || sinceUnmute < 0.75 { pass(0.75) }
+                guard let parked = mac.parked[3 - old], let real = mac.outputs[41] else { return }
+                let (isUnclear, remutes) = (same() || isSilent || held || !streaming, random.chance(muted ? 0.5 : 0.2))
+                let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
+                leave()
+                let last = kept
+                let swapVolume = { (made: inout FakeMac.Output) in
+                    made.position = parked.position
+                    made.channels = parked.channels
+                    if remutes { made.muted.toggle() }
+                }
+                let toMute = muted != remutes   // the mute the new source has
+                var leftSilent = false
+                output.source = 3 - old
+                _ = perform("jack \(3 - old), order \(order)", .none) {
+                    mac.parked[old] = (real.position, real.channels)
+                    switch order {
+                    case 0:
+                        mac.change(41) { swapVolume(&$0); $0.source = 3 - old }
+                    case 1:
+                        mac.outputs[41]?.source = 3 - old
+                        if var made = mac.outputs[41] { swapVolume(&made); mac.outputs[41] = made }
+                        app.master.follow(output)
+                    case 2:
+                        mac.change(41, swapVolume)
+                        mac.outputs[41]?.source = 3 - old
+                        app.master.follow(output)
+                    case 3:
+                        mac.outputs[41]?.source = 3 - old
+                        app.master.follow(output)
+                        mac.change(41, swapVolume)
+                    default:   // the source, the mute and each channel one by one, in any order
+                        var parts: [(inout FakeMac.Output) -> Void] = [{ $0.source = 3 - old }, { $0.muted = toMute }]
+                        if real.channels.isEmpty { parts.append { $0.position = parked.position } }
+                        for (element, level) in parked.channels { parts.append { $0.channels[element] = level } }
+                        var at = Array(parts.indices).sorted()
+                        while !at.isEmpty {
+                            let next = at.remove(at: random.below(at.count))
+                            steps.append("part \(next)")
+                            if next == 0 { leftSilent = isSilent }
+                            mac.change(41, parts[next])
+                        }
+                    }
+                }
+                learn()
+                kept = last
+                if leftSilent || (order == 2 && isSilent) {   // its volume came first, so the output left counts as silent
+                    kept?.silent = true
+                    if let restedAt { kept?.position = restedAt }
+                }
+                if streaming { arrived([], row: nil) }
+                examine()
+                sinceJack = 0
+                // On a source at 0 the next raise can be the jack's own volume arriving, so it counts only later.
+                if isUnclear || held || isSilent || order == 2 || order == 4 { pass(0.75) }
+                reread()
+            }
+
+            func run() -> String? {
+                for _ in 0..<30 where problem == nil {
+                    switch random.below(20) {
+                    case 0, 1, 2: if !streaming { start() }
+                    case 3: if streaming { stop() }
+                    case 4: if random.chance(0.3) { restart() }
+                    case 5, 6: set(random.chance(0.1) ? 0 : (1 + 99 * random.next()).rounded(), random.chance(0.5) ? .slider : .key)
+                    case 7: if readable { set(0, .mute) }
+                    case 8: unmute()
+                    case 9, 10:
+                        guard readable else { continue }
+                        let to = random.chance(0.15) ? 0 : random.next()
+                        outside("macOS \(to)") { self.volume(to, &$0) }
+                    case 11: if readable { outside("macOS mute") { $0.muted.toggle() } }
+                    case 12: rebalance()
+                    case 13: jack()
+                    case 14:
+                        let next = outputs[random.below(outputs.count)]
+                        if next.uid != output.uid { go(to: next) }
+                    case 15: land(1 + random.below(2))
+                    case 16: if unplugged.isEmpty { unplug() } else { replug() }
+                    case 17:
+                        steps.append("\(output.uid) refuses \(!refuses)")
+                        mac.outputs[output.device]?.refuses.toggle()
+                    case 18: if random.chance(0.3) { kill() }
+                    default: pass([0.25, 0.5, 1, 3.5][random.below(4)])
+                    }
+                    examine()
+                }
+                land(.max)
+                pass(3.25)
+                mac.outputs[output.device]?.refuses = false
+                if let balance = balances[key], problem == nil {
+                    set(45, .slider)
+                    land(.max)
+                    let share = 0.9 / (balance[0] + balance[1])
+                    // Half of the coarsest step off where it rounds, and as much where the balance changed by less than that.
+                    if zip(levels, balance).contains(where: { (level: Double, part: Double) in abs(level - part * share) > 0.065 }) {
+                        fail("the channels at \(levels), the user's balance was \(balance)")
+                    }
+                }
+                return problem
+            }
+        }
+        var broken: [String] = []
+        let sequences = 6_000
+        for seed in 1...UInt64(sequences) where broken.count < 3 {
+            let sequence = Sequence(seed: seed)
+            if let problem = sequence.run() { broken.append("seed \(seed): \(problem), after \(sequence.steps.joined(separator: "; "))") }
+        }
+        check(broken.isEmpty,
+              "system master: in \(sequences) random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays",
+              broken.joined(separator: "\n"))
+    }
+
+    // covers: S503 (the row of a speaker switched on for the first time)
+    do {
+        let mac = macWith(1 - 6 / 64.5)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        check(near(app.master.firstRow(of: nil) ?? 0, 80)
+                && near(app.master.firstRow(of: "usb") ?? 0, 60 * pow(10, 6 / 60.0)),
+              "system master: a new speaker starts as loud as row 60 with no gain on top, on the network and on this Mac",
+              "\(String(describing: app.master.firstRow(of: nil))) \(String(describing: app.master.firstRow(of: "usb")))")
+        check(app.master.firstRow(of: "built-in") == nil, "system master: the default output gets its row from the fold alone")
+        mac.change(41) { $0.position = 0.5 }
+        check(app.master.firstRow(of: nil) == 100, "system master: under a low volume a new speaker's row stops at 100")
+        mac.change(41) { $0.position = 1 - 6 / 64.5 }
+        mac.change(41) { $0.position = 0 }
+        check(near(app.master.firstRow(of: nil) ?? 0, 80),
+              "system master: at 0 a new speaker gets the row of the last gain the others had")
+        app.master.follow(hdmi)
+        check(app.master.firstRow(of: nil) == nil && app.master.firstRow(of: "usb") == nil,
+              "system master: under AudioSync's own master a new speaker starts at 60")
+    }
+    // covers: S503 (which speakers are new)
+    do {
+        var fresh = MetSpeakers(stored: nil, fresh: true, known: [])
+        fresh.listed(["airplay:a"])
+        check(fresh.switchedOn("airplay:a", hasRow: false) && !fresh.switchedOn("airplay:a", hasRow: false),
+              "new speakers: on a fresh install one is new the first time it is switched on, and only then")
+        check(!fresh.switchedOn("airplay:b", hasRow: true), "new speakers: one whose level is stored isn't new")
+        var updated = MetSpeakers(stored: nil, fresh: false, known: ["local:usb"])
+        updated.listed(["airplay:a"])
+        check(!updated.switchedOn("airplay:a", hasRow: false) && !updated.switchedOn("local:usb", hasRow: false),
+              "new speakers: after the update the speakers known or listed in the first launch keep their 60")
+        var later = MetSpeakers(stored: updated.keys, fresh: false, known: [])
+        later.listed(["airplay:c"])
+        check(!later.switchedOn("airplay:a", hasRow: false) && later.switchedOn("airplay:c", hasRow: false),
+              "new speakers: one first listed in a later launch is new")
+        later.moved("airplay:c", to: "airplay:d")
+        check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
+    }
+
+    // covers: S493 (what the window and the panel say about the master)
+    do {
+        let words = UIStrings()
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 100])
+        app.master.start(speakers)
+        check(app.master.othersUnderDb == 0, "system master: at full gain the others play at their number",
+              "\(String(describing: app.master.othersUnderDb))")
+        mac.change(41) { $0.position = 0.5 - 22 / 64.5 }
+        check(app.master.othersUnderDb == 22, "system master: the rows say how far under their number the others play",
+              "\(String(describing: app.master.othersUnderDb))")
+        mac.change(41) { $0.position = 0 }
+        check(app.master.othersUnderDb == nil, "system master: at 0 there is no number to say")
+        app.master.follow(hdmi)
+        check(app.master.othersUnderDb == nil, "system master: nor under AudioSync's own master")
+
+        check(words.masterLine(.systemVolume(of: "MacBook Pro Speakers"), panel: false) == "macOS volume of MacBook Pro Speakers"
+                && words.masterLine(.systemVolume(of: "MacBook Pro Speakers"), panel: true) == "macOS volume of MacBook Pro Speakers"
+                && words.masterLine(.own(output: "LG TV"), panel: false) == "AudioSync's own. LG TV has no macOS volume."
+                && words.masterLine(.own(output: "LG TV"), panel: true) == "AudioSync's own",
+              "master line: it names the output whose volume Master is, or says that Master is AudioSync's own")
+        let line = MasterLine.systemVolume(of: "MacBook Pro Speakers")
+        check(words.masterAnnouncement(from: nil, to: .muted, line: line) == "Muted in macOS, so every speaker is silent."
+                && words.masterAnnouncement(from: .muted, to: .held, line: line) == "Other speakers are silent until you move Master."
+                && words.masterAnnouncement(from: .atZero, to: nil, line: line) == "macOS volume of MacBook Pro Speakers"
+                && words.masterAnnouncement(from: .atZero, to: .atZero, line: line) == nil
+                && words.masterAnnouncement(from: nil, to: nil, line: line) == nil,
+              "master line: VoiceOver hears the new line once when the silence starts, changes or ends")
+        let note = { (isOutput: Bool, state: SpeakerState, silence: MasterSilence?, under: Int?) in
+            MasterRowNote.of(isMasterOutput: isOutput, state: state, silence: silence, underDb: under).map(words.masterRowNote)
+        }
+        check(note(true, .playing, .muted, 22) == "Its macOS volume is Master"
+                && note(false, .playing, nil, 22) == "Follows Master, 22 dB under its number"
+                && note(false, .playing, nil, 0) == "At its number, the most it plays"
+                && note(false, .playing, .muted, 22) == "Silent while the computer is muted"
+                && note(false, .playing, .atZero, nil) == "Silent while Master is at 0"
+                && note(false, .playing, .held, nil) == "Silent until you move Master",
+              "master row notes: each row says what Master does to it")
+        check(note(false, .off, .muted, 22) == nil && note(false, .willPlay, nil, 22) == nil
+                && note(true, .off, nil, 22) == nil && note(false, .playing, nil, nil) == nil,
+              "master row notes: none on a row that is off or while AudioSync's own master counts")
+        check(words.volumeKeysFollowMaster("MacBook Pro Speakers")
+                == "Master is the macOS volume of MacBook Pro Speakers, so the volume keys change it without Accessibility access."
+                && words.volumeKeysWithoutVolume == "On an output without its own volume, such as HDMI, this switch lets AudioSync take the keys.",
+              "volume keys: Settings says why the switch has nothing to do on an output with its own volume")
+    }
+
+    // covers: S494 (S456's remembered level leaves the default output alone)
+    var smMemory = LocalVolumeMemory(remembered: ["a": 0.8], found: [:], left: ["a": 0.2])
+    let smSet = smMemory.switchedOn("a", current: 0.2)
+    smMemory.released("a")
+    let smBack = smMemory.switchedOff("a")
+    let smAgain = smMemory.switchedOn("a", current: 0.5)
+    check(smSet == 0.8 && smBack == nil && smAgain == nil,
+          "macOS volume: an output that became the default gets no level put back, and none set when it plays as another again",
+          "\(String(describing: smBack)) \(String(describing: smAgain))")
 }
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")

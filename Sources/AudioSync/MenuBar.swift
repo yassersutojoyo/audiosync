@@ -153,6 +153,7 @@ final class AppModel: ObservableObject {
         var toggleMixApp: (String) -> Void = { _ in }
         var setMixMode: (AppMixMode) -> Void = { _ in }
         var setMaster: (Double, MasterSource) -> Void = { _, _ in }
+        var unmuteMac: () -> Void = {}
         var saveMasterUnmute: (Double) -> Void = { _ in }
         var setAirPlayEnabled: (String, Bool, StartOrigin) -> Void = { _, _, _ in }
         var setAirPlayVolume: (String, Double) -> Void = { _, _ in }
@@ -287,7 +288,31 @@ final class AppModel: ObservableObject {
     @Published var mixMode: AppMixMode = .only
     @Published var mixChecked: [String] = []
     @Published var master: Double = 100 {
-        didSet { masterUnmute.moved(master) }
+        didSet { if masterOutput == nil { masterUnmute.moved(master) } }
+    }
+    /// Why every speaker but `masterOutput` is silent; nil while they play.
+    @Published var masterSilence: MasterSilence?
+    /// The UID of the local output whose own volume the master is.
+    @Published var masterOutput: String?
+    /// The master's speaker button shows it muted.
+    var masterMuted: Bool { masterSilence == .muted || MasterMute.isMuted(master) }
+    /// How far under their rows the other speakers play (`SystemMaster.othersUnderDb`).
+    @Published var othersUnderDb: Int?
+    @Published var masterLine: MasterLine?
+    /// `speaker` is the output whose own volume the master is.
+    func isMasterOutput(_ speaker: Speaker) -> Bool { !speaker.isAirPlay && !speaker.isCast && speaker.id == masterOutput }
+    func masterNote(of speaker: Speaker) -> MasterRowNote? {
+        guard masterOutput != nil else { return nil }
+        return MasterRowNote.of(isMasterOutput: isMasterOutput(speaker), state: state(of: speaker), silence: masterSilence,
+                                underDb: othersUnderDb)
+    }
+    /// What the master does to the zone's speakers that play, its own output aside.
+    func masterNote(of zone: Zone) -> MasterRowNote? {
+        guard masterOutput != nil else { return nil }
+        for member in zone.members {
+            if let speaker = speaker(of: member), let note = masterNote(of: speaker), note != .isMaster { return note }
+        }
+        return nil
     }
     /// Shared by the main window and the panel, so either one unmutes what the other muted.
     private var masterUnmute = MasterUnmute() {
@@ -295,12 +320,17 @@ final class AppModel: ObservableObject {
     }
     /// The unmute level saved at the last quit (S489), before the saved master is published.
     func restoreMasterUnmute(_ saved: Double?) { masterUnmute = MasterUnmute(restored: saved) }
+    /// The master starts at 0 where the Mac's volume was silent, and unmutes to `level` (S506).
+    func startMuted(from level: Double) { masterUnmute.muting(level) }
     /// A volume key moved the master (S429), with the unmute level the speaker button uses.
     func volumeKey(_ key: VolumeKeys.Key) {
         if key == .mute { masterUnmute.muting(master) } else { masterUnmute.moved(master) }
         actions.setMaster(VolumeKeys.master(after: key, level: master, remembered: masterUnmute.unmuteTo), .key)
     }
     func toggleMasterMute() {
+        if masterOutput != nil {
+            return masterSilence == .muted || MasterMute.isMuted(master) ? actions.unmuteMac() : actions.setMaster(0, .mute)
+        }
         // The level the app started at never passed through didSet.
         masterUnmute.muting(master)
         actions.setMaster(MasterMute.toggled(level: master, remembered: masterUnmute.unmuteTo), .mute)
@@ -1717,6 +1747,10 @@ struct MenuBarView: View {
     @StateObject private var slide = TrackSlideState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private let rowHeight: CGFloat = 36
+    /// A row whose note on the master takes two lines.
+    private let notedRowHeight: CGFloat = 42
+    @FocusState private var masterFocused: Bool
+    @FocusState private var masterUnmuteFocused: Bool
 
     /// What gives the panel's rows their places: when it changes, they move to
     /// the new ones on one ease-out (`PanelRowMotion`).
@@ -1729,6 +1763,7 @@ struct MenuBarView: View {
         places.append("\(model.notices.items.count) \(showsNoSpeakerOn) \(PresetPanel.showsRow(model.presets))")
         places.append(model.airPlayProblem ?? "")
         places.append(model.liveInputAirPlayHint ?? "")
+        places.append(model.masterSilence.map(model.text.masterSilence) ?? (model.masterLine == nil ? "" : "line"))
         return places
     }
 
@@ -1739,7 +1774,9 @@ struct MenuBarView: View {
         PanelChrome.height(notices: model.notices.items.count, permissionCard: model.permissionOffer != nil,
                            airPlayNote: model.airPlayProblem != nil || model.localNetworkHint != .none,
                            presets: PresetPanel.showsRow(model.presets),
-                           liveInputHint: model.liveInputAirPlayHint != nil, noSpeakerOn: showsNoSpeakerOn)
+                           liveInputHint: model.liveInputAirPlayHint != nil, noSpeakerOn: showsNoSpeakerOn,
+                           masterSilence: model.masterSilence != nil,
+                           masterLine: model.masterSilence == nil && model.masterLine != nil)
     }
 
     private var showsNoSpeakerOn: Bool {
@@ -1768,6 +1805,16 @@ struct MenuBarView: View {
             // divider, one gap apart (`PanelLayout`).
             VStack(alignment: .leading, spacing: 0) {
                 masterRow(t)
+                if let silence = model.masterSilence {
+                    MasterSilenceLine(silence: silence, model: model, text: t,
+                                      unmuteFocused: $masterUnmuteFocused) { masterFocused = true }
+                        .padding(.leading, PanelLayout.textColumn)   // under the slider
+                        .padding(.top, 4)
+                } else if let line = model.masterLine {
+                    MasterLineText(text: t.masterLine(line, panel: true))
+                        .padding(.leading, PanelLayout.textColumn)
+                        .padding(.top, 4)
+                }
                 thisMacRows(t)
                 Divider().padding(.top, PanelLayout.rowsToDivider)
             }
@@ -1861,7 +1908,7 @@ struct MenuBarView: View {
         HStack(spacing: PanelLayout.iconGap) {
             MasterMuteButton(model: model, text: t, panel: true)
             HStack(spacing: PanelLayout.iconGap) {
-                MasterSlider(model: model, text: t)
+                MasterSlider(model: model, text: t, focus: $masterFocused)
                     .help(t.masterVolume)
                 Text(t.volumeValue(model.master))
                     .font(.body.monospacedDigit())
@@ -1893,7 +1940,7 @@ struct MenuBarView: View {
                 .foregroundStyle(Brand.secondaryText)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.vertical, 2)
-        } else if CGFloat(count) * rowHeight > maxListHeight {
+        } else if CGFloat(count) * (model.masterOutput == nil ? rowHeight : notedRowHeight) > maxListHeight {
             ScrollView { speakerRows }
                 .frame(height: maxListHeight)
                 .padding(.horizontal, -6)
@@ -1933,8 +1980,10 @@ struct MenuBarView: View {
         if !thisMac.isEmpty {
             VStack(spacing: 0) {
                 ForEach(thisMac) { speaker in
+                    let masterNote = model.masterNote(of: speaker)
                     CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
-                               text: t, height: rowHeight, renamedFrom: speaker.renamedFrom,
+                               text: t, height: rowHeight, hint: masterNote.map(t.masterRowNote), masterNote: masterNote,
+                               renamedFrom: speaker.renamedFrom,
                                deviceVolume: model.deviceVolume(of: speaker).map { DeviceVolumeGlyph($0, text: t) }) {
                         model.actions.setLocalEnabled(speaker.id, model.state(of: speaker).clickTurnsOn, .user)
                     }
@@ -2003,12 +2052,15 @@ struct MenuBarView: View {
                                  taken: speaker.taken, codeWait: speaker.codeWait, name: speaker.name,
                                  unannounced: speaker.unannounced, target: speaker.airPlayTarget,
                                  availability: speaker.availability, standby: speaker.standby)
+        let masterNote = model.masterNote(of: speaker)
         let castWaits = speaker.cast?.status == .connecting || speaker.cast?.status == .reconnecting
         let connecting = model.state(of: speaker) != .off && (castWaits || speaker.cast == nil && speaker.reconnecting)
         return CompactRow(name: speaker.name, symbol: speaker.symbol, state: model.state(of: speaker),
                           text: t, height: rowHeight,
-                          hint: hint ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
-                          shownNote: status?.word ?? t.panelRowNote(note), connecting: connecting, taken: speaker.taken,
+                          hint: hint ?? masterNote.map(t.masterRowNote)
+                              ?? (speaker.codeWait == nil ? t.availability(speaker.availability) : nil),
+                          shownNote: status?.word ?? t.panelRowNote(note), masterNote: masterNote,
+                          connecting: connecting, taken: speaker.taken,
                           renamedFrom: speaker.renamedFrom,
                           value: t.rowValue(model.state(of: speaker), offline: speaker.unannounced, taken: speaker.taken),
                           kind: speaker.tag, airPlay2: speaker.airPlay2, product: speaker.product,
@@ -2038,6 +2090,8 @@ private struct CompactRow: View {
     var hint: String? = nil
     /// The part of `hint` shown in the row, before its availability note.
     var shownNote: String? = nil
+    /// Under the name; read in `hint`.
+    var masterNote: MasterRowNote? = nil
     /// Draws the amber connecting arc and colours the note amber.
     var connecting = false
     /// Another device took it: the badge shows it on, not playing (S482).
@@ -2070,12 +2124,17 @@ private struct CompactRow: View {
                 SpeakerBadge(symbol: symbol, state: .look(state, taken: taken), size: PanelLayout.iconBox, ring: true,
                              connecting: connecting)
                 // The name goes before the availability note when both don't fit.
-                ScrollingTitle(text: name)
-                    .font(.body)
-                    .layoutPriority(2)
-                    .help(text.panelNameHelp(name: name, renamedFrom: renamedFrom))
-                    // The button's own label reads the name; the tooltip would repeat it.
-                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    ScrollingTitle(text: name)
+                        .font(.body)
+                        .help(text.panelNameHelp(name: name, renamedFrom: renamedFrom))
+                    if let masterNote {
+                        MasterNoteText(note: masterNote, text: text).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .layoutPriority(2)
+                // The button's own label reads the name; the tooltip would repeat it.
+                .accessibilityHidden(true)
                 if let kind {
                     SpeakerTypeIcon(kind: kind, state: state, text: text, airPlay2: airPlay2, muted: true)
                 }
@@ -2098,7 +2157,7 @@ private struct CompactRow: View {
                 if let deviceVolume { DeviceVolumeBadge(glyph: deviceVolume) }
             }
             .padding(.horizontal, 6)
-            .frame(height: height)
+            .frame(minHeight: height)
             .contentShape(Rectangle())
             .background(RoundedRectangle(cornerRadius: BrandTokens.Radius.row)
                 .fill(hover.isHovered && isEnabled ? Color.primary.opacity(0.05) : Color.clear))
@@ -3001,9 +3060,9 @@ struct MasterMuteButton: View {
     private static let panelInset = MasterMute.panelInset(box: PanelLayout.iconBox, point: QuickRowIcon.point)
 
     var body: some View {
-        let label = MasterMute.isMuted(model.master) ? text.unmuteMaster : text.muteMaster
+        let label = model.masterMuted ? text.unmuteMaster : text.muteMaster
         Button { model.toggleMasterMute() } label: {
-            Image(systemName: MasterMute.symbol(level: model.master))
+            Image(systemName: MasterMute.symbol(level: model.masterMuted ? 0 : model.master))
                 .font(.system(size: QuickRowIcon.point))
                 .padding(.leading, panel ? Self.panelInset : 0)
                 .frame(width: panel ? PanelLayout.iconBox : QuickRowIcon.slot, height: 18, alignment: .leading)
@@ -3023,7 +3082,11 @@ struct MasterSlider: View {
     @ObservedObject var model: AppModel
     let text: UIStrings
     @StateObject private var click = SliderClick()
-    @FocusState private var focused: Bool
+    let focus: FocusState<Bool>.Binding
+    private var focused: Bool {
+        get { focus.wrappedValue }
+        nonmutating set { focus.wrappedValue = newValue }
+    }
     static let height: CGFloat = 18
 
     static func key(_ key: KeyEquivalent) -> MasterTrack.Key? {
@@ -3072,7 +3135,7 @@ struct MasterSlider: View {
         })
         // As the equalizer bands: NSSlider's rule, the ring only under keyboard navigation, a clicked slider keeps the arrows.
         .focusable(interactions: click.clicked ? .edit : .activate)
-        .focused($focused)
+        .focused(focus)
         .focusEffectDisabled(!NSApp.isFullKeyboardAccessEnabled)
         .onChange(of: click.clicked) { _, now in if now { focused = true } }
         .onChange(of: focused) { _, now in if !now { click.clicked = false } }
@@ -3087,6 +3150,7 @@ struct MasterSlider: View {
         .accessibilityLabel(text.masterVolume)
         .layarKey(text.masterVolume)
         .accessibilityValue(text.volumeValue(model.master))
+        .accessibilityHint(model.masterSilence.map(text.masterSilence) ?? "")
     }
 }
 

@@ -252,7 +252,8 @@ final class WebRemote {
         }
         let listed = rows()
         let (sources, current) = sourceList()
-        return RemoteSnapshot(computerName: computerName, master: model.master, nowPlaying: playing, rows: listed,
+        return RemoteSnapshot(computerName: computerName, master: model.master, silence: model.masterSilence,
+                              nowPlaying: playing, rows: listed,
                               hiddenSpeakers: model.hidden.present,
                               zones: host.zones().map { RemoteZoneRow($0, listed: listed) }, presets: host.presets(),
                               calibrating: RemoteSnapshot.calibrating(model.calibration, model.calibrateAll),
@@ -351,6 +352,7 @@ final class WebRemote {
         case .setCastOffset(let id, let ms): model.actions.setCastOffset(id, ms)
         case .setAirPlayDelay(let ms): model.actions.setAirPlayDelay(ms)
         case .setMaster(let position): model.actions.setMaster(position, .remote)
+        case .unmute: model.actions.unmuteMac()
         case .setZoneVolume(let id, let position): host.setZoneVolume(id, position)
         case .toggleZone(let id, let keepOff): host.toggleZone(id, keepOff, .remote)
         case .recallPreset(let id, let keepOff): host.recallPreset(id, keepOff, .remote)

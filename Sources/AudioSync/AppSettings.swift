@@ -31,6 +31,8 @@ struct AppSettings: Equatable {
         static let master = "masterVolume"
         /// The level the master's unmute brings back (S489), 0…100.
         static let masterUnmute = "masterUnmuteLevel"
+        /// What the master as the system volume keeps between sessions (`MasterMemory`, S506).
+        static let masterMemory = "systemVolumeMaster"
         /// Each local speaker's slider position (0…100), by device UID.
         static let localVolumes = "localVolumePosByUID"
         /// Each local speaker's absolute delay in ms, by device UID, from
@@ -126,6 +128,8 @@ struct AppSettings: Equatable {
         /// True once a first install's device list was seen, whether or not
         /// it switched This Mac on (`SettingsStore.speakerOnAtInstall`).
         static let speakerOnAtInstall = "thisMacOnAtInstall"
+        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys.
+        static let metSpeakers = "metSpeakerKeys"
         /// Every local output UID listed so far, for the Bluetooth seed's
         /// first listing (S455); missing until a build with the seed lists one.
         static let seenLocalOutputs = "seenLocalOutputUIDs"
@@ -168,6 +172,8 @@ struct AppSettings: Equatable {
     var castOnAtLaunch: String? { enabledCast.flatMap { hiddenSpeakers.contains(CastID.app($0)) ? nil : $0 } }
     var master = AppSettings.defaultMaster
     var masterUnmute: Double?
+    /// nil before the first launch whose master can be the system volume.
+    var masterMemory: MasterMemory?
     var localVolumes: [String: Double] = [:]
     /// The absolute delays from before the local delay model (S77), as the
     /// migration reads them.
@@ -248,6 +254,7 @@ struct AppSettings: Equatable {
         s.hiddenSpeakers = HiddenSpeakers(stored: read(Keys.hiddenSpeakers))
         s.master = read(Keys.master).flatMap(number).map(volume) ?? defaultMaster
         s.masterUnmute = read(Keys.masterUnmute).flatMap(number).map(volume)
+        s.masterMemory = (read(Keys.masterMemory) as? Data).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
         s.localVolumes = levels(read(Keys.localVolumes), volume)
         s.localDelays = levels(read(Keys.localDelays), delay)
         s.defaultDelayMs = read(Keys.legacyDelayMs).flatMap(number).map(delay) ?? standardDelayMs
@@ -544,6 +551,8 @@ struct SettingsStore {
 
     func save(masterUnmute: Double) { write(masterUnmute, Keys.masterUnmute) }
 
+    func save(masterMemory: MasterMemory) { writeJSON(masterMemory, Keys.masterMemory) }
+
     /// Removed once every input device is back on channels 1-2.
     func save(inputPairs: [String: Int]) {
         write(inputPairs.isEmpty ? nil : inputPairs, Keys.inputChannelPairs)
@@ -608,6 +617,7 @@ struct SettingsStore {
         write(airPlayDelay.adjustmentMs, Keys.nativeAirPlayAdjustment)
     }
 
+    var metSpeakers: Set<String>? { read(Keys.metSpeakers).map { AppSettings.ids($0) } }
     /// The local outputs listed so far (S455), or nil when none was noted yet.
     var seenLocalOutputs: Set<String>? { read(Keys.seenLocalOutputs).map { AppSettings.ids($0) } }
 
