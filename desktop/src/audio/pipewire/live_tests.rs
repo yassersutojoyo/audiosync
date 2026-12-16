@@ -17,7 +17,7 @@ use audiosync_core::render::RendererControl;
 use audiosync_core::ring::{Ring, RingWriter};
 use audiosync_core::volume::SharedGain;
 
-use super::registry::Registry;
+use super::registry::{self, Registry};
 use super::{graph, microphone, playback, stream};
 use crate::audio::SESSION_RATE;
 use crate::audio::calibration::Microphone;
@@ -364,6 +364,32 @@ fn outputs_follow_the_default_and_hotplug() {
     wait();
     assert!(registry.take_outputs_changed());
     assert!(registry.graph().unwrap().named("as-c").is_none());
+}
+
+// covers: S473
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_new_default_wakes_the_host_before_its_next_poll() {
+    static WOKEN: AtomicBool = AtomicBool::new(false);
+    set_default("as-a");
+    registry::on_outputs_changed(|| WOKEN.store(true, Ordering::Release));
+    let registry = Registry::start().unwrap();
+    wait();
+    registry.take_outputs_changed();
+    WOKEN.store(false, Ordering::Release);
+    let asked = Instant::now();
+    run("wpctl", &["set-default", &node_id("as-b").to_string()]);
+    while !WOKEN.load(Ordering::Acquire) && asked.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        WOKEN.load(Ordering::Acquire),
+        "nothing told the host of the new default within 2 s"
+    );
+    assert_eq!(
+        registry.graph().unwrap().default_sink.as_deref(),
+        Some("as-b")
+    );
 }
 
 #[test]

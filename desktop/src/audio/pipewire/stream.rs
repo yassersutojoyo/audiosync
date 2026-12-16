@@ -56,8 +56,8 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the timer looks for a gap while no buffer comes.
 const IDLE_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The quantum asked for: PipeWire's default, so other apps' latency stays
-/// as it was.
+/// The quantum asked for, PipeWire's default. An output that ran at a longer
+/// one runs at this one while AudioSync captures or plays there.
 pub(super) const NODE_LATENCY: &str = "1024/48000";
 
 /// The node's name, for the logs and for telling AudioSync's own streams
