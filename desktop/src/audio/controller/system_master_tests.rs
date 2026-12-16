@@ -1399,6 +1399,26 @@ fn a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider() {
     }
 }
 
+// covers: S506
+#[test]
+fn a_small_step_made_while_closed_ends_the_wait() {
+    for to in [0.792, 0.8] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.8);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        silence(&mut backend, SPEAKERS, true);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.stop();
+        backend.set_output_level(HEADSET, to);
+        let mut backend = relaunched(&mut backend, HEADSET, None);
+        backend.list_outputs().unwrap();
+        assert_eq!(others_after_a_start(backend) > 0.0, to < 0.8, "to {to}");
+    }
+}
+
 struct Random(u64);
 
 impl Random {
