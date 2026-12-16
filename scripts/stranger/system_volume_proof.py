@@ -60,6 +60,7 @@ SETTLE = 5.0
 STEP_LIMIT = 330
 SWITCH_SECONDS = 8
 ROUND_TRIPS = 10
+PLAYER_EXE = "proofplayer.exe"
 now = time.perf_counter
 
 
@@ -98,6 +99,18 @@ class Recording:
         """The longest stretch with no sound, in ms, a stopped recorder's included."""
         heard = [start, *(at for at, db in list(self.blocks) if start <= at < end and db > SILENT_BELOW), end]
         return 1000 * max(later - at for at, later in zip(heard, heard[1:]))
+
+    def longest_off(self, start, end, level):
+        """The longest stretch of sound over 0.5 dB off `level`, in ms: two copies of a steady tone add up
+        or cancel by their phases, so a copy over the app's own sound shows either way."""
+        longest = run = 0
+        for db in self.span(start, end):
+            run = run + 1 if db > SILENT_BELOW and abs(db - level) > 0.5 else 0
+            longest = max(longest, run)
+        return 10 * longest
+
+    def first_sound(self, start):
+        return next((at for at, db in list(self.blocks) if at >= start and db > SILENT_BELOW), math.inf)
 
     def peak(self, start, end):
         return max(self.span(start, end), default=SILENT)
@@ -538,8 +551,8 @@ def make_windows():
                 time.sleep(60)
         play(tells=True)
 
-    def start_helper(*words, env=None):
-        return subprocess.Popen([sys.executable, "-I", "-u", os.path.abspath(__file__), "--helper", *words],
+    def start_helper(*words, env=None, python=sys.executable):
+        return subprocess.Popen([python, "-I", "-u", os.path.abspath(__file__), "--helper", *words],
                                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env=env)
 
     def start_recorder(recording, sink):
@@ -599,6 +612,7 @@ def make_windows():
             self.recorders = []
             self.start_recorders()
             self.player = self.starter = None
+            self.player_python = sys.executable
             self.starter_sink, self.starter_kind = None, "start"
             self.play_again()
 
@@ -615,7 +629,8 @@ def make_windows():
 
         def play_again(self):
             if not self.player or self.player.poll() is not None:
-                self.player = player = start_helper("play")
+                self.player = player = start_helper("play", python=self.player_python)
+                self.player_moves = []
                 self.player_status = (0.0, "")
                 self.player_moved = (0.0, "")
 
@@ -626,6 +641,7 @@ def make_windows():
                         elif line.startswith("moved "):
                             at, sink = line.split()[1:]
                             self.player_moved = (float(at), sink)
+                            self.player_moves.append(self.player_moved)
                         else:
                             print(line.strip(), flush=True)
 
@@ -633,6 +649,28 @@ def make_windows():
 
         def silence(self):
             self.player.kill()
+
+        def player_of_its_own(self):
+            """The player under an executable no other process runs: Windows keeps an app's output by it."""
+            self.player.kill()
+            self.player.wait(10)
+            self.player_python = os.path.join(os.path.dirname(sys.executable), PLAYER_EXE)
+            if not os.path.exists(self.player_python):
+                shutil.copy(sys.executable, self.player_python)
+
+        def quit_as_a_person(self):
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_quit.ps1")
+            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid)], capture_output=True,
+                                  text=True, timeout=90)
+            print(done.stdout.strip(), done.stderr.strip(), flush=True)
+            if done.returncode:
+                raise RuntimeError("AudioSync did not quit by Ctrl+Q")
+            self.app = None
+
+        def audiosync_processes(self):
+            listed = subprocess.run(["tasklist", "/NH", "/FO", "CSV", "/FI", "IMAGENAME eq audiosync.exe"],
+                                    capture_output=True, text=True, timeout=30).stdout
+            return listed.count('"audiosync.exe"')
 
         def open_app(self, env):
             if not self.starter_sink:
@@ -675,6 +713,16 @@ def make_windows():
                     apps = line.split("processes [")[1].split("]")[0].split(", ") if "processes [" in line else []
                     told.append((at, "+".join(["endpoint" if "from endpoint" in line else "process-loopback-alone",
                                                *(names.get(int(pid), pid) for pid in apps if pid)])))
+            return told
+
+        def copies(self, lines, name, changed):
+            """When AudioSync's copy on this output started and stopped, in ms after `changed`."""
+            told = []
+            for line in lines:
+                for what in ("started", "stopped"):
+                    if f"({self.ids[name]}) {what}:" in line:
+                        at = datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp()
+                        told.append(f"{1000 * (at - changed):.0f}:{what}")
             return told
 
         def playing(self):
@@ -816,6 +864,7 @@ class Proof:
         self.only_receiver = options.only_receiver
         self.out = open(os.path.join(options.work, "rows.txt"), "a", encoding="utf-8")
         self.failed = False
+        self.round = 0
         self.names = [name for name in "AB" if name in host.ids]
         self.step = ("", math.inf)
         threading.Thread(target=self.watch, daemon=True).start()
@@ -1116,7 +1165,7 @@ class Proof:
         seen, lines = host.new_log_lines(0)
         self.line(f"ROUTE at the start: {','.join(route for _, route in host.routes(lines)) or 'not told'}")
         stuck = {f"{who}_{name}": 0 for who in self.names for name in "CA"}
-        late, longest = [], dict.fromkeys(stuck, 0.0)
+        late, longest, doubled = [], dict.fromkeys(stuck, 0.0), {"C": 0, "A": 0}
         for number in range(1, 2 * ROUND_TRIPS + 1):
             name = "C" if number % 2 else "A"
             began, changed = now(), time.time()
@@ -1134,12 +1183,17 @@ class Proof:
                 # The player's own move is silence no app can fill.
                 if not gap <= follows + 500:
                     late.append(f"{number}{who}")
+                if who in host.ids:
+                    off = recording.longest_off(began, end, host.volume_db(host.ids[who]))
+                    doubled[name] = max(doubled[name], off)
+                    told.append(f"{who} off_level_ms={off}")
                 told.append(f"{who} gap_ms={gap:.0f} blocks={len(recording.span(began, end))} "
                             f"{'SILENT TO THE END' if silent else 'plays'}")
             seen, lines = host.new_log_lines(seen)
             routes = [f"{1000 * (at - changed):.0f}:{route}" for at, route in host.routes(lines)]
             self.line(f"SWITCH {number:02} to={name} {'; '.join(told)}; player_ms={follows:.0f} "
-                      f"route_ms={','.join(routes) or 'none'}")
+                      f"route_ms={','.join(routes) or 'none'} "
+                      f"copy_on_a_ms={','.join(host.copies(lines, 'A', changed)) or 'none'}")
             if max(recording.longest_gap(began, end) for recording in map(host.recordings.get, self.names)) > 250:
                 print(f"PLAYING {host.playing()}", flush=True)
                 for line in lines:
@@ -1148,10 +1202,71 @@ class Proof:
                  [("none_silent_to_the_end", not any(stuck.values())), ("no_gap_past_the_move", not late)],
                  each_way=ROUND_TRIPS, **{f"{key.lower()}_silent_to_the_end": n for key, n in stuck.items()},
                  **{f"{key.lower()}_longest_gap_ms": gap for key, gap in longest.items()},
+                 **{f"off_level_ms_to_{key.lower()}": off for key, off in doubled.items()},
                  gaps_500ms_past_the_players=",".join(late) or "none")
 
     def change_between_sessions(self):
         self.default_change(False)
+
+    def opened(self):
+        """The player opened: from its first open output, and from its start, to sound on A, in ms."""
+        host, started, offset = self.host, now(), time.time() - now()
+        host.play_again()
+        try:
+            wait("the player on A", 20, lambda: host.recordings["A"].first_sound(started) < math.inf)
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - silence is the fault looked for
+            print(f"opened: {error}", flush=True)
+        heard = host.recordings["A"].first_sound(started)
+        first = host.player_moves[0][0] - offset if host.player_moves else math.nan
+        return {"open_to_sound_ms": 1000 * (heard - first), "start_to_sound_ms": 1000 * (heard - started)}
+
+    def closed_before_audiosync(self):
+        """One app streams; it is closed, AudioSync is quit, and the app is opened again."""
+        host, a = self.host, self.host.ids["A"]
+        self.round += 1
+        host.player_of_its_own()
+        self.set_up(0.7)
+        host.player.kill()
+        host.player.wait(10)
+        time.sleep(1)
+        steps = {f"usual_{key}": ms for key, ms in self.opened().items()}
+        path = os.path.join(host.data, "settings.json")
+        with open(path, encoding="utf-8") as file:
+            settings = json.load(file)
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(settings | {"source": {"kind": "app", "executable": PLAYER_EXE, "name": PLAYER_EXE}}, out)
+        host.launch()
+        steps.update(self.levels("on"))
+        steps["app_plays_on"] = host.label(host.player_moved[1])
+        self.line(f"PLAYING {host.playing()}")
+        host.player.kill()
+        host.player.wait(10)
+        time.sleep(3)
+        host.quit_as_a_person()
+        # A different point of the guard's look each round.
+        time.sleep(4 + 0.6 * self.round)
+        steps.update(default_back=host.default() == a, guards_waiting=host.audiosync_processes())
+        steps.update(self.opened())
+        sounding = now()
+        while host.audiosync_processes() and now() - sounding < 15:
+            time.sleep(0.2)
+        steps["guard_gone_ms"] = 1000 * (now() - sounding)
+        steps["guards_left"] = host.audiosync_processes()
+        time.sleep(3)
+        steps["a_end"] = host.played("A")
+        steps["outputs_opened"] = ",".join(host.label(sink) for _, sink in host.player_moves) or "none"
+        with open(path, encoding="utf-8") as file:
+            steps["record_left"] = bool(json.load(file).get("app_output"))
+        with open(host.log, encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if any(word in line for word in ("app output", "guard", "source", "default output")):
+                    print(f"CLOSED app {line[:300].rstrip()}", flush=True)
+        shutil.copy(host.log, os.path.join(host.options.work, f"app-9-closed-{self.round}.log"))
+        self.row(f"9-app-closed-before-audiosync-{self.round}",
+                 [("streamed_app_was_moved", steps["app_plays_on"] != "A"),
+                  ("heard_within_1_s", steps["open_to_sound_ms"] <= 1000),
+                  ("at_its_level", abs(steps["a_end"] - host.volume_db(a)) <= 0.5),
+                  ("guard_gone", not steps["guards_left"]), ("default_back", steps["default_back"])], **steps)
 
     def update(self):
         host = self.host
@@ -1228,6 +1343,7 @@ class Proof:
                  "4d": [[self.switches]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
+                 "9": [[self.closed_before_audiosync]] * 5,
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],
                        [self.started_by_a_player], [self.started_through_another]]}
         for steps in (steps for row in rows for steps in plans[row]):

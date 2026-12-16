@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49826305761' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49843733065' }}
   NEW_RULES: ${{ inputs.new_rules || 'false' }}
   ROWS: ${{ inputs.rows || '6,1,4,5' }}
 
@@ -97,7 +97,7 @@ jobs:
           retention-days: 14
 
   windows:
-    name: Windows rows ${{ matrix.rows }}, build ${{ matrix.build }}, take ${{ matrix.take }}
+    name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 20
@@ -105,24 +105,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        build: ${{ fromJSON(inputs.package_run && format('["{0}"]', inputs.package_run) || '["49826305761"]') }}
-        rows: ${{ fromJSON(inputs.rows && format('["{0}"]', inputs.rows) || github.event_name == 'push' && '["8","4d"]' || '["6","1","4c,4d","5","8"]') }}
         # More than once, since most machines with two test cards are lost; each prints as it goes.
-        take: ${{ fromJSON(github.event_name == 'push' && '[1,2,3,4,5,6,7]' || '[1,2,3,4]') }}
-        exclude:
-          - {rows: '8', take: 1}
-          - {rows: '8', take: 3}
-          - {rows: '8', take: 4}
-          - {rows: '8', take: 5}
+        # The AirPlay receiver is the second speaker. C, an output AudioSync doesn't play on, is
+        # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
+        # `only` leaves out the script's recorders, which AudioSync captures as apps.
+        include: >-
+          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
+          {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
+          {"rows":"9","take":1,"cards":1}]' || '[
+          {"rows":"4d","take":1,"cards":1,"cable":true},{"rows":"4d","take":2,"cards":1,"cable":true},
+          {"rows":"4d","take":3,"cards":1,"cable":true,"only":true},{"rows":"4d","take":4,"cards":2},
+          {"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},{"rows":"8","take":3,"cards":2,"only":true},
+          {"rows":"9","take":1,"cards":1}]') }}
     env:
-      # Three test cards lost most runners. The AirPlay receiver is the second
-      # speaker; a second card is an output AudioSync doesn't play on.
-      # Row 8 has its launcher there, and beside AudioSync's copy in takes 2 and 4.
-      # Takes 6 and 7 of the other rows have VB-CABLE's second output there instead of a card.
-      CARDS: ${{ (matrix.rows != '8' && matrix.take >= 6 || matrix.rows == '8' && (matrix.take == 2 || matrix.take == 4)) && '1' || '2' }}
-      CABLE_AS_C: ${{ matrix.rows != '8' && matrix.take >= 6 }}
-      # Without the script's recorders, which AudioSync captures as apps.
-      ONLY_RECEIVER: ${{ matrix.take == 3 || matrix.take == 4 && matrix.rows == '8' || matrix.take == 7 }}
+      CARDS: ${{ matrix.cards }}
+      CABLE_AS_C: ${{ matrix.cable || false }}
+      ONLY_RECEIVER: ${{ matrix.only || false }}
     permissions:
       actions: read
       contents: read
@@ -136,7 +135,7 @@ jobs:
         with:
           name: stranger-windows-setup
           path: pkg
-          run-id: ${{ matrix.build }}
+          run-id: ${{ env.PACKAGE_RUN }}
           github-token: ${{ github.token }}
 
       - name: The fake AirPlay receiver
@@ -156,7 +155,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           HEARTBEAT_LINES: 200
-          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, build ${{ matrix.build }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' })
           ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
@@ -170,7 +169,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.build }}-${{ matrix.take }}
+          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.take }}
           path: system-volume
           retention-days: 14
 
