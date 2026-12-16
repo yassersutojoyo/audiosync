@@ -371,18 +371,16 @@ final class SystemMaster {
         if !sameOutput { beforeSwap = nil }
         if let now, sameOutput, wasReadable {
             take(now)
-            if isReplugged, wasSilent, !now.isSilent { hold() }
+            if isReplugged, wasSilent, !now.isSilent {
+                hold(restedOn, at: restedAt)
+                releaseIfMoved()
+            }
             return
         }
         if now == nil { closeFold() }
-        if wasSilent {
-            if let restedAt, let last = memory.last, last.systemVolume, last.output == restedOn?.uid,
-               last.source == restedOn?.source {
-                memory.last?.position = restedAt   // found there again, it wasn't moved in between
-            }
-            hold()
-        }
+        if wasSilent { hold(restedOn, at: restedAt) }
         reading = now
+        if !isJack { releaseIfMoved() }   // a jack's volume may still be the old source's
         if let next, !sameOutput, written[next.key] != nil { noteWrite() }
         if let now, let next, memory.balances[next.key] == nil { learnBalance(now) }
         guard !sameOutput || wasReadable != (now != nil) else { return }
@@ -393,11 +391,14 @@ final class SystemMaster {
 
     /// The output that goes was muted or at 0, so the others stay silent until the
     /// user's next move (S506).
-    private func hold() {
+    private func hold(_ left: Output?, at position: Double?) {
         held = true
         afterSwap?.last?.silent = true
-        guard memory.last != nil else { return }
+        guard let last = memory.last else { return }
         memory.last?.silent = true
+        if let position, last.systemVolume, last.output == left?.uid, last.source == left?.source {
+            memory.last?.position = position   // found there again, it wasn't moved in between
+        }
         host.save(memory)
         host.changed()
     }
@@ -405,10 +406,19 @@ final class SystemMaster {
     /// The user moved the master or unmuted.
     private func endHold() {
         held = false
-        guard !streaming, let reading, reading.position > 0, memory.last?.silent == true,
+        guard !streaming, let reading, !reading.isSilent, memory.last?.silent == true,
               memory.last?.gainDb != nil else { return }
         memory.last?.silent = false
         host.save(memory)
+    }
+
+    /// Nothing streams, and the output the silence was kept for is back at
+    /// another level, so the user moved it meanwhile (S506).
+    private func releaseIfMoved() {
+        guard !streaming, let output, let reading, let last = memory.last, last.silent,
+              arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME),
+              abs(last.position - reading.position) > 1e-4 else { return }
+        endHold()
     }
 
     private func note(_ event: Recent) {
@@ -416,7 +426,9 @@ final class SystemMaster {
         let id = swaps
         recent[event] = id
         after(Self.settleTime) { [weak self] in
-            if self?.recent[event] == id { self?.recent[event] = nil }
+            guard let self, self.recent[event] == id else { return }
+            self.recent[event] = nil
+            if event == .jack { self.releaseIfMoved() }
         }
     }
 
