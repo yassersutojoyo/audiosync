@@ -8202,6 +8202,120 @@ mod tests {
         assert_eq!(store.0.borrow().record, None);
     }
 
+    /// Sets `exe`'s own Windows output to `id`.
+    fn set_own_output(apps: &app_fakes::Shared<app_fakes::Fake>, exe: &str, id: &str) {
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put(exe, role, &render_interface(id));
+        }
+    }
+
+    // covers: S471
+    #[test]
+    fn apps_set_to_speakers_with_a_copy_play_there_once_while_the_whole_system_streams() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "player.exe", HEADPHONES);
+        set_own_output(&apps, "call.exe", SPEAKERS);
+        backend.open_session(PLAYER_PID, HEADPHONES);
+        backend.open_session(CALL_PID, SPEAKERS);
+        backend.poll();
+        let silent = render_interface(switch_fakes::CABLE);
+        assert_eq!(player_output(&apps), silent);
+        assert_eq!(call_output(&apps), silent);
+        assert_eq!(store.0.borrow().record.as_ref().unwrap().apps.len(), 2);
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        backend.stop();
+        assert_eq!(player_output(&apps), render_interface(HEADPHONES));
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
+        assert_eq!(store.0.borrow().record, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(player_output(&apps), silent, "before the copies start");
+    }
+
+    // covers: S471
+    #[test]
+    fn an_app_that_opened_the_speaker_itself_or_plays_where_no_copy_does_is_not_moved() {
+        let mut backend = backend();
+        backend.connect_output(TV, "TV");
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "call.exe", TV);
+        backend.open_session(PLAYER_PID, HEADPHONES);
+        backend.open_session(CALL_PID, TV);
+        backend.poll();
+        assert_eq!(player_output(&apps), "");
+        assert_eq!(call_output(&apps), render_interface(TV));
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn an_output_the_user_picks_for_a_moved_app_mid_stream_stays() {
+        let mut backend = backend();
+        backend.connect_output(TV, "TV");
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "player.exe", HEADPHONES);
+        backend.open_session(PLAYER_PID, HEADPHONES);
+        backend.poll();
+        assert_eq!(player_output(&apps), render_interface(switch_fakes::CABLE));
+        set_own_output(&apps, "player.exe", TV);
+        backend.move_session(PLAYER_PID, HEADPHONES, TV);
+        backend.app_checked = None;
+        backend.poll();
+        assert_eq!(player_output(&apps), render_interface(TV));
+        backend.stop();
+        assert_eq!(player_output(&apps), render_interface(TV));
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471
+    #[test]
+    fn a_moved_app_gets_its_speaker_back_once_the_copy_there_is_switched_off() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "player.exe", HEADPHONES);
+        backend.open_session(PLAYER_PID, HEADPHONES);
+        backend.poll();
+        assert_eq!(player_output(&apps), render_interface(switch_fakes::CABLE));
+        backend.set_output_enabled(HEADPHONES, false).unwrap();
+        backend.poll();
+        backend.poll();
+        assert_eq!(player_output(&apps), render_interface(HEADPHONES));
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471, S486
+    #[test]
+    fn a_moved_app_that_starts_a_call_ends_on_its_own_speaker() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "call.exe", HEADPHONES);
+        backend.open_session(CALL_PID, HEADPHONES);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::CABLE));
+        backend.move_session(CALL_PID, HEADPHONES, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
+        backend.stop();
+        assert_eq!(call_output(&apps), render_interface(HEADPHONES));
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S471, S486
+    #[test]
+    fn an_app_already_in_a_call_is_never_moved_to_the_silent_endpoint() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        set_own_output(&apps, "call.exe", HEADPHONES);
+        backend.listen(CALL_PID, true);
+        backend.open_session(CALL_PID, HEADPHONES);
+        backend.poll();
+        let silent = render_interface(switch_fakes::CABLE);
+        let store = store.0.borrow();
+        let calls = store.calls.borrow();
+        assert!(!calls.iter().any(|call| call.ends_with(&silent)));
+    }
+
     // covers: S486
     #[test]
     fn a_call_pin_left_by_an_earlier_run_is_put_back_at_launch() {
