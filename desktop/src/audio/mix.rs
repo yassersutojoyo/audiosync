@@ -461,10 +461,25 @@ impl<S: LaneStream> MixLanes<S> {
         self.heard == self.effective()
     }
 
+    /// Fades every stream heard now to `target`.
+    fn aim_heard(&mut self, target: f32) {
+        for index in 0..self.slots.len() {
+            if let Some(slot) = &self.slots[index]
+                && Self::heard_by(self.heard, slot)
+            {
+                self.mixer.lanes[index + 1].target = target;
+            }
+        }
+    }
+
     /// Moves the mix toward the selection, as [`MixLanes::select`] says.
     fn switch(&mut self, now: u64) {
         let wanted = self.effective();
         if wanted == self.heard {
+            if self.fading {
+                // The switch was called off midway: what was fading out comes back.
+                self.aim_heard(1.0);
+            }
             self.switch_since = None;
             self.fading = false;
             return;
@@ -481,13 +496,7 @@ impl<S: LaneStream> MixLanes<S> {
             let alone = wanted.is_some_and(|(_, alone)| alone);
             if alone || now.saturating_sub(since) >= SILENCE_WAIT_HNS {
                 self.fading = true;
-                for index in 0..self.slots.len() {
-                    if let Some(slot) = &self.slots[index]
-                        && Self::heard_by(self.heard, slot)
-                    {
-                        self.mixer.lanes[index + 1].target = 0.0;
-                    }
-                }
+                self.aim_heard(0.0);
             }
             return;
         }

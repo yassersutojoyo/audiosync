@@ -23,6 +23,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, AudioSync picks VB-CABLE's two-channel speakers output as the silent output, never its 16-channel one, which played nothing.
 - On Windows, when the app that started AudioSync plays on an output other than the default one, AudioSync no longer captures its own sound along with that app, which could make the speakers too loud.
 - On Windows, an app that plays alone on an output other than the default one is heard on every speaker; AudioSync took it for a recorder and left it out, so the other speakers stayed silent.
+- On Windows, when you plug in headphones or pick another output while the whole system streams, the other speakers keep playing; they could stay silent for as long as the new output was the default.
 
 ### Security
 
