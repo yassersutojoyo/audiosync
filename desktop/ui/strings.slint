@@ -107,6 +107,17 @@ export global Strings {
         return "";
     }
     out property <string> unmute-computer: @tr("Unmute");
+    // Under the master volume while nothing is silent: whose volume it is.
+    public pure function master-follows(name: string) -> string {
+        return @tr("System volume. {} follows it.", name);
+    }
+    out property <string> master-own: @tr("AudioSync's own");
+    // On the row of the output whose volume it is, and on the others.
+    out property <string> its-volume-is-master: Platform.os == OperatingSystemType.linux ? @tr("Its system volume is Master") : @tr("Its Windows volume is Master");
+    public pure function follows-master(db: int) -> string {
+        return @tr("Follows Master, {} dB under its number", db);
+    }
+    out property <string> at-its-number: @tr("At its number, the most it plays");
     out property <string> dismiss-all-notices: @tr("Dismiss All");
     out property <string> notices: @tr("Notices");
     // The button on the double-audio notice that opens its guide.
@@ -1480,19 +1491,20 @@ export global Strings {
 
     // A speaker row's note after its zone's, in the main window and the
     // tray flyout: that another device uses it, else its Cast note, else its state note and its availability
-    // note together, state first (S442), else that it was added by address.
+    // note together, state first (S442), else that it was added by address,
+    // else what the master does to it.
     public pure function speaker-note(item: SpeakerItem) -> string {
         if item.state == RowState.taken {
             return root.in-use-by-another-device;
-        }
-        if item.silent != MasterSilent.none {
-            return root.silent-note(item.silent);
         }
         if item.cast && root.cast-note(item.cast-state, item.muted, item.cast-group-note) != "" {
             return root.cast-note(item.cast-state, item.muted, item.cast-group-note);
         }
         if root.row-note(item.state, item.name) == "" && root.speaker-availability(item.availability, item.code-every-time, item.state) == "" && item.cast-added-by-address {
             return root.cast-added-by-address;
+        }
+        if root.row-note(item.state, item.name) == "" && root.speaker-availability(item.availability, item.code-every-time, item.state) == "" {
+            return item.master-note;
         }
         return root.speaker-caption(root.row-note(item.state, item.name), root.speaker-availability(item.availability, item.code-every-time, item.state));
     }

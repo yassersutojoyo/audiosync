@@ -3094,6 +3094,8 @@ export component MainWindow inherits Window {
     in property <float> master-volume;
     in property <int> master-volume-waves;
     in property <MasterSilent> master-silent;
+    // Whose volume the master is, under it while nothing is silent.
+    in property <string> master-line;
     in property <bool> equalizer-on;
     in property <string> equalizer-curve;
     // The Now Playing card, while a media session counts for the source.
@@ -3907,8 +3909,9 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        if root.master-silent != MasterSilent.none: MasterSilence {
+                        if root.master-silent != MasterSilent.none || root.master-line != "": MasterSilence {
                             silent: root.master-silent;
+                            line: root.master-line;
                             focus-moves => {
                                 master.focus-slider();
                             }

@@ -2522,20 +2522,27 @@ impl MockBackend {
         self.password_on = Some(id.into());
     }
 
-    /// AirPlay discovery has found nothing for a while: Connected Speakers
-    /// shows its note.
-    #[cfg(test)]
     /// The computer's own volume as the master (S493), `silent` for a reason
     /// or not, and the output it belongs to.
+    #[cfg(test)]
     pub fn set_system_master(&mut self, output: Option<&str>, silence: MasterSilence) {
         self.state.master = MasterView {
             system: true,
             output: output.map(str::to_owned),
             silence,
-            notice: None,
+            ..MasterView::default()
         };
     }
 
+    /// How far under their rows the other speakers play under that master.
+    #[cfg(test)]
+    pub fn set_others_under_db(&mut self, db: i32) {
+        self.state.master.others_under_db = Some(db);
+    }
+
+    /// AirPlay discovery has found nothing for a while: Connected Speakers
+    /// shows its note.
+    #[cfg(test)]
     pub fn set_airplay_none_found(&mut self, on: bool) {
         self.state.airplay_none_found = on;
     }

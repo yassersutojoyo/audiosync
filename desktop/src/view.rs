@@ -36,7 +36,7 @@ mod password;
 use crate::ambient::{self, Driver as AmbientDriver};
 use crate::audio::backend::AirPlayGroupKind;
 use crate::audio::calibration::{self, Failure, Missing, Phase, Step, Which};
-use crate::audio::system_master::MasterSilence;
+use crate::audio::system_master::{MasterSilence, MasterView};
 use crate::backdrop::Frame;
 use crate::debug_log::DebugLog;
 use crate::guide::{self, Guide, GuideStep, SettingsPage};
@@ -3028,13 +3028,12 @@ impl App {
                 });
             row.cast_group_note = cast_group_note(&strings, speaker);
             row.group_note = group_note(&strings, speaker);
-            let local = match SpeakerKey::parse(&speaker.id) {
-                Some(SpeakerKey::Local(output)) => Some(output),
-                _ => None,
-            };
-            if row.plays && state.master.silences(local.as_deref()) {
-                row.silent = master_silent(state.master.silence);
+            // The master shows that volume already.
+            if driven_by_master(&state.master, &speaker.id) {
+                row.system_volume = -1;
+                row.system_open = false;
             }
+            (row.master_note, row.at_its_number) = master_note(&strings, &state.master, &row);
             set_row_status(&strings, &mut row, speaker);
             if let Some(zone) = state.zone_of(&speaker.id) {
                 row.zone_id = zone.id.as_str().into();
@@ -3106,6 +3105,10 @@ impl App {
                     })
                     .collect();
                 let counts = state.zone_counts(zone);
+                // Its driven output aside, the master does the same to each.
+                let playing = members
+                    .iter()
+                    .find(|row| row.plays && !driven_by_master(&state.master, &row.id));
                 let renaming = ui
                     .rename
                     .as_ref()
@@ -3122,6 +3125,10 @@ impl App {
                         present: count(counts.present),
                         in_pair: count(counts.in_pair),
                         volume: zone.volume as f32,
+                        master_note: playing
+                            .map(|row| row.master_note.clone())
+                            .unwrap_or_default(),
+                        at_its_number: playing.is_some_and(|row| row.at_its_number),
                         expanded: !ui.collapsed.contains(&zone.id),
                         can_calibrate: state.offers_zone_run(zone),
                         renaming: renaming.is_some(),
@@ -6168,6 +6175,7 @@ impl WindowState for MainWindow {
         self.set_master_volume(state.master_volume as f32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
+        self.set_master_line(master_line(&self.global::<Strings>(), state));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -6197,6 +6205,7 @@ impl WindowState for TrayFlyout {
         self.set_master_volume(state.master_volume as f32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
+        self.set_master_line(master_line(&self.global::<Strings>(), state));
         self.set_mark_breathes(mark_breathes(
             state,
             self.window(),
@@ -6860,7 +6869,8 @@ pub fn speaker_item(
         // Needs the strings: set by the caller (`App::refresh`).
         cast_group_note: SharedString::default(),
         group_note: SharedString::default(),
-        silent: MasterSilent::None,
+        master_note: SharedString::default(),
+        at_its_number: false,
         zone_id: SharedString::default(),
         zone_name: SharedString::default(),
         zone_movable: speaker.in_target.is_none(),
@@ -8117,6 +8127,50 @@ fn master_silent(silence: MasterSilence) -> MasterSilent {
         MasterSilence::Zero => MasterSilent::Zero,
         MasterSilence::Held => MasterSilent::Waiting,
     }
+}
+
+/// Whether the master is the own volume of the speaker `id`.
+fn driven_by_master(master: &MasterView, id: &str) -> bool {
+    let output = master.output.as_ref();
+    matches!(SpeakerKey::parse(id), Some(SpeakerKey::Local(id)) if output == Some(&id))
+}
+
+/// What the master does to a row (S493), and whether it plays at its number.
+fn master_note(
+    strings: &Strings<'_>,
+    master: &MasterView,
+    row: &SpeakerItem,
+) -> (SharedString, bool) {
+    let note = if driven_by_master(master, &row.id) {
+        match row.state {
+            RowState::Off => SharedString::default(),
+            _ => strings.get_its_volume_is_master(),
+        }
+    } else if !master.system || !row.plays {
+        SharedString::default()
+    } else if master.silence != MasterSilence::None {
+        strings.invoke_silent_note(master_silent(master.silence))
+    } else {
+        match master.others_under_db {
+            None => SharedString::default(),
+            Some(0) => return (strings.get_at_its_number(), true),
+            Some(db) => strings.invoke_follows_master(db),
+        }
+    };
+    (note, false)
+}
+
+/// Whose volume the master is, empty while the default output isn't listed.
+fn master_line(strings: &Strings<'_>, state: &AppState) -> SharedString {
+    if state.master.own {
+        return strings.get_master_own();
+    }
+    let shown = state.speakers.iter().map(|s| (&s.id, &s.name));
+    shown
+        .chain(state.hidden.iter().map(|s| (&s.id, &s.name)))
+        .find(|(id, _)| driven_by_master(&state.master, id))
+        .map(|(_, name)| strings.invoke_master_follows(name.as_str().into()))
+        .unwrap_or_default()
 }
 
 /// The waves on the master's speaker, none while the computer is muted.
@@ -21404,6 +21458,68 @@ pub(crate) mod tests {
                 assert_eq!(app.snapshot().master_volume, 64.0);
             }
         }
+    }
+
+    // covers: S493, S494, S500, S505
+    #[test]
+    fn every_row_says_what_the_master_does_to_it() {
+        use i_slint_backend_testing::ElementHandle;
+        let its_own = if cfg!(target_os = "linux") {
+            "Its system volume is Master"
+        } else {
+            "Its Windows volume is Master"
+        };
+        let over = |silence, db| {
+            let mut backend = MockBackend::new();
+            backend.add_zone("zone:down", "Downstairs", &["local:desk"]);
+            backend.set_speaker_enabled("local:desk", true);
+            backend.set_running(true);
+            backend.set_system_master(Some("speakers"), silence);
+            backend.set_others_under_db(db);
+            let app = app_over(backend);
+            app.main.show().expect("the main window shows");
+            app.refresh();
+            draw_frames();
+            app
+        };
+        let notes = [
+            (MasterSilence::Muted, "Silent while the computer is muted"),
+            (MasterSilence::Zero, "Silent while Master is at 0"),
+            (MasterSilence::Held, "Silent until you move Master"),
+            (
+                MasterSilence::None,
+                "Follows Master, 12 dB under its number",
+            ),
+        ];
+        for (silence, note) in notes {
+            let app = over(silence, 12);
+            let speakers = row_of(&app, "local:speakers");
+            assert_eq!(speakers.master_note, its_own);
+            assert_eq!(speakers.system_volume, -1);
+            let kitchen = row_of(&app, "airplay:kitchen");
+            assert_eq!(kitchen.master_note, note);
+            assert_eq!(app.strings().invoke_speaker_note(kitchen), note);
+            assert_eq!(row_of(&app, "airplay:living").master_note, "", "off");
+            let zone = app.main.get_zones().row_data(0).expect("the zone");
+            assert_eq!(zone.master_note, note);
+            let shown = |text| ElementHandle::find_by_accessible_label(&app.main, text).count();
+            assert_eq!(shown(its_own), 1);
+            assert!(shown(note) >= 2, "the speaker and the zone: {note}");
+            let line = "System volume. Speakers follows it.";
+            assert_eq!(shown(line), usize::from(silence == MasterSilence::None));
+            assert_eq!(app.flyout.get_master_line(), line);
+        }
+        let app = over(MasterSilence::None, 0);
+        let kitchen = row_of(&app, "airplay:kitchen");
+        assert_eq!(kitchen.master_note, "At its number, the most it plays");
+        assert!(kitchen.at_its_number);
+
+        let app = app_over(MockBackend::new());
+        app.refresh();
+        assert_eq!(app.main.get_master_line(), "");
+        let speakers = row_of(&app, "local:speakers");
+        assert_eq!(speakers.master_note, "");
+        assert_eq!(speakers.system_volume, 13);
     }
 
     // covers: S429, S493

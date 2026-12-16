@@ -246,8 +246,11 @@ export struct SpeakerItem {
     // A Google Cast speaker the user added by address: its note says so,
     // and its menu has Remove.
     cast-added-by-address: bool,
-    // It plays, and the master keeps it silent.
-    silent: MasterSilent,
+    // What the master does to it, under its volume: silent, so many dB under
+    // its number, or the master is its own volume; empty for nothing to say.
+    master-note: string,
+    // It plays at its number, which the note says in teal.
+    at-its-number: bool,
     // Its menu ends with Hide Speaker: every row but the reference output's.
     hideable: bool,
     // A stereo pair or home theater group: what it is and its members, or
@@ -314,6 +317,9 @@ export struct ZoneItem {
     // Its members playing as part of a stereo pair or home theater.
     in-pair: int,
     volume: float,
+    // What the master does to its speakers that play, as on their rows.
+    master-note: string,
+    at-its-number: bool,
     expanded: bool,
     members: [SpeakerItem],
     targets: [ZoneTarget],

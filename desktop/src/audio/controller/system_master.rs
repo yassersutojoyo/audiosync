@@ -1260,7 +1260,11 @@ impl<D: Driver> Controller<D> {
         MasterView {
             system,
             output: (master.model == MasterModel::SystemVolume).then(|| live.heard.output.clone()),
+            own: !system,
             silence,
+            others_under_db: Some(position_db(self.policy.master()))
+                .filter(|db| system && db.is_finite())
+                .map(|db| (-db).round() as i32),
             notice: self.system_master.notice,
         }
     }

@@ -117,7 +117,13 @@ pub struct MasterView {
     pub system: bool,
     /// The output whose own volume the master is.
     pub output: Option<String>,
+    /// The default output's volume can't be read, so the master is
+    /// AudioSync's own (S505).
+    pub own: bool,
     pub silence: MasterSilence,
+    /// How far under their rows the other speakers play, in whole dB, while
+    /// the master is the system's volume and lets them sound.
+    pub others_under_db: Option<i32>,
     pub notice: Option<MasterNotice>,
 }
 
@@ -130,13 +136,6 @@ impl MasterView {
             (true, None) => MasterModel::StandInGain,
             (false, None) => MasterModel::InAppMaster,
         }
-    }
-
-    /// Whether `on`, a speaker's ID among the local outputs, is silent only
-    /// because of the master.
-    pub fn silences(&self, output: Option<&str>) -> bool {
-        self.silence != MasterSilence::None
-            && (output.is_none() || self.output.as_deref() != output)
     }
 }
 

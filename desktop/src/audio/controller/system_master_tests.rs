@@ -122,6 +122,7 @@ fn the_default_output_gets_no_gain_and_the_others_get_its_decibels() {
     backend.set_master_volume(40.0);
     near(gain_db(&backend, SPEAKERS), 0.0);
     near(gain_db(&backend, DESK), row_db(60.0, position_db(40.0)));
+    assert_eq!(backend.master_view().others_under_db, Some(24));
     near(level(&mut backend, CABLE), 0.4);
     near(level(&mut backend, SPEAKERS), 0.4);
 }
@@ -805,8 +806,8 @@ struct Walk {
     last: Option<(&'static str, usize)>,
     /// The user's last position and mute, from any control.
     wanted: (f32, bool),
-    /// The level of a fold's write that hasn't shown, and the one it found.
-    folding: Option<(f32, f32)>,
+    /// The level of a fold's write that hasn't shown.
+    folding: Option<f32>,
     offset: Offset,
     /// The others' last gain above position 0, in dB.
     kept: f64,
@@ -919,9 +920,6 @@ impl Walk {
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
                 self.backend.set_output_level(id, to);
-                if id == self.default {
-                    self.folding = None;
-                }
                 self.wanted = volume(&mut self.backend, id);
             }
             5 => {
@@ -1023,10 +1021,23 @@ impl Walk {
         if self.folding.is_some() {
             self.backend.follow_volumes();
         }
+        if id == self.default {
+            self.folding = None;
+        }
+    }
+
+    /// The fold's level may show for a moment only, before a later write.
+    fn fold_lands(&mut self) {
+        let position = level(&mut self.backend, self.default) as f32;
+        let shows = |to: f32| (to - position).abs() < ROUNDED;
+        if self.folding.is_some_and(shows) {
+            self.folding = None;
+        }
     }
 
     fn land_writes(&mut self) {
         while self.backend.apply_late_write() {
+            self.fold_lands();
             self.backend.follow_volumes();
         }
         self.waited = 0;
@@ -1079,7 +1090,7 @@ impl Walk {
         }
         self.writes = writes.len();
         if fold.is_some() && self.late && found == Some(now.0) {
-            self.folding = fold.zip(found);
+            self.folding = fold;
         }
         fold
     }
@@ -1115,13 +1126,7 @@ impl Walk {
 
     fn check(&mut self) {
         let (position, muted) = volume(&mut self.backend, self.default);
-        let shows = |to: f32| (to - position).abs() < ROUNDED;
-        let moved = shows(self.wanted.0);
-        if let Some((to, from)) = self.folding
-            && (shows(to) || moved && from != position)
-        {
-            self.folding = None;
-        }
+        self.fold_lands();
         if !self.streams {
             return;
         }
@@ -1146,6 +1151,8 @@ impl Walk {
                 "the others play at only {others} dB where the law gives {law}"
             );
         }
+        // A level the user left before it showed is none the others had.
+        let moved = (self.wanted.0 - position).abs() < ROUNDED;
         if position > 0.0 && !held && self.folding.is_none() && moved {
             self.kept = self.law(false);
         }
@@ -1172,17 +1179,24 @@ impl Walk {
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
-    for seed in 0..100 {
-        let mut walk = Walk::new(seed);
-        for count in 0..=40 {
-            let step = std::panic::AssertUnwindSafe(|| match count {
-                40 => walk.ends(),
-                _ => walk.step(),
-            });
-            if let Err(panic) = std::panic::catch_unwind(step) {
-                eprintln!("seed {seed}: {:#?}", walk.steps);
-                std::panic::resume_unwind(panic);
+    let seeds = |first: u64| {
+        for seed in (first..1000).step_by(4) {
+            let mut walk = Walk::new(seed);
+            for count in 0..=40 {
+                let step = std::panic::AssertUnwindSafe(|| match count {
+                    40 => walk.ends(),
+                    _ => walk.step(),
+                });
+                if let Err(panic) = std::panic::catch_unwind(step) {
+                    eprintln!("seed {seed}: {:#?}", walk.steps);
+                    std::panic::resume_unwind(panic);
+                }
             }
         }
-    }
+    };
+    std::thread::scope(|scope| {
+        for first in 0..4 {
+            scope.spawn(move || seeds(first));
+        }
+    });
 }
