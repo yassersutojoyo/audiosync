@@ -74,15 +74,17 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-          - { arm: before-pwplay-4, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: after-pwplay-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: before-pwplay-5, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: after-pwplay-5, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: before-pwplay-6, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: after-pwplay-6, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: before-pwplay-7, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: after-pwplay-7, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
-          - { arm: none-pwplay-3, build: after, options: --follow --long --loops 90 --players pw-play }
+          - { arm: plain-1, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: same-1, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
+          - { arm: plain-2, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: same-2, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
+          - { arm: plain-3, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: same-3, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
+          - { arm: plain-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: same-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play --player-latency 1024/48000 }
+          - { arm: copy-1, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
+          - { arm: copy-2, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
+          - { arm: copy-3, build: after, options: --follow --long --loops 90 --players pw-play --control copy }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

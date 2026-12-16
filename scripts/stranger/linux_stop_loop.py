@@ -185,6 +185,8 @@ class Loop:
                    "gst": ["gst-launch-1.0", "-q", "filesrc", f"location={tone}", "!", "wavparse", "!",
                            "audioconvert", "!", "pipewiresink",
                            "stream-properties=props,media.class=Stream/Output/Audio,node.name=gst"]}[name]
+        if name == "pw-play" and self.options.player_latency:
+            command.insert(1, f"--latency={self.options.player_latency}")
         env = dict(os.environ)
         if self.options.player_debug:
             env["PIPEWIRE_DEBUG"] = "pw.stream:4,pw.context:4"
@@ -504,6 +506,18 @@ class Loop:
                 return round(1000 * (day(stamp) - day(since)))
         return None
 
+    def copy(self, sink):
+        """A silent stream in `sink` with the quantum AudioSync's copy asks for."""
+        path = os.path.join(os.environ["TMPDIR"], "copy.wav")
+        if not os.path.exists(path):
+            with wave.open(path, "wb") as out:
+                out.setnchannels(2)
+                out.setsampwidth(2)
+                out.setframerate(RATE)
+                out.writeframes(bytes(RATE * 4 * 600))
+        return subprocess.Popen(["pw-play", "--latency=1024/48000", "--target", sink, "-P",
+                                 "{ node.name=control-copy node.dont-reconnect=true }", path])
+
     def follow(self):
         """The default moved to and from a playing output while the whole system streams, or without AudioSync."""
         speakers, second, headphones = SINKS
@@ -517,10 +531,19 @@ class Loop:
         name = next(iter(self.players))
         numbers = {"start": [], "stop": [], "hole": [], "double": [], "third": []}
         silent = []
+        copy = self.copy(speakers) if self.options.control == "copy" else None
         for loop in range(1, self.options.loops + 1):
             for sink in (speakers, headphones):
                 since = now()
                 self.set_default(sink)
+                if copy and sink == speakers:
+                    # AudioSync's copy leaves about this long after the player came.
+                    time.sleep(0.05)
+                    copy.kill()
+                    copy.wait(5)
+                elif copy:
+                    time.sleep(0.05)
+                    copy = self.copy(speakers)
                 # Off the poll's beat, so the waits spread over its 500 ms.
                 pause = 3 + loop * 0.037 % 0.5
                 time.sleep(pause)
@@ -545,6 +568,8 @@ class Loop:
                 self.line(f"{since} loop={loop} to={sink} {key}={numbers[key][-1]} hole={hole} off={off} third={third} ms")
         if self.app:
             self.quit()
+        if copy and copy.poll() is None:
+            copy.kill()
         for key, values in numbers.items():
             known = sorted(value for value in values if value is not None)
             if known:
@@ -632,6 +657,7 @@ def main():
     parser.add_argument("--loudness", action="store_true", help="judge one lone player by loudness, not by its pitch")
     parser.add_argument("--long", action="store_true", help="recorders that leave a lone player its long cycle")
     parser.add_argument("--short-headphones", action="store_true", help="with --long, a short cycle on the third output")
+    parser.add_argument("--player-latency", default="", help="the latency pw-play asks for, such as 1024/48000")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None
