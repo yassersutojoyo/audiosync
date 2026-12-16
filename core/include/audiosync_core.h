@@ -1356,7 +1356,8 @@ typedef struct AscMasterGains {
 /* What the host stores. */
 typedef struct AscSavedMaster {
     AscMasterOffset offset;
-    double gain_db;   /* the other speakers' gain at the last position above 0, not capped at 0 */
+    double gain_db;   /* the other speakers' gain at the last position above 0, not capped at 0;
+                         NaN or -INFINITY while none is known, as in the first one a host passes */
     double position;
     bool silent;      /* the others were silent at position 0, or still held so */
 } AscSavedMaster;

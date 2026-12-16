@@ -599,12 +599,16 @@ fn our_write_between_two_user_moves_is_the_only_one_not_copied() {
 #[test]
 fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     for arrival in [
-        change(f64::NAN, -5.0, Some(60.0)),
+        change(-5.0, f64::NAN, Some(60.0)),
         change(-5.0, f64::NEG_INFINITY, None),
         update(50.0, f64::NAN, Some(60.0)),
     ] {
         assert_eq!(arrival.lower(), None);
         assert_eq!(arrival.settle(None), None);
+    }
+    for unknown in [f64::NAN, f64::NEG_INFINITY] {
+        let settled = change(unknown, -5.0, None).settle(None).unwrap();
+        assert_eq!(settled.offset, Offset::default());
     }
     let line = offset(12.0, -30.0);
     assert_eq!(system(f64::NEG_INFINITY, line).gains().others, 0.0);

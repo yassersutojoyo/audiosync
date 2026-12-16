@@ -74,7 +74,7 @@ impl Offset {
     /// g at D(v) = `db`, before its ceiling: D(v) + K, and above the anchor
     /// of a negative K the line that reaches 0 dB at D(v) = 0.
     fn gain_db(&self, db: f64) -> f64 {
-        if self.k_db < 0.0 && self.anchor_db < 0.0 && db > self.anchor_db {
+        if self.k_db < 0.0 && self.anchor_db < -DB_SLACK && db > self.anchor_db {
             (self.anchor_db + self.k_db) * db / self.anchor_db
         } else {
             db + self.k_db
@@ -145,14 +145,25 @@ impl Master {
 
 /// What the host stores, as plain numbers, beside the ID of the default
 /// output it belongs to and the IDs of the outputs already folded (S506).
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SavedMaster {
     pub offset: Offset,
-    /// g at the last position above 0.
+    /// g at the last position above 0; not finite while none is known.
     pub gain_db: f64,
     pub position: f64,
     /// The other speakers were silent at position 0, or still held so.
     pub silent: bool,
+}
+
+impl Default for SavedMaster {
+    fn default() -> SavedMaster {
+        SavedMaster {
+            offset: Offset::default(),
+            gain_db: f64::NEG_INFINITY,
+            position: 0.0,
+            silent: false,
+        }
+    }
 }
 
 /// Where an arriving default output comes from.
@@ -216,13 +227,19 @@ const DB_SLACK: f64 = 1e-3;
 const POSITION_SLACK: f64 = 1e-4;
 
 impl Arrival {
-    /// min(0, g); −∞ for an old master at 0.
-    fn gain_db(&self) -> f64 {
-        match self.before {
+    /// min(0, g); `None` when the others were silent and no g is known.
+    fn gain_db(&self) -> Option<f64> {
+        let gain = match self.before {
             Before::FreshInstall | Before::Same(_) => 0.0,
             Before::Update { master } => position_db(master),
             Before::Changed(saved) => capped(saved.gain_db),
-        }
+        };
+        gain.is_finite().then_some(gain)
+    }
+
+    /// The old master was 0, so everything was silent.
+    fn all_silent_before(&self) -> bool {
+        matches!(self.before, Before::Update { .. }) && self.gain_db().is_none()
     }
 
     /// The row to fold, for an output whose row is folded now. At row 0 only
@@ -234,14 +251,19 @@ impl Arrival {
             arrives
                 && !self.folded
                 && !self.found.is_zero()
-                && (*row > 0.0 || self.gain_db() == f64::NEG_INFINITY)
+                && (*row > 0.0 || self.all_silent_before())
         })
     }
 
     /// D_t; −∞ is slider position 0.
     fn target_db(&self) -> Option<f64> {
-        self.folding_row()
-            .map(|row| self.found.db + self.gain_db() + position_db(row))
+        self.folding_row().map(|row| {
+            if self.all_silent_before() {
+                f64::NEG_INFINITY
+            } else {
+                self.found.db + self.gain_db().unwrap_or(0.0) + position_db(row)
+            }
+        })
     }
 
     /// What the host lowers the output's volume to before
@@ -251,7 +273,11 @@ impl Arrival {
         self.settle(None)?;
         match self.target_db()? {
             f64::NEG_INFINITY => Some(Lower::Zero),
-            target => (target < self.found.db - DB_SLACK).then_some(Lower::To(target)),
+            target => {
+                // Position 0 would silence the others too.
+                let target = target.max(self.lowest_db);
+                (target < self.found.db - DB_SLACK).then_some(Lower::To(target))
+            }
         }
     }
 
@@ -265,28 +291,20 @@ impl Arrival {
             k_db: gain - db,
             anchor_db: db,
         };
-        let offset = match self.before {
-            Before::FreshInstall => Offset::default(),
-            Before::Same(saved) => saved.offset,
-            _ if self.found.is_zero() => Offset::default(),
-            // Left up after an old master of 0: K = 0, so the others never come
-            // in above the slider's own level.
-            Before::Update { .. } if gain == f64::NEG_INFINITY && !level.is_zero() => {
-                Offset::default()
+        let offset = match (self.before, gain) {
+            (Before::FreshInstall, _) => Offset::default(),
+            (Before::Same(saved), _) => saved.offset,
+            (_, Some(gain)) if !level.is_zero() => at(gain, level.db),
+            (Before::Update { .. }, None) if level.is_zero() && !self.found.is_zero() => {
+                let row = self.folding_row().filter(|row| *row > 0.0);
+                at(0.0, self.found.db + row.map_or(0.0, position_db))
             }
-            Before::Update { .. } if gain == f64::NEG_INFINITY => at(
-                0.0,
-                self.found.db
-                    + self
-                        .folding_row()
-                        .filter(|row| *row > 0.0)
-                        .map_or(0.0, position_db),
-            ),
-            _ => at(gain, level.db),
+            // No level to keep: the others never come in above the slider's own.
+            _ => Offset::default(),
         };
         let held = match self.before {
             Before::FreshInstall => false,
-            Before::Update { .. } => gain == f64::NEG_INFINITY && !level.is_zero(),
+            Before::Update { .. } => gain.is_none() && !level.is_zero(),
             Before::Same(saved) => {
                 saved.silent && (saved.position - level.position).abs() <= POSITION_SLACK
             }
@@ -299,7 +317,10 @@ impl Arrival {
                 Some((master_for_gain(target - level.db) + ROUND_SLACK).floor())
             }
             (_, Some(_)) => (self.row != Some(0.0)).then_some(100.0),
-            _ => (!self.folded && self.row.is_none()).then_some(100.0),
+            _ => {
+                let first = !self.folded && (self.row.is_none() || self.found.is_zero());
+                (first && self.row != Some(0.0)).then_some(100.0)
+            }
         };
         let master = Master {
             model: MasterModel::SystemVolume,
@@ -308,10 +329,19 @@ impl Arrival {
             muted: false,
             held,
         };
-        (offset.k_db.is_finite() && offset.anchor_db.is_finite()).then_some(Settled {
+        let last = SavedMaster {
+            gain_db: match self.before {
+                Before::FreshInstall => f64::NEG_INFINITY,
+                Before::Update { .. } => gain.unwrap_or(f64::NEG_INFINITY),
+                Before::Same(saved) | Before::Changed(saved) => saved.gain_db,
+            },
+            ..SavedMaster::default()
+        };
+        let readable = |level: Level| level.is_zero() || level.db.is_finite();
+        (readable(self.found) && readable(level)).then_some(Settled {
             offset,
             held,
-            saved: master.saved(SavedMaster::default()),
+            saved: master.saved(last),
             row,
             notice: self.target_db().is_some()
                 && (level.is_zero() || level.db < self.found.db - DB_SLACK),
