@@ -110,6 +110,9 @@ class Host:
         self.ids = {"A": options.a, "B": options.b, "C": options.c}
         self.starts = 0
 
+    def play_again(self):
+        """Only Linux needs a new player per row."""
+
     def start_receiver(self):
         if not self.options.receiver:
             return
@@ -198,7 +201,8 @@ class Linux(Host):
                                     stdout=subprocess.PIPE)
             threading.Thread(target=record_pipe, args=(self.recordings[name], pipe.stdout, 48000, "f"),
                              daemon=True).start()
-        tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
+        self.tone = tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
+        self.player = None
         cycle = array.array("h", [round(32767 * TONE_PEAK * math.sin(2 * math.pi * (i // 2) / 48))
                                   for i in range(96)])
         with wave.open(tone, "wb") as out:
@@ -207,7 +211,14 @@ class Linux(Host):
             out.setframerate(48000)
             for _ in range(30 * 60):
                 out.writeframes(cycle.tobytes() * 1000)
-        subprocess.Popen(["pw-play", tone])
+        self.play_again()
+
+    def play_again(self):
+        """A new player per row: one outlived by AudioSync's own sink can stay silent."""
+        if self.player:
+            self.player.kill()
+            self.player.wait()
+        self.player = subprocess.Popen(["pw-play", self.tone])
 
     def pactl(self, *words):
         return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True).stdout.strip()
@@ -500,7 +511,7 @@ class Proof:
         found = {f"{name.lower()}_{tag}": host.played(name) for name in self.names}
         found[f"slider_{tag}"] = 100 * host.volume(host.default())
         found[f"a_volume_{tag}"] = 100 * host.volume(host.ids["A"])
-        found[f"master_{tag}"] = float((host.state() or {}).get("master_volume", -1))
+        found[f"master_{tag}"] = float(host.state()["master"]["volume"])
         return found
 
     def others(self):
@@ -515,8 +526,14 @@ class Proof:
             host.set_mute(host.ids[name], False)
             host.set_volume(host.ids[name], level)
         host.set_default(host.ids["A"])
-        host.set_mute(host.ids["A"], mute)
+        host.play_again()
         time.sleep(3)
+        heard = host.played("A")
+        # Without this a dead player would read as every speaker silent.
+        if volume > 0 and abs(heard - host.volume_db(host.ids["A"])) > 0.5:
+            raise RuntimeError(f"the tone plays at {heard:.2f} dB on the default output before AudioSync starts")
+        host.set_mute(host.ids["A"], mute)
+        time.sleep(1)
 
     def move(self, level=None, mute=None, step=False):
         """What the volume flyout or a key does: to the default output."""

@@ -71,7 +71,7 @@ Note "Scream enumerators: $(@(Get-Scream).Bus -join ', ')"
 if (@(Get-Scream).Bus -contains 'ROOT') { throw 'a Scream output is still ROOT, listed as virtual' }
 
 $rxDir = Split-Path -Parent $Rx
-docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2022 cmd | Out-Null
+docker run -d --name stranger-rx --isolation process -v "${rxDir}:C:\rx" -i mcr.microsoft.com/windows/nanoserver:ltsc2025 cmd | Out-Null
 if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
 $rxIp = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
 Note "receiver: stranger_rx in a container at $rxIp"

@@ -94,8 +94,8 @@ jobs:
 
   windows:
     name: Windows
-    # The image where the Scream cards and the receiver's container are known to work.
-    runs-on: windows-2022
+    # The released app refuses Server 2022 as older than Windows 11.
+    runs-on: windows-2025
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
