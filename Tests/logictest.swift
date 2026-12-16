@@ -21209,6 +21209,14 @@ do {
         }
         var outputs: [AudioDeviceID: Output] = [:]
         var volumeWrites = 0, muteWrites = 0
+        /// Writes answer at once and count only at `deliver`, as Core Audio may do.
+        var late = false
+        private var undelivered: [() -> Void] = []
+        func deliver() {
+            let due = undelivered
+            undelivered = []
+            due.forEach { $0() }
+        }
         private var listeners: [AudioDeviceID: [DeviceVolumeControl: () -> Void]] = [:]
         var listened: Set<AudioDeviceID> { Set(listeners.filter { !$0.value.isEmpty }.keys) }
 
@@ -21226,14 +21234,19 @@ do {
         func write(_ device: AudioDeviceID, _ control: DeviceVolumeControl, _ value: Double) -> OSStatus {
             if control.part == .volume { volumeWrites += 1 } else { muteWrites += 1 }
             guard outputs[device]?.refuses == false else { return OSStatus(kAudioHardwareIllegalOperationError) }
-            change(device) {
+            let edit = { (output: inout Output) in
                 if control.part == .mute {
-                    $0.muted = value > 0.5
-                } else if $0.channels[control.element] != nil {
-                    $0.channels[control.element] = value
+                    output.muted = value > 0.5
+                } else if output.channels[control.element] != nil {
+                    output.channels[control.element] = value
                 } else {
-                    $0.position = value
+                    output.position = value
                 }
+            }
+            if late {
+                undelivered.append { [unowned self] in self.change(device, edit) }
+            } else {
+                change(device, edit)
             }
             return OSStatus(kAudioHardwareNoError)
         }
@@ -21322,13 +21335,21 @@ do {
     func near(_ a: Double, _ b: Double) -> Bool { abs(a - b) < 0.01 }
 
     // covers: S493, S494, S502, S507 (the first start after the update, on the Mac)
-    for old in [27.0, 100] {
+    for (old, late) in [(27.0, false), (100, false), (27, true), (100, true)] {
         let mac = macWith(0.9)
+        mac.late = late
         let app = FakeApp(mac, rows: ["built-in": 60], inApp: old)
         app.master.follow(speakers)
         check(mac.volumeWrites == 0 && app.notices.isEmpty && near(app.master.shown, 90),
               "system master: before a start the master shows the Mac's volume and nothing is written", "\(app.master.shown)")
         app.master.start(speakers)
+        if late {
+            check(near(app.others, old) && near(app.master.position(for: "built-in"), old) && app.rows["built-in"] == 60
+                    && app.notices.isEmpty,
+                  "system master: at master \(Int(old)) every speaker keeps its gain until the output shows the lower volume",
+                  "\(app.others) \(app.rows)")
+            mac.deliver()
+        }
         let now = mac.outputs[41]?.position ?? 0
         check(near(-64.5 * (1 - now), -6.45 + db(old) + db(60)) && mac.volumeWrites == 1 && app.rows["built-in"] == 100,
               "system master: the first start after the update at master \(Int(old)) lowers the Mac's volume once by the master and its row, which becomes 100",
@@ -21357,11 +21378,15 @@ do {
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)
-    do {
+    for late in [false, true] {
         let mac = macWith(0.5)
+        mac.late = late
         let app = FakeApp(mac, rows: ["built-in": 100], inApp: 100)
         app.master.start(speakers)
-        check(app.master.set(30, by: .slider) && mac.outputs[41]?.position == 0.3 && near(app.master.shown, 30)
+        let took = app.master.set(30, by: .slider)
+        check(near(app.master.shown, 30), "system master: the slider stays where it was put", "\(app.master.shown)")
+        mac.deliver()
+        check(took && mac.outputs[41]?.position == 0.3 && near(app.master.shown, 30)
                 && near(app.others, position(-64.5 * 0.2)),
               "system master: the slider moves the Mac's volume, and the others by the same dB", "\(app.others)")
         mac.outputs[41]?.refuses = true
@@ -21607,6 +21632,64 @@ do {
         let panel = (try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? ""
         check(panel.contains("didSet { if masterOutput == nil { masterUnmute.moved(master) } }"),
               "master mute: the level AudioSync's own master unmutes to never learns the Mac's volume")
+    }
+
+    // covers: S502 (a fold the output shows late)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.timeOut()
+        check(near(app.others, 27) && (app.rows["built-in"] ?? 100) < 17,
+              "system master: an output that shows nothing for a while keeps the rest on its row", "\(app.rows) \(app.others)")
+        mac.deliver()
+        check(near(app.others, 27) && app.rows["built-in"] == 100 && app.notices.count == 1 && mac.volumeWrites == 1,
+              "system master: and when the lower volume shows after all, it is AudioSync's own and lowers nothing twice",
+              "\(app.rows) \(app.others)")
+        let now = mac.outputs[41]?.position ?? 0
+        mac.change(41) { $0.position = now + 10 / 64.5 }
+        check(near(app.others, position(db(27) + 10)), "system master: the next move is the user's", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(app.master.set(50, by: .slider) && near(app.master.shown, 50),
+              "system master: a move before the lower volume shows waits for it", "\(app.master.shown)")
+        mac.deliver()
+        mac.deliver()
+        check(mac.outputs[41]?.position == 0.5 && near(app.others, position(db(27) - 32.25 + 6.45 - db(27) - db(60))),
+              "system master: and then carries the others from there", "\(app.others)")
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.master.stop()
+        mac.deliver()
+        app.timeOut()
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && near(app.others, 27) && app.rows["built-in"] == 100,
+              "system master: a stop before the lower volume shows doesn't lower it again at the next start",
+              "\(mac.volumeWrites) \(app.others)")
+        let moved = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 27)
+        moved.mac.late = true
+        moved.master.start(speakers)
+        moved.master.follow(headphones)
+        moved.mac.deliver()
+        moved.timeOut()
+        check(near(moved.others, 27) && moved.rows["built-in"] == 100,
+              "system master: nor does a change of the default output before it shows", "\(moved.others) \(moved.rows)")
+    }
+    do {
+        let mac = macWith(0)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        check(near(app.master.firstRow(of: nil) ?? 0, 100), "system master: at 0 a new speaker's row makes up for the old master")
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)
