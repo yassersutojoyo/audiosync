@@ -84,6 +84,9 @@ impl StoredMaster {
     }
 }
 
+/// Writes the master and the default output's row to the settings file.
+pub type FoldSaver = Box<dyn FnMut(&StoredMaster, f64) -> Result<(), String> + Send>;
+
 /// Why speakers are silent at the master's doing, the first that applies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum MasterSilence {

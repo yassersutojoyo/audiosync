@@ -14,7 +14,7 @@ use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
 use crate::audio::system_master::{
-    MasterNotice, MasterSilence, MasterView, StoredMaster, UnmuteLevels,
+    FoldSaver, MasterNotice, MasterSilence, MasterView, StoredMaster, UnmuteLevels,
 };
 use std::time::{Duration, Instant};
 
@@ -112,6 +112,9 @@ pub(super) struct SystemMaster {
     before_swap: Option<(SavedMaster, Duration)>,
     /// The port changed, and its volume may still follow.
     port_swapped: Option<Duration>,
+    /// Keeps a fold on disk at once, so an app killed before the next save
+    /// doesn't fold again (S502).
+    pub(super) fold_saver: Option<FoldSaver>,
 }
 
 impl Default for SystemMaster {
@@ -131,6 +134,7 @@ impl Default for SystemMaster {
             port: None,
             before_swap: None,
             port_swapped: None,
+            fold_saver: None,
         }
     }
 }

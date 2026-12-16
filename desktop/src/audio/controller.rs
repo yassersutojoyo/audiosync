@@ -111,7 +111,7 @@ use super::render::{Stall, StallSign, WakeCounts};
 use super::routing::{
     self, Captured, DirectPath, DirectReason, EndpointAudio, EndpointVolume, PlayedOn,
 };
-use super::system_master::{MasterView, StoredMaster};
+use super::system_master::{FoldSaver, MasterView, StoredMaster};
 use crate::debug_log::DebugLog;
 use crate::now_playing_card::Transport;
 
@@ -1536,6 +1536,11 @@ impl<D: Driver> Controller<D> {
         }
         self.default_output = Some((endpoints, store));
         self.put_back_stand_in();
+    }
+
+    /// Has a fold of the master saved by `saver` right after its write (S502).
+    pub fn set_fold_saver(&mut self, saver: FoldSaver) {
+        self.system_master.fold_saver = Some(saver);
     }
 
     /// Leaves Windows' default output, apps' outputs and the outputs' own

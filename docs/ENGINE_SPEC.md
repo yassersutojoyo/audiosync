@@ -4850,6 +4850,7 @@ The Mac (logic suite):
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
+| audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_silent_computer_stays_silent_when_its_speaker_is_unplugged_and_comes_back (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
 | a_computer_silenced_while_its_speaker_is_unplugged_keeps_the_others_silent_once_it_is_back (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |

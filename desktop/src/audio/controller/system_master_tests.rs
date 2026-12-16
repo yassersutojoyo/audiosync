@@ -5,7 +5,7 @@ use audiosync_core::policy::system_volume::{
     LATE_WRITE, Level, Master, MasterModel, Offset, master_for_gain, position_db,
 };
 use audiosync_core::volume::gain_for_position;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::audio::backend::{AudioBackend, BackendError, OutputKind, SourceId};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
@@ -825,6 +825,80 @@ fn another_jack_between_sessions_keeps_the_others_at_their_last_gain() {
     near(gain_db(&backend, DESK), heard);
 }
 
+/// What the last fold left on disk: the master and the speakers' row.
+type Disk = Arc<Mutex<Option<(StoredMaster, f64)>>>;
+
+fn save_folds_on(backend: &mut MockBackend) -> Disk {
+    let disk = Disk::default();
+    let saved = disk.clone();
+    backend.set_fold_saver(Box::new(move |master, row| {
+        *saved.lock().unwrap() = Some((master.clone(), row));
+        Ok(())
+    }));
+    disk
+}
+
+/// AudioSync killed and started again on the same outputs, with what it
+/// wrote last through and `saved` as the speakers' part of the settings file,
+/// or all it would have saved. Nothing is listed yet.
+fn relaunched(
+    old: &mut MockBackend,
+    default: &str,
+    saved: Option<(StoredMaster, f64)>,
+) -> MockBackend {
+    while old.apply_late_write() {}
+    let (stored, row) = match saved {
+        Some((stored, row)) => (Some(stored), row),
+        None => (old.stored_master(), old.policy.settings(SPEAKERS).volume),
+    };
+    let mut backend = MockBackend::empty();
+    backend.set_stored_master(stored);
+    backend.set_master_volume(old.in_app_master());
+    backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+    backend.connect_output(DESK, "Desk");
+    backend.connect_output(HEADSET, "Headset");
+    backend.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+    backend.set_default_output(default);
+    for id in [SPEAKERS, HEADSET, CABLE] {
+        let (level, muted) = volume(old, id);
+        backend.set_output_level(id, level);
+        backend.mute_output(id, muted);
+    }
+    backend.set_output_volume(SPEAKERS, row);
+    backend.set_output_enabled(SPEAKERS, true).unwrap();
+    backend.set_output_enabled(DESK, true).unwrap();
+    backend
+}
+
+// covers: S502
+#[test]
+fn audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch() {
+    for late in [false, true] {
+        let mut backend = updated(50.0);
+        backend.connect_output(HEADSET, "Headset");
+        let disk = save_folds_on(&mut backend);
+        if late {
+            backend.delay_volume_writes();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let saved = disk.lock().unwrap().take();
+        let saved = saved.expect("the fold is saved at once");
+        let heard = gain_db(&backend, DESK);
+        let mut next = relaunched(&mut backend, SPEAKERS, Some(saved));
+        next.read_decibels(false);
+        let folded = level(&mut next, SPEAKERS);
+        assert!(folded < 0.4, "{folded}");
+        next.list_outputs().unwrap();
+        next.start(&SourceId::WholeSystem).unwrap();
+        next.poll();
+        near(level(&mut next, SPEAKERS), folded);
+        // The device rounded the write down after the save.
+        let apart = heard - gain_db(&next, DESK);
+        assert!((-0.02..1.0).contains(&apart), "late {late}: {apart}");
+        near(next.policy.settings(SPEAKERS).volume, 100.0);
+    }
+}
+
 // covers: S496
 #[test]
 fn a_move_the_speaker_refuses_mid_stream_reaches_it_at_the_next_check() {
@@ -1059,7 +1133,11 @@ const ROUNDED: f32 = 0.006;
 struct Walk {
     backend: MockBackend,
     random: Random,
+    untagged: bool,
+    /// The default endpoints and the record on disk, with a stand-in.
     fake: Option<Shared<Fake>>,
+    store: Option<Shared<Store>>,
+    disk: Disk,
     late: bool,
     /// How long the oldest write may have waited, in ms.
     waited: u64,
@@ -1103,7 +1181,8 @@ impl Walk {
         backend.set_output_level(SPEAKERS, 0.7);
         backend.set_default_output(SPEAKERS);
         backend.list_outputs().unwrap();
-        let fake = mirrored.then(|| with_stand_in(&mut backend).0);
+        let (fake, store) = mirrored.then(|| with_stand_in(&mut backend)).unzip();
+        let disk = save_folds_on(&mut backend);
         if late {
             backend.delay_volume_writes();
         }
@@ -1111,7 +1190,10 @@ impl Walk {
             writes: backend.volume_record().writes().len(),
             backend,
             random,
+            untagged,
             fake,
+            store,
+            disk,
             late,
             waited: 0,
             streams: false,
@@ -1161,7 +1243,8 @@ impl Walk {
         let (left, before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        match self.random.below(15) {
+        self.disk.lock().unwrap().take();
+        match self.random.below(16) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
                 if self.folding.is_none() {
@@ -1289,6 +1372,10 @@ impl Walk {
                 arrived = true;
             }
             12 if self.streams => self.refuses_writes(),
+            13 => {
+                self.lands();
+                self.is_killed(None);
+            }
             _ => {
                 self.steps.push("a late write shows".to_owned());
                 self.backend.apply_late_write();
@@ -1303,6 +1390,47 @@ impl Walk {
             self.arrives(fold.or(jack));
         }
         self.check();
+        let saved = self.disk.lock().unwrap().take();
+        if saved.is_some() && self.random.coin() {
+            self.is_killed(saved);
+        }
+    }
+
+    /// AudioSync is killed, with the fold's save or all of it on disk, and
+    /// starts again.
+    fn is_killed(&mut self, saved: Option<(StoredMaster, f64)>) {
+        // The balance of channels all at 0 is nowhere but in AudioSync.
+        if self.unplugged || level(&mut self.backend, SPEAKERS) == 0.0 {
+            return;
+        }
+        self.steps.push("AudioSync is killed".to_owned());
+        let mut backend = relaunched(&mut self.backend, self.default, saved);
+        backend.read_decibels(self.untagged);
+        for id in [SPEAKERS, HEADSET] {
+            backend.round_volume_writes(id, STEP_DB);
+        }
+        plug(&mut backend, JACKS[self.jack]);
+        if let Some(channels) = self.backend.channels(SPEAKERS) {
+            backend.split_channels(SPEAKERS, &channels);
+        }
+        if let (Some(fake), Some(store)) = (&self.fake, &self.store) {
+            backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
+        }
+        backend.list_outputs().unwrap();
+        self.disk = save_folds_on(&mut backend);
+        if self.late {
+            backend.delay_volume_writes();
+        }
+        self.backend = backend;
+        self.writes = self.backend.volume_record().writes().len();
+        if self.streams || self.last.is_some() {
+            self.last = Some(self.place());
+        }
+        self.streams = false;
+        self.folding = None;
+        self.waited = 0;
+        self.wanted = volume(&mut self.backend, self.default);
+        self.note();
     }
 
     /// The default output is about to go, or its jack to change.
