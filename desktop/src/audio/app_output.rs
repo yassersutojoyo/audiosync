@@ -89,12 +89,30 @@ pub fn now_secs() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
+/// How long S474's guard waits for a closed app after its move.
+const WAIT_SECS: u64 = 30 * 24 * 60 * 60;
+
 impl Previous {
+    pub fn awaited(&self) -> bool {
+        now_secs().saturating_sub(self.recorded) < WAIT_SECS
+    }
+
+    /// Whether the app was uninstalled: its file is gone from a drive that
+    /// is there. A Store app's update replaces its folder, so it never counts.
+    pub fn uninstalled(&self) -> bool {
+        let path = Path::new(&self.path);
+        matches!(path.try_exists(), Ok(false))
+            && path.ancestors().last().is_some_and(Path::exists)
+            && !self.path.to_ascii_lowercase().contains(r"\windowsapps\")
+    }
+
     /// Whether `process` runs this app: the recorded executable, or where
-    /// that isn't known or an update replaced it, one with its file name.
+    /// either path isn't known or an update replaced it, one with its file
+    /// name.
     pub fn runs_as(&self, process: &Process) -> bool {
         self.exe == process.exe
             && (self.path.is_empty()
+                || process.path.is_empty()
                 || self.path.eq_ignore_ascii_case(&process.path)
                 || !Path::new(&self.path).exists())
     }
@@ -377,6 +395,11 @@ impl AppRedirect {
             return Vec::new();
         };
         let mut lines = Vec::new();
+        for app in record.apps.iter_mut().chain(&mut record.calls) {
+            if app.recorded == 0 {
+                app.recorded = now_secs();
+            }
+        }
         let silent = record.silent.clone();
         record
             .apps
@@ -471,9 +494,10 @@ impl AppRedirect {
     }
 }
 
-/// Puts `app` back through its `running` processes, trying them in order
-/// until one answers, for each role still reading `target`; true keeps it
-/// in the record.
+/// Puts `app` back through one of its `running` processes, for each role
+/// still reading `target`; true keeps it in the record. One that reads
+/// `target` goes first, since another program may have the same file name,
+/// then the first that answers.
 fn put_back(
     endpoints: &mut dyn AppEndpoints,
     app: &Previous,
@@ -481,20 +505,28 @@ fn put_back(
     running: &[Process],
     lines: &mut Vec<String>,
 ) -> bool {
-    let mut tried = running.iter().filter(|process| app.runs_as(process));
-    let Some(mut process) = tried.next() else {
+    let matching = || running.iter().filter(|process| app.runs_as(process));
+    let Some(first) = matching().next() else {
+        if app.uninstalled() {
+            lines.push(format!("app output: {} was uninstalled", app.exe));
+            return false;
+        }
         lines.push(format!(
             "app output: {} isn't running, it is put back when it runs again",
             app.exe
         ));
         return true;
     };
-    while endpoints.app_default(process.pid, Role::Console).is_err() {
-        match tried.next() {
-            Some(next) => process = next,
-            None => break,
-        }
-    }
+    let on_target = matching().find(|process| {
+        ROLES.iter().any(|&role| {
+            endpoints
+                .app_default(process.pid, role)
+                .is_ok_and(|now| now == target)
+        })
+    });
+    let process = on_target
+        .or_else(|| matching().find(|p| endpoints.app_default(p.pid, Role::Console).is_ok()))
+        .unwrap_or(first);
     let mut kept = false;
     for role in ROLES {
         match endpoints.app_default(process.pid, role) {

@@ -1550,20 +1550,23 @@ impl<D: Driver> Controller<D> {
         self.restore_guard = Some(keep);
     }
 
-    /// For S474's guard: puts the recorded apps back once one runs; true
-    /// while any is still recorded.
+    /// For S474's guard: puts the recorded apps back once one runs and drops
+    /// an uninstalled one; true while one is still worth waiting for.
     pub fn retry_recorded_apps(&mut self) -> bool {
         let Some(record) = self.app_redirect.record() else {
             return false;
         };
         let opened = self.driver.processes().is_ok_and(|table| {
             let mut recorded = record.apps.iter().chain(&record.calls);
-            recorded.any(|app| table.running(&app.exe).next().is_some())
+            recorded.any(|app| table.running(&app.exe).next().is_some() || app.uninstalled())
         });
         if opened {
             self.restore_apps("");
         }
-        self.app_redirect.record().is_some()
+        self.app_redirect.record().is_some_and(|record| {
+            let mut recorded = record.apps.iter().chain(&record.calls);
+            recorded.any(|app| app.awaited())
+        })
     }
 
     /// The running processes of each executable `record` holds, those with

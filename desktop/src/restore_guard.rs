@@ -99,7 +99,7 @@ pub trait Records {
     fn on_disk(&mut self) -> bool;
     fn restore(&mut self);
     /// Puts back a moved app that was closed, once it runs again; true
-    /// while one is still recorded.
+    /// while one is still worth waiting for.
     fn retry_apps(&mut self) -> bool;
 }
 
@@ -197,6 +197,14 @@ impl<S> WithSignIn<S> {
         )
     }
 
+    // An entry an earlier version wrote runs a restore that doesn't wait.
+    fn loaded<R>(&mut self, record: Result<Option<R>, String>) -> Result<Option<R>, String> {
+        if matches!(record, Ok(Some(_))) {
+            self.entry.write();
+        }
+        record
+    }
+
     fn saved(
         &mut self,
         writes: bool,
@@ -215,7 +223,8 @@ impl<S> WithSignIn<S> {
 
 impl<S: RecordStore> RecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<Record>, String> {
-        self.store.load()
+        let record = self.store.load();
+        self.loaded(record)
     }
 
     fn save(&mut self, record: Option<&Record>) -> Result<(), String> {
@@ -225,7 +234,8 @@ impl<S: RecordStore> RecordStore for WithSignIn<S> {
 
 impl<S: AppRecordStore> AppRecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<AppRecord>, String> {
-        self.store.load()
+        let record = self.store.load();
+        self.loaded(record)
     }
 
     fn save(&mut self, record: Option<&AppRecord>) -> Result<(), String> {
