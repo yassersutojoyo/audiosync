@@ -4858,6 +4858,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | system master: and the next move brings them back | S506 |
 | system master: headphones in the jack of a Mac at 0 leave the others silent, N | S506 |
 | system master: an output at 0 plugged in again above 0 leaves the others silent | S506 |
+| system master: a move, then N, then the jack within half a second leaves the others silent | S506 |
+| system master: and the next move after it brings them back | S506 |
+| system master: an output moved and muted while nothing plays, left for N and back, keeps the others silent | S506 |
 | system master: headphones in the jack of a muted Mac leave the others silent, N | S506 |
 | system master: AudioSync killed before the lower volume shows doesn't lower it again at the next launch | S502 |
 | system master: in N random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays | S493, S500, S502, S506 |

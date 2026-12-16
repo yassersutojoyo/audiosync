@@ -21572,6 +21572,50 @@ do {
         app.master.follow(SystemMaster.Output(uid: "built-in", device: 77))
         check(app.others == 0, "system master: an output at 0 plugged in again above 0 leaves the others silent", "\(app.others)")
     }
+    for silence in ["muted", "at 0"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        mac.change(41) { $0.position = 0.6 }
+        mac.change(41) { if silence == "muted" { $0.muted = true } else { $0.position = 0 } }
+        mac.change(41) { $0.source = 2 }
+        mac.change(41) { $0.position = 0.3; $0.muted = false }
+        app.timeOut()
+        check(app.others == 0, "system master: a move, then \(silence), then the jack within half a second leaves the others silent",
+              "\(app.others)")
+        mac.change(41) { $0.position = 0.4 }
+        check(app.others > 0, "system master: and the next move after it brings them back", "\(app.others)")
+    }
+    for way in ["another output", "the jack, source first", "the jack, volume first"] {
+        let mac = macWith(0.5)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(inside)
+        app.master.stop()
+        mac.change(41) { $0.position = 0.3 }
+        mac.change(41) { $0.muted = true }
+        app.timeOut()
+        switch way {
+        case "another output": app.master.follow(headphones)
+        case "the jack, source first":
+            mac.change(41) { $0.source = 2 }
+            mac.change(41) { $0.position = 0.6; $0.muted = false }
+        default:
+            mac.change(41) { $0.position = 0.6; $0.muted = false }
+            mac.change(41) { $0.source = 2 }
+        }
+        app.timeOut()
+        mac.outputs[41]?.position = 0.3
+        mac.outputs[41]?.muted = false
+        mac.outputs[41]?.source = 1
+        app.master.follow(inside)
+        app.timeOut()
+        app.master.start(inside)
+        check(app.others == 0, "system master: an output moved and muted while nothing plays, left for \(way) and back, keeps the others silent",
+              "\(app.others)")
+    }
     for order in ["source first", "mute first", "both at once"] {
         let mac = macWith(0.5)
         mac.outputs[41]?.source = 1
@@ -21973,7 +22017,7 @@ do {
             var queued: Move?
             /// The most the default output may play at until the next move, in dB.
             var ceiling: Double?
-            var (sinceUnmute, sinceJack) = (10.0, 10.0)
+            var (sinceUnmute, sinceJack, sinceMove) = (10.0, 10.0, 10.0)
             var unplugged: [String: FakeMac.Output] = [:]
 
             init(seed: UInt64) {
@@ -22083,7 +22127,13 @@ do {
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
             func leave() {
-                defer { if isSilent { kept?.silent = true } }
+                let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
+                defer {
+                    if isSilent {
+                        kept?.silent = true
+                        if let restedAt { kept?.position = restedAt }
+                    }
+                }
                 queued = nil
                 guard let fold = pending else { return }
                 left[key] = fold
@@ -22157,8 +22207,9 @@ do {
             // The events.
             func perform(_ name: String, _ allowed: Writes, _ run: () -> Void) -> ArraySlice<(from: Double, to: Double)> {
                 steps.append(name)
-                let (before, wasSilent) = (mac.written.count, isSilent)
+                let (before, wasSilent, found) = (mac.written.count, isSilent, levels)
                 run()
+                if levels != found { sinceMove = 0 }
                 if wasSilent, !isSilent { sinceUnmute = 0 }
                 ages += Array(repeating: 0, count: max(0, mac.waiting - ages.count))
                 let wrote = mac.written[before...]
@@ -22212,6 +22263,7 @@ do {
                     ages = ages.map { $0 + 0.25 }
                     sinceUnmute += 0.25
                     sinceJack += 0.25
+                    sinceMove += 0.25
                     if losesWrites, ages.first ?? 0 >= 2.5 {
                         mac.lose()
                         ages = []
@@ -22324,8 +22376,9 @@ do {
             func kill() {
                 steps.append("kill")
                 let wasSilent = isSilent
-                let silent = kept?.silent
+                let (silent, position) = (kept?.silent, pending == nil ? kept?.position : nil)
                 leave()
+                if let position { kept?.position = position }
                 if wasSilent, let silent { kept?.silent = silent }
                 if kept?.gain == -.infinity {
                     kept?.gain = nil
@@ -22384,7 +22437,7 @@ do {
                 let isNear = { (position: Double) -> Bool in abs(position - next) < 0.04 }
                 var looksAsked = mac.waiting > 0 && next < level && isNear(app.master.shown / 100)
                 if let pending, isNear(mean(pending.wanted)) { looksAsked = true }
-                if order == 3 || same() || looksAsked {
+                if (order == 3 && (sinceMove < 0.75 || mac.waiting > 0)) || same() || looksAsked {
                     land(.max)
                     pass(0.75)
                 }
