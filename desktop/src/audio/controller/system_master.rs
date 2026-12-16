@@ -835,7 +835,12 @@ impl<D: Driver> Controller<D> {
                 state.in_app = master_for_gain(saved.gain_db);
             }
         }
-        let position = state.in_app / 100.0;
+        // A computer at 0 stays there, so the next step up is a quiet one.
+        let position = if zero && heard.stand_in.is_some() {
+            0.0
+        } else {
+            state.in_app / 100.0
+        };
         let mut stored = state.stored.take().unwrap_or_default();
         stored.output = Some(heard.output.clone());
         stored.port.clone_from(&state.port);
