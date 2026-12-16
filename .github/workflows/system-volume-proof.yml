@@ -114,13 +114,14 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"9","take":1,"cards":1},{"rows":"9","take":2,"cards":1},
-          {"rows":"8b","take":1,"cards":2},{"rows":"8b","take":2,"cards":2},{"rows":"8b","take":3,"cards":2,"only":true},
-          {"rows":"8d","take":1,"cards":2},{"rows":"8d","take":2,"cards":2},{"rows":"8d","take":3,"cards":2,"only":true}]') }}
+          {"rows":"10","take":1,"cards":1,"old":true},{"rows":"10","take":2,"cards":1,"old":true},
+          {"rows":"10","take":3,"cards":1,"old":true},{"rows":"10","take":4,"cards":1},
+          {"rows":"10","take":5,"cards":1},{"rows":"10","take":6,"cards":1}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}
       ONLY_RECEIVER: ${{ matrix.only || false }}
+      OLD_FRONT: ${{ matrix.old || false }}
     permissions:
       actions: read
       contents: read

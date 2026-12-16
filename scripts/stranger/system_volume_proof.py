@@ -183,7 +183,9 @@ class Host:
             json.dump(settings, out)
 
     def launch(self, receiver_row=100):
-        env = dict(os.environ, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
+        # A dump of the app may be uploaded; the job's tokens stay out of it.
+        mine = {key: value for key, value in os.environ.items() if not key.startswith(("GH_", "ACTIONS_"))}
+        env = dict(mine, AUDIOSYNC_DEBUG="1", AUDIOSYNC_WEB_REMOTE="1", AUDIOSYNC_WEB_REMOTE_PORT=str(PORT))
         self.starts += 1
         if os.path.exists(self.log):
             os.remove(self.log)
@@ -659,8 +661,9 @@ def make_windows():
 
         def quit_as_a_person(self):
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_quit.ps1")
-            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid)], capture_output=True,
-                                  text=True, timeout=90)
+            old = ["-OldFront"] if os.environ.get("OLD_FRONT") == "true" else []
+            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid), self.options.work, *old],
+                                  capture_output=True, text=True, timeout=150)
             print(done.stdout.strip(), done.stderr.strip(), flush=True)
             if done.returncode:
                 self.end_app()
@@ -1220,6 +1223,36 @@ class Proof:
         first = host.player_moves[0][0] - offset if host.player_moves else math.nan
         return {"open_to_sound_ms": 1000 * (heard - first), "start_to_sound_ms": 1000 * (heard - started)}
 
+    def stream_one_app(self, exe):
+        """The source set to the player alone, under this executable, and AudioSync started."""
+        host = self.host
+        path = os.path.join(host.data, "settings.json")
+        with open(path, encoding="utf-8") as file:
+            settings = json.load(file)
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(settings | {"source": {"kind": "app", "executable": exe, "name": exe}}, out)
+        host.launch()
+        return path
+
+    def quit_round(self):
+        """The steps of the round whose Ctrl+Q failed, up to the quit; the quit script tells what it saw."""
+        host = self.host
+        self.round += 1
+        exe = f"proofplayer{self.round}.exe"
+        host.player_of_its_own(exe)
+        self.set_up(0.7)
+        self.stream_one_app(exe)
+        host.player.kill()
+        host.player.wait(10)
+        time.sleep(3)
+        ended = host.quit_as_a_person()
+        with open(host.log, encoding="utf-8", errors="replace") as log:
+            for line in log:
+                if any(word in line for word in ("main window", "event loop", "AudioSync quits")):
+                    print(f"QUIT app {line[:160].rstrip()}", flush=True)
+        shutil.copy(host.log, os.path.join(host.options.work, f"app-10-quit-{self.round:02}.log"))
+        self.row(f"10-quit-{self.round:02}", [("by_the_key", ended == "ctrl-q")], ended_by=ended)
+
     def closed_before_audiosync(self):
         """One app streams; it is closed, AudioSync is quit, and the app is opened again."""
         host, a = self.host, self.host.ids["A"]
@@ -1231,12 +1264,7 @@ class Proof:
         host.player.wait(10)
         time.sleep(1)
         steps = {f"usual_{key}": ms for key, ms in self.opened().items()}
-        path = os.path.join(host.data, "settings.json")
-        with open(path, encoding="utf-8") as file:
-            settings = json.load(file)
-        with open(path, "w", encoding="utf-8") as out:
-            json.dump(settings | {"source": {"kind": "app", "executable": exe, "name": exe}}, out)
-        host.launch()
+        path = self.stream_one_app(exe)
         steps.update(self.levels("on"))
         steps["app_plays_on"] = host.label(host.player_moved[1])
         self.line(f"PLAYING {host.playing()}")
@@ -1347,6 +1375,7 @@ class Proof:
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
                  "9": [[self.closed_before_audiosync]] * 5,
+                 "10": [[self.quit_round]] * 12,
                  "8": [[self.started_beside_another], [self.started_through_another_beside_one],
                        [self.started_by_a_player], [self.started_through_another]]}
         for steps in (steps for row in rows for steps in plans[row]):
