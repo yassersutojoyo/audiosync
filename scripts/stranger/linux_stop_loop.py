@@ -10,7 +10,7 @@ that isn't heard leaves a dump of the whole graph and its own stack, and one tha
 ended is started again, so each check is of a live player.
 
   linux_stop_loop.py --work DIR [--app EXE] [--loops 60] [--players pw-play,paplay,mpv,aplay,gst]
-                     [--receiver COMMAND] [--player-debug]
+                     [--receiver COMMAND] [--control capture+outputs] [--player-debug]
 
 Without --app nothing but the default output moves, between a real output and
 a null sink, as AudioSync moves it: the control that rules AudioSync in or
@@ -92,6 +92,7 @@ class Loop:
         self.counts = {}
         self.silent = {}
         self.died = {}
+        self.parts = []
         for name in options.players.split(","):
             self.players[name] = self.play(name)
 
@@ -264,7 +265,7 @@ class Loop:
 
     def switch(self, on):
         if not self.options.app:
-            self.set_default(CONTROL_SINK if on else self.real)
+            self.control(on)
             return
         wait("the Streaming switch", 30, self.switch_node).get_action_iface().do_action(0)
         deadline = time.monotonic() + 15
@@ -272,6 +273,45 @@ class Loop:
             if time.monotonic() > deadline:
                 raise SystemExit(f"streaming did not go {'on' if on else 'off'}")
             time.sleep(0.05)
+
+    def control(self, on):
+        """Moves the default as AudioSync does, with the parts --control names beside it."""
+        parts = self.options.control
+        if not on:
+            for process in self.parts:
+                process.kill()
+                process.wait(5)
+            self.parts = []
+            time.sleep(0.02)
+            self.set_default(self.real)
+            return
+        if "capture" not in parts and "direct" not in parts and "outputs" not in parts:
+            self.set_default(CONTROL_SINK)
+            return
+        self.set_default(CONTROL_SINK)
+        if "capture" in parts or "direct" in parts:
+            target = "0" if "direct" in parts else CONTROL_SINK
+            self.parts.append(subprocess.Popen(
+                ["pw-record", "--target", target, "--latency", "1024", "--channels", "2", "--rate", "48000", "-P",
+                 "{ node.name=control-capture stream.capture.sink=true node.passive=true }",
+                 os.path.join(os.environ["TMPDIR"], "capture.wav")]))
+        if "direct" in parts:
+            # The player's own links into the capture, as AudioSync makes them until the player is in the new default.
+            for _ in range(50):
+                if "control-capture" in run("pw-link", "-i"):
+                    break
+                time.sleep(0.005)
+            for side in ("FL", "FR"):
+                run("pw-link", "-L", f"pw-play:output_{side}", f"control-capture:input_{side}")
+            time.sleep(0.1)
+            for side in ("FL", "FR"):
+                run("pw-link", "-L", f"{CONTROL_SINK}:monitor_{side}", f"control-capture:input_{side}")
+                run("pw-link", "-d", f"pw-play:output_{side}", f"control-capture:input_{side}")
+        if "outputs" in parts:
+            for sink in SINKS[:2]:
+                self.parts.append(subprocess.Popen(
+                    ["pw-play", "--target", sink, "--latency", "1024", "-P", f"{{ node.name=control-{sink} }}",
+                     os.path.join(os.environ["TMPDIR"], "pw-play.wav")]))
 
     def quit(self):
         if self.app and self.app.poll() is None:
@@ -329,6 +369,7 @@ def main():
     parser.add_argument("--players", default="pw-play,paplay,mpv,aplay,gst")
     parser.add_argument("--loops", type=int, default=60)
     parser.add_argument("--minutes", type=float, default=25)
+    parser.add_argument("--control", default="", help="capture, direct, outputs, joined by +")
     parser.add_argument("--player-debug", action="store_true")
     options = parser.parse_args()
     receiver = None

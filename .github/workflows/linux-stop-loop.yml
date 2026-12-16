@@ -16,10 +16,6 @@ on:
         description: Stranger run whose package is measured (kept one day)
         required: true
 
-concurrency:
-  group: linux-stop-loop.yml-${{ github.ref }}
-  cancel-in-progress: true
-
 permissions:
   actions: read
   contents: read
@@ -33,13 +29,13 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arm: app-pwplay, app: true, options: --players pw-play }
-          - { arm: app-all-1, app: true, options: '' }
-          - { arm: app-all-2, app: true, options: '' }
-          - { arm: app-all-receiver, app: true, receiver: true, options: '' }
-          - { arm: app-others, app: true, options: '--players paplay,mpv,aplay,gst' }
-          - { arm: control-all, options: --loops 200 }
-          - { arm: control-pwplay, options: --loops 200 --players pw-play }
+          - { arm: app-pwplay, app: true, options: --players pw-play --loops 30 }
+          - { arm: control-priority, options: --players pw-play --loops 80, priority: '0' }
+          - { arm: control-capture, options: --players pw-play --loops 80 --control capture }
+          - { arm: control-priority-capture, options: --players pw-play --loops 80 --control capture, priority: '0' }
+          - { arm: control-direct, options: --players pw-play --loops 80 --control direct, priority: '0' }
+          - { arm: control-outputs, options: --players pw-play --loops 80 --control outputs, priority: '0' }
+          - { arm: control-all, options: --players pw-play --loops 80 --control direct+outputs, priority: '0' }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -72,6 +68,7 @@ jobs:
         timeout-minutes: 32
         env:
           WP_DEBUG: ${{ matrix.debug }}
+          CONTROL_PRIORITY: ${{ matrix.priority }}
         run: |
           rx=-
           [ "${{ matrix.receiver }}" != true ] || rx=airplay/target/release/examples/stranger_rx

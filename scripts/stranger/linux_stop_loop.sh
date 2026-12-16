@@ -6,8 +6,10 @@
 #
 #   scripts/stranger/linux_stop_loop.sh <work folder> <sni_watcher_stub or -> <stranger_rx or -> [linux_stop_loop.py options]
 #
-# WP_DEBUG, when set, is WirePlumber's log setting.
+# WP_DEBUG, when set, is WirePlumber's log setting; CONTROL_PRIORITY=0 gives
+# the control's sink the priorities AudioSync gives its own.
 set -euo pipefail
+CONTROL_PRIORITY=${CONTROL_PRIORITY:-}
 [ "${GITHUB_ACTIONS:-}" = true ] || { echo "$0 moves the default output: CI runners only" >&2; exit 2; }
 
 self=$(realpath "$0")
@@ -45,7 +47,10 @@ pipewire-pulse > "$work/pipewire-pulse.out" 2>&1 &
 pids+=($!)
 sleep 1
 for name in proof-speakers proof-second proof-headphones control-silent; do
-  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name node.description=\"$name\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }" > /dev/null
+  more=
+  # AudioSync's own sink has these.
+  [ "$name$CONTROL_PRIORITY" != control-silent0 ] || more='priority.session=0 priority.driver=0'
+  pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=$name node.description=\"$name\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] $more }" > /dev/null
 done
 sleep 1
 { pipewire --version; wireplumber --version; } > "$work/versions.txt" 2>&1 || true
