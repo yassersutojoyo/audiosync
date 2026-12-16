@@ -21756,6 +21756,13 @@ do {
                 && words.masterLine(.own(output: "LG TV"), panel: false) == "AudioSync's own. LG TV has no macOS volume."
                 && words.masterLine(.own(output: "LG TV"), panel: true) == "AudioSync's own",
               "master line: it names the output whose volume Master is, or says that Master is AudioSync's own")
+        let line = MasterLine.systemVolume(of: "MacBook Pro Speakers")
+        check(words.masterAnnouncement(from: nil, to: .muted, line: line) == "Muted in macOS, so every speaker is silent."
+                && words.masterAnnouncement(from: .muted, to: .held, line: line) == "Other speakers are silent until you move Master."
+                && words.masterAnnouncement(from: .atZero, to: nil, line: line) == "macOS volume of MacBook Pro Speakers"
+                && words.masterAnnouncement(from: .atZero, to: .atZero, line: line) == nil
+                && words.masterAnnouncement(from: nil, to: nil, line: line) == nil,
+              "master line: VoiceOver hears the new line once when the silence starts, changes or ends")
         let note = { (isOutput: Bool, state: SpeakerState, silence: MasterSilence?, under: Int?) in
             MasterRowNote.of(isMasterOutput: isOutput, state: state, silence: silence, underDb: under).map(words.masterRowNote)
         }
