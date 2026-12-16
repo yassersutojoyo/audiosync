@@ -21569,6 +21569,46 @@ do {
         check(near(next.others, app.others), "system master: nor does unplugging them between sessions, \(order)", "\(next.others)")
     }
 
+    // covers: S493 (unmuting a volume that is at 0)
+    do {
+        let mac = macWith(0)
+        mac.outputs[41]?.source = 1
+        let inside = SystemMaster.Output(uid: "built-in", device: 41, source: 1)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 100)
+        app.master.start(inside)
+        app.master.unmute()
+        check(near(app.master.shown, VolumeKeys.step),
+              "system master: unmuting at 0 goes up by one step where no level is known, never to the old in-app one",
+              "\(app.master.shown)")
+        app.master.follow(headphones)
+        mac.change(52) { $0.position = 0 }
+        app.master.unmute()
+        check(near(app.master.shown, 40), "system master: unmuting at 0 brings back the level this output had", "\(app.master.shown)")
+        mac.outputs[41]?.position = 0
+        app.master.follow(inside)
+        app.master.unmute()
+        check(near(app.master.shown, 40), "system master: or else the last one the master had on any output", "\(app.master.shown)")
+        mac.change(41) { $0.position = 0.25 }
+        mac.change(41) { $0.position = 0.02 }
+        mac.change(41) { $0.position = 0 }
+        let next = app.relaunched()
+        next.master.follow(inside)
+        next.master.unmute()
+        check(near(next.master.shown, 25), "system master: a drag down to 0 leaves the last level at 5 or above, also after a restart",
+              "\(next.master.shown)")
+    }
+    do {
+        let mac = macWith(0.5)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 0)
+        app.master.start(speakers)
+        app.master.unmute()
+        check(near(app.master.shown, VolumeKeys.step),
+              "system master: after an old master of 0 unmuting doesn't jump to the level macOS had", "\(app.master.shown)")
+        let panel = (try? String(contentsOfFile: "Sources/AudioSync/MenuBar.swift", encoding: .utf8)) ?? ""
+        check(panel.contains("didSet { if masterOutput == nil { masterUnmute.moved(master) } }"),
+              "master mute: the level AudioSync's own master unmutes to never learns the Mac's volume")
+    }
+
     // covers: S503 (the row of a speaker switched on for the first time)
     do {
         let mac = macWith(1 - 6 / 64.5)
