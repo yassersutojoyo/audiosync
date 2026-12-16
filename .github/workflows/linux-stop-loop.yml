@@ -74,18 +74,15 @@ jobs:
       max-parallel: 12
       matrix:
         include:
-          - { arm: before-pwplay-1, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: after-pwplay-1, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: before-pwplay-2, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: after-pwplay-2, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: before-pwplay-3, build: before, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: after-pwplay-3, build: after, app: true, options: --follow --long --loops 60 --players pw-play }
-          - { arm: before-mpv, build: before, app: true, options: --follow --long --loops 60 --players mpv }
-          - { arm: after-mpv, build: after, app: true, options: --follow --long --loops 60 --players mpv }
-          - { arm: before-gst, build: before, app: true, options: --follow --long --loops 60 --players gst }
-          - { arm: after-gst, build: after, app: true, options: --follow --long --loops 60 --players gst }
-          - { arm: none-pwplay-1, build: after, options: --follow --long --loops 60 --players pw-play }
-          - { arm: none-pwplay-2, build: after, options: --follow --long --loops 60 --players pw-play }
+          - { arm: before-pwplay-4, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: after-pwplay-4, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: before-pwplay-5, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: after-pwplay-5, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: before-pwplay-6, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: after-pwplay-6, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: before-pwplay-7, build: before, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: after-pwplay-7, build: after, app: true, options: --follow --long --loops 90 --players pw-play }
+          - { arm: none-pwplay-3, build: after, options: --follow --long --loops 90 --players pw-play }
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
