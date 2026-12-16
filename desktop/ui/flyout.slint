@@ -393,7 +393,8 @@ component FlyoutRow inherits Rectangle {
     // The row gained (true) or lost (false) keyboard focus.
     callback focus-changed(bool);
 
-    min-height: 36px;
+    // Taller when the master's note takes a second line.
+    min-height: max(36px, line.min-height);
     border-radius: Tokens.radius-row;
     background: !root.enabled ? transparent : touch.pressed ? Fluent.pressed : touch.has-hover ? Fluent.row-hover : transparent;
     animate background { duration: touch.has-hover ? Fluent.row-hover-in : 0ms; }
@@ -441,7 +442,7 @@ component FlyoutRow inherits Rectangle {
         }
     }
 
-    HorizontalLayout {
+    line := HorizontalLayout {
         padding-left: 6px + root.indent;
         padding-right: 6px;
         padding-top: 3px;
@@ -525,8 +526,7 @@ component FlyoutRow inherits Rectangle {
             if root.master-note != "": QuietText {
                 text: root.master-note;
                 color: root.at-its-number ? Tokens.teal-text : Tokens.secondary-text;
-                wrap: no-wrap;
-                overflow: elide;
+                min-height: self.preferred-height;
             }
         }
 
@@ -823,8 +823,7 @@ component FlyoutZoneHeader inherits Rectangle {
                 if root.item.master-note != "": QuietText {
                     text: root.item.master-note;
                     color: root.item.at-its-number ? Tokens.teal-text : Tokens.secondary-text;
-                    wrap: no-wrap;
-                    overflow: elide;
+                    min-height: self.preferred-height;
                 }
             }
         }
