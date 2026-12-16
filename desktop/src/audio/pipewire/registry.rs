@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -113,6 +113,15 @@ struct Shared {
     /// The node name `default.configured.audio.sink` holds: the user's
     /// choice, or S477's move.
     configured_sink: Mutex<Option<String>>,
+}
+
+static WAKE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `wake` called on the graph thread when the outputs or the default one
+/// change and no change was waiting to be taken (S473). The first call wins.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_outputs_changed(wake: fn()) {
+    let _ = WAKE.set(wake);
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
