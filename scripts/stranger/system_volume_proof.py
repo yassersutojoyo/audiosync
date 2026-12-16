@@ -930,11 +930,14 @@ class Proof:
         climb = [statistics.median(host.recordings[heard.upper()].span(began + s, began + s + 1) or [SILENT])
                  for s in range(round(now() - began) - 1)]
         self.line(f"CLIMB {heard}_per_second=" + ",".join(f"{db:.2f}" for db in climb))
+        # From 8 s before the end on, well past the start.
+        steps[f"{heard}_furthest_off"] = max(climb[-8:], key=abs)
         self.row({"start": "8a-started-by-an-app-playing-on-another-output",
                   "start-through": "8b-started-by-it-through-a-process-that-ended",
                   "start-beside-another": "8c-started-by-it-while-another-app-plays-on-the-default",
                   "start-through-beside-another": "8d-the-same-through-a-process-that-ended"}[kind],
-                 [(f"{heard}_at_the_tone_{tag}_0.5dB", abs(steps[f"{heard}_{tag}"]) <= 0.5) for tag in ("on", "end")]
+                 [(f"{heard}_at_the_tone_{tag}_0.5dB", abs(steps[f"{heard}_{tag}"]) <= 0.5)
+                  for tag in ("on", "end", "furthest_off")]
                  + [("launcher_not_on_default", default != launcher)], **steps)
         host.quit()
         host.starter.kill()
