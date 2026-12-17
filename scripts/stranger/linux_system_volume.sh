@@ -48,7 +48,10 @@ for name in speakers second headphones; do
     pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} audio.position=[FL FR] }" > /dev/null
   done
 done
+# The microphone of row 12's call app.
+pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=proof-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[MONO] }' > /dev/null
 sleep 1
+pactl set-default-source proof-mic
 
 "$stub" > "$work/tray-host.out" 2>&1 &
 pids+=($!)

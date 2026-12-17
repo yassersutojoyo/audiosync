@@ -64,6 +64,14 @@ $os = Get-CimInstance Win32_OperatingSystem
 Note "os: $($os.Caption) build $($os.BuildNumber)"
 foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $name -StartupType Automatic; Start-Service -Name $name }
 Set-NetFirewallProfile -All -Enabled False
+# The image denies desktop apps the microphone, which the call app of rows 12 and 13 opens.
+foreach ($hive in 'HKLM:', 'HKCU:') {
+  foreach ($key in 'microphone', 'microphone\NonPackaged') {
+    $path = "$hive\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\$key"
+    if (-not (Test-Path $path)) { New-Item -Force -Path $path | Out-Null }
+    Set-ItemProperty -Path $path -Name Value -Value 'Allow'
+  }
+}
 
 $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
 $zip = Join-Path $fixture 'Scream4.0.zip'

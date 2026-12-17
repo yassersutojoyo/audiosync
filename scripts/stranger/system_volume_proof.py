@@ -20,7 +20,11 @@ tone in every channel of the captured output, and row 8 starts AudioSync from an
 app that plays on another output. Row 4c, Windows only, prints the default's move
 to C and back second by second. Rows 9, 9o, 9p and 9u, Windows only: a streamed
 app closed before AudioSync and opened again, on an output of its own, paused or
-silent meanwhile, and recorded by the version before (--update-to). Without --new-rules a row only
+silent meanwhile, and recorded by the version before (--update-to). Row 11: the
+level after an unmute once AudioSync captures A itself. Row 12: a call app, with
+a microphone open and a tone of its own, while the whole system streams; row 13
+mutes in the middle of that call. Row 14, Windows only: A turned into a 7.1
+output. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -39,6 +43,7 @@ import operator
 import os
 import shutil
 import statistics
+import struct
 import subprocess
 import sys
 import threading
@@ -54,6 +59,10 @@ PORT = 18731
 RECEIVER = "Stranger Receiver"
 TONE_PEAK = 0.25
 TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
+# Whole cycles in a 10 ms block, so neither tone shows in the other's level.
+MUSIC_HZ, CALL_HZ = 1000, 1700
+# The call under music at its own level can't be heard below this.
+CALL_HEARD = -40.0
 SILENT = -150.0
 # The quietest level a row expects is about -57 dB.
 SILENT_BELOW = -80.0
@@ -80,12 +89,54 @@ def block_db(samples):
     return max(SILENT, 10 * math.log10(mean) - TONE_DB) if mean > 0 else SILENT
 
 
+WAVES = {}
+
+
+def tone_dbs(samples):
+    """The level of the music and of the call in a 10 ms block of one channel, in dB against the tone."""
+    size = len(samples)
+    if size not in WAVES:
+        WAVES[size] = [[[turn(2 * math.pi * hz / 100 * i / size) for i in range(size)] for turn in (math.sin, math.cos)]
+                       for hz in (MUSIC_HZ, CALL_HZ)]
+    return [max(SILENT, 10 * math.log10(2 * sum(sum(map(operator.mul, samples, wave)) ** 2 for wave in waves)
+                                        / size ** 2 + 1e-30) - TONE_DB) for waves in WAVES[size]]
+
+
 class Recording:
-    """10 ms blocks of one output: (when, dB against the tone)."""
+    """10 ms blocks of one output: (when, dB against the tone), and (when, music, call) apart."""
 
     def __init__(self, name):
         self.name = name
         self.blocks = []
+        self.tones = []
+
+    def add(self, at, samples, left):
+        self.blocks.append((at, block_db(samples)))
+        self.tones.append((at, *tone_dbs(left)))
+
+    def music(self, start, end):
+        return [music for at, music, _ in list(self.tones) if start <= at < end]
+
+    def call_heard(self, start, end):
+        """When the call was heard: a lone block is a click in the music, which holds every frequency."""
+        found = [(at, call > CALL_HEARD) for at, _, call in list(self.tones) if start <= at < end]
+        return [at for i, (at, on) in enumerate(found) if on and any(near for _, near in found[max(0, i - 1):i] + found[i + 1:i + 2])]
+
+    def call_level(self, start, end):
+        return statistics.median([call for at, _, call in list(self.tones) if start <= at < end] or [SILENT])
+
+    def music_gap(self, start, end, steady):
+        """The longest stretch of music over 20 dB under its steady level, in ms."""
+        longest = run = 0
+        for music in self.music(start, end):
+            run = run + 1 if music < steady - 20 else 0
+            longest = max(longest, run)
+        return 10 * longest
+
+    def stall(self, start, end):
+        """The longest time no block came at all, in ms. The receiver's come through a pipe, so some lag is normal."""
+        times = [start, *(at for at, *_ in list(self.tones) if start <= at < end), end]
+        return 1000 * max(later - at for at, later in zip(times, times[1:]))
 
     def span(self, start, end):
         return [db for at, db in list(self.blocks) if start <= at < end]
@@ -127,7 +178,88 @@ def record_pipe(recording, stream, rate, kind):
         samples = array.array(kind, data)
         if kind == "h":
             samples = array.array("f", [s / 32768 for s in samples])
-        recording.blocks.append((now(), block_db(samples)))
+        recording.add(now(), samples, samples[0::2])
+
+
+def rise(blocks, before):
+    """From the first sound on, for a second: when it came, how far the level fell again from its highest, and
+    how far it went over `before`."""
+    first = next((ms for ms, db in blocks if db > SILENT_BELOW), math.nan)
+    top, fall = SILENT, 0.0
+    for db in (db for ms, db in blocks if first <= ms < first + 1000):
+        top = max(top, db)
+        fall = max(fall, top - db)
+    return first, fall, max((db for _, db in blocks), default=SILENT) - before
+
+
+def run_call_app(mic, tone):
+    """An app in a call: `mic` and `tone` each run while their switch is on, told by words on standard input."""
+    switches = {}
+    for name, run in (("mic", mic), ("tone", tone)):
+        switches[name] = on = threading.Event()
+
+        def keep(name=name, run=run, on=on):
+            while on.wait():
+                try:
+                    run(on, lambda: print(f"call app: {name} open at {clock()}", flush=True))
+                    print(f"call app: {name} closed at {clock()}", flush=True)
+                except OSError as error:
+                    print(f"call app: {name}: {error}, opened again", flush=True)
+                    time.sleep(0.2)
+
+        threading.Thread(target=keep, daemon=True).start()
+    for word in map(str.strip, sys.stdin):
+        name, _, state = word.partition(" ")
+        (switches[name].set if state == "on" else switches[name].clear)()
+    os._exit(0)
+
+
+def call_wave():
+    """10 ms of the call's tone at 48 kHz."""
+    return [TONE_PEAK * math.sin(2 * math.pi * CALL_HZ * i / 48000) for i in range(480)]
+
+
+def linux_call_app():
+    """One process with a capture and a playback stream, which the command-line players can't be."""
+    simple = ctypes.CDLL("libpulse-simple.so.0")
+    simple.pa_simple_new.restype = ctypes.c_void_p
+
+    class Spec(ctypes.Structure):
+        _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint32), ("channels", ctypes.c_uint8)]
+
+    def opened(direction, channels):
+        error = ctypes.c_int()
+        # Maximum, target, prebuffer, smallest request and fragment; 50 ms for the two that set the delay.
+        size = 48000 * channels * 4 // 20
+        lengths = (ctypes.c_uint32 * 5)(0xFFFFFFFF, size, 0xFFFFFFFF, 0xFFFFFFFF, size)
+        stream = simple.pa_simple_new(None, b"Call", direction, None, b"call", ctypes.byref(Spec(5, 48000, channels)),
+                                      None, lengths, ctypes.byref(error))
+        if not stream:
+            raise OSError(f"pa_simple_new gave {error.value}")
+        return ctypes.c_void_p(stream)
+
+    def use(act, stream, data, size):
+        error = ctypes.c_int()
+        if act(stream, data, ctypes.c_size_t(size), ctypes.byref(error)) < 0:
+            raise OSError(f"the sound server gave {error.value}")
+
+    def mic(on, tell):
+        stream, heard = opened(2, 1), ctypes.create_string_buffer(1920)
+        tell()
+        while on.is_set():
+            use(simple.pa_simple_read, stream, heard, 1920)
+        simple.pa_simple_free(stream)
+
+    def tone(on, tell):
+        stream = opened(1, 2)
+        block = array.array("f", [s for s in call_wave() for _ in range(2)]).tobytes()
+        tell()
+        while on.is_set():
+            use(simple.pa_simple_write, stream, block, len(block))
+        simple.pa_simple_flush(stream, None)
+        simple.pa_simple_free(stream)
+
+    run_call_app(mic, tone)
 
 
 class Host:
@@ -145,6 +277,7 @@ class Host:
         self.ids = {name: sink for name, sink in (("A", options.a), ("B", options.b), ("C", options.c)) if sink}
         self.recordings = {name: Recording(name) for name in self.ids}
         self.starts = 0
+        self.call_app = None
 
     def play_again(self, wanted="play"):
         """Only Linux needs a new player per row."""
@@ -175,6 +308,23 @@ class Host:
 
     def start_recorders(self):
         """Linux records for the whole run."""
+
+    def call_python(self):
+        return sys.executable
+
+    def open_call_app(self):
+        self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call"],
+                                         stdin=subprocess.PIPE, text=True)
+
+    def tell_call(self, words):
+        self.call_app.stdin.write(words + "\n")
+        self.call_app.stdin.flush()
+
+    def end_call_app(self):
+        if self.call_app:
+            self.call_app.kill()
+            self.call_app.wait(10)
+            self.call_app = None
 
     def fresh(self, settings):
         """The app gone and the settings file as an earlier version left it."""
@@ -408,9 +558,9 @@ def make_windows():
         release(enumerator)
         return face
 
-    def default_id(enumerator):
+    def default_id(enumerator, flow=0):
         device, text = c_void_p(), c_void_p()
-        if call(enumerator, 4, c_int(0), c_int(0), byref(device), check=False) < 0:
+        if call(enumerator, 4, c_int(flow), c_int(0), byref(device), check=False) < 0:
             return None
         call(device, 5, byref(text))
         release(device)
@@ -418,9 +568,49 @@ def make_windows():
         ole32.CoTaskMemFree(text)
         return found
 
-    def open_stream(sink, flags):
+    AUDIO_CLIENT = "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"
+    QUERY = ctypes.WINFUNCTYPE(c_long, c_void_p, c_void_p, POINTER(c_void_p))
+    COUNT = ctypes.WINFUNCTYPE(c_ulong, c_void_p)
+    COMPLETED = ctypes.WINFUNCTYPE(c_long, c_void_p, c_void_p)
+
+    def completion(done):
+        """An IActivateAudioInterfaceCompletionHandler that any thread may call. The caller keeps it alive."""
+        known = [bytes(guid(iid)) for iid in ("{00000000-0000-0000-C000-000000000046}",
+                                              "{41D949AB-9862-444A-80F6-C261334DA5EB}",
+                                              "{94EA2B94-E9CC-49E0-C0FF-EE64CA8F5B90}")]
+
+        def query(this, iid, out):
+            found = ctypes.string_at(iid, 16) in known
+            out[0] = this if found else None
+            return 0 if found else -2147467262
+
+        def completed(_this, _operation):
+            done.set()
+            return 0
+
+        slots = (QUERY(query), COUNT(lambda _: 1), COUNT(lambda _: 1), COMPLETED(completed))
+        table = (c_void_p * 4)(*(cast(slot, c_void_p) for slot in slots))
+        face = (c_void_p * 1)(ctypes.addressof(table))
+        return face, table, slots
+
+    def activate_default_path():
+        """The default output as browsers and call apps open it: Windows moves the stream with the app's output."""
+        ole32.CoInitializeEx(None, 0)
+        done, operation, result, unknown = threading.Event(), c_void_p(), c_long(), c_void_p()
+        handler = completion(done)
+        code = ctypes.windll.mmdevapi.ActivateAudioInterfaceAsync(
+            c_wchar_p("{E6327CAD-DCEC-4949-AE8A-991E976A79D2}"), byref(guid(AUDIO_CLIENT)), None, handler[0],
+            byref(operation))
+        if code < 0 or not done.wait(5):
+            raise OSError(f"ActivateAudioInterfaceAsync: 0x{code & 0xFFFFFFFF:08X}")
+        call(operation, 3, byref(result), byref(unknown))
+        if result.value < 0:
+            raise OSError(f"the default path: 0x{result.value & 0xFFFFFFFF:08X}")
+        return service_of(unknown, AUDIO_CLIENT)
+
+    def open_stream(sink, flags, client=None):
         """A shared-mode client in the mix format: client, rate, channels."""
-        client, form = activate(sink, "{1CB9AD4C-DBFA-4C32-B178-C2F568A703B2}"), c_void_p()
+        client, form = client or activate(sink, AUDIO_CLIENT), c_void_p()
         call(client, 8, byref(form))
         head = ctypes.string_at(form, 16)
         channels, rate = int.from_bytes(head[2:4], "little"), int.from_bytes(head[4:8], "little")
@@ -467,9 +657,10 @@ def make_windows():
                     due = at + frames.value / rate
                     while len(held) >= size:
                         block = held[:size]
+                        left = block[0::channels]
                         if channels > 2:
-                            block = block[0::channels] + block[1::channels]
-                        recording.blocks.append((due - len(held) / channels / rate, block_db(block)))
+                            block = left + block[1::channels]
+                        recording.add(due - len(held) / channels / rate, block, left)
                         held = held[size:]
             except OSError as error:
                 print(f"recording {recording.name}: {error}, opened again", flush=True)
@@ -530,12 +721,53 @@ def make_windows():
                 print(f"player: {error}, opened again", flush=True)
                 time.sleep(0.2)
 
+    def call_mic(on, tell):
+        client, _, _ = open_stream(default_id(devices(), 1), 0)
+        capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
+        call(client, 10)
+        tell()
+        while on.is_set():
+            data, frames, flags = c_void_p(), c_uint(), c_ulong()
+            if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), c_void_p()) == 0:
+                call(capture, 4, frames)
+            else:
+                time.sleep(0.005)
+        call(client, 11)
+        release(capture)
+        release(client)
+
+    def call_tone(on, tell):
+        client, rate, channels = open_stream(None, 0, activate_default_path())
+        if rate != 48000:
+            raise OSError(f"the default path runs at {rate} Hz")
+        render, size, wave, phase = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint(), call_wave(), 0
+        call(client, 4, byref(size))
+        call(client, 10)
+        tell()
+        while on.is_set():
+            padding, data = c_uint(), c_void_p()
+            call(client, 6, byref(padding))
+            frames = min(size.value, 2400) - padding.value
+            if frames > 0:
+                samples = array.array("f", [wave[(phase + i) % 480] if c < 2 else 0.0
+                                            for i in range(frames) for c in range(channels)])
+                call(render, 3, c_uint(frames), byref(data))
+                ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
+                call(render, 4, c_uint(frames), c_ulong(0))
+                phase = (phase + frames) % 480
+            time.sleep(0.005)
+        call(client, 11)
+        release(render)
+        release(client)
+
     def helper(kind, sink="", app=""):
         """A player or a recorder as a process of its own, as a user's are: AudioSync captures the whole
         tree of a process that plays on another output, and this script started AudioSync."""
         def start():
             return subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
 
+        if kind == "call":
+            run_call_app(call_mic, call_tone)
         if kind == "middle":
             print(start(), flush=True)
             os._exit(0)
@@ -550,13 +782,11 @@ def make_windows():
 
         threading.Thread(target=obey, daemon=True).start()
         if kind == "record":
-            class Printed(list):
-                def append(self, block):
-                    print(f"{block[0]:.4f} {block[1]:.2f}", flush=True)
+            class Printed(Recording):
+                def add(self, at, samples, left):
+                    print(f"{at:.4f} {block_db(samples):.2f} " + " ".join(f"{db:.2f}" for db in tone_dbs(left)), flush=True)
 
-            recording = Recording(sink)
-            recording.blocks = Printed()
-            record(recording, sink)
+            record(Printed(sink), sink)
         if app:
             # 30 dB down the launcher adds 0.3 dB at most to the app that plays on the default.
             peak = TONE_PEAK / 10 ** 1.5 if kind.endswith("-beside-another") else TONE_PEAK
@@ -588,11 +818,12 @@ def make_windows():
                     recording.status = (now(), line[7:].strip())
                     continue
                 try:
-                    at, db = map(float, line.split())
+                    at, db, music, voice = map(float, line.split())
                 except ValueError:
                     print(f"recorder {recording.name}: {line.strip()}", flush=True)
                     continue
                 recording.blocks.append((at, db))
+                recording.tones.append((at, music, voice))
 
         threading.Thread(target=read, daemon=True).start()
         return process
@@ -688,6 +919,27 @@ def make_windows():
             self.player_python = os.path.join(os.path.dirname(sys.executable), exe)
             if not os.path.exists(self.player_python):
                 shutil.copy(sys.executable, self.player_python)
+
+        def call_python(self):
+            """Under an executable of its own: AudioSync leaves an app out by its executable, and this
+            script's player must stay in."""
+            path = os.path.join(os.path.dirname(sys.executable), "proofcall.exe")
+            if not os.path.exists(path):
+                shutil.copy(sys.executable, path)
+            return path
+
+        def set_layout(self, sink, channels, mask):
+            """The output's speakers, as the sound settings' Configure does, at 48 kHz."""
+            # Undocumented, as windows_8ch_fold.ps1 has it: 16-bit PCM for the device, 32-bit float for the mix.
+            policy = create("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}")
+
+            def form(bits, kind):
+                block = channels * bits // 8
+                return struct.pack("<HHIIHHHHI", 0xFFFE, channels, 48000, 48000 * block, block, bits, 22, bits, mask) + bytes(
+                    guid(f"{{0000000{kind}-0000-0010-8000-00AA00389B71}}"))
+
+            call(policy, 6, c_wchar_p(sink), ctypes.create_string_buffer(form(16, 1)),
+                 ctypes.create_string_buffer(form(32, 3)))
 
         def quit_as_a_person(self):
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_quit.ps1")
@@ -1457,6 +1709,173 @@ class Proof:
     def unmuted_at_20(self):
         self.unmuted(0.2)
 
+    def comes_back(self, level):
+        """The receiver at three unmutes once the default has been to C and back, each from a capture of A itself:
+        the default moved while muted, then a plain mute, then one after another move. A pause before a mute
+        puts AudioSync back where it starts from, since it may keep another way of capturing until one."""
+        host = self.host
+        self.round += 1
+        self.set_up(level)
+        host.launch()
+        steps, checks = {}, []
+
+        def there_and_back():
+            for name in "CA":
+                host.set_default(host.ids[name])
+                time.sleep(SETTLE)
+
+        for tag in ("moved_while_muted", "plain", "moved_before"):
+            if tag == "moved_before":
+                there_and_back()
+            host.tell_player("pause")
+            time.sleep(2)
+            host.tell_player("play")
+            time.sleep(SETTLE)
+            before = host.played("R")
+            host.set_mute(host.default(), True)
+            time.sleep(SETTLE)
+            if tag == "moved_while_muted":
+                there_and_back()
+            began = now()
+            host.set_mute(host.default(), False)
+            time.sleep(SETTLE)
+            blocks = [(1000 * (at - began), db) for at, db in list(host.recordings["R"].blocks) if at >= began]
+            first, fall, over = rise(blocks, before)
+            steps |= {f"{tag}_before": before, f"{tag}_first_sound_ms": first, f"{tag}_falls_by": fall, f"{tag}_over_before": over}
+            checks += [(f"{tag}_rises_once", first < 2000 and fall <= 0.5), (f"{tag}_no_louder", over <= 0.5),
+                       (f"{tag}_back_0.5dB", abs(host.played("R") - before) <= 0.5)]
+        self.row(f"11-unmuted-on-a-at-{100 * level:.0f}-{self.round}", checks, **steps)
+
+    def comes_back_at_70(self):
+        self.comes_back(0.7)
+
+    def comes_back_at_20(self):
+        self.comes_back(0.2)
+
+    def start_for_a_call(self):
+        """AudioSync streaming the whole system, the call app open with nothing on, and each speaker's music level."""
+        host = self.host
+        self.round += 1
+        self.set_up(0.7)
+        host.launch()
+        host.open_call_app()
+        time.sleep(3)
+        return {name: statistics.median(host.recordings[name].music(now() - 2, now()) or [SILENT]) for name in self.names}
+
+    def tell_calls(self):
+        with open(self.host.log, encoding="utf-8", errors="replace") as log:
+            told = [line[:300].rstrip() for line in log if any(word in line.lower() for word in ("call", "microphone", "listen"))]
+        print("app log: " + "\napp log: ".join(told[-20:]), flush=True)
+
+    def call(self):
+        """A call while the music streams: joined as call apps do, the microphone first, then a second one that
+        starts with the app's sound already in the stream."""
+        host = self.host
+        steady = self.start_for_a_call()
+        own = host.volume_db(host.ids["A"])
+        steps, checks = {f"{name.lower()}_music": db for name, db in steady.items()}, []
+        for tag in ("joined", "playing"):
+            began = now()
+            host.tell_call("mic on")
+            if tag == "joined":
+                time.sleep(0.3)
+                host.tell_call("tone on")
+            time.sleep(10)
+            closed = now()
+            host.tell_call("mic off")
+            time.sleep(9)
+            end = now() - 0.5
+            level = host.recordings["A"].call_level(began + 3, closed)
+            steps[f"{tag}_a_call_level"] = level
+            checks.append((f"{tag}_on_the_original_output", abs(level - own) <= 1))
+            for name in self.names:
+                recording, key = host.recordings[name], f"{tag}_{name.lower()}"
+                if name != "A":
+                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(began, began + 2))
+                    steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(began + 2, closed))
+                    again = 1000 * (next(iter(recording.call_heard(closed, end)), math.nan) - closed)
+                    steps[f"{key}_captured_again_ms"] = again
+                    checks += [(f"{key}_absent", steps[f"{key}_call_later_ms"] == 0),
+                               (f"{key}_captured_again_after_3s", 2800 <= again <= 4800)]
+                steps[f"{key}_music_gap_ms"] = recording.music_gap(began - 1, end, steady[name])
+                steps[f"{key}_music_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]
+                steps[f"{key}_stall_ms"] = recording.stall(began - 1, end)
+                checks.append((f"{key}_no_gap", steps[f"{key}_music_gap_ms"] == 0 and steps[f"{key}_stall_ms"] <= 100))
+        host.end_call_app()
+        self.tell_calls()
+        self.row(f"12-call-{self.round}", checks, **steps)
+
+    def muted_in_a_call(self):
+        """Three mutes and unmutes during one call. A 10 ms notch is accepted where AudioSync leaves the call out again."""
+        host = self.host
+        steady = self.start_for_a_call()
+        host.tell_call("mic on")
+        time.sleep(0.3)
+        host.tell_call("tone on")
+        time.sleep(SETTLE)
+        steps, checks = {}, []
+        for number in (1, 2, 3):
+            muted = now()
+            host.set_mute(host.default(), True)
+            time.sleep(4)
+            unmuted = now()
+            host.set_mute(host.default(), False)
+            time.sleep(6)
+            end = now() - 0.5
+            for name in self.names:
+                if name == "A":
+                    continue
+                recording, key = host.recordings[name], f"{number}_{name.lower()}"
+                heard = recording.call_heard(muted, end)
+                back = next((at for at, music, _ in list(recording.tones) if at >= unmuted and music > steady[name] - 1), math.nan)
+                steps[f"{key}_call_ms"] = 10 * len(heard)
+                steps[f"{key}_call_last_ms"] = 1000 * (max(heard, default=unmuted) - unmuted)
+                steps[f"{key}_music_back_ms"] = 1000 * (back - unmuted)
+                steps[f"{key}_music_gap_ms"] = recording.music_gap(back, end, steady[name])
+                steps[f"{key}_stall_ms"] = recording.stall(unmuted, end)
+                checks += [(f"{key}_call_gone_again", not recording.call_heard(end - 2, end)),
+                           (f"{key}_music_goes_on", back - unmuted < 1 and steps[f"{key}_music_gap_ms"] <= 20
+                            and steps[f"{key}_stall_ms"] <= 100),
+                           (f"{key}_music_level", abs(statistics.median(recording.music(end - 2, end) or [SILENT])
+                                                      - steady[name]) <= 0.5)]
+        host.end_call_app()
+        self.tell_calls()
+        self.row(f"13-muted-in-a-call-{self.round}", checks, **steps)
+
+    def surround(self):
+        """A 7.1 instead of stereo: its layout changed while AudioSync captures it, then the default moved to it from
+        the stereo output AudioSync switched to; a mute and an unmute in each."""
+        host, a = self.host, self.host.ids["A"]
+        for how in ("layout-changed", "default-moved"):
+            host.quit()
+            host.set_layout(a, *((2, 0x3) if how == "layout-changed" else (8, 0x63F)))
+            time.sleep(3)
+            self.set_up(0.7)
+            host.launch()
+            steps = self.levels("start")
+            if how == "layout-changed":
+                for name in "CA":
+                    host.set_default(host.ids[name])
+                    time.sleep(SETTLE)
+                steps.update(self.levels("stereo"))
+                host.set_layout(a, 8, 0x63F)
+            else:
+                host.set_default(a)
+            time.sleep(SETTLE + 4)
+            facts = host.facts(a)
+            if not facts.startswith("channels=8 "):
+                raise RuntimeError(f"A did not become a 7.1 output: {facts}")
+            steps.update(self.levels("wide"))
+            self.move(mute=True)
+            steps.update(self.levels("muted"))
+            self.move(mute=False)
+            steps.update(self.levels("unmuted"))
+            self.row(f"14-surround-{how}",
+                     [(f"{s}_{tag}_1dB", abs(steps[f"{s}_{tag}"] - steps[f"{s}_start"]) <= 1)
+                      for s in self.others() for tag in ("wide", "unmuted")], **steps)
+        host.quit()
+        host.set_layout(a, 2, 0x3)
+
     def change_between_sessions(self):
         self.default_change(False)
 
@@ -1695,6 +2114,10 @@ class Proof:
                  "4e": [[self.default_change_in_silence]],
                  "4m": [[self.unmuted_at_70], [self.unmuted_at_20]] * 3,
                  "5": [[self.update]],
+                 "11": [[self.comes_back_at_70], [self.comes_back_at_20]] * 2,
+                 "12": [[self.call]] * 3,
+                 "13": [[self.muted_in_a_call]] * 3,
+                 "14": [[self.surround]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
@@ -1715,11 +2138,14 @@ class Proof:
                     self.failed = True
                     self.line(f"ROW row={step.__name__} verdict=NOT_MEASURED why={type(error).__name__}: {error}")
                     break
+                finally:
+                    self.host.end_call_app()
         self.begin("quit")
         self.host.quit()
         with open(os.path.join(self.host.options.work, f"blocks-{self.host.options.rows}.csv"), "w", encoding="ascii") as out:
             for recording in self.host.recordings.values():
-                out.writelines(f"{recording.name},{at:.4f},{db:.2f}\n" for at, db in list(recording.blocks))
+                out.writelines(f"{recording.name},{at:.4f},{db:.2f},{music:.2f},{voice:.2f}\n"
+                               for (at, db), (_, music, voice) in zip(list(recording.blocks), list(recording.tones)))
         return 1 if self.failed else 0
 
 
@@ -1728,7 +2154,7 @@ def main():
         print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
         return 2
     if sys.argv[1:2] == ["--helper"]:
-        make_windows()[1](*sys.argv[2:])
+        make_windows()[1](*sys.argv[2:]) if WINDOWS else linux_call_app()
     parser = argparse.ArgumentParser()
     for name in ("a", "app", "work"):
         parser.add_argument(f"--{name}", required=True)
