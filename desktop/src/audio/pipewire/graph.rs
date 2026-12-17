@@ -24,6 +24,11 @@ pub const STREAM_CLASS: &str = "Stream/Output/Audio";
 const INPUT_STREAM_CLASS: &str = "Stream/Input/Audio";
 const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
 
+/// Whether a node of `class` is followed for whether it runs.
+pub fn follows_state(class: &str) -> bool {
+    class == SINK_CLASS || class == STREAM_CLASS
+}
+
 /// The factories of Bluetooth hands-free nodes, for calls only: opening one
 /// switches the headset out of its stereo profile.
 const HANDS_FREE_FACTORIES: [&str; 2] = ["api.bluez5.sco.sink", "api.bluez5.sco.source"];
@@ -1259,6 +1264,38 @@ mod tests {
         assert_eq!(input_channels("RL"), ["FL"]);
         assert_eq!(input_channels("SR"), ["FR"]);
         assert!(input_channels("LFE").is_empty());
+    }
+
+    // covers: S487
+    #[test]
+    fn capture_streams_are_followed_for_whether_they_run() {
+        for class in [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS] {
+            assert!(follows_state(class), "{class}");
+        }
+        assert!(!follows_state(SOURCE_CLASSES[0]));
+    }
+
+    // covers: S487
+    #[test]
+    fn a_running_capture_of_an_outputs_monitor_is_no_app_listening() {
+        let (mut graph, processes) = playing_graph();
+        graph.add(
+            30,
+            Kind::Node,
+            props(&[("media.class", INPUT_STREAM_CLASS), ("client.id", "122")]),
+        );
+        graph.add(
+            3001,
+            Kind::Link,
+            props(&[
+                ("link.output.node", "1"),
+                ("link.output.port", "10"),
+                ("link.input.node", "30"),
+                ("link.input.port", "32"),
+            ]),
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
     }
 
     // covers: S487

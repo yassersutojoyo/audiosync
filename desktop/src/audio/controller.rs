@@ -8675,6 +8675,36 @@ mod tests {
         backend.stop();
     }
 
+    // covers: S485, S486
+    #[test]
+    fn a_call_whose_sound_comes_after_its_microphone_is_moved_then() {
+        for polls_before in [1, 10, 120] {
+            let mut backend = backend();
+            let (apps, _) = with_a_call_app(&mut backend);
+            let next_poll = |backend: &mut MockBackend| {
+                backend.calls_clock -= Duration::from_millis(500);
+                backend.poll();
+            };
+            backend.listen(CALL_PID, true);
+            backend.poll();
+            for _ in 1..polls_before {
+                next_poll(&mut backend);
+            }
+            assert_eq!(call_output(&apps), "", "nothing to move yet");
+            backend.play_on(CALL_PID, switch_fakes::CABLE);
+            next_poll(&mut backend);
+            assert_eq!(
+                call_output(&apps),
+                render_interface(switch_fakes::SPEAKERS),
+                "sound at poll {polls_before}"
+            );
+            backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+            next_poll(&mut backend);
+            assert!(backend.calls_stayed.is_empty());
+            backend.stop();
+        }
+    }
+
     // covers: S475
     #[test]
     fn a_test_copy_moves_neither_the_default_nor_an_app() {
