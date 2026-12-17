@@ -185,6 +185,7 @@ impl CaptureHandle for LoopbackCapture {
             self.mix_pids = plan;
         }
         mix.selected.store(ALL_BUT_OWN, Ordering::Release);
+        mix.retry_reopen();
     }
 
     fn leave_out(&mut self, pids: &[u32]) {
@@ -1137,6 +1138,25 @@ impl LaneStream for LoopbackLane {
     }
 }
 
+/// What the mix's thread asks of a stream besides its sound.
+trait MixStream: LaneStream {
+    /// Set when a packet is ready; closed once the stream is dropped.
+    fn event(&self) -> HANDLE;
+
+    /// The volume of the endpoint it hears, if it is an endpoint loopback.
+    fn levels(&self) -> Option<&EndpointLevels>;
+}
+
+impl MixStream for LoopbackLane {
+    fn event(&self) -> HANDLE {
+        self.stream.event.raw()
+    }
+
+    fn levels(&self) -> Option<&EndpointLevels> {
+        self.levels.as_ref().map(|watch| &*watch.levels)
+    }
+}
+
 /// `ENDPOINT_HARDWARE_SUPPORT_VOLUME` of `endpointvolume.h`, which the
 /// windows crate leaves out.
 const HARDWARE_VOLUME: u32 = 1;
@@ -1366,21 +1386,21 @@ impl IAudioEndpointVolumeCallback_Impl for LevelsListener_Impl {
 }
 
 /// An app's loopback on its way into or out of a mix.
-type LanePtr = AtomicPtr<Opened<LoopbackLane>>;
+type LanePtr<S> = AtomicPtr<Opened<S>>;
 
 /// What a mix's capture thread shares with the backend and with its
 /// opener thread, all without locks. The opener does what can block:
 /// activating a new app's loopback, and stopping one the mix let go; the
 /// capture thread only moves the ready boxes in and out.
-pub(super) struct MixShare {
+struct MixShare<S = LoopbackLane> {
     /// The apps the backend wants.
     plan: MixPlan,
     /// The apps whose loopbacks are in the mix.
     held: MixPlan,
     /// Loopbacks opened for the mix to take in.
-    ready: [LanePtr; MAX_MIX_APPS],
+    ready: [LanePtr<S>; MAX_MIX_APPS],
     /// Loopbacks the mix let go, for the opener to stop and free.
-    retired: [LanePtr; RETIRED_SLOTS],
+    retired: [LanePtr<S>; RETIRED_SLOTS],
     /// Wakes the opener.
     wake: Event,
     quit: AtomicBool,
@@ -1396,6 +1416,8 @@ pub(super) struct MixShare {
     /// fold, and whether it has to be opened again for another one (S480).
     own_fold: AtomicU32,
     reopen_own: AtomicBool,
+    /// Whether it couldn't be, for the next route check to try again.
+    reopen_failed: AtomicBool,
     /// Whether an app is left out for a call (S485).
     app_left_out: AtomicBool,
     /// The endpoint loopback's key and render endpoint; only the backend
@@ -1403,7 +1425,15 @@ pub(super) struct MixShare {
     endpoint: Mutex<Option<(u32, String)>>,
 }
 
-impl MixShare {
+impl<S> MixShare<S> {
+    /// Has AudioSync's process loopback opened again if that failed last.
+    fn retry_reopen(&self) {
+        if self.reopen_failed.swap(false, Ordering::AcqRel) {
+            self.reopen_own.store(true, Ordering::Release);
+            self.wake.set();
+        }
+    }
+
     /// Lane `key` opened folded by speaker mask `fold`. When the endpoint's
     /// differs from AudioSync's process loopback's, that one converts for an
     /// output the sound no longer plays on, up to 13.5 dB too quiet (S492).
@@ -1416,13 +1446,14 @@ impl MixShare {
         }
     }
 
-    fn new(own: u32) -> Result<MixShare, BackendError> {
+    fn new(own: u32) -> Result<MixShare<S>, BackendError> {
         Ok(MixShare {
             own,
             selected: AtomicU32::new(if own == 0 { NOT_SELECTED } else { own }),
             settled: AtomicU32::new(own),
             own_fold: AtomicU32::new(0),
             reopen_own: AtomicBool::new(false),
+            reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
@@ -1435,7 +1466,7 @@ impl MixShare {
     }
 
     /// Frees every box left in `slots`, stopping its stream.
-    fn sweep(slots: &[LanePtr]) {
+    fn sweep(slots: &[LanePtr<S>]) {
         for slot in slots {
             let lane = slot.swap(ptr::null_mut(), Ordering::AcqRel);
             if !lane.is_null() {
@@ -1448,6 +1479,18 @@ impl MixShare {
         }
     }
 
+    /// Whether the mix holds every app of `pids`, as far as can be told
+    /// now.
+    pub(super) fn holds_all(&self, pids: &[u32]) -> bool {
+        let mut held = [0; MAX_MIX_APPS];
+        match self.held.read(u64::MAX, &mut held) {
+            Some((count, _)) => pids.iter().all(|pid| held[..count].contains(pid)),
+            None => true,
+        }
+    }
+}
+
+impl MixShare {
     /// Hands `lane` over through the first free slot of `slots`; gives it
     /// back when none is free.
     fn post<T>(slots: &[AtomicPtr<T>], lane: Box<T>) -> Result<usize, Box<T>> {
@@ -1464,19 +1507,9 @@ impl MixShare {
         // nowhere.
         Err(unsafe { Box::from_raw(raw) })
     }
-
-    /// Whether the mix holds every app of `pids`, as far as can be told
-    /// now.
-    pub(super) fn holds_all(&self, pids: &[u32]) -> bool {
-        let mut held = [0; MAX_MIX_APPS];
-        match self.held.read(u64::MAX, &mut held) {
-            Some((count, _)) => pids.iter().all(|pid| held[..count].contains(pid)),
-            None => true,
-        }
-    }
 }
 
-impl Drop for MixShare {
+impl<S> Drop for MixShare<S> {
     fn drop(&mut self) {
         Self::sweep(&self.ready);
         Self::sweep(&self.retired);
@@ -1529,14 +1562,16 @@ fn opener(
                     posted[index] = pid;
                 }
             }
-            if share.reopen_own.swap(false, Ordering::AcqRel)
-                && !share.quit.load(Ordering::Acquire)
-                && let Ok(lane) = open(share.own)
+            if share.reopen_own.swap(false, Ordering::AcqRel) && !share.quit.load(Ordering::Acquire)
             {
-                // The old stream plays on until the new one holds all that comes after it.
-                thread::sleep(REOPEN_OVERLAP);
-                if let Ok(index) = MixShare::post(&share.ready, lane) {
-                    posted[index] = share.own;
+                if let Ok(lane) = open(share.own) {
+                    // The old stream plays on until the new one holds all that comes after it.
+                    thread::sleep(REOPEN_OVERLAP);
+                    if let Ok(index) = MixShare::post(&share.ready, lane) {
+                        posted[index] = share.own;
+                    }
+                } else {
+                    share.reopen_failed.store(true, Ordering::Release);
                 }
             }
         }
@@ -1654,9 +1689,9 @@ fn run_mix(
 /// the plan left out, reads each stream's packets and gap silence into its
 /// lane, and hands on what the mixer has ready. Never allocates, frees,
 /// locks, blocks or logs: streams come and go as boxes through `share`.
-fn mix_loop(
-    lanes: &mut MixLanes<LoopbackLane>,
-    share: &MixShare,
+fn mix_loop<S: MixStream>(
+    lanes: &mut MixLanes<S>,
+    share: &MixShare<S>,
     converter: &mut CaptureConverter,
     stop: &Event,
     frequency: i64,
@@ -1706,7 +1741,7 @@ fn mix_loop(
         }
         let own_alone = leveler.level(
             lanes,
-            |lane| Some(&*lane.levels.as_ref()?.levels),
+            MixStream::levels,
             share.app_left_out.load(Ordering::Relaxed),
         );
         let selected = share.selected.load(Ordering::Acquire);
@@ -1725,8 +1760,10 @@ fn mix_loop(
         if before[..had] != after[..has] {
             share.held.set(&after[..has]);
             share.wake.set();
-            count = wait_handles(lanes, stop, &mut handles);
         }
+        // At every wake: a stream opened again takes the old one's place under
+        // the same ID, and the opener closes the old one's event.
+        count = wait_handles(lanes, stop, &mut handles);
     }
 }
 
@@ -1741,15 +1778,15 @@ fn retire<T>(retired: &[AtomicPtr<T>], lane: Box<T>) {
 
 /// Fills `handles` with the stop event and each open stream's packet event;
 /// returns how many it holds.
-fn wait_handles(
-    lanes: &MixLanes<LoopbackLane>,
+fn wait_handles<S: MixStream>(
+    lanes: &MixLanes<S>,
     stop: &Event,
     handles: &mut [HANDLE; MAX_MIX_APPS + 1],
 ) -> usize {
     handles[0] = stop.raw();
     let mut count = 1;
     for (slot, lane) in handles[1..].iter_mut().zip(lanes.streams()) {
-        *slot = lane.stream.event.raw();
+        *slot = lane.event();
         count += 1;
     }
     count
@@ -2038,6 +2075,115 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// A lane with nothing but a real event, which Windows closes with it.
+    struct EventLane(Event);
+
+    impl LaneStream for EventLane {
+        fn drain(
+            &mut self,
+            _: &mut GapFill,
+            _: &mut dyn FnMut(&[u8], usize, bool),
+        ) -> Result<usize, i32> {
+            Ok(0)
+        }
+
+        fn app_exited(&self) -> bool {
+            false
+        }
+    }
+
+    impl MixStream for EventLane {
+        fn event(&self) -> HANDLE {
+            self.0.raw()
+        }
+
+        fn levels(&self) -> Option<&EndpointLevels> {
+            None
+        }
+    }
+
+    // covers: S480
+    #[test]
+    fn a_process_loopback_opened_again_keeps_the_mix_running_once_the_old_one_is_closed() {
+        const OWN: u32 = 7;
+        let lane = || {
+            Box::new(Opened {
+                pid: OWN,
+                stream: EventLane(Event::auto_reset().expect("an event")),
+                input: LaneInput::new(MIX_FORMAT).expect("an input"),
+                rate: SESSION_RATE,
+            })
+        };
+        let share = MixShare::<EventLane>::new(OWN).expect("a share");
+        let ring = Ring::for_rate(SESSION_RATE).expect("a ring");
+        let writer = ring.writer().expect("the only writer");
+        let (_control, equalizer) = audiosync_core::eq::equalizer();
+        let mut converter =
+            CaptureConverter::new(MIX_FORMAT, writer, equalizer, Feeds::default()).unwrap();
+        let mut frequency = 0_i64;
+        // SAFETY: writes one integer.
+        let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+        let now = now_hns(frequency);
+        let mut lanes = MixLanes::new(now);
+        assert!(lanes.adopt(lane(), now).is_ok());
+        lanes.select(OWN, true, ENDPOINT_KEY);
+        assert!(MixShare::post(&share.ready, lane()).is_ok());
+        let stop = Event::manual_reset().expect("an event");
+        let mixed = thread::scope(|scope| {
+            scope.spawn(|| {
+                let started = Instant::now();
+                let left = || {
+                    share
+                        .retired
+                        .iter()
+                        .any(|slot| !slot.load(Ordering::Acquire).is_null())
+                };
+                while !left() && started.elapsed() < READY_TIMEOUT {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                // As the opener frees it, its event with it.
+                MixShare::sweep(&share.retired);
+                thread::sleep(Duration::from_millis(100));
+                stop.set();
+            });
+            mix_loop(&mut lanes, &share, &mut converter, &stop, frequency)
+        });
+        assert_eq!(mixed, Ok(()));
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_that_failed_to_open_again_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        let share = MixShare::new(OWN).expect("a share");
+        share.held.set(&[OWN]);
+        share.plan.set(&[OWN, ENDPOINT_KEY]);
+        let tries = AtomicU32::new(0);
+        let tried = || {
+            // Longer than the opener waits between two looks at the share.
+            thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+            tries.load(Ordering::Relaxed)
+        };
+        let seen = thread::scope(|scope| {
+            scope.spawn(|| {
+                opener(&share, |pid| {
+                    if pid == ENDPOINT_KEY {
+                        share.note_fold(pid, Some(0x63f));
+                    } else {
+                        tries.fetch_add(1, Ordering::Relaxed);
+                    }
+                    Err(BackendError::NotResponding)
+                });
+            });
+            let first = tried();
+            share.retry_reopen();
+            let seen = [first, tried(), tried()];
+            share.quit.store(true, Ordering::Release);
+            seen
+        });
+        assert_eq!(seen, [1, 2, 2]);
     }
 
     // covers: S480, S492
