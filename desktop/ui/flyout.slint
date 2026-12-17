@@ -745,36 +745,40 @@ component FlyoutZoneHeader inherits Rectangle {
             }
 
             // The mark of the speaker rows, under the zone's toggle.
-            zone-disc := Rectangle {
-                width: 26px;
-                height: 26px;
+            VerticalLayout {
+                alignment: center;
 
-                RowDisc {
-                    icon: DeviceIcons.zone16;
-                    on: root.item.state != RowState.off;
-                    plays: root.item.state == RowState.playing;
-                    opacity: root.live ? 1 : Tokens.disabled-opacity;
-                }
+                zone-disc := Rectangle {
+                    width: 26px;
+                    height: 26px;
 
-                SpeakerBadge {
-                    bare: true;
-                    size: 26px;
-                    state: root.item.state;
-                    enabled: root.live;
-                    narrated: root.live;
-                    label: Strings.zone-label(root.item.name);
-                    value-text: Strings.zone-value(root.item.on, root.item.total, root.item.waiting);
-                    description: Strings.speaker-caption(Strings.row-note(root.item.state, root.item.waiting-name), root.item.master-note);
-                    expandable: true;
-                    expanded: root.item.expanded;
-                    toggled => {
-                        root.toggled();
+                    RowDisc {
+                        icon: DeviceIcons.zone16;
+                        on: root.item.state != RowState.off;
+                        plays: root.item.state == RowState.playing;
+                        opacity: root.live ? 1 : Tokens.disabled-opacity;
                     }
-                    focus-changed(focused) => {
-                        root.focus-changed(focused);
-                    }
-                    expanded-changed(open) => {
-                        root.expanded-changed(open);
+
+                    SpeakerBadge {
+                        bare: true;
+                        size: 26px;
+                        state: root.item.state;
+                        enabled: root.live;
+                        narrated: root.live;
+                        label: Strings.zone-label(root.item.name);
+                        value-text: Strings.zone-value(root.item.on, root.item.total, root.item.waiting);
+                        description: Strings.speaker-caption(Strings.row-note(root.item.state, root.item.waiting-name), root.item.master-note);
+                        expandable: true;
+                        expanded: root.item.expanded;
+                        toggled => {
+                            root.toggled();
+                        }
+                        focus-changed(focused) => {
+                            root.focus-changed(focused);
+                        }
+                        expanded-changed(open) => {
+                            root.expanded-changed(open);
+                        }
                     }
                 }
             }
@@ -1556,7 +1560,11 @@ export component TrayFlyout inherits Window {
                                 }
 
                                 if root.master-silent != MasterSilent.none || root.master-line != "": MasterSilence {
+                                    // Under the slider (MenuBar.swift:1811).
+                                    padding-left: 35px;
                                     padding-right: 15px;
+                                    // The slider's row ends as far under its knob.
+                                    padding-bottom: 8px;
                                     silent: root.master-silent;
                                     line: root.master-line;
                                     focus-moves => {

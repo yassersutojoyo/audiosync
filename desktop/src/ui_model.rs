@@ -862,6 +862,9 @@ impl NoticeMessage {
             Self::SourceSwitched { started: true, .. }
                 | Self::WaitingForAudio { .. }
                 | Self::GroupsBecameZones
+                | Self::MasterLowerNumber { .. }
+                | Self::MasterStartsMuted
+                | Self::MasterStartsAtZero
                 | Self::Update(
                     UpdaterNotice::Available { .. }
                         | UpdaterNotice::Checking
@@ -3847,6 +3850,17 @@ mod tests {
     #[test]
     fn only_notices_that_report_a_change_show_the_info_glyph() {
         assert!(NoticeMessage::GroupsBecameZones.reports_a_change());
+        // As on the Mac (AppDelegate+Outputs.swift:156).
+        for master in [
+            NoticeMessage::MasterLowerNumber {
+                before: 64,
+                now: 38,
+            },
+            NoticeMessage::MasterStartsMuted,
+            NoticeMessage::MasterStartsAtZero,
+        ] {
+            assert!(master.reports_a_change(), "{master:?}");
+        }
         assert!(
             NoticeMessage::SourceSwitched {
                 source: SourceName::Named("Spotify".into()),

@@ -3910,6 +3910,8 @@ export component MainWindow inherits Window {
                         }
 
                         if root.master-silent != MasterSilent.none || root.master-line != "": MasterSilence {
+                            // Under the slider (MainWindow.swift:554).
+                            padding-left: 28px;
                             silent: root.master-silent;
                             line: root.master-line;
                             focus-moves => {

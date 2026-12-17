@@ -2348,6 +2348,7 @@ export component MasterSilence inherits HorizontalLayout {
     SecondaryText {
         horizontal-stretch: 1;
         text: root.silent == MasterSilent.none ? root.line : Strings.master-silent(root.silent);
+        min-height: self.preferred-height;
     }
 
     if root.silent == MasterSilent.muted: VerticalLayout {
@@ -2356,7 +2357,7 @@ export component MasterSilence inherits HorizontalLayout {
         unmute-button := LinkButton {
             text: Strings.unmute-computer;
             label: Strings.unmute-computer;
-            text-color: Tokens.secondary-text;
+            text-color: Tokens.text;
             clicked => {
                 if self.keyboard-focused {
                     root.focus-moves();
@@ -5710,74 +5711,77 @@ export component ZoneHeader inherits Rectangle {
                     min-height: Fluent.row-height;
 
                     // The fold arrow at the far left, as on the Mac.
-                    chevron := Rectangle {
-                        width: 16px;
-                        height: 32px;
-                        border-radius: Fluent.radius-control;
-                        y: (parent.height - self.height) / 2;
-                        background: arrow.pressed ? Fluent.pressed : arrow.has-hover ? Fluent.hover : transparent;
-                        accessible-role: button;
-                        accessible-label: root.item.expanded ? Strings.hide-zone-speakers(root.item.name) : Strings.show-zone-speakers(root.item.name);
-                        accessible-value: root.live ? "" : count-text.text;
-                        // No expanded state: UI Automation then offers Invoke,
-                        // and Slint 1.18 drops the Collapse that state would ask for.
-                        accessible-action-default => {
-                            root.expanded-changed(!root.item.expanded);
-                        }
+                    VerticalLayout {
+                        alignment: center;
 
-                        arrow-focus := ZoneArrowFocus {
-                            expanded: root.item.expanded;
-                            expanded-changed(open) => {
-                                root.expanded-changed(open);
-                            }
-                            focus-changed(focused) => {
-                                root.arrow-focused = focused;
-                            }
-                        }
-
-                        arrow := TouchArea {
-                            clicked => {
+                        chevron := Rectangle {
+                            width: 16px;
+                            height: 32px;
+                            border-radius: Fluent.radius-control;
+                            background: arrow.pressed ? Fluent.pressed : arrow.has-hover ? Fluent.hover : transparent;
+                            accessible-role: button;
+                            accessible-label: root.item.expanded ? Strings.hide-zone-speakers(root.item.name) : Strings.show-zone-speakers(root.item.name);
+                            accessible-value: root.live ? "" : count-text.text;
+                            // No expanded state: UI Automation then offers Invoke,
+                            // and Slint 1.18 drops the Collapse that state would ask for.
+                            accessible-action-default => {
                                 root.expanded-changed(!root.item.expanded);
                             }
 
-                            // Narrator reads the same words from the arrow's label.
-                            Tooltip {
-                                Rectangle {
-                                    width: arrow-tip.preferred-width + 16px;
-                                    height: arrow-tip.preferred-height + 10px;
-                                    border-radius: Fluent.radius-control;
-                                    border-width: 1px;
-                                    border-color: Fluent.stroke;
-                                    background: Tokens.surface;
-                                    drop-shadow-blur: 8px;
-                                    drop-shadow-offset-y: 2px;
-                                    drop-shadow-color: Tokens.text.with-alpha(0.18);
-                                    accessible-role: none;
+                            arrow-focus := ZoneArrowFocus {
+                                expanded: root.item.expanded;
+                                expanded-changed(open) => {
+                                    root.expanded-changed(open);
+                                }
+                                focus-changed(focused) => {
+                                    root.arrow-focused = focused;
+                                }
+                            }
 
-                                    arrow-tip := Text {
-                                        x: 8px;
-                                        text: root.item.expanded ? Strings.hide-zone-speakers(root.item.name) : Strings.show-zone-speakers(root.item.name);
-                                        font-size: Tokens.font-size-caption;
-                                        color: Tokens.text;
-                                        vertical-alignment: center;
+                            arrow := TouchArea {
+                                clicked => {
+                                    root.expanded-changed(!root.item.expanded);
+                                }
+
+                                // Narrator reads the same words from the arrow's label.
+                                Tooltip {
+                                    Rectangle {
+                                        width: arrow-tip.preferred-width + 16px;
+                                        height: arrow-tip.preferred-height + 10px;
+                                        border-radius: Fluent.radius-control;
+                                        border-width: 1px;
+                                        border-color: Fluent.stroke;
+                                        background: Tokens.surface;
+                                        drop-shadow-blur: 8px;
+                                        drop-shadow-offset-y: 2px;
+                                        drop-shadow-color: Tokens.text.with-alpha(0.18);
                                         accessible-role: none;
+
+                                        arrow-tip := Text {
+                                            x: 8px;
+                                            text: root.item.expanded ? Strings.hide-zone-speakers(root.item.name) : Strings.show-zone-speakers(root.item.name);
+                                            font-size: Tokens.font-size-caption;
+                                            color: Tokens.text;
+                                            vertical-alignment: center;
+                                            accessible-role: none;
+                                        }
                                     }
                                 }
                             }
-                        }
 
-                        // Turns a quarter with the 250 ms fold, as the Mac's FoldTurn.
-                        Rectangle {
-                            transform-rotation: root.item.expanded ? 90deg : 0deg;
-                            animate transform-rotation {
-                                duration: Motion.on ? 250ms : 0ms;
-                                easing: ease-in-out;
-                            }
+                            // Turns a quarter with the 250 ms fold, as the Mac's FoldTurn.
+                            Rectangle {
+                                transform-rotation: root.item.expanded ? 90deg : 0deg;
+                                animate transform-rotation {
+                                    duration: Motion.on ? 250ms : 0ms;
+                                    easing: ease-in-out;
+                                }
 
-                            Glyph {
-                                glyph: Glyphs.chevron-right;
-                                font-size: 10px;
-                                color: Tokens.secondary-text;
+                                Glyph {
+                                    glyph: Glyphs.chevron-right;
+                                    font-size: 10px;
+                                    color: Tokens.secondary-text;
+                                }
                             }
                         }
                     }
@@ -5938,8 +5942,6 @@ export component ZoneHeader inherits Rectangle {
                             if root.item.master-note != "": MasterNote {
                                 text: root.item.master-note;
                                 at-its-number: root.item.at-its-number;
-                                wrap: no-wrap;
-                                overflow: elide;
                             }
                         }
 

@@ -17936,6 +17936,142 @@ pub(crate) mod tests {
             assert_eq!(heights.len(), 2, "{kind}");
             assert!(heights[1] >= heights[0] + 10.0, "{kind}: {heights:?}");
         }
+        // A zone's icon is level with its arrow, as in the Mac's HStack
+        // (PanelZoneHeader.swift:28).
+        let center = |e: ElementHandle| e.absolute_position().y + e.size().height / 2.0;
+        let arrow = app.strings().invoke_show_zone_speakers("Downstairs".into());
+        let arrows: Vec<f32> = ElementHandle::find_by_accessible_label(&app.flyout, &arrow)
+            .map(center)
+            .collect();
+        let disc = "FlyoutZoneHeader::zone-disc";
+        let icons: Vec<f32> = ElementHandle::find_by_element_id(&app.flyout, disc)
+            .map(center)
+            .collect();
+        assert_eq!((arrows.len(), icons.len()), (2, 2));
+        for (arrow, icon) in arrows.iter().zip(&icons) {
+            assert!((arrow - icon).abs() < 1.0, "{arrows:?} beside {icons:?}");
+        }
+    }
+
+    /// The first row sits as far under the line as under the knob without
+    /// one, 8 px inside the slider's 32 px row: the Mac's volumeToRows
+    /// (WindowRules.swift:1165).
+    // covers: S493
+    #[test]
+    fn a_second_line_under_the_flyouts_master_makes_the_flyout_taller() {
+        use i_slint_backend_testing::ElementHandle;
+        let long = "Living Room Speaker Next to the Big Window by the Bookshelves";
+        let shown = [
+            (MasterSilent::None, ""),
+            (MasterSilent::Waiting, ""),
+            (MasterSilent::Zero, ""),
+            (MasterSilent::None, long),
+        ];
+        let [none, one, two, named] = shown.map(|(silent, name)| {
+            let app = app_over(MockBackend::new());
+            app.refresh();
+            let line = match (silent, name) {
+                (MasterSilent::None, "") => SharedString::default(),
+                (MasterSilent::None, name) => app.strings().invoke_master_follows(name.into()),
+                _ => app.strings().invoke_master_silent(silent),
+            };
+            app.flyout.set_master_silent(silent);
+            if silent == MasterSilent::None {
+                app.flyout.set_master_line(line.clone());
+            }
+            app.flyout.show().expect("the flyout shows headless");
+            app.flyout
+                .window()
+                .set_size(slint::LogicalSize::new(300.0, 720.0));
+            draw_frames();
+            let height = app.fit_flyout(2000.0);
+            draw_frames();
+            let bottom =
+                |element: ElementHandle| element.absolute_position().y + element.size().height;
+            let above = if line.is_empty() {
+                let kind = "MasterVolume";
+                let mut found = ElementHandle::find_by_element_type_name(&app.flyout, kind);
+                bottom(found.next().expect("the slider")) - 8.0
+            } else {
+                let mut found = ElementHandle::find_by_accessible_label(&app.flyout, &line);
+                bottom(found.next().expect("the line"))
+            };
+            let mut rows = ElementHandle::find_by_element_type_name(&app.flyout, "FlyoutRow");
+            let first = rows.next().expect("the first row");
+            (height, first.absolute_position().y - above)
+        });
+        for more in [two, named] {
+            assert!(more.0 >= one.0 + 10.0, "{one:?} then {more:?}");
+        }
+        for line in [one, two, named] {
+            assert!((line.1 - none.1).abs() < 0.5, "{none:?}, then {line:?}");
+        }
+    }
+
+    /// As on the Mac (MainWindow.swift:554, MenuBar.swift:1811).
+    // covers: S493
+    #[test]
+    fn the_line_under_the_master_starts_where_its_slider_does() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = app_over(MockBackend::new());
+        app.refresh();
+        app.main.show().expect("the main window shows headless");
+        app.flyout.show().expect("the flyout shows headless");
+        app.main.set_master_silent(MasterSilent::Muted);
+        app.flyout.set_master_silent(MasterSilent::Muted);
+        draw_frames();
+        let line = app.strings().invoke_master_silent(MasterSilent::Muted);
+        let slider = app.strings().get_master_volume();
+        let main = [&line, &slider].map(|label| {
+            let mut found = ElementHandle::find_by_accessible_label(&app.main, label);
+            found
+                .next()
+                .expect("in the main window")
+                .absolute_position()
+                .x
+        });
+        let flyout = [&line, &slider].map(|label| {
+            let mut found = ElementHandle::find_by_accessible_label(&app.flyout, label);
+            found.next().expect("in the flyout").absolute_position().x
+        });
+        assert_eq!(main[0], main[1]);
+        assert_eq!(flyout[0], flyout[1]);
+    }
+
+    // covers: S493
+    #[test]
+    fn a_zones_master_note_wraps_in_the_main_window() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = app_over(MockBackend::new());
+        app.refresh();
+        let long = "Silent while the computer is muted, ".repeat(3);
+        let notes = ["Silent", long.as_str()];
+        let zones = notes.map(|note| ZoneItem {
+            id: note.into(),
+            name: "Downstairs".into(),
+            on: 1,
+            total: 1,
+            master_note: note.into(),
+            ..ZoneItem::default()
+        });
+        app.main
+            .set_zones(ModelRc::new(VecModel::from(zones.to_vec())));
+        app.main.show().expect("the main window shows headless");
+        draw_frames();
+        let [one, more] = notes.map(|note| {
+            let mut found = ElementHandle::find_by_accessible_label(&app.main, note);
+            found.next().expect("the zone's note").size().height
+        });
+        assert!(more >= one + 10.0, "{one} then {more}");
+        // The fold arrow is level with the zone's icon, as in the Mac's HStack.
+        let center = |label: &str| {
+            let mut found = ElementHandle::find_by_accessible_label(&app.main, label);
+            let found = found.nth(1).expect("the second zone's");
+            found.absolute_position().y + found.size().height / 2.0
+        };
+        let arrow = center(&app.strings().invoke_show_zone_speakers("Downstairs".into()));
+        let icon = center(&app.strings().invoke_zone_label("Downstairs".into()));
+        assert!((arrow - icon).abs() < 1.0, "{arrow} beside {icon}");
     }
 
     /// The tray panel with no speakers spaces its volume and buttons as the
