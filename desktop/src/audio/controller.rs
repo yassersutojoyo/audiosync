@@ -293,6 +293,10 @@ pub trait CaptureHandle {
     /// gap (S480). Does nothing for any other capture.
     fn route(&mut self, _route: Option<&SystemRoute>) {}
 
+    /// Keeps the streams of processes `pids` out of a whole-system capture
+    /// that links each stream itself (S487). Does nothing for any other.
+    fn leave_out(&mut self, _pids: &[u32]) {}
+
     /// Whether no endpoint loopback is heard any more since `route(None)`;
     /// true for any other capture.
     fn left_route(&self) -> bool {
@@ -947,7 +951,7 @@ struct RoutingState {
     /// empty.
     at_start_until: Option<Instant>,
     /// Until when [`START_ROUTING_INTERVAL`] applies after a change of the
-    /// outputs: streams follow a new default later, with no notice (S480).
+    /// outputs or a call's end: streams move later, with no notice (S480).
     default_moved_until: Option<Instant>,
     /// What was last reported: empty while the source is heard only through
     /// AudioSync.
@@ -2042,6 +2046,9 @@ impl<D: Driver> Controller<D> {
                 }
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
+                    // Not checked in this pass: its stream is still moving
+                    // back and would be captured twice.
+                    self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
                     lines.push(format!("call: {exe} rejoins the stream"));
                     match self.app_output.as_mut() {
                         Some((endpoints, store)) => lines.extend(self.app_redirect.unpin(
@@ -2055,6 +2062,8 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        // Before the pins below, so no moved stream is captured on its way.
+        self.leave_out_of_capture(&self.left_out_pids(&table));
         if let Some((endpoints, store)) = self.app_output.as_mut() {
             for exe in leftover {
                 let mut running = running(&exe);
@@ -2110,6 +2119,34 @@ impl<D: Driver> Controller<D> {
         }
         for line in lines {
             self.log.log(|| line);
+        }
+    }
+
+    /// The processes of the apps a call leaves out of the stream, without
+    /// those that stayed in it (S485).
+    fn left_out_pids(&self, table: &ProcessTable) -> Vec<u32> {
+        self.call_listeners
+            .left_out()
+            .filter(|exe| !self.calls_stayed.iter().any(|stayed| stayed == exe))
+            .flat_map(|exe| table.running(exe))
+            .collect()
+    }
+
+    /// Takes processes `pids` out of the running capture at once, not at the
+    /// next routing check (S486, S487).
+    fn leave_out_of_capture(&mut self, pids: &[u32]) {
+        if let Some(capture) = self
+            .session
+            .as_mut()
+            .and_then(|session| session.capture.as_mut())
+        {
+            capture.leave_out(pids);
+        }
+        if let Some(mut route) = self.routing.route.clone()
+            && route.apps.iter().any(|pid| pids.contains(pid))
+        {
+            route.apps.retain(|pid| !pids.contains(pid));
+            self.route_system(Some(route));
         }
     }
 
@@ -5364,6 +5401,7 @@ impl<D: Driver> Controller<D> {
                 &processes,
                 &local,
                 self.system_endpoint.as_deref(),
+                &self.left_out_pids(&processes),
             );
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
@@ -8538,6 +8576,102 @@ mod tests {
         assert_ne!(call_output(&apps), "");
         backend.stop();
         assert_eq!(call_output(&apps), "");
+    }
+
+    // covers: S487
+    #[test]
+    fn the_capture_is_told_which_processes_a_call_leaves_out() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        backend.stop();
+    }
+
+    /// [`with_a_call_app`] as the capture's route reads it: the cable is the
+    /// default and the original output is listed.
+    #[cfg(windows)]
+    fn with_a_routed_call_app(backend: &mut MockBackend) -> AppFakes {
+        let fakes = with_a_call_app(backend);
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.poll();
+        fakes
+    }
+
+    #[cfg(windows)]
+    fn routed_apps(backend: &MockBackend) -> Option<Vec<u32>> {
+        backend
+            .routing
+            .route
+            .as_ref()
+            .map(|route| route.apps.clone())
+    }
+
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn a_call_app_moved_to_the_original_output_is_not_captured_there() {
+        let mut backend = backend();
+        let _fakes = with_a_routed_call_app(&mut backend);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        // The pin moves its stream.
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+        backend.check_routing_now();
+        assert_eq!(routed_apps(&backend), Some(Vec::new()));
+        // Once it rejoined, an app still playing there is captured again
+        // at the next check, sooner than the regular one.
+        backend.routing.default_moved_until = None;
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert_eq!(routed_apps(&backend), Some(Vec::new()));
+        backend.routing.last_check = Instant::now().checked_sub(START_ROUTING_INTERVAL);
+        backend.poll();
+        assert_eq!(routed_apps(&backend), Some(vec![CALL_PID]));
+        backend.stop();
+    }
+
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn an_app_captured_on_another_output_leaves_the_capture_as_its_call_starts() {
+        let mut backend = backend();
+        let _fakes = with_a_routed_call_app(&mut backend);
+        backend.play_on(PLAYER_PID, switch_fakes::SPEAKERS);
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.check_routing_now();
+        assert_eq!(routed_apps(&backend), Some(vec![PLAYER_PID, CALL_PID]));
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(routed_apps(&backend), Some(vec![PLAYER_PID]));
+        backend.stop();
+    }
+
+    // covers: S485, S486
+    #[cfg(windows)]
+    #[test]
+    fn a_call_app_that_stayed_is_captured_wherever_it_plays() {
+        let mut backend = backend();
+        let _fakes = with_a_routed_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
+        backend.poll();
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+        backend.check_routing_now();
+        assert_eq!(routed_apps(&backend), Some(vec![CALL_PID]));
+        backend.stop();
     }
 
     // covers: S475

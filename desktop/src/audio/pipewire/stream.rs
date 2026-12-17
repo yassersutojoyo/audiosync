@@ -142,6 +142,8 @@ pub struct MonitorCapture {
     stop: pw::channel::Sender<Message>,
     /// Whether it links apps' streams, so it can move to other apps.
     linked: bool,
+    /// The processes it was last told to leave out.
+    left_out: Vec<u32>,
     setup: CaptureAttempt,
     thread: Option<JoinHandle<()>>,
 }
@@ -168,6 +170,12 @@ impl CaptureHandle for MonitorCapture {
         self.stop.send(Message::Retarget(filter)).is_ok()
     }
 
+    fn leave_out(&mut self, pids: &[u32]) {
+        if self.left_out != pids && self.stop.send(Message::LeaveOut(pids.to_vec())).is_ok() {
+            self.left_out = pids.to_vec();
+        }
+    }
+
     fn holds_all(&self) -> bool {
         !self.status.missing_links.load(Ordering::Acquire)
     }
@@ -190,6 +198,8 @@ pub enum Message {
     Stop,
     /// Link the streams of these apps instead.
     Retarget(Filter),
+    /// Keep the streams of these processes out (S487).
+    LeaveOut(Vec<u32>),
 }
 
 /// The streams a capture of `target` links: every app but `own_pid`'s tree
@@ -383,6 +393,7 @@ pub fn start_setup(
         status,
         stop,
         linked,
+        left_out: Vec::new(),
         setup,
         thread: Some(thread),
     };
@@ -771,6 +782,13 @@ fn serve(
                     linker.borrow_mut().retarget(filter);
                 }
             }
+            Message::LeaveOut(pids) => {
+                if let Some(linker) = &linker {
+                    let mut linker = linker.borrow_mut();
+                    linker.left_out = pids;
+                    linker.dirty = true;
+                }
+            }
         }
     });
     main_loop.run();
@@ -798,6 +816,8 @@ struct Linker {
     core: pw::core::CoreRc,
     stream: StreamRc,
     filter: Filter,
+    /// The processes a call leaves out of the whole system (S487).
+    left_out: Vec<u32>,
     graph: Graph,
     /// The links made, each kept by its proxy.
     links: BTreeMap<graph::Link, MadeLink>,
@@ -949,6 +969,7 @@ impl Linker {
             stream: stream.clone(),
             quit: QuitWatch::start(roots_of(&filter), status),
             filter,
+            left_out: Vec::new(),
             graph: Graph::default(),
             links: BTreeMap::new(),
             status: Arc::clone(status),
@@ -1077,9 +1098,10 @@ impl Linker {
         let capture = self.stream.node_id();
         let (graph, filter) = (&self.graph, &self.filter);
         let whole_system = matches!(filter, Filter::Except(_));
-        let wanted = graph.capture_links(capture, whole_system, |id| {
+        let mut wanted = graph.capture_links(capture, whole_system, |id| {
             filter.takes(graph.owner_pid(id, processes), processes)
         });
+        graph.leave_out(&mut wanted, &self.left_out, processes);
         let mut missing = false;
         // The new links go out before the old ones go, so a change of route
         // lands in one graph cycle rather than leaving a gap.
