@@ -164,6 +164,8 @@ mod tests {
 
     #[test]
     fn help_opens_one_guide_window_that_escape_closes() {
+        // The poll timer drops a closed window, and Help then opens a new one.
+        hold_clock();
         let app = app_over(MockBackend::new());
         let window = leaked(app.help());
         assert!(!window.is_visible());
