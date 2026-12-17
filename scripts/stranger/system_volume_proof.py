@@ -34,6 +34,7 @@ on Linux.
 
 import argparse
 import array
+import collections
 import ctypes
 import datetime
 import faulthandler
@@ -109,6 +110,15 @@ class Recording:
         self.name = name
         self.blocks = []
         self.tones = []
+        # The receiver's last 6 s as it came, for a fault worth listening to.
+        self.raw = collections.deque(maxlen=600)
+
+    def save_raw(self, path):
+        with wave.open(path, "wb") as out:
+            out.setnchannels(2)
+            out.setsampwidth(2)
+            out.setframerate(44100)
+            out.writeframes(b"".join(self.raw))
 
     def add(self, at, samples, left):
         self.blocks.append((at, block_db(samples)))
@@ -177,6 +187,7 @@ def record_pipe(recording, stream, rate, kind):
             return
         samples = array.array(kind, data)
         if kind == "h":
+            recording.raw.append(data)
             samples = array.array("f", [s / 32768 for s in samples])
         recording.add(now(), samples, samples[0::2])
 
@@ -1741,6 +1752,8 @@ class Proof:
             time.sleep(SETTLE)
             blocks = [(1000 * (at - began), db) for at, db in list(host.recordings["R"].blocks) if at >= began]
             first, fall, over = rise(blocks, before)
+            if fall > 0.5:
+                host.recordings["R"].save_raw(os.path.join(host.options.work, f"notch-{self.round}-{tag}-{clock().replace(':', '')}.wav"))
             steps |= {f"{tag}_before": before, f"{tag}_first_sound_ms": first, f"{tag}_falls_by": fall, f"{tag}_over_before": over}
             checks += [(f"{tag}_rises_once", first < 2000 and fall <= 0.5), (f"{tag}_no_louder", over <= 0.5),
                        (f"{tag}_back_0.5dB", abs(host.played("R") - before) <= 0.5)]
