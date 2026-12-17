@@ -190,6 +190,8 @@ struct CaptureLink {
     retargets: u32,
     /// The endpoints a whole-system capture was routed to, in order.
     routes: Vec<Option<String>>,
+    /// The processes it was last told to leave out.
+    left_out: Vec<u32>,
     /// Whether it still hears its endpoint loopback after `route(None)`.
     unmoved: bool,
     /// The format it captures in.
@@ -264,6 +266,10 @@ impl CaptureHandle for MockCapture {
         if link.routes.last() != Some(&endpoint) {
             link.routes.push(endpoint);
         }
+    }
+
+    fn leave_out(&mut self, pids: &[u32]) {
+        lock(&self.link).left_out = pids.to_vec();
     }
 
     fn left_route(&self) -> bool {
@@ -601,6 +607,13 @@ impl MockDriver {
         if let Some(link) = &self.capture {
             lock(link).unmoved = hold;
         }
+    }
+
+    /// The processes the running capture was last told to leave out.
+    pub fn capture_left_out(&self) -> Vec<u32> {
+        self.capture
+            .as_ref()
+            .map_or_else(Vec::new, |link| lock(link).left_out.clone())
     }
 
     /// How often the running mix was moved onto new apps.
@@ -1067,6 +1080,7 @@ impl Driver for MockDriver {
             missing: false,
             retargets: 0,
             routes: Vec::new(),
+            left_out: Vec::new(),
             unmoved: false,
             setup: self.capture_setup,
             watch_refused,
