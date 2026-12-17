@@ -35,13 +35,15 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49931808965' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49950987649' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
   ROWS: ${{ inputs.rows || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
     name: Linux, ${{ matrix.system }}
+    # A push measures Windows only for now.
+    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -130,12 +132,14 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"6","take":1,"cards":1},{"rows":"6","take":2,"cards":1},{"rows":"1","take":1,"cards":1},
-          {"rows":"1","take":2,"cards":1},{"rows":"5","take":1,"cards":1},{"rows":"5","take":2,"cards":1},
-          {"rows":"4,4d","take":1,"cards":1,"cable":true},{"rows":"4,4d","take":2,"cards":1,"cable":true},{"rows":"4e","take":1,"cards":1,"cable":true},
-          {"rows":"4e","take":2,"cards":1,"cable":true},{"rows":"6,1,5","take":3,"cards":2,"second":true},{"rows":"6,1,5","take":4,"cards":2,"second":true},
-          {"rows":"6,1,5","take":5,"cards":2,"second":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
-          {"rows":"8","take":3,"cards":2},{"rows":"9","take":1,"cards":1}]') }}
+          {"rows":"4m","take":1,"cards":1,"cable":true},{"rows":"4m","take":2,"cards":1,"cable":true},{"rows":"4m","take":3,"cards":1,"cable":true},
+          {"rows":"1","take":1,"cards":2,"second":true},{"rows":"1","take":2,"cards":2,"second":true},{"rows":"1","take":3,"cards":2,"second":true},
+          {"rows":"1","take":4,"cards":2,"second":true},{"rows":"1","take":5,"cards":2,"second":true},{"rows":"1","take":6,"cards":2,"second":true},
+          {"rows":"5","take":1,"cards":2,"second":true},{"rows":"5","take":2,"cards":2,"second":true},{"rows":"5","take":3,"cards":2,"second":true},
+          {"rows":"5","take":4,"cards":2,"second":true},{"rows":"5","take":5,"cards":2,"second":true},{"rows":"5","take":6,"cards":2,"second":true},
+          {"rows":"8b,8d","take":1,"cards":2},{"rows":"8d,8b","take":1,"cards":2},{"rows":"8b,8d","take":2,"cards":2},
+          {"rows":"8d,8b","take":2,"cards":2},{"rows":"8b,8d","take":3,"cards":2},{"rows":"8d,8b","take":3,"cards":2},
+          {"rows":"8b,8d","take":4,"cards":2},{"rows":"8d,8b","take":4,"cards":2}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}

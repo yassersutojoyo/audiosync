@@ -1420,6 +1420,43 @@ class Proof:
                  **{f"off_level_ms_to_{key.lower()}": off for key, off in doubled.items()},
                  gaps_500ms_past_the_players=",".join(late) or "none")
 
+    def unmuted(self, level):
+        """The receiver around a mute and the unmute 5 s later: plain, then with the default moved to C and
+        back in between, then plain again, where AudioSync captures A itself."""
+        host = self.host
+        self.round += 1
+        self.set_up(level)
+        host.launch()
+        steps, checks = {}, []
+        for tag in ("plain", "switched", "plain_again"):
+            before = host.played("R")
+            for what, mute in (("mute", True), ("unmute", False)):
+                if tag == "switched" and not mute:
+                    for name in "CA":
+                        host.set_default(host.ids[name])
+                        time.sleep(SETTLE)
+                began = now()
+                host.set_mute(host.default(), mute)
+                time.sleep(SETTLE)
+                blocks = [(1000 * (at - began), db) for at, db in list(host.recordings["R"].blocks) if at >= began]
+                key = f"{tag}_{what}"
+                steps[f"{key}_loudest_over_before"] = max(db for _, db in blocks) - before
+                checks.append((f"{key}_no_louder", steps[f"{key}_loudest_over_before"] <= 0.5))
+                if mute:
+                    steps[f"{key}_sounds_until_ms"] = max((at for at, db in blocks if db > SILENT_BELOW), default=0.0)
+                else:
+                    steps[f"{key}_first_sound_ms"] = min((at for at, db in blocks if db > SILENT_BELOW), default=math.nan)
+                    steps[f"{key}_quieter_until_ms"] = max((at for at, db in blocks if db < before - 0.5), default=0.0)
+            checks.append((f"{tag}_back_0.5dB", abs(host.played("R") - before) <= 0.5))
+            steps[f"{tag}_before"] = before
+        self.row(f"4m-unmuted-at-{100 * level:.0f}-{self.round}", checks, **steps)
+
+    def unmuted_at_70(self):
+        self.unmuted(0.7)
+
+    def unmuted_at_20(self):
+        self.unmuted(0.2)
+
     def change_between_sessions(self):
         self.default_change(False)
 
@@ -1656,6 +1693,7 @@ class Proof:
                  "4c": [[self.timeline]],
                  "4d": [[self.switches]],
                  "4e": [[self.default_change_in_silence]],
+                 "4m": [[self.unmuted_at_70], [self.unmuted_at_20]] * 3,
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
