@@ -177,6 +177,9 @@ export component MarqueeText inherits Rectangle {
     // False while its window is hidden: the timer rests, the line stays put.
     in property <bool> live: true;
     property <duration> started;
+    // Whether started is set: while the window is built the tick can be
+    // seconds old (a slow launch), so the event loop's first turn sets it.
+    property <bool> begun;
     property <length> excess: Motion.on && label.preferred-width > self.width ? label.preferred-width - self.width : 0px;
     // The line moves 30 frames a second (frame) and rests with none:
     // reading animation-tick() in a binding would redraw the window at the
@@ -192,14 +195,21 @@ export component MarqueeText inherits Rectangle {
     property <length> lead: min(self.offset, 8px);
     property <length> tail: self.excess > 0 ? min(self.excess - self.offset, 4px) : 0px;
 
-    init => {
-        self.started = animation-tick();
-    }
     changed text => {
         self.started = animation-tick();
+        self.begun = true;
         self.moving = false;
         self.drawn-at = 0ms;
         self.wait = 2s;
+    }
+
+    begin := Timer {
+        interval: 0ms;
+        running: !root.begun;
+        triggered => {
+            root.started = animation-tick();
+            root.begun = true;
+        }
     }
 
     // Measured from the clock, not counted per tick, so a late timer

@@ -29,6 +29,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Fixed
 
+- On Windows and Linux, a long name that scrolls now rests two seconds and starts from its beginning after a slow launch too.
 - On the Mac, when the default output has more than two channels, such as a Studio Display, your speakers play as loud as they do with a stereo output; macOS hands AudioSync that sound much quieter, and AudioSync now makes up for it. A Multi-Output Device doesn't get this yet.
 - On Windows, when the default output is set to more than two channels, such as 5.1 or 7.1, your speakers play as loud as they do with a stereo output, because AudioSync now captures every channel and mixes them to stereo itself. With All System Audio that also holds when you change the output's speaker setup while music plays.
 - On Windows and Linux, loud surround sound, or several loud apps at once, no longer distorts when AudioSync mixes it to stereo.

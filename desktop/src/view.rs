@@ -8661,7 +8661,12 @@ pub(crate) mod tests {
         // The platform is set per thread: a thread that already built an
         // App has it, which is fine.
         let _ = slint::platform::set_platform(Box::new(Headless));
-        App::new(Engine::here(Box::new(backend)), log).expect("the windows build headless")
+        let app =
+            App::new(Engine::here(Box::new(backend)), log).expect("the windows build headless");
+        // A test polls by hand: on a busy computer the timer fires mid-test
+        // and drops a closed window the test still looks at.
+        app.poll_timer.stop();
+        app
     }
 
     /// Saves the main window, the tray flyout and the equalizer (on, two
@@ -10132,25 +10137,51 @@ pub(crate) mod tests {
         );
     }
 
+    // As an event loop does: sleep until the next timer is due, wake, run it.
+    fn wakes_in_a_second() -> u32 {
+        let mut wakes = 0;
+        let mut slept = Duration::ZERO;
+        while slept < Duration::from_secs(1) {
+            let next = slint::platform::duration_until_next_timer_update()
+                .unwrap_or(Duration::from_secs(1))
+                .max(Duration::from_millis(1));
+            advance_clock(next);
+            slept += next;
+            slint::platform::update_timers_and_animations();
+            wakes += 1;
+        }
+        wakes
+    }
+
+    /// Slint's animation tick moves only with the event loop, so a window
+    /// built by a slow launch reads one from seconds ago.
+    #[test]
+    fn a_long_name_rests_2_s_then_scrolls_after_a_slow_launch() {
+        let _ = slint::platform::set_platform(Box::new(Headless));
+        hold_clock();
+        slint::platform::update_timers_and_animations();
+        advance_clock(Duration::from_secs(3));
+        let mut backend = MockBackend::new();
+        let mut long = backend.snapshot().speaker("local:desk").unwrap().clone();
+        long.id = "local:long".into();
+        long.name = "Speaker Kitchen Bedroom Living Garage Office Studio".into();
+        backend.add_speaker(long);
+        let app = app_over(backend);
+        app.main.global::<Motion>().set_on(true);
+        app.flyout.global::<Motion>().set_on(false);
+        app.main.show().expect("the main window shows");
+        app.poll();
+        draw_frames_at(696, 720);
+        advance_clock(Duration::from_millis(2100));
+        draw_frames_at(696, 720);
+        let scrolling = wakes_in_a_second();
+        assert!(scrolling >= 25, "{scrolling} wakes in 1 s");
+    }
+
     /// A name stopped mid-scroll, by a window wide enough for it or by
     /// Windows' animation effects going off, leaves no frame timer running.
     #[test]
     fn a_name_stopped_mid_scroll_draws_no_more_frames() {
-        // As an event loop does: sleep until the next timer is due, wake, run it.
-        fn wakes_in_a_second() -> u32 {
-            let mut wakes = 0;
-            let mut slept = Duration::ZERO;
-            while slept < Duration::from_secs(1) {
-                let next = slint::platform::duration_until_next_timer_update()
-                    .unwrap_or(Duration::from_secs(1))
-                    .max(Duration::from_millis(1));
-                advance_clock(next);
-                slept += next;
-                slint::platform::update_timers_and_animations();
-                wakes += 1;
-            }
-            wakes
-        }
         for widen in [false, true] {
             let mut backend = MockBackend::new();
             let mut long = backend.snapshot().speaker("local:desk").unwrap().clone();
