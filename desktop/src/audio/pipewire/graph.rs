@@ -26,7 +26,7 @@ const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
 
 /// Whether a node of `class` is followed for whether it runs.
 pub fn follows_state(class: &str) -> bool {
-    class == SINK_CLASS || class == STREAM_CLASS
+    [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS].contains(&class)
 }
 
 /// The factories of Bluetooth hands-free nodes, for calls only: opening one

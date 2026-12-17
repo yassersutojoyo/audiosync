@@ -48,7 +48,9 @@ pub enum ListenerAction {
 
 #[derive(Clone, Debug, PartialEq)]
 struct Out {
-    acted_at: Seconds,
+    /// When the host moved the app, or else first found it on the silent
+    /// endpoint: a call may open its microphone long before it plays.
+    move_at: Option<Seconds>,
     heard_at: Seconds,
     checked: bool,
 }
@@ -70,7 +72,7 @@ impl CallListeners {
     /// here.
     pub fn acted(&mut self, app: &str, now: Seconds) {
         if let Some(out) = self.out.get_mut(app) {
-            out.acted_at = now;
+            out.move_at = Some(now);
             out.checked = false;
         }
     }
@@ -90,7 +92,7 @@ impl CallListeners {
                     self.out.insert(
                         app.clone(),
                         Out {
-                            acted_at: now,
+                            move_at: None,
                             heard_at: now,
                             checked: false,
                         },
@@ -104,11 +106,16 @@ impl CallListeners {
                 actions.push(ListenerAction::Rejoin(app.clone()));
                 return false;
             }
-            if !out.checked && now - out.acted_at >= STAYED_AFTER {
-                out.checked = true;
-                if facts.on_silent.contains(app) {
-                    actions.push(ListenerAction::Stayed(app.clone()));
+            let on_silent = facts.on_silent.contains(app);
+            match out.move_at {
+                None if on_silent => out.move_at = Some(now),
+                Some(at) if !out.checked && now - at >= STAYED_AFTER => {
+                    out.checked = true;
+                    if on_silent {
+                        actions.push(ListenerAction::Stayed(app.clone()));
+                    }
                 }
+                _ => {}
             }
             true
         });
