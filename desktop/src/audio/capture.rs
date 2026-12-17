@@ -1219,6 +1219,15 @@ impl GapFill {
         }
     }
 
+    /// A tracker at `rate` for a stream that takes over from this one's: it
+    /// goes on where this one's frames end, and skips what it has from before.
+    pub fn taken_over(&self, rate: u32, now: u64) -> GapFill {
+        GapFill {
+            before_first: false,
+            ..GapFill::started(rate, self.end().unwrap_or(now))
+        }
+    }
+
     /// When the frame after the last one written is due.
     pub(crate) fn end(&self) -> Option<u64> {
         self.anchor

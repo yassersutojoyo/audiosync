@@ -461,6 +461,18 @@ impl<S: LaneStream> MixLanes<S> {
         self.heard == self.effective()
     }
 
+    /// Has the next switch fade at once instead of waiting for silence.
+    #[cfg(windows)]
+    pub fn switch_at_once(&mut self) {
+        self.switch_since = Some(0);
+    }
+
+    /// Whether the mix has been silent for [`QUIET_FRAMES`].
+    #[cfg(windows)]
+    pub fn is_quiet(&self) -> bool {
+        self.quiet == QUIET_FRAMES
+    }
+
     /// Fades every stream heard now to `target`.
     fn aim_heard(&mut self, target: f32) {
         for index in 0..self.slots.len() {
@@ -518,10 +530,17 @@ impl<S: LaneStream> MixLanes<S> {
 
     /// Takes `opened` into the mix from `now` on, in a free lane that has
     /// handed on everything of the app that last held it; gives it back
-    /// when no lane is free, or its app is in the mix already.
+    /// when no lane is free, or its app is in the mix already. The stream
+    /// [`MixLanes::select`] names, opened again, takes the place of the one
+    /// in the mix, which is given back instead.
     pub fn adopt(&mut self, opened: Box<Opened<S>>, now: u64) -> Result<(), Box<Opened<S>>> {
-        if self.holds(opened.pid) {
-            return Err(opened);
+        let again = |slot: &&mut Slot<S>| slot.opened.pid == opened.pid;
+        if let Some(slot) = self.slots.iter_mut().flatten().find(again) {
+            if self.selected.is_none_or(|(pid, _)| pid != opened.pid) {
+                return Err(opened);
+            }
+            slot.gaps = slot.gaps.taken_over(opened.rate, now);
+            return Err(std::mem::replace(&mut slot.opened, opened));
         }
         let free = (0..self.slots.len())
             .find(|&index| self.slots[index].is_none() && self.mixer.is_drained(index + 1));
@@ -592,6 +611,7 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Whether app `pid`'s stream is in the mix.
+    #[cfg(test)]
     pub fn holds(&self, pid: u32) -> bool {
         self.slots
             .iter()
@@ -927,6 +947,12 @@ impl VolumeUndo {
             .fold(self.latest, |gains, (replaced, _)| {
                 smaller(gains, *replaced)
             })
+    }
+
+    /// Whether every frame mixed now carries the latest volume.
+    #[cfg(windows)]
+    pub fn settled(&self) -> bool {
+        self.count == 0
     }
 
     /// Whether the volume is below [`UNDO_FLOOR_DB`].
@@ -1347,6 +1373,53 @@ mod tests {
         }
         assert!(lanes.settled());
         mixed
+    }
+
+    // covers: S480
+    #[test]
+    fn a_process_loopback_opened_again_takes_over_with_no_gap_and_nothing_twice() {
+        let scripts: Vec<Rc<RefCell<Script>>> = (0..2)
+            .map(|_| Rc::new(RefCell::new(Script::default())))
+            .collect();
+        let mut lanes = MixLanes::new(0);
+        assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
+        lanes.select(1, true, 0);
+        let mut mixed: Vec<f32> = Vec::new();
+        for tick in 1..=100 {
+            // The sound counts its wakes; from wake 47 on both streams have it.
+            let packet = ((tick - 1) * 100_000, 480, tick as f32 / 1_000.0);
+            if tick < 50 {
+                scripts[0].borrow_mut().packets.push(packet);
+            }
+            if tick >= 47 {
+                scripts[1].borrow_mut().packets.push(packet);
+            }
+            if tick == 50 {
+                let Err(old) = lanes.adopt(opened(1, &scripts[1]), tick * 100_000) else {
+                    panic!("no lane is added");
+                };
+                assert!(Rc::ptr_eq(&old.stream.0, &scripts[0]), "the old one leaves");
+            }
+            lanes
+                .read(
+                    tick * 100_000,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| panic!("no stream fails"),
+                )
+                .unwrap();
+        }
+        for (tick, played) in (1..=100).zip(mixed.chunks(480)).skip(1) {
+            let expected = tick as f32 / 1_000.0;
+            assert!(
+                played.iter().all(|v| (v - expected).abs() < 1e-6),
+                "wake {tick}: {} to {}, not {expected}",
+                played[0],
+                played[played.len() - 1]
+            );
+        }
+        assert_eq!(mixed.len(), 48_000);
     }
 
     // covers: S480

@@ -294,7 +294,8 @@ pub trait CaptureHandle {
     fn route(&mut self, _route: Option<&SystemRoute>) {}
 
     /// Keeps the streams of processes `pids` out of a whole-system capture
-    /// that links each stream itself (S487). Does nothing for any other.
+    /// that links each stream itself (S487), and tells one by endpoint
+    /// loopback that an app is left out (S480). Does nothing for any other.
     fn leave_out(&mut self, _pids: &[u32]) {}
 
     /// Whether no endpoint loopback is heard any more since `route(None)`;
