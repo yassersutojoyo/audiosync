@@ -26,7 +26,7 @@ a microphone open and a tone of its own, while the whole system streams; row 13
 mutes in the middle of that call; row 12m, Linux only, has the app record what
 outputs play in place of a microphone, and row 12f has a noise filter on the
 microphone and an equalizer as the default output. Row 14, Windows only: A turned into a 7.1
-output. Without --new-rules a row only
+output and back while it is captured. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -44,6 +44,7 @@ import json
 import math
 import operator
 import os
+import re
 import shutil
 import statistics
 import struct
@@ -1150,7 +1151,7 @@ def make_windows():
             with open(self.log, encoding="utf-8", errors="replace") as log:
                 lines = log.read().splitlines()
             words = ("captur", "default", "whole system", "silent", "endpoint", "sound", "level:", "started", "stopped",
-                     "session", "error", "failed", "muted", "double")
+                     "session", "error", "failed", "muted", "double", "format")
             return len(lines), [line for line in lines[seen:] if any(word in line for word in words)]
 
         def facts(self, sink):
@@ -1981,39 +1982,59 @@ class Proof:
         self.tell_calls()
         self.row(f"13-muted-in-a-call-{self.round}", checks, **steps)
 
+    def capture_counts(self):
+        """What AudioSync's last status line counts of its capture: breaks, and the frames it filled in for them."""
+        with open(self.host.log, encoding="utf-8", errors="replace") as log:
+            found = re.findall(r"discontinuities (\d+), gap fill (\d+)", log.read())
+        return [int(n) for n in found[-1]] if found else [0, 0]
+
     def surround(self):
-        """A 7.1 instead of stereo: its layout changed while AudioSync captures it, then the default moved to it from
-        the stereo output AudioSync switched to; a mute and an unmute in each."""
-        host, a = self.host, self.host.ids["A"]
-        for how in ("layout-changed", "default-moved"):
-            host.quit()
-            host.set_layout(a, *((2, 0x3) if how == "layout-changed" else (8, 0x63F)))
-            time.sleep(3)
-            self.set_up(0.7)
-            host.launch()
-            steps = self.levels("start")
-            if how == "layout-changed":
-                for name in "CA":
-                    host.set_default(host.ids[name])
-                    time.sleep(SETTLE)
-                steps.update(self.levels("stereo"))
-                host.set_layout(a, 8, 0x63F)
-            else:
-                host.set_default(a)
-            time.sleep(SETTLE + 4)
-            facts = host.facts(a)
-            if not facts.startswith("channels=8 "):
-                raise RuntimeError(f"A did not become a 7.1 output: {facts}")
-            steps.update(self.levels("wide"))
-            self.move(mute=True)
-            steps.update(self.levels("muted"))
-            self.move(mute=False)
-            steps.update(self.levels("unmuted"))
-            self.row(f"14-surround-{how}",
-                     [(f"{s}_{tag}_1dB", abs(steps[f"{s}_{tag}"] - steps[f"{s}_start"]) <= 1)
-                      for s in self.others() for tag in ("wide", "unmuted")], **steps)
+        """A from stereo to 7.1, back, and there and back within a second, while AudioSync captures it."""
+        host, a, stereo, wide = self.host, self.host.ids["A"], (2, 0x3), (8, 0x63F)
+        self.round += 1
         host.quit()
-        host.set_layout(a, 2, 0x3)
+        host.set_layout(a, *stereo)
+        time.sleep(3)
+        self.set_up(0.7)
+        host.launch()
+        for name in "CA":
+            host.set_default(host.ids[name])
+            time.sleep(SETTLE)
+        for how, layouts in (("to-7.1", [wide]), ("to-stereo", [stereo]), ("there-and-back", [wide, stereo])):
+            before = {name: host.played(name) for name in self.names}
+            counted, (seen, _) = self.capture_counts(), host.new_log_lines(0)
+            changed = now()
+            host.set_layout(a, *layouts[0])
+            for layout in layouts[1:]:
+                time.sleep(max(0.0, changed + 0.5 - now()))
+                host.set_layout(a, *layout)
+            took = 1000 * (now() - changed)
+            time.sleep(15)
+            facts, lines = host.facts(a), host.new_log_lines(seen)[1]
+            if not facts.startswith(f"channels={layouts[-1][0]} "):
+                raise RuntimeError(f"{how}: A is {facts}")
+            if len(layouts) > 1 and took > 1000:
+                raise RuntimeError(f"there and back took {took:.0f} ms")
+            steps, checks = {"change_took_ms": took}, []
+            for name in self.names:
+                recording, key = host.recordings[name], name.lower()
+                off = [at for at, db in list(recording.blocks) if changed <= at < changed + 14 and abs(db - before[name]) > 1]
+                steps |= {f"{key}_before": before[name], f"{key}_gap_ms": recording.longest_gap(changed, changed + 14),
+                          f"{key}_last_off_ms": 1000 * (off[-1] - changed) if off else 0.0,
+                          f"{key}_loudest_over": recording.peak(changed, changed + 14) - before[name]}
+                for second in (3, 13):
+                    level = statistics.median(recording.span(changed + second, changed + second + 1) or [SILENT])
+                    steps[f"{key}_after_{second}s"] = level
+                    if name != "A":
+                        checks.append((f"{key}_after_{second}s_1dB", before[name] > SILENT_BELOW and abs(level - before[name]) <= 1))
+            breaks, filled = (after - earlier for after, earlier in zip(self.capture_counts(), counted))
+            steps |= {"capture_breaks": breaks, "capture_filled_ms": filled / 48,
+                      "reopened_ms": ",".join(f"{1000 * (at - (time.time() - now())) - 1000 * changed:.0f}:{route}"
+                                              for at, route in host.routes(lines)) or "not-told"}
+            for line in lines:
+                if "status:" not in line and "level:" not in line:
+                    print(f"app log: {line[:260]}", flush=True)
+            self.row(f"14-layout-{how}-{self.round}", checks, **steps)
 
     def change_between_sessions(self):
         self.default_change(False)
@@ -2254,11 +2275,12 @@ class Proof:
                  "4m": [[self.unmuted_at_70], [self.unmuted_at_20]] * 3,
                  "5": [[self.update]],
                  "11": [[self.comes_back_at_70], [self.comes_back_at_20]] * 2,
+                 "11s": [[self.comes_back_at_70], [self.comes_back_at_20]],
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12f": [[self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
-                 "14": [[self.surround]],
+                 "14": [[self.surround]] * 3,
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
