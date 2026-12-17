@@ -2059,6 +2059,8 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        // Before the pins below, so no moved stream is captured on its way.
+        self.leave_out_of_capture(&self.left_out_pids(&table));
         if let Some((endpoints, store)) = self.app_output.as_mut() {
             for exe in leftover {
                 let mut running = running(&exe);
@@ -2114,6 +2116,34 @@ impl<D: Driver> Controller<D> {
         }
         for line in lines {
             self.log.log(|| line);
+        }
+    }
+
+    /// The processes of the apps a call leaves out of the stream, without
+    /// those that stayed in it (S485).
+    fn left_out_pids(&self, table: &ProcessTable) -> Vec<u32> {
+        self.call_listeners
+            .left_out()
+            .filter(|exe| !self.calls_stayed.iter().any(|stayed| stayed == exe))
+            .flat_map(|exe| table.running(exe))
+            .collect()
+    }
+
+    /// Takes processes `pids` out of the running capture at once, not at the
+    /// next routing check (S486, S487).
+    fn leave_out_of_capture(&mut self, pids: &[u32]) {
+        if let Some(capture) = self
+            .session
+            .as_mut()
+            .and_then(|session| session.capture.as_mut())
+        {
+            capture.leave_out(pids);
+        }
+        if let Some(mut route) = self.routing.route.clone()
+            && route.apps.iter().any(|pid| pids.contains(pid))
+        {
+            route.apps.retain(|pid| !pids.contains(pid));
+            self.route_system(Some(route));
         }
     }
 
@@ -5368,6 +5398,7 @@ impl<D: Driver> Controller<D> {
                 &processes,
                 &local,
                 self.system_endpoint.as_deref(),
+                &self.left_out_pids(&processes),
             );
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)

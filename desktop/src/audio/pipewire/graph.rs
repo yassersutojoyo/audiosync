@@ -529,6 +529,14 @@ impl Graph {
         self.wanted_links(capture, takes)
     }
 
+    /// Takes the links of the streams owned by `pids` out of a capture's
+    /// `links`: a call plays on the original output and nowhere else (S487).
+    /// The default output's monitor stays, so nothing else changes route.
+    pub fn leave_out(&self, links: &mut BTreeSet<Link>, pids: &[u32], processes: &ProcessTable) {
+        let streams = self.streams_of(pids, processes);
+        links.retain(|link| !streams.contains(&link.output_node));
+    }
+
     /// The default output's monitor into `capture`, while it holds none of
     /// AudioSync's streams: each of those plays into another output, or
     /// names one by `target.object` before it is linked. A taken stream
@@ -1180,6 +1188,27 @@ mod tests {
             .insert("target.object".to_owned(), "202".to_owned());
         graph.links.retain(|_, link| link.output_node != 21);
         assert_eq!(routed(&graph, &processes, &filter), BTreeSet::from([1]));
+    }
+
+    // covers: S479, S487
+    #[test]
+    fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
+        let (mut graph, processes) = monitored_graph();
+        let capture = |graph: &Graph| -> BTreeSet<u32> {
+            let mut links = graph.capture_links(90, true, |id| {
+                Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
+            });
+            graph.leave_out(&mut links, &[60], &processes);
+            links.into_iter().map(|link| link.output_node).collect()
+        };
+        // Not moved yet: the rest of the default output keeps its route.
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
+        for link in graph.links.values_mut() {
+            if link.output_node == 22 {
+                link.input_node = 2;
+            }
+        }
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
     }
 
     // covers: S479

@@ -38,6 +38,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, a local output that comes back under a new ID, such as a USB DAC plugged into another port, keeps the volume it last played at through AudioSync. As the computer's default output it plays at the volume the system gives it.
 - On Windows, muting an output that AudioSync captures directly no longer makes the sound reach your other speakers louder than it should, also for a moment when you unmute after switching outputs.
 - On Windows, holding the volume-down key while the whole system streams lowers the other speakers step by step, instead of dropping them too far and bringing them back up.
+- On Windows and Linux, a call you take while the whole system streams no longer also plays late on your other speakers. AudioSync moved the call to your own output but still captured it there.
 - On Windows, a call app that quit while you were streaming plays its next call on the output you use now, not on the one that was the default back then, such as an unplugged headset.
 - On the Mac, Windows and Linux, a speaker that closes its connection while the computer sleeps is tried again after the wake, instead of showing In use until you switch it off and on or play something. Linux without systemd-logind can't tell AudioSync about a sleep, so there it still shows In use.
 - On the Mac, Windows and Linux, AirPlay speakers play again right away after a sleep or a stall; in some cases they stayed silent for a while although they were connected.

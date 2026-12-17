@@ -292,7 +292,8 @@ pub struct SystemRoute {
 /// The route of the whole system (S480): endpoint loopback of the default
 /// render endpoint, or of `named` (an endpoint's ID or name) when given,
 /// whatever plays where and at any volume, which the capture undoes; and
-/// process loopback of each process that plays on another endpoint. `None`,
+/// process loopback of each process that plays on another endpoint, but
+/// those of `left_out` (a call's, S486). `None`,
 /// process loopback without AudioSync's tree, when that endpoint isn't
 /// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
 /// captured on its own also plays there or holds AudioSync, or the trees
@@ -303,6 +304,7 @@ pub fn system_route(
     processes: &ProcessTable,
     local_outputs: &[String],
     named: Option<&str>,
+    left_out: &[u32],
 ) -> Option<SystemRoute> {
     let players = |endpoint: &EndpointAudio| players_on(endpoint, own_pid, processes);
     let endpoint = audio.iter().find(|endpoint| match named {
@@ -316,7 +318,7 @@ pub fn system_route(
     let mut apps: Vec<u32> = Vec::new();
     for other in audio.iter().filter(|other| other.id != endpoint.id) {
         for pid in players(other) {
-            if apps.contains(&pid) {
+            if apps.contains(&pid) || left_out.contains(&pid) {
                 continue;
             }
             if !processes.contains(own_pid)
@@ -1897,7 +1899,7 @@ mod tests {
         named: Option<&str>,
     ) -> Option<SystemRoute> {
         let local: Vec<String> = local.iter().map(|id| (*id).to_owned()).collect();
-        system_route(audio, OWN_PID, &desktop(), &local, named)
+        system_route(audio, OWN_PID, &desktop(), &local, named, &[])
     }
 
     // covers: S480
@@ -1964,6 +1966,24 @@ mod tests {
         assert_eq!(full_route(&shared, &[], None), None);
     }
 
+    // covers: S480, S486
+    #[test]
+    fn an_app_left_out_for_a_call_neither_joins_the_route_nor_ends_it() {
+        // The browser (200) plays the call on the headphones while its
+        // helper (202) is still on the endpoint.
+        let audio = [
+            render("speakers", true, &[202]),
+            render("headphones", false, &[200, 500]),
+        ];
+        assert_eq!(
+            system_route(&audio, OWN_PID, &desktop(), &[], None, &[200, 202]),
+            Some(SystemRoute {
+                endpoint: "speakers".to_owned(),
+                apps: vec![500],
+            }),
+        );
+    }
+
     // covers: S480
     #[test]
     fn the_app_that_started_audiosync_playing_elsewhere_keeps_process_loopback() {
@@ -1985,7 +2005,7 @@ mod tests {
             render("cable", false, &[200]),
         ];
         assert_eq!(
-            system_route(&browser, OWN_PID, &ProcessTable::default(), &[], None),
+            system_route(&browser, OWN_PID, &ProcessTable::default(), &[], None, &[]),
             None,
         );
         // On the endpoint itself only the endpoint is captured, with no tree.
