@@ -17963,11 +17963,13 @@ pub(crate) mod tests {
         let long = "Living Room Speaker Next to the Big Window by the Bookshelves";
         let shown = [
             (MasterSilent::None, ""),
+            // Short enough for one line in the widest system font.
+            (MasterSilent::None, "TV"),
             (MasterSilent::Waiting, ""),
             (MasterSilent::Zero, ""),
             (MasterSilent::None, long),
         ];
-        let [none, one, two, named] = shown.map(|(silent, name)| {
+        let [none, one, waiting, two, named] = shown.map(|(silent, name)| {
             let app = app_over(MockBackend::new());
             app.refresh();
             let line = match (silent, name) {
@@ -18003,7 +18005,7 @@ pub(crate) mod tests {
         for more in [two, named] {
             assert!(more.0 >= one.0 + 10.0, "{one:?} then {more:?}");
         }
-        for line in [one, two, named] {
+        for line in [one, waiting, two, named] {
             assert!((line.1 - none.1).abs() < 0.5, "{none:?}, then {line:?}");
         }
     }
