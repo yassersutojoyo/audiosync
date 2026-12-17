@@ -35,8 +35,7 @@ permissions:
   contents: read
 
 env:
-  # 0 until a Stranger run has the build to measure; a push before that stops at the download.
-  PACKAGE_RUN: ${{ inputs.package_run || '0' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49995545077' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
   ROWS: ${{ inputs.rows || github.event_name == 'push' && '12' || '6,1,4,4d,4e,5' }}
 
