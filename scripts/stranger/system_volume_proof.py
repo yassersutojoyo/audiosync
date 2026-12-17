@@ -23,7 +23,8 @@ app closed before AudioSync and opened again, on an output of its own, paused or
 silent meanwhile, and recorded by the version before (--update-to). Row 11: the
 level after an unmute once AudioSync captures A itself. Row 12: a call app, with
 a microphone open and a tone of its own, while the whole system streams; row 13
-mutes in the middle of that call. Row 14, Windows only: A turned into a 7.1
+mutes in the middle of that call; row 12m, Linux only, has the app record what
+outputs play in place of a microphone. Row 14, Windows only: A turned into a 7.1
 output. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
@@ -203,10 +204,11 @@ def rise(blocks, before):
     return first, fall, max((db for _, db in blocks), default=SILENT) - before
 
 
-def run_call_app(mic, tone):
-    """An app in a call: `mic` and `tone` each run while their switch is on, told by words on standard input."""
+def run_call_app(**parts):
+    """An app in a call: each part, its microphone or its tone, runs while its switch is on, told by words on
+    standard input."""
     switches = {}
-    for name, run in (("mic", mic), ("tone", tone)):
+    for name, run in parts.items():
         switches[name] = on = threading.Event()
 
         def keep(name=name, run=run, on=on):
@@ -230,7 +232,7 @@ def call_wave():
     return [TONE_PEAK * math.sin(2 * math.pi * CALL_HZ * i / 48000) for i in range(480)]
 
 
-def linux_call_app():
+def linux_call_app(second):
     """One process with a capture and a playback stream, which the command-line players can't be."""
     simple = ctypes.CDLL("libpulse-simple.so.0")
     simple.pa_simple_new.restype = ctypes.c_void_p
@@ -238,12 +240,12 @@ def linux_call_app():
     class Spec(ctypes.Structure):
         _fields_ = [("format", ctypes.c_int), ("rate", ctypes.c_uint32), ("channels", ctypes.c_uint8)]
 
-    def opened(direction, channels):
+    def opened(direction, channels, device=None):
         error = ctypes.c_int()
         # Maximum, target, prebuffer, smallest request and fragment; 50 ms for the two that set the delay.
         size = 48000 * channels * 4 // 20
         lengths = (ctypes.c_uint32 * 5)(0xFFFFFFFF, size, 0xFFFFFFFF, 0xFFFFFFFF, size)
-        stream = simple.pa_simple_new(None, b"Call", direction, None, b"call", ctypes.byref(Spec(5, 48000, channels)),
+        stream = simple.pa_simple_new(None, b"Call", direction, device, b"call", ctypes.byref(Spec(5, 48000, channels)),
                                       None, lengths, ctypes.byref(error))
         if not stream:
             raise OSError(f"pa_simple_new gave {error.value}")
@@ -254,8 +256,8 @@ def linux_call_app():
         if act(stream, data, ctypes.c_size_t(size), ctypes.byref(error)) < 0:
             raise OSError(f"the sound server gave {error.value}")
 
-    def mic(on, tell):
-        stream, heard = opened(2, 1), ctypes.create_string_buffer(1920)
+    def mic(on, tell, device=None):
+        stream, heard = opened(2, 1, device), ctypes.create_string_buffer(1920)
         tell()
         while on.is_set():
             use(simple.pa_simple_read, stream, heard, 1920)
@@ -270,7 +272,11 @@ def linux_call_app():
         simple.pa_simple_flush(stream, None)
         simple.pa_simple_free(stream)
 
-    run_call_app(mic, tone)
+    def meter(device):
+        return lambda on, tell: mic(on, tell, device)
+
+    run_call_app(mic=mic, tone=tone, meter_second=meter(f"{second}.monitor".encode()),
+                 meter_default=meter(b"@DEFAULT_MONITOR@"))
 
 
 class Host:
@@ -324,7 +330,8 @@ class Host:
         return sys.executable
 
     def open_call_app(self):
-        self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call"],
+        self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call",
+                                          self.ids.get("B", "")],
                                          stdin=subprocess.PIPE, text=True)
 
     def tell_call(self, words):
@@ -778,7 +785,7 @@ def make_windows():
             return subprocess.Popen([app], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).pid
 
         if kind == "call":
-            run_call_app(call_mic, call_tone)
+            run_call_app(mic=call_mic, tone=call_tone)
         if kind == "middle":
             print(start(), flush=True)
             os._exit(0)
@@ -1775,14 +1782,18 @@ class Proof:
         time.sleep(3)
         return {name: statistics.median(host.recordings[name].music(now() - 2, now()) or [SILENT]) for name in self.names}
 
+    def call_lines(self):
+        with open(self.host.log, encoding="utf-8", errors="replace") as log:
+            return [line for line in log if " call: " in line]
+
     def tell_calls(self):
         with open(self.host.log, encoding="utf-8", errors="replace") as log:
             told = [line[:300].rstrip() for line in log if any(word in line.lower() for word in ("call", "microphone", "listen"))]
         print("app log: " + "\napp log: ".join(told[-20:]), flush=True)
 
-    def call(self):
-        """A call while the music streams: joined as call apps do, the microphone first, then a second one that
-        starts with the app's sound already in the stream."""
+    def call(self, silent_for=0.3):
+        """A call while the music streams: joined as call apps do, the microphone first and the sound `silent_for`
+        seconds later, then a second one that starts with the app's sound already in the stream."""
         host = self.host
         steady = self.start_for_a_call()
         own = host.volume_db(host.ids["A"])
@@ -1791,21 +1802,22 @@ class Proof:
             began = now()
             host.tell_call("mic on")
             if tag == "joined":
-                time.sleep(0.3)
+                time.sleep(silent_for)
                 host.tell_call("tone on")
+            sounds = now() if tag == "joined" else began
             time.sleep(10)
             closed = now()
             host.tell_call("mic off")
             time.sleep(9)
             end = now() - 0.5
-            level = host.recordings["A"].call_level(began + 3, closed)
+            level = host.recordings["A"].call_level(sounds + 3, closed)
             steps[f"{tag}_a_call_level"] = level
             checks.append((f"{tag}_on_the_original_output", abs(level - own) <= 1))
             for name in self.names:
                 recording, key = host.recordings[name], f"{tag}_{name.lower()}"
                 if name != "A":
-                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(began, began + 2))
-                    steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(began + 2, closed))
+                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(began, sounds + 2))
+                    steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(sounds + 2, closed))
                     again = 1000 * (next(iter(recording.call_heard(closed, end)), math.nan) - closed)
                     steps[f"{key}_captured_again_ms"] = again
                     checks += [(f"{key}_absent", steps[f"{key}_call_later_ms"] == 0),
@@ -1816,7 +1828,37 @@ class Proof:
                 checks.append((f"{key}_no_gap", steps[f"{key}_music_gap_ms"] == 0 and steps[f"{key}_stall_ms"] <= 100))
         host.end_call_app()
         self.tell_calls()
-        self.row(f"12-call-{self.round}", checks, **steps)
+        self.row(f"12-call-sound-after-{silent_for}s-{self.round}", checks, **steps)
+
+    def call_silent_for_5(self):
+        self.call(5)
+
+    def call_silent_for_60(self):
+        self.call(60)
+
+    def meter(self):
+        """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
+        host = self.host
+        steady = self.start_for_a_call()
+        host.tell_call("tone on")
+        time.sleep(SETTLE)
+        steps, checks = {}, []
+        for tag in ("second", "default"):
+            began = now()
+            host.tell_call(f"meter_{tag} on")
+            time.sleep(10)
+            host.tell_call(f"meter_{tag} off")
+            time.sleep(4)
+            end = now() - 0.5
+            for name in self.others():
+                recording = host.recordings[name.upper()]
+                steps[f"{tag}_{name}_app_missing_ms"] = 10 * (len(recording.music(began, end)) - len(recording.call_heard(began, end)))
+                steps[f"{tag}_{name}_music_gap_ms"] = recording.music_gap(began, end, steady[name.upper()])
+                checks += [(f"{tag}_{name}_{what}", steps[f"{tag}_{name}_{what}_ms"] == 0) for what in ("app_missing", "music_gap")]
+        host.end_call_app()
+        self.tell_calls()
+        steps["call_lines"] = len(self.call_lines())
+        self.row(f"12m-app-recording-an-output-{self.round}", [*checks, ("no_call", not steps["call_lines"])], **steps)
 
     def muted_in_a_call(self):
         """Three mutes and unmutes during one call. A 10 ms notch is accepted where AudioSync leaves the call out again."""
@@ -2128,7 +2170,8 @@ class Proof:
                  "4m": [[self.unmuted_at_70], [self.unmuted_at_20]] * 3,
                  "5": [[self.update]],
                  "11": [[self.comes_back_at_70], [self.comes_back_at_20]] * 2,
-                 "12": [[self.call]] * 3,
+                 "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
+                 "12m": [[self.meter]],
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]],
                  "7": [[self.every_channel]],
@@ -2167,7 +2210,7 @@ def main():
         print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
         return 2
     if sys.argv[1:2] == ["--helper"]:
-        make_windows()[1](*sys.argv[2:]) if WINDOWS else linux_call_app()
+        make_windows()[1](*sys.argv[2:]) if WINDOWS else linux_call_app(sys.argv[3])
     parser = argparse.ArgumentParser()
     for name in ("a", "app", "work"):
         parser.add_argument(f"--{name}", required=True)
