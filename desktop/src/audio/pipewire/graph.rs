@@ -24,6 +24,11 @@ pub const STREAM_CLASS: &str = "Stream/Output/Audio";
 const INPUT_STREAM_CLASS: &str = "Stream/Input/Audio";
 const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
 
+/// Whether a node of `class` is followed for whether it runs.
+pub fn follows_state(class: &str) -> bool {
+    [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS].contains(&class)
+}
+
 /// The factories of Bluetooth hands-free nodes, for calls only: opening one
 /// switches the headset out of its stereo profile.
 const HANDS_FREE_FACTORIES: [&str; 2] = ["api.bluez5.sco.sink", "api.bluez5.sco.source"];
@@ -414,13 +419,20 @@ impl Graph {
     }
 
     /// The owners of every running capture stream linked from a source:
-    /// the apps listening to a microphone (S487).
+    /// the apps listening to a microphone (S487). A noise filter or an
+    /// equalizer is none: the daemon runs it, or it owns a sink or a source.
     pub fn listening_pids(&self, processes: &ProcessTable) -> Vec<u32> {
         let sources: BTreeSet<u32> = self
             .nodes
             .iter()
             .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
             .map(|(&id, _)| id)
+            .collect();
+        let effects: BTreeSet<u32> = self
+            .sinks()
+            .map(|(id, _)| id)
+            .chain(sources.iter().copied())
+            .filter_map(|id| self.owner_pid(id, processes))
             .collect();
         let pids: BTreeSet<u32> = self
             .nodes
@@ -429,6 +441,12 @@ impl Graph {
             .map(|(&id, _)| id)
             .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
             .filter_map(|id| self.owner_pid(id, processes))
+            .filter(|pid| {
+                !effects.contains(pid)
+                    && processes.get(*pid).is_some_and(|entry| {
+                        !DAEMON_EXECUTABLES.contains(&entry.executable.as_str())
+                    })
+            })
             .collect();
         pids.into_iter().collect()
     }
@@ -1259,6 +1277,96 @@ mod tests {
         assert_eq!(input_channels("RL"), ["FL"]);
         assert_eq!(input_channels("SR"), ["FR"]);
         assert!(input_channels("LFE").is_empty());
+    }
+
+    // covers: S487
+    #[test]
+    fn capture_streams_are_followed_for_whether_they_run() {
+        for class in [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS] {
+            assert!(follows_state(class), "{class}");
+        }
+        assert!(!follows_state(SOURCE_CLASSES[0]));
+    }
+
+    // covers: S487
+    #[test]
+    fn a_running_capture_of_an_outputs_monitor_is_no_app_listening() {
+        let (mut graph, processes) = playing_graph();
+        graph.add(
+            30,
+            Kind::Node,
+            props(&[("media.class", INPUT_STREAM_CLASS), ("client.id", "122")]),
+        );
+        graph.add(
+            3001,
+            Kind::Link,
+            props(&[
+                ("link.output.node", "1"),
+                ("link.output.port", "10"),
+                ("link.input.node", "30"),
+                ("link.input.port", "32"),
+            ]),
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
+    }
+
+    /// `graph` with app 60's client recording a microphone, its process
+    /// named `executable`.
+    fn recording(executable: &str) -> (Graph, ProcessTable) {
+        let (mut graph, _) = playing_graph();
+        let processes = ProcessTable::new([process(60, 1, executable)]);
+        graph.add(
+            122,
+            Kind::Client,
+            props(&[("pipewire.sec.pid", "60"), ("application.process.id", "60")]),
+        );
+        graph.add(3, Kind::Node, props(&[("media.class", "Audio/Source")]));
+        graph.add(
+            30,
+            Kind::Node,
+            props(&[("media.class", INPUT_STREAM_CLASS), ("client.id", "122")]),
+        );
+        graph.add(
+            3001,
+            Kind::Link,
+            props(&[
+                ("link.output.node", "3"),
+                ("link.output.port", "31"),
+                ("link.input.node", "30"),
+                ("link.input.port", "32"),
+            ]),
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        (graph, processes)
+    }
+
+    // covers: S487
+    #[test]
+    fn a_noise_filter_the_daemon_runs_is_no_app_listening() {
+        for executable in DAEMON_EXECUTABLES {
+            let (graph, processes) = recording(executable);
+            assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
+        }
+    }
+
+    // covers: S487
+    #[test]
+    fn an_effects_app_with_a_sink_or_source_of_its_own_is_no_app_listening() {
+        for class in [SINK_CLASS, SOURCE_CLASSES[0], SOURCE_CLASSES[1]] {
+            let (mut graph, processes) = recording("effects");
+            assert_eq!(graph.listening_pids(&processes), vec![60]);
+            graph.add(
+                40,
+                Kind::Node,
+                props(&[("media.class", class), ("client.id", "122")]),
+            );
+            assert_eq!(
+                graph.listening_pids(&processes),
+                Vec::<u32>::new(),
+                "{class}"
+            );
+        }
     }
 
     // covers: S487

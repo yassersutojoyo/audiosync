@@ -29,7 +29,7 @@ use pw::spa::utils::SpaTypes;
 use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 
-use super::graph::{self, Graph, Kind, OWN_SINK, SINK_CLASS, STREAM_CLASS};
+use super::graph::{self, Graph, Kind, OWN_SINK, SINK_CLASS};
 use crate::audio::backend::BackendError;
 use crate::audio::backend::OutputKind;
 use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
@@ -636,9 +636,8 @@ fn connect(
                     }
                     return;
                 }
-                let followed = class == SINK_CLASS || class == STREAM_CLASS;
                 if kind == Kind::Node
-                    && followed
+                    && graph::follows_state(&class)
                     && let Some(node) = bind_node(&registry, global, &shared, class == SINK_CLASS)
                 {
                     bound.borrow_mut().insert(global.id, node);

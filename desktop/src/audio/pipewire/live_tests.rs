@@ -399,7 +399,13 @@ fn the_own_sink_becomes_the_default_and_goes_with_the_connection() {
     let registry = Registry::start().unwrap();
     wait();
     let graph = registry.graph().unwrap();
-    assert!(graph.named(graph::OWN_SINK).is_some());
+    // A sink names the process that made it, so an effects app is known (S487).
+    let (own_sink, _) = graph.named(graph::OWN_SINK).unwrap();
+    let processes = super::procfs::snapshot().unwrap();
+    assert_eq!(
+        graph.owner_pid(own_sink, &processes),
+        Some(std::process::id())
+    );
     assert!(
         graph
             .listing()
@@ -1087,6 +1093,44 @@ fn a_named_input_plays_its_channels_in_order() {
     let (outside, inside) = pair_peaks("named", ["FL", "FR", "RL", "RR"]);
     assert!(outside < 0.001, "peak {outside} with only FL fed");
     assert!(inside > 0.1, "peak {inside} with RL fed");
+}
+
+// covers: S487
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sink as-a"]
+fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
+    run(
+        "pw-cli",
+        &[
+            "create-node",
+            "adapter",
+            "{ factory.name=support.null-audio-sink node.name=call-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[FL FR] }",
+        ],
+    );
+    wait();
+    let folder = std::env::temp_dir();
+    let call = detached(&format!(
+        "pw-record --target call-mic {}",
+        folder.join("audiosync-call.wav").display()
+    ));
+    let meter = detached(&format!(
+        "pw-record -P '{{ stream.capture.sink = true }}' --target as-a {}",
+        folder.join("audiosync-meter.wav").display()
+    ));
+    wait();
+    let graph = Registry::start().unwrap().graph().unwrap();
+    let processes = super::procfs::snapshot().unwrap();
+    let listening = graph.listening_pids(&processes);
+    let meter_linked = graph
+        .links
+        .values()
+        .any(|link| graph.owner_pid(link.input_node, &processes) == Some(meter));
+    let listed = processes_listed();
+    kill(call);
+    kill(meter);
+    run("pw-cli", &["destroy", &node_id("call-mic").to_string()]);
+    assert!(meter_linked, "the meter records nothing; {listed:#?}");
+    assert_eq!(listening, [call], "{listed:#?}");
 }
 
 #[test]
