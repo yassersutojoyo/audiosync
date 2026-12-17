@@ -45,13 +45,40 @@ pids+=($!)
 sleep 1
 for name in speakers second headphones; do
   for kind in proof:true plain:false; do
-    pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} audio.position=[FL FR] }" > /dev/null
+    timeout 20 pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} audio.position=[FL FR] }" > /dev/null
   done
 done
 # The microphone of row 12's call app.
-pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=proof-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[MONO] }' > /dev/null
+timeout 20 pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=proof-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[MONO] }' > /dev/null
 sleep 1
-pactl set-default-source proof-mic
+timeout 20 pactl set-default-source proof-mic
+# Row 12f's filters, in the configuration folder of PipeWire's own filter service.
+mkdir -p "$XDG_CONFIG_HOME/pipewire/filter-chain.conf.d"
+cat > "$XDG_CONFIG_HOME/pipewire/filter-chain.conf.d/proof.conf" <<'EOF'
+context.modules = [
+  { name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Filtered microphone"
+      media.name = "Filtered microphone"
+      filter.graph = { nodes = [ { type = builtin name = noise label = bq_highpass control = { "Freq" = 100.0 "Q" = 0.7 } } ] }
+      audio.position = [ MONO ]
+      capture.props = { node.name = "proof-filter-input" target.object = "proof-mic" }
+      playback.props = { node.name = "proof-filtered-mic" media.class = Audio/Source }
+    }
+  }
+  { name = libpipewire-module-filter-chain
+    args = {
+      node.description = "Equalizer"
+      media.name = "Equalizer"
+      filter.graph = { nodes = [ { type = builtin name = bass label = bq_peaking control = { "Freq" = 60.0 "Q" = 1.0 "Gain" = 3.0 } } ] }
+      audio.channels = 2
+      audio.position = [ FL FR ]
+      capture.props = { node.name = "proof-eq" media.class = Audio/Sink }
+      playback.props = { node.name = "proof-eq-output" target.object = "proof-speakers" }
+    }
+  }
+]
+EOF
 
 "$stub" > "$work/tray-host.out" 2>&1 &
 pids+=($!)
@@ -72,6 +99,17 @@ status=0
 for row in ${rows//,/ }; do
   kind=proof monitor=()
   [[ "$row" != 4* ]] || { kind=plain monitor=(--monitor-before-volume); }
+  if [ "$row" = 12f ]; then
+    pipewire -c filter-chain.conf > "$work/filters.out" 2>&1 &
+    pids+=($!)
+    for _ in $(seq 20); do
+      names=$(timeout 20 pactl list short sinks; timeout 20 pactl list short sources)
+      [[ "$names" != *proof-eq* || "$names" != *proof-filtered-mic* ]] || break
+      sleep 1
+    done
+    # On failure row 12f itself says what is missing.
+    timeout 20 pactl set-default-source proof-filtered-mic || true
+  fi
   timeout -k 10 900 python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1

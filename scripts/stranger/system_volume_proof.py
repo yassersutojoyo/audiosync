@@ -24,7 +24,8 @@ silent meanwhile, and recorded by the version before (--update-to). Row 11: the
 level after an unmute once AudioSync captures A itself. Row 12: a call app, with
 a microphone open and a tone of its own, while the whole system streams; row 13
 mutes in the middle of that call; row 12m, Linux only, has the app record what
-outputs play in place of a microphone. Row 14, Windows only: A turned into a 7.1
+outputs play in place of a microphone, and row 12f has a noise filter on the
+microphone and an equalizer as the default output. Row 14, Windows only: A turned into a 7.1
 output. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
@@ -65,6 +66,10 @@ TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
 MUSIC_HZ, CALL_HZ = 1000, 1700
 # The call under music at its own level can't be heard below this.
 CALL_HEARD = -40.0
+# A call is on the other speakers until the first check that finds it, every 0.5 s.
+CALL_START_LIMIT = 700
+# What a speaker still plays of the sound it already had: the stream's delay with an AirPlay speaker in it.
+STREAM_DELAY = 0.2
 SILENT = -150.0
 # The quietest level a row expects is about -57 dB.
 SILENT_BELOW = -80.0
@@ -465,6 +470,11 @@ class Linux(Host):
                     subprocess.run(command, stdout=out, stderr=subprocess.STDOUT, timeout=20, check=False)
             except (OSError, subprocess.TimeoutExpired) as error:
                 print(f"silent: {command[0]}: {error}", flush=True)
+
+    def node_states(self, *names):
+        dump = json.loads(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
+        found = {info.get("props", {}).get("node.name"): info.get("state") for info in (o.get("info") or {} for o in dump)}
+        return [found.get(name) for name in names]
 
     def pactl(self, *words):
         return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -1772,11 +1782,12 @@ class Proof:
     def comes_back_at_20(self):
         self.comes_back(0.2)
 
-    def start_for_a_call(self):
+    def start_for_a_call(self, prepare=lambda: None):
         """AudioSync streaming the whole system, the call app open with nothing on, and each speaker's music level."""
         host = self.host
         self.round += 1
         self.set_up(0.7)
+        prepare()
         host.launch()
         host.open_call_app()
         time.sleep(3)
@@ -1804,7 +1815,7 @@ class Proof:
             if tag == "joined":
                 time.sleep(silent_for)
                 host.tell_call("tone on")
-            sounds = now() if tag == "joined" else began
+            sounds = now() if tag == "joined" else began + STREAM_DELAY
             time.sleep(10)
             closed = now()
             host.tell_call("mic off")
@@ -1816,11 +1827,12 @@ class Proof:
             for name in self.names:
                 recording, key = host.recordings[name], f"{tag}_{name.lower()}"
                 if name != "A":
-                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(began, sounds + 2))
+                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(sounds, sounds + 2))
                     steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(sounds + 2, closed))
                     again = 1000 * (next(iter(recording.call_heard(closed, end)), math.nan) - closed)
                     steps[f"{key}_captured_again_ms"] = again
-                    checks += [(f"{key}_absent", steps[f"{key}_call_later_ms"] == 0),
+                    checks += [(f"{key}_gone_in_time", steps[f"{key}_call_at_start_ms"] <= CALL_START_LIMIT),
+                               (f"{key}_absent", steps[f"{key}_call_later_ms"] == 0),
                                (f"{key}_captured_again_after_3s", 2800 <= again <= 4800)]
                 steps[f"{key}_music_gap_ms"] = recording.music_gap(began - 1, end, steady[name])
                 steps[f"{key}_music_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]
@@ -1859,6 +1871,78 @@ class Proof:
         self.tell_calls()
         steps["call_lines"] = len(self.call_lines())
         self.row(f"12m-app-recording-an-output-{self.round}", [*checks, ("no_call", not steps["call_lines"])], **steps)
+
+    def filters(self):
+        """A noise filter that always listens to the microphone and an equalizer as the default output, both in one
+        process as PipeWire's own filter service runs them, are no call; a real call then leaves alone."""
+        host, equalizer = self.host, "proof-eq"
+
+        def prepare():
+            path = os.path.join(host.data, "settings.json")
+            with open(path, encoding="utf-8") as file:
+                settings = json.load(file)
+            settings["outputs"][equalizer] = settings["outputs"].pop(host.ids["A"])
+            with open(path, "w", encoding="utf-8") as out:
+                json.dump(settings, out)
+            host.set_volume(host.ids["A"], 1.0)
+            host.set_volume(equalizer, 0.7)
+            host.set_default(equalizer)
+            host.play_again()
+            time.sleep(3)
+            states, heard = host.node_states("proof-filter-input", "proof-eq-output"), host.recordings["A"].level()
+            if states != ["running", "running"] or abs(heard - host.volume_db(equalizer)) > 1:
+                host.save_state("the filters before AudioSync starts")
+                raise RuntimeError(f"the filters are {states} and the speaker behind the equalizer plays at {heard:.2f} dB")
+
+        steady = self.start_for_a_call(prepare)
+        own = host.volume_db(equalizer)
+        steps, checks = {}, []
+
+        def music(tag, start, end):
+            for name in self.names:
+                recording, key = host.recordings[name], f"{tag}_{name.lower()}"
+                steps[f"{key}_music"] = statistics.median(recording.music(start, end) or [SILENT])
+                steps[f"{key}_music_gap_ms"] = recording.music_gap(start, end, steady[name])
+                checks.append((f"{key}_music_stays", steps[f"{key}_music_gap_ms"] == 0
+                               and abs(steps[f"{key}_music"] - (own if name == "A" else 0)) <= 1))
+
+        host.tell_call("tone on")
+        time.sleep(2)
+        began = now()
+        time.sleep(10)
+        end = now() - 0.5
+        music("no_call", began, end)
+        for name in self.names:
+            recording, key = host.recordings[name], f"no_call_{name.lower()}_app_missing_ms"
+            steps[key] = 10 * (len(recording.music(began, end)) - len(recording.call_heard(began, end)))
+            checks.append((key, steps[key] == 0))
+        steps["no_call_lines"] = len(self.call_lines())
+        checks.append(("no_call_line", not steps["no_call_lines"]))
+        began = now()
+        host.tell_call("mic on")
+        time.sleep(10)
+        closed = now()
+        host.tell_call("mic off")
+        time.sleep(9)
+        end = now() - 0.5
+        music("call", began, end)
+        steps["call_a_level"] = host.recordings["A"].call_level(began + 3, closed)
+        checks.append(("call_on_the_original_output", abs(steps["call_a_level"] - own) <= 1))
+        for name in self.others():
+            recording, left = host.recordings[name.upper()], began + STREAM_DELAY
+            steps[f"call_{name}_at_start_ms"] = 10 * len(recording.call_heard(left, left + 2))
+            steps[f"call_{name}_later_ms"] = 10 * len(recording.call_heard(left + 2, closed))
+            again = 1000 * (next(iter(recording.call_heard(closed, end)), math.nan) - closed)
+            steps[f"call_{name}_captured_again_ms"] = again
+            checks += [(f"call_{name}_gone_in_time", steps[f"call_{name}_at_start_ms"] <= CALL_START_LIMIT),
+                       (f"call_{name}_absent", steps[f"call_{name}_later_ms"] == 0),
+                       (f"call_{name}_captured_again_after_3s", 2800 <= again <= 4800)]
+        left_out = [line for line in self.call_lines() if "left out" in line]
+        steps["left_out_lines"] = len(left_out)
+        checks.append(("only_the_call_app_left_out", len(left_out) == 1 and "python" in left_out[0]))
+        host.end_call_app()
+        self.tell_calls()
+        self.row(f"12f-filters-on-the-microphone-and-the-output-{self.round}", checks, **steps)
 
     def muted_in_a_call(self):
         """Three mutes and unmutes during one call. A 10 ms notch is accepted where AudioSync leaves the call out again."""
@@ -2172,6 +2256,7 @@ class Proof:
                  "11": [[self.comes_back_at_70], [self.comes_back_at_20]] * 2,
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
+                 "12f": [[self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]],
                  "7": [[self.every_channel]],

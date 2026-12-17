@@ -38,7 +38,7 @@ env:
   # 0 until a Stranger run has the build to measure; a push before that stops at the download.
   PACKAGE_RUN: ${{ inputs.package_run || '0' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12,12m' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12,12m,12f' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
@@ -133,7 +133,7 @@ jobs:
           {"rows":"9","take":1,"cards":1}]' || '[
           {"rows":"12","take":1,"cards":1},{"rows":"12","take":2,"cards":1},{"rows":"12","take":3,"cards":1},
           {"rows":"12","take":4,"cards":2,"second":true},{"rows":"12","take":5,"cards":2,"second":true},{"rows":"13","take":1,"cards":1},
-          {"rows":"13","take":2,"cards":1},{"rows":"14","take":1,"cards":1,"cable":true},{"rows":"14","take":2,"cards":1,"cable":true}]') }}
+          {"rows":"13","take":2,"cards":1}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}
