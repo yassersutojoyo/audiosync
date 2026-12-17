@@ -68,7 +68,7 @@ sudo ip -n stranger-rx link set lo up
 status=0
 for row in ${rows//,/ }; do
   kind=proof monitor=()
-  [ "$row" != 4 ] || { kind=plain monitor=(--monitor-before-volume); }
+  [[ "$row" != 4* ]] || { kind=plain monitor=(--monitor-before-volume); }
   timeout -k 10 900 python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1

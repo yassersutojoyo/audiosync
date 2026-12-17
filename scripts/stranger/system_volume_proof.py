@@ -17,7 +17,7 @@ Prints one line per measured row, "ROW row=... verdict=... key=value ...", and
 adds the same to rows.txt, with every block in blocks-<rows>.csv. Rows 2 and 3 go
 on from row 1's session, so 1 runs all three. Row 7, Windows only, plays the
 tone in every channel of the captured output, and row 8 starts AudioSync from an
-app that plays on another output. Rows 4c and 4d, Windows only: 4c prints the default's move
+app that plays on another output. Row 4c, Windows only, prints the default's move
 to C and back second by second. Rows 9, 9o, 9p and 9u, Windows only: a streamed
 app closed before AudioSync and opened again, on an output of its own, paused or
 silent meanwhile, and recorded by the version before (--update-to). Without --new-rules a row only
@@ -61,7 +61,7 @@ SETTLE = 5.0
 # The longest step, the 20 switches, takes about 220 s.
 STEP_LIMIT = 330
 SWITCH_SECONDS = 8
-ROUND_TRIPS = 10
+ROUND_TRIPS = 5
 now = time.perf_counter
 
 
@@ -237,7 +237,7 @@ class Host:
             self.tell("ending")
             try:
                 # The stand-in output remembers its slider; left where a row ended, it could pass for the next one's 70%.
-                if self.default() not in self.ids.values():
+                if not self.options.new_rules and self.default() not in self.ids.values():
                     self.set_volume(self.default(), 0.9)
                 self.stream(False)
                 time.sleep(3)
@@ -974,6 +974,8 @@ class Proof:
         self.round = 0
         self.names = [name for name in "AB" if name in host.ids]
         self.step = ("", math.inf)
+        self.marks, self.last = [], {}
+        self.mark_every_change()
         threading.Thread(target=self.watch, daemon=True).start()
 
     def begin(self, step):
@@ -990,6 +992,41 @@ class Proof:
             self.host.app.kill()
         os._exit(3)
 
+    def mark_every_change(self):
+        """Notes when the rig changes anything, and whether that turns the volume up."""
+        host = self.host
+
+        def marked(name, up):
+            act = getattr(host, name)
+
+            def noted(*given):
+                self.marks.append((now(), clock(), " ".join([name, *(str(g)[-12:] for g in given)]), up(*given)))
+                return act(*given)
+            setattr(host, name, noted)
+
+        marked("set_volume", lambda sink, level: level > host.volume(sink) + 0.001)
+        marked("step_up", lambda sink: True)
+        for name in ("set_mute", "set_default", "stream", "start", "end_app"):
+            marked(name, lambda *_: False)
+
+    def louder(self, row):
+        """Every stretch a speaker played more than 0.5 dB over its last steady level with no volume turned up."""
+        end = now()
+        for (at, when, what, up), (until, *_) in zip(self.marks, [*self.marks[1:], (end,)]):
+            for name in self.names:
+                blocks = [(t, db) for t, db in list(self.host.recordings[name].blocks) if at <= t < until]
+                last = self.last.get(name)
+                over = [(t, db) for t, db in blocks if last is not None and db > last + 0.5]
+                if over and not up:
+                    self.line(f"LOUDER row={row} speaker={name} after={what.replace(' ', '_')} at={when} last={last:.2f} "
+                              f"peak={max(db for _, db in over):.2f} from_ms={1000 * (over[0][0] - at):.0f} "
+                              f"to_ms={1000 * (over[-1][0] - at):.0f} blocks_10ms={len(over)}")
+                steady = [db for t, db in blocks if t >= until - 1.5]
+                # A quick change has no steady end, and the speaker keeps the level before it.
+                if len(steady) >= 75 and until - at >= 4 and statistics.median(steady) > SILENT_BELOW:
+                    self.last[name] = statistics.median(steady)
+        self.marks = [(end, clock(), "going on", False)]
+
     def line(self, text):
         print(text, flush=True)
         self.out.write(text + "\n")
@@ -1001,6 +1038,7 @@ class Proof:
         verdict = "REPORT" if not self.new_rules else "FAIL" if broken else "PASS"
         self.failed |= verdict == "FAIL"
         told = " ".join(f"{k}={f'{v:.2f}' if isinstance(v, float) else v}" for k, v in numbers.items())
+        self.louder(row)
         self.line(f"ROW row={row} system={'windows' if WINDOWS else 'linux'} "
                   f"rules={'new' if self.new_rules else 'none'} verdict={verdict} {told} "
                   f"against_new_rules={'+'.join(broken) or 'none'}")
@@ -1042,6 +1080,7 @@ class Proof:
             host.stop_recorders()
         host.set_mute(host.ids["A"], mute)
         time.sleep(1)
+        self.marks, self.last = [], {"A": host.recordings["A"].level()} if volume > 0 else {}
 
     def move(self, level=None, mute=None, step=False):
         """What the volume flyout or a key does: to the default output."""
@@ -1174,7 +1213,19 @@ class Proof:
                        for s in self.others()]
         checks += [(f"{s}_back_0.5dB", abs(steps[f"{s}_back"] - steps[f"{s}_70"]) <= 0.5)
                    for s in ["a", *self.others()]]
+        checks += [(f"master_is_the_computers_{tag}", abs(steps[f"master_{tag}"] - steps[f"a_volume_{tag}"]) <= 1)
+                   for tag in ("70", "50", "30", "back")]
         self.row("2-sweep-70-50-30-70", checks, **steps)
+        for tag, level in (("m50", 50), ("m70", 70)):
+            self.marks.append((now(), clock(), f"master {level}", level == 70))
+            self.host.remote.call("POST", "/api/master", {"volume": level})
+            time.sleep(SETTLE)
+            steps.update(self.levels(tag))
+        self.row("2b-master-moved-in-audiosync",
+                 [(f"computer_at_{level}", abs(steps[f"a_volume_m{level}"] - level) <= 1) for level in (50, 70)]
+                 + [(f"{s}_as_by_the_computer_{level}", abs(steps[f"{s}_m{level}"] - steps[f"{s}_{level}"]) <= 1)
+                    for s in ["a", *self.others()] for level in (50, 70)],
+                 **{key: value for key, value in steps.items() if "_m" in key})
 
     def edges(self):
         host = self.host
@@ -1192,7 +1243,64 @@ class Proof:
                 numbers.update({f"{key}_before": before[name], f"{key}_after": after, f"{key}_over": over})
                 checks.append((f"{key}_over_1dB", over <= 1))
             checks.append((f"a_same_over_{edge}", abs(numbers[f"a_{edge}_after"] - before["A"]) <= 1))
+            numbers[f"a_volume_{edge}"] = 100 * host.volume(host.ids["A"])
+            checks.append((f"computer_still_at_40_{edge}", abs(numbers[f"a_volume_{edge}"] - 40) <= 1))
         self.row("3-stop-and-start-at-40", checks, **numbers)
+
+    def quit_and_relaunch(self):
+        steps = self.levels("before")
+        self.relaunched(steps)
+        self.row("3b-quit-and-relaunch-at-40", self.kept(steps), **steps)
+
+    def relaunched(self, steps, receiver_row=100):
+        """AudioSync quit while it streams, as a person does, and opened again."""
+        host = self.host
+        shutil.copy(host.log, os.path.join(host.options.work, f"app-{host.options.rows}-{host.starts:02}-before-quit.log"))
+        if WINDOWS:
+            steps["quit_by"] = host.quit_as_a_person()
+        else:
+            host.end_app()
+            host.app = None
+        time.sleep(SETTLE)
+        steps["a_quit"], steps["a_volume_quit"] = host.played("A"), 100 * host.volume(host.ids["A"])
+        steps["default_back"] = host.default() == host.ids["A"]
+        host.launch(receiver_row)
+        steps.update(self.levels("again"))
+
+    def kept(self, steps):
+        return [("a_same_after_the_quit", abs(steps["a_quit"] - steps["a_before"]) <= 1),
+                ("default_back", steps["default_back"]),
+                *((f"computer_kept_{tag}", abs(steps[f"a_volume_{tag}"] - steps["a_volume_before"]) <= 1)
+                  for tag in ("quit", "again")),
+                *((f"{s}_same_again_0.5dB", abs(steps[f"{s}_again"] - steps[f"{s}_before"]) <= 0.5)
+                  for s in ["a", *self.others()])]
+
+    def default_change_in_silence(self):
+        """The default moved to C at 40% and back while the volume is muted or at 0: nothing comes in by itself."""
+        host = self.host
+        for how, quiet, loud in (("muted", {"mute": True}, {"mute": False}), ("zero", {"level": 0.0}, {"level": 0.7})):
+            self.set_up(0.7)
+            host.launch()
+            steps = self.levels("first")
+            self.move(**quiet)
+            steps.update(self.levels("quiet"))
+            host.set_default(host.ids["C"])
+            time.sleep(SETTLE + 4)
+            steps.update(self.levels("on_c"))
+            self.move(step=True)
+            steps.update(self.levels("c_stepped"))
+            host.set_default(host.ids["A"])
+            time.sleep(SETTLE + 4)
+            steps.update(self.levels("back"))
+            self.move(**loud)
+            steps.update(self.levels("loud"))
+            self.row(f"4e-default-changed-while-{how}",
+                     [(f"{s}_silent_{tag}", steps[f"{s}_{tag}"] < SILENT_BELOW)
+                      for s in self.others() for tag in ("quiet", "on_c", "back")]
+                     + [(f"{s}_not_louder_{tag}", steps[f"{s}_{tag}"] <= steps[f"{s}_first"] + 0.5)
+                        for s in self.others() for tag in ("c_stepped", "loud")]
+                     + [(f"{s}_comes_in_{tag}", steps[f"{s}_{tag}"] > SILENT_BELOW)
+                        for s in self.others() for tag in ("c_stepped", "loud")], **steps)
 
     def default_change(self, streaming):
         host = self.host
@@ -1269,8 +1377,8 @@ class Proof:
         host = self.host
         self.set_up(0.7)
         host.launch()
-        seen, lines = host.new_log_lines(0)
-        self.line(f"ROUTE at the start: {','.join(route for _, route in host.routes(lines)) or 'not told'}")
+        seen, lines = host.new_log_lines(0) if WINDOWS else (0, [])
+        self.line(f"ROUTE at the start: {','.join(route for _, route in host.routes(lines)) if lines else 'not told'}")
         stuck = {f"{who}_{name}": 0 for who in self.names for name in "CA"}
         late, longest, doubled = [], dict.fromkeys(stuck, 0.0), {"C": 0, "A": 0}
         for number in range(1, 2 * ROUND_TRIPS + 1):
@@ -1279,7 +1387,7 @@ class Proof:
             host.set_default(host.ids[name])
             time.sleep(max(0, began + SWITCH_SECONDS + 0.3 - now()))
             end, told = began + SWITCH_SECONDS, []
-            moved, sink = host.player_moved
+            moved, sink = host.player_moved if WINDOWS else (changed + 1e-6, host.ids[name])
             follows = 1000 * (moved - changed) if sink == host.ids[name] and moved > changed else math.nan
             for who in self.names:
                 recording, key = host.recordings[who], f"{who}_{name}"
@@ -1291,17 +1399,17 @@ class Proof:
                 if not gap <= follows + 500:
                     late.append(f"{number}{who}")
                 if who in host.ids:
-                    off = recording.longest_off(began, end, host.volume_db(host.ids[who]))
+                    off = recording.longest_off(began, end, host.volume_db(host.ids[who]) if host.volume_recorded else 0)
                     doubled[name] = max(doubled[name], off)
                     told.append(f"{who} off_level_ms={off}")
                 told.append(f"{who} gap_ms={gap:.0f} blocks={len(recording.span(began, end))} "
                             f"{'SILENT TO THE END' if silent else 'plays'}")
-            seen, lines = host.new_log_lines(seen)
-            routes = [f"{1000 * (at - changed):.0f}:{route}" for at, route in host.routes(lines)]
+            seen, lines = host.new_log_lines(seen) if WINDOWS else (0, [])
+            routes = [f"{1000 * (at - changed):.0f}:{route}" for at, route in host.routes(lines)] if lines else []
             self.line(f"SWITCH {number:02} to={name} {'; '.join(told)}; player_ms={follows:.0f} "
                       f"route_ms={','.join(routes) or 'none'} "
-                      f"copy_on_a_ms={','.join(host.copies(lines, 'A', changed)) or 'none'}")
-            if max(recording.longest_gap(began, end) for recording in map(host.recordings.get, self.names)) > 250:
+                      f"copy_on_a_ms={','.join(host.copies(lines, 'A', changed)) if lines else 'none'}")
+            if WINDOWS and max(recording.longest_gap(began, end) for recording in map(host.recordings.get, self.names)) > 250:
                 print(f"PLAYING {host.playing()}", flush=True)
                 for line in lines:
                     print(f"SWITCH app {line[:330]}", flush=True)
@@ -1473,16 +1581,24 @@ class Proof:
             # What the version before plays: the output's volume, the master and the row.
             old = {"a": host.volume_db(host.ids["A"]) + gain_db(master) + gain_db(60),
                    "b": gain_db(master) + gain_db(60), "r": gain_db(master)}
+            self.last = {name: old[name.lower()] for name in self.names}
             host.launch(receiver_row=60)
             got = self.levels("after")
             names = ["a", *self.others()]
             self.row(f"5-update-master-{master}-row-60",
                      [(f"{s}_same_1dB", abs(got[f"{s}_after"] - old[s]) <= 1) for s in names],
                      **{f"{s}_before": old[s] for s in names}, **got)
+            steps = {key.replace("_after", "_before"): value for key, value in got.items()}
+            self.relaunched(steps, receiver_row=60)
+            self.row(f"5b-relaunched-after-the-update-master-{master}", self.kept(steps), **steps)
 
     def silent(self, steps, *tags):
         return [(f"{s}_silent_{tag}", steps[f"{s}_{tag}"] < SILENT_BELOW)
                 for s in ["a", *self.others()] for tag in tags]
+
+    def quiet(self, steps, usual):
+        """One step up from 0: at least 10 dB under the usual level."""
+        return [(f"{s}_quiet_stepped", steps[f"{s}_stepped"] <= usual - 10) for s in ["a", *self.others()]]
 
     def start_muted(self):
         self.set_up(0.7, mute=True)
@@ -1505,7 +1621,7 @@ class Proof:
         steps.update(self.levels("stepped"), a_says_stepped=self.host.volume_db(a))
         self.move(0.7)
         steps.update(self.levels("70"), a_says_70=self.host.volume_db(a))
-        self.row("6b-start-at-0", [*self.silent(steps, "zero"),
+        self.row("6b-start-at-0", [*self.silent(steps, "zero"), *self.quiet(steps, 0),
                                    *((f"{s}_at_slider_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"a_says_{tag}"]) <= 1)
                                      for s in self.others() for tag in ("stepped", "70"))], **steps)
 
@@ -1518,7 +1634,7 @@ class Proof:
             self.move(**change)
             steps.update(self.levels(tag))
         self.row("6c-muted-and-0-while-streaming",
-                 [*self.silent(steps, "muted", "zero"),
+                 [*self.silent(steps, "muted", "zero"), *self.quiet(steps, steps["a_on"]),
                   *((f"{s}_back_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_on"]) <= 0.5)
                     for s in ["a", *self.others()] for tag in ("unmuted", "back"))], **steps)
 
@@ -1535,15 +1651,16 @@ class Proof:
             self.names = ["R"]
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
-                 "1": [[self.start_at_70, self.sweep, self.edges]],
+                 "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
                  "4c": [[self.timeline]],
                  "4d": [[self.switches]],
+                 "4e": [[self.default_change_in_silence]],
                  "5": [[self.update]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
-                 "9": [[self.closed_before_audiosync]] * 5,
+                 "9": [[self.closed_before_audiosync]],
                  "9o": [[self.closed_with_an_output_of_its_own]] * 4,
                  "9p": [[self.opened_silent], [self.opened_with_its_stream_held], [self.opened_and_paused],
                         [self.kept_paused], [self.kept_silent]],

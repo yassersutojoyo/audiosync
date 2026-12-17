@@ -35,17 +35,19 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '49872621277' }}
-  NEW_RULES: ${{ inputs.new_rules || 'false' }}
-  ROWS: ${{ inputs.rows || '6,1,4,5' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '49931808965' }}
+  NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
+  ROWS: ${{ inputs.rows || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
-    name: Linux
-    # A push measures Windows only for now: the silent player on Linux has a branch of its own.
-    if: github.event_name == 'workflow_dispatch'
+    name: Linux, ${{ matrix.system }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system: [ubuntu-24.04, debian-13]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -58,27 +60,41 @@ jobs:
           run-id: ${{ env.PACKAGE_RUN }}
           github-token: ${{ github.token }}
 
-      - name: System packages and the installed package
-        run: |
-          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
-          sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
-            pulseaudio-utils dbus dbus-user-session xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 \
-            at-spi2-core python3-gi gir1.2-atspi-2.0
-          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
-          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
-
       - name: The fake AirPlay receiver
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
 
+      # Debian 13 in a container, after the receiver is built against the older glibc here.
       - name: Measure
-        timeout-minutes: 30
+        timeout-minutes: 50
+        env:
+          SYSTEM: ${{ matrix.system }}
         run: |
+          cat > measure.sh <<'EOF'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' > /tmp/timeouts
+          [ "$(id -u)" != 0 ] || { apt-get update -q; apt-get install -y --no-install-recommends sudo; }
+          sudo cp /tmp/timeouts /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
           if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
           scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
             airplay/target/release/examples/stranger_rx "$ROWS" "$@"
+          EOF
+          if [ "$SYSTEM" = debian-13 ]; then
+            status=0
+            docker run --rm --privileged -v "$PWD:/w" -w /w -e GITHUB_ACTIONS -e NEW_RULES -e ROWS -e RUNNER_TEMP=/tmp \
+              debian:13 bash measure.sh || status=$?
+            sudo chown -R "$(id -u)" system-volume
+            exit "$status"
+          fi
+          bash measure.sh
 
       - name: Rows in the summary
         if: always()
@@ -87,7 +103,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-linux
+          name: system-volume-linux-${{ matrix.system }}
           path: |
             system-volume/*.txt
             system-volume/*.csv
@@ -114,17 +130,19 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"9","take":1,"cards":1},{"rows":"9","take":2,"cards":1},{"rows":"9","take":3,"cards":1},
-          {"rows":"9","take":4,"cards":1},{"rows":"9","take":5,"cards":1},{"rows":"9p","take":1,"cards":1},
-          {"rows":"9p","take":2,"cards":1},{"rows":"9p","take":3,"cards":1},{"rows":"9o","take":1,"cards":1,"cable":true},
-          {"rows":"9o","take":2,"cards":1,"cable":true},{"rows":"9u","take":1,"cards":1,"update":true},{"rows":"9u","take":2,"cards":1,"update":true},
-          {"rows":"9u","take":3,"cards":1,"update":true},{"rows":"9u","take":4,"cards":1,"update":true}]') }}
+          {"rows":"6","take":1,"cards":1},{"rows":"6","take":2,"cards":1},{"rows":"1","take":1,"cards":1},
+          {"rows":"1","take":2,"cards":1},{"rows":"5","take":1,"cards":1},{"rows":"5","take":2,"cards":1},
+          {"rows":"4,4d","take":1,"cards":1,"cable":true},{"rows":"4,4d","take":2,"cards":1,"cable":true},{"rows":"4e","take":1,"cards":1,"cable":true},
+          {"rows":"4e","take":2,"cards":1,"cable":true},{"rows":"6,1,5","take":3,"cards":2,"second":true},{"rows":"6,1,5","take":4,"cards":2,"second":true},
+          {"rows":"6,1,5","take":5,"cards":2,"second":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
+          {"rows":"8","take":3,"cards":2},{"rows":"9","take":1,"cards":1}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}
       ONLY_RECEIVER: ${{ matrix.only || false }}
       OLD_FRONT: ${{ matrix.old || false }}
       FROM_RELEASE: ${{ matrix.update || false }}
+      SECOND_IS_B: ${{ matrix.second || false }}
     permissions:
       actions: read
       contents: read
@@ -169,7 +187,7 @@ jobs:
           HEARTBEAT_LINES: 200
           HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
           $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
           ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
             -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more

@@ -4,7 +4,7 @@
 # receiver in a Windows container, and AudioSync put in by its installer with
 # the VB-CABLE a user gets; then system_volume_proof.py on the installed app.
 #
-#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver] [-CableAsC] [-Update <AudioSync-Setup.exe>]
+#   pwsh scripts/stranger/windows_system_volume.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Rows 6,1,4,5] [-Cards 1] [-NewRules] [-OnlyReceiver] [-CableAsC] [-Update <AudioSync-Setup.exe>] [-SecondIsB]
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
@@ -20,7 +20,9 @@ param(
   # Not for row 8: it shares one stream with the output AudioSync moves the default to.
   [switch] $CableAsC,
   # Row 9u: the installer that updates the one in -Setup.
-  [string] $Update = ''
+  [string] $Update = '',
+  # The second card is B, a speaker AudioSync plays on, in place of C.
+  [switch] $SecondIsB
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs drivers and changes volumes and the default output: CI runners only' }
@@ -65,7 +67,7 @@ Set-NetFirewallProfile -All -Enabled False
 
 $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
 $zip = Join-Path $fixture 'Scream4.0.zip'
-Invoke-WebRequest -TimeoutSec 60 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
+Invoke-WebRequest -TimeoutSec 60 -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
 $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
 if ($hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw "Scream4.0.zip hash $hash" }
 $scream = Join-Path $fixture 'Scream4.0'
@@ -138,7 +140,7 @@ if ($CableAsC) {
   if ($cable.Count -ne 1) { throw "$($cable.Count) outputs of 16 channels after the install" }
   $cable = $cable[0]
 }
-$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { '--c'; $ids[-1] }; if ($CableAsC) { '--c'; $cable }; if ($Update) { '--update-to'; $Update })
+$more = @(if ($NewRules) { '--new-rules' }; if ($OnlyReceiver) { '--only-receiver' }; if ($Cards -eq 3) { '--b'; $ids[1] }; if ($Cards -gt 1) { if ($SecondIsB) { '--b' } else { '--c' }; $ids[-1] }; if ($CableAsC) { '--c'; $cable }; if ($Update) { '--update-to'; $Update })
 # One process per row, so one that hangs costs its own row only.
 $failed = 0
 foreach ($row in $Rows -split ',') {
