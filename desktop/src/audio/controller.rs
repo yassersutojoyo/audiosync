@@ -298,6 +298,11 @@ pub trait CaptureHandle {
     /// loopback that an app is left out (S480). Does nothing for any other.
     fn leave_out(&mut self, _pids: &[u32]) {}
 
+    /// Windows says an output's format changed: a whole-system capture
+    /// converted for the old one is opened again (S480). Does nothing for
+    /// any other.
+    fn format_changed(&mut self) {}
+
     /// Whether no endpoint loopback is heard any more since `route(None)`;
     /// true for any other capture.
     fn left_route(&self) -> bool {
@@ -3948,9 +3953,14 @@ impl<D: Driver> Controller<D> {
     /// session is lost (S68).
     fn drop_reformatted_outputs(&mut self) -> Vec<String> {
         let noticed = self.driver.format_notices();
-        let Some(session) = self.session.as_ref() else {
+        let Some(session) = self.session.as_mut() else {
             return Vec::new();
         };
+        if !noticed.is_empty()
+            && let Some(capture) = session.capture.as_mut()
+        {
+            capture.format_changed();
+        }
         let mut dropped = Vec::new();
         let marked: Vec<(String, bool, Option<RenderFormat>)> = session
             .outputs
@@ -12560,6 +12570,18 @@ mod tests {
         );
         poll_quietly(&mut backend, 2);
         assert_eq!(backend.driver().renderers_started().len(), 3);
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_format_notice_reaches_the_capture_also_for_an_output_that_doesnt_play() {
+        let mut backend = backend();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        poll_quietly(&mut backend, 2);
+        assert_eq!(backend.driver().capture_format_changes(), 0);
+        backend.notify_output_format("an output that plays the original");
+        poll_quietly(&mut backend, 2);
+        assert_eq!(backend.driver().capture_format_changes(), 1);
     }
 
     // covers: S330

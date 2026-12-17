@@ -160,6 +160,7 @@ impl CaptureHandle for LoopbackCapture {
         let Some(mix) = self.mix.as_ref().filter(|mix| mix.own != 0) else {
             return;
         };
+        mix.retry_reopen();
         let Some(route) = route else {
             mix.selected.store(mix.own, Ordering::Release);
             return;
@@ -183,14 +184,23 @@ impl CaptureHandle for LoopbackCapture {
             mix.plan.set(&plan);
             mix.wake.set();
             self.mix_pids = plan;
+        } else {
+            mix.retry_missing(&plan);
         }
         mix.selected.store(ALL_BUT_OWN, Ordering::Release);
-        mix.retry_reopen();
     }
 
     fn leave_out(&mut self, pids: &[u32]) {
         if let Some(mix) = &self.mix {
             mix.app_left_out.store(!pids.is_empty(), Ordering::Relaxed);
+        }
+    }
+
+    fn format_changed(&mut self) {
+        if let Some(mix) = self.mix.as_ref().filter(|mix| mix.own != 0) {
+            mix.retry_missing(&self.mix_pids);
+            mix.reopen_own.store(true, Ordering::Release);
+            mix.wake.set();
         }
     }
 
@@ -1434,6 +1444,15 @@ impl<S> MixShare<S> {
         }
     }
 
+    /// Has the opener try the apps of the plan `pids` again when the mix
+    /// doesn't hold them all.
+    fn retry_missing(&self, pids: &[u32]) {
+        if !pids.is_empty() && !self.holds_all(pids) {
+            self.plan.set(pids);
+            self.wake.set();
+        }
+    }
+
     /// Lane `key` opened folded by speaker mask `fold`. When the endpoint's
     /// differs from AudioSync's process loopback's, that one converts for an
     /// output the sound no longer plays on, up to 13.5 dB too quiet (S492).
@@ -1544,6 +1563,9 @@ fn opener(
             tried.clear();
         }
         if let Some((holding, _)) = share.held.read(u64::MAX, &mut held) {
+            // Windows ends an endpoint loopback whose output changes its
+            // format, so one that was in the mix is opened again at once.
+            tried.retain(|pid| pid & ENDPOINT_KEY == 0 || !held[..holding].contains(pid));
             for &pid in &planned[..count] {
                 // Each open may hang for seconds; a stop waits for one at most.
                 if share.quit.load(Ordering::Acquire) {
@@ -2212,6 +2234,146 @@ mod tests {
         assert_eq!(opened_for([0x63f, 0]), [ENDPOINT_KEY, OWN]);
         assert_eq!(opened_for([0x63f, 0x63f]), [ENDPOINT_KEY]);
         assert_eq!(opened_for([0, 0]), [ENDPOINT_KEY]);
+    }
+
+    /// Ends the opener when a test ends, also by a failed assertion, which
+    /// would wait for the opener's thread for ever.
+    struct QuitOpener<'a>(&'a MixShare);
+
+    impl Drop for QuitOpener<'_> {
+        fn drop(&mut self) {
+            self.0.quit.store(true, Ordering::Release);
+        }
+    }
+
+    /// The lanes the opener of a whole-system capture opens, none of which
+    /// opens but for its `folds`, while `script` runs. Each step of the
+    /// script gives them up to then.
+    fn opened_while(
+        own: u32,
+        fold: impl Fn(usize) -> u32 + Sync,
+        script: impl FnOnce(&mut LoopbackCapture, &dyn Fn() -> Vec<u32>),
+    ) {
+        static STUCK: StuckThreads = StuckThreads::new();
+        let (thread, ()) = spawn_worker_within("audiosync-test", READY_TIMEOUT, &STUCK, |ready| {
+            let _ = ready.ok(());
+        })
+        .expect("it starts");
+        let share = Arc::new(MixShare::new(own).expect("a share"));
+        share.note_fold(own, Some(fold(0)).filter(|&mask| mask != 0));
+        share.held.set(&[own]);
+        share.plan.set(&[own]);
+        let mut capture = LoopbackCapture {
+            stop: Arc::new(Event::manual_reset().expect("an event")),
+            failure: Arc::new(AtomicI32::new(0)),
+            ended: Arc::new(AtomicBool::new(false)),
+            counters: Arc::new(CaptureCounters::default()),
+            thread,
+            sources: Vec::new(),
+            watch_refused: None,
+            mix: Some(Arc::clone(&share)),
+            mix_pids: Vec::new(),
+            setup: CAPTURE_ATTEMPTS[0],
+            call: "process loopback capture",
+            input: false,
+        };
+        let opens = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            let _quit = QuitOpener(&share);
+            scope.spawn(|| {
+                opener(&share, |key| {
+                    let mut opens = opens.lock().unwrap();
+                    opens.push(key);
+                    if key != own {
+                        let tries = opens.iter().filter(|&&open| open == key).count();
+                        share.note_fold(key, Some(fold(tries - 1)).filter(|&mask| mask != 0));
+                    }
+                    Err(BackendError::NotResponding)
+                });
+            });
+            script(&mut capture, &|| {
+                // Longer than the opener waits between two looks at the share.
+                thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+                opens.lock().unwrap().clone()
+            });
+        });
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn an_output_whose_channels_change_while_it_is_captured_is_captured_in_the_new_ones() {
+        const OWN: u32 = 7;
+        let route = SystemRoute {
+            endpoint: "the default output".to_owned(),
+            apps: Vec::new(),
+        };
+        for (before, after) in [(0, 0x63f), (0x63f, 0)] {
+            let fold = move |tries| if tries == 0 { before } else { after };
+            opened_while(OWN, fold, |capture, opened| {
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                let held = &capture.mix.as_ref().unwrap().held;
+                held.set(&[OWN, ENDPOINT_KEY]);
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                // Windows ends the endpoint loopback; process loopback plays on.
+                held.set(&[OWN]);
+                assert_eq!(opened(), [ENDPOINT_KEY, ENDPOINT_KEY, OWN]);
+            });
+        }
+    }
+
+    // covers: S480
+    #[test]
+    fn an_endpoint_loopback_that_failed_to_open_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        let route = SystemRoute {
+            endpoint: "the default output".to_owned(),
+            apps: Vec::new(),
+        };
+        opened_while(
+            OWN,
+            |_| 0,
+            |capture, opened| {
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY, ENDPOINT_KEY]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_alone_is_opened_again_when_an_outputs_format_changes() {
+        const OWN: u32 = 7;
+        opened_while(
+            OWN,
+            |_| 0,
+            |capture, opened| {
+                capture.route(None);
+                assert!(opened().is_empty());
+                capture.format_changed();
+                assert_eq!(opened(), [OWN]);
+                assert_eq!(opened(), [OWN]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_alone_that_failed_to_open_again_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        opened_while(
+            OWN,
+            |_| 0,
+            |capture, opened| {
+                capture.route(None);
+                capture.format_changed();
+                assert_eq!(opened(), [OWN]);
+                capture.route(None);
+                assert_eq!(opened(), [OWN, OWN]);
+            },
+        );
     }
 
     // covers: S480
