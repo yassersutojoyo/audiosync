@@ -951,7 +951,7 @@ struct RoutingState {
     /// empty.
     at_start_until: Option<Instant>,
     /// Until when [`START_ROUTING_INTERVAL`] applies after a change of the
-    /// outputs: streams follow a new default later, with no notice (S480).
+    /// outputs or a call's end: streams move later, with no notice (S480).
     default_moved_until: Option<Instant>,
     /// What was last reported: empty while the source is heard only through
     /// AudioSync.
@@ -2046,6 +2046,9 @@ impl<D: Driver> Controller<D> {
                 }
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
+                    // Not checked in this pass: its stream is still moving
+                    // back and would be captured twice.
+                    self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
                     lines.push(format!("call: {exe} rejoins the stream"));
                     match self.app_output.as_mut() {
                         Some((endpoints, store)) => lines.extend(self.app_redirect.unpin(
@@ -8625,11 +8628,15 @@ mod tests {
         backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
         backend.check_routing_now();
         assert_eq!(routed_apps(&backend), Some(Vec::new()));
-        // Once it rejoined, an app still playing there is captured again.
+        // Once it rejoined, an app still playing there is captured again
+        // at the next check, sooner than the regular one.
+        backend.routing.default_moved_until = None;
         backend.listen(CALL_PID, false);
         backend.calls_clock -= Duration::from_secs_f64(HOLD);
         backend.poll();
-        backend.check_routing_now();
+        assert_eq!(routed_apps(&backend), Some(Vec::new()));
+        backend.routing.last_check = Instant::now().checked_sub(START_ROUTING_INTERVAL);
+        backend.poll();
         assert_eq!(routed_apps(&backend), Some(vec![CALL_PID]));
         backend.stop();
     }
