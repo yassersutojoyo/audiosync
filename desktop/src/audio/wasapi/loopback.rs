@@ -1196,7 +1196,8 @@ impl EndpointLevels {
 }
 
 /// Reads a render endpoint's volume into [`EndpointLevels`]: in software
-/// only when the endpoint has no hardware volume and every call worked.
+/// only when the endpoint has no hardware volume and every call worked. A
+/// muted endpoint's loopback comes at full level, whatever its volume.
 struct LevelsReader {
     control: IAudioEndpointVolume,
     levels: Arc<EndpointLevels>,
@@ -1209,14 +1210,18 @@ impl LevelsReader {
         let mut software = false;
         // SAFETY: calls on a live volume control.
         unsafe {
-            if let (Ok(count), Ok(mask)) = (
+            if let (Ok(count), Ok(mask), Ok(muted)) = (
                 self.control.GetChannelCount(),
                 self.control.QueryHardwareSupport(),
+                self.control.GetMute(),
             ) {
                 channels = (0..count)
                     .map_while(|channel| self.control.GetChannelVolumeLevel(channel).ok())
                     .collect();
                 software = mask & HARDWARE_VOLUME == 0 && channels.len() == count as usize;
+                if muted.as_bool() {
+                    channels.fill(0.0);
+                }
             }
         }
         self.levels.write(stereo_levels(&channels), software, at);
@@ -1663,7 +1668,10 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use audiosync_core::ring::Ring;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume_Impl;
     use windows::Win32::System::Threading::INFINITE;
+    use windows::core::{BOOL, GUID};
+    use windows_core::ComObject;
 
     use super::super::com::{READY_TIMEOUT, StuckThreads, spawn_worker_within};
     use super::*;
@@ -1701,6 +1709,160 @@ mod tests {
         levels.write([-20.0, -20.0], true, 10);
         let read = levels.read(&mut seen).unwrap();
         assert_eq!((read.0, read.1, read.3), ([0.0, 0.0], [0.0, 0.0], 20));
+    }
+
+    /// A stereo endpoint whose volume is applied in software. Its loopback
+    /// carries that volume, but comes at full level while it is muted.
+    #[implement(IAudioEndpointVolume)]
+    struct SoftwareVolume {
+        db: f32,
+        muted: Arc<AtomicBool>,
+    }
+
+    impl SoftwareVolume {
+        fn loopback_db(&self) -> f32 {
+            if self.muted.load(Ordering::Relaxed) {
+                0.0
+            } else {
+                self.db
+            }
+        }
+    }
+
+    impl IAudioEndpointVolume_Impl for SoftwareVolume_Impl {
+        fn GetChannelCount(&self) -> windows_core::Result<u32> {
+            Ok(2)
+        }
+        fn GetChannelVolumeLevel(&self, _: u32) -> windows_core::Result<f32> {
+            Ok(self.db)
+        }
+        fn GetMute(&self) -> windows_core::Result<BOOL> {
+            Ok(self.muted.load(Ordering::Relaxed).into())
+        }
+        fn QueryHardwareSupport(&self) -> windows_core::Result<u32> {
+            Ok(0)
+        }
+        fn RegisterControlChangeNotify(
+            &self,
+            _: Ref<IAudioEndpointVolumeCallback>,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn UnregisterControlChangeNotify(
+            &self,
+            _: Ref<IAudioEndpointVolumeCallback>,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetMasterVolumeLevel(&self, _: f32, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetMasterVolumeLevelScalar(&self, _: f32, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetMasterVolumeLevel(&self) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn GetMasterVolumeLevelScalar(&self) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn SetChannelVolumeLevel(
+            &self,
+            _: u32,
+            _: f32,
+            _: *const GUID,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetChannelVolumeLevelScalar(
+            &self,
+            _: u32,
+            _: f32,
+            _: *const GUID,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetChannelVolumeLevelScalar(&self, _: u32) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn SetMute(&self, _: BOOL, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetVolumeStepInfo(&self, _: *mut u32, _: *mut u32) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn VolumeStepUp(&self, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn VolumeStepDown(&self, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetVolumeRange(
+            &self,
+            _: *mut f32,
+            _: *mut f32,
+            _: *mut f32,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+    }
+
+    /// How loud the capture gets, in dB over the source, over a second with
+    /// the mute as `muted` gives it per ms, and how loud it is at the end.
+    fn captured_over_source(db: f32, muted: impl Fn(u64) -> bool) -> (f32, f32) {
+        const MS: u64 = 10_000;
+        const MIX_LAG_MS: u64 = 60;
+        const MIX_WAKES_MS: u64 = 10;
+        let mute = Arc::new(AtomicBool::new(muted(0)));
+        let endpoint = ComObject::new(SoftwareVolume {
+            db,
+            muted: Arc::clone(&mute),
+        });
+        let reader = LevelsReader {
+            control: endpoint.to_interface(),
+            levels: Arc::default(),
+            frequency: 0,
+        };
+        let (mut undo, mut seen) = (VolumeUndo::default(), 0);
+        let mut recorded = Vec::new();
+        let (mut loudest, mut last) = (f32::MIN, f32::MIN);
+        for ms in 0..1_000 {
+            if ms == 0 || muted(ms) != mute.load(Ordering::Relaxed) {
+                mute.store(muted(ms), Ordering::Relaxed);
+                reader.read(1 + ms * MS);
+            }
+            recorded.push(endpoint.loopback_db());
+            if ms % MIX_WAKES_MS != 0 {
+                continue;
+            }
+            if let Some((db, loudest, software, at)) = reader.levels.read(&mut seen) {
+                undo.change(db, loudest, software, at);
+            }
+            let gain = 20.0 * undo.gains(Some(1 + ms * MS))[0].log10();
+            let waiting = &recorded[ms.saturating_sub(MIX_LAG_MS) as usize..];
+            last = gain + waiting.iter().copied().fold(f32::MIN, f32::max);
+            loudest = loudest.max(last);
+        }
+        (loudest, last)
+    }
+
+    // covers: S480
+    #[test]
+    fn a_muted_output_is_never_captured_louder_than_its_source() {
+        // About 70 % and 20 % of Windows' slider.
+        for db in [-5.41, -24.0] {
+            for (case, from, to) in [
+                ("muted before the capture, then unmuted", 0, 500),
+                ("muted and unmuted", 300, 600),
+                ("muted for a moment", 300, 320),
+                ("muted between two wakes of the mix", 303, 306),
+                ("muted to the end", 300, 1_000),
+            ] {
+                let (loudest, last) = captured_over_source(db, |ms| (from..to).contains(&ms));
+                assert!(loudest < 0.01, "{case} at {db} dB: {loudest:+.2} dB");
+                assert!(last.abs() < 0.01, "{case} at {db} dB ends at {last:+.2} dB");
+            }
+        }
     }
 
     /// How long the fake Windows audio hangs before it answers again.
