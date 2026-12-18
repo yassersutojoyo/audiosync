@@ -797,8 +797,8 @@ def make_windows():
         release(client)
 
     def relay(source, target):
-        """What an equalizer on a virtual cable does: the cable's loopback played on to a speaker."""
-        client, rate, channels = open_stream(source, 0x20000)
+        """What an equalizer on a virtual cable does: the cable, its loopback or its recording side, played on to a speaker."""
+        client, rate, channels = open_stream(source, 0 if source.startswith("{0.0.1.") else 0x20000)
         out, out_rate, out_channels = open_stream(target, 0)
         if rate != out_rate:
             raise OSError(f"the cable runs at {rate} Hz, the speaker at {out_rate} Hz")
@@ -2032,7 +2032,10 @@ class Proof:
             if late:
                 late_steps["default_before_the_relay"] = host.label(host.default())
                 offset, started = time.time() - now(), now()
-                host.relay(cable, host.ids["A"])
+                # The cable's loopback can't open once AudioSync plays on CABLE Input (0x8889000A, run 50349122040),
+                # so the late relay records the cable's recording side, as an equalizer app does.
+                late_steps["relay_records"] = host.microphone()
+                host.relay(late_steps["relay_records"], host.ids["A"])
                 time.sleep(15)
                 known = self.reference.get("r_music", math.nan)
                 off = [at for at, music, _ in list(host.recordings["R"].tones)
