@@ -758,13 +758,19 @@ def make_windows():
                 time.sleep(0.2)
 
     def call_mic(on, tell):
-        client, _, _ = open_stream(default_id(devices(), 1), 0)
+        client, _, channels = open_stream(default_id(devices(), 1), 0)
         capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
         call(client, 10)
         tell()
+        heard = None
         while on.is_set():
             data, frames, flags = c_void_p(), c_uint(), c_ulong()
             if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), c_void_p()) == 0:
+                samples = [] if flags.value & 2 else array.array("f", ctypes.string_at(data, frames.value * channels * 4))
+                loud = max(map(abs, samples), default=0.0) > 0.01
+                if frames.value and loud != heard:
+                    heard = loud
+                    print(f"call app: mic {'hears sound' if loud else 'is silent'} from {clock()}", flush=True)
                 call(capture, 4, frames)
             else:
                 time.sleep(0.005)
@@ -2124,7 +2130,7 @@ class Proof:
                 host.relay_app = None
 
     def eq_relay_without(self):
-        self.eq_relay(False)
+        self.eq_relay(False, poll=True)
 
     def eq_relay_polled(self):
         self.eq_relay(False, poll=True)
