@@ -987,7 +987,9 @@ fn bind_node(
 /// manager never makes it the default by itself, and gone with the
 /// connection that made it. It asks for the capture's quantum, since on
 /// PipeWire 1.0.5 a player can go silent or crash after the capture changes
-/// the one it has there.
+/// the one it has there. It locks the quantum while it runs: a call's
+/// stream that S487 moves out took the quantum down with it, and the rise
+/// after cost every speaker 10 to 20 ms of music.
 fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
     let properties = pw::properties::properties! {
         "factory.name" => "support.null-audio-sink",
@@ -998,6 +1000,7 @@ fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
         "priority.session" => "0",
         "priority.driver" => "0",
         "node.latency" => super::stream::NODE_LATENCY,
+        "node.lock-quantum" => "true",
         "object.linger" => "false",
     };
     core.create_object::<NodeProxy>("adapter", &properties).ok()

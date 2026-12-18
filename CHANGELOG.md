@@ -29,6 +29,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Fixed
 
+- On Linux, when a call starts while the whole system streams, the music keeps playing on every speaker; it used to drop out for a moment as the call moved to your own output, mostly with a noise filter on the microphone.
 - On Linux, when your default output is an equalizer such as EasyEffects, streaming the whole system no longer plays every sound a second time, quieter, on the other speakers, and a call left out of the stream stays out.
 - On Windows and Linux, a long name that scrolls now rests two seconds and starts from its beginning after a slow launch too.
 - On the Mac, when the default output has more than two channels, such as a Studio Display, your speakers play as loud as they do with a stereo output; macOS hands AudioSync that sound much quieter, and AudioSync now makes up for it. A Multi-Output Device doesn't get this yet.
