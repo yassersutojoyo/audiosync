@@ -1940,7 +1940,15 @@ class Proof:
                 host.open_call_app()
                 time.sleep(3)
                 host.tell_call("tone on")
-                time.sleep(12)
+                time.sleep(10)
+                if call == 1 and not WINDOWS:
+                    # What drives the graph and at which quantum, from before the mic opens to after the call.
+                    with open(os.path.join(host.options.work, f"pw-top-{row}-{self.round}.txt"), "w") as out:
+                        try:
+                            subprocess.Popen(["pw-top", "-b", "-n", "30"], stdout=out, stderr=subprocess.STDOUT)
+                        except OSError as error:
+                            out.write(f"pw-top: {error}\n")
+                time.sleep(2)
             began = now()
             host.tell_call("mic on")
             if not fresh:
@@ -1979,7 +1987,7 @@ class Proof:
                         counts.append((at, int(told[1]), int(told[2]), int(told[3])))
                     if began - 1 <= at < end and not told and " level: " not in line:
                         print(f"call {kind} {call}: {1000 * (at - began):+.0f} ms {found[2][:200]}", flush=True)
-                        if " call: " in found[2] and "left out" in found[2]:
+                        if found[2].startswith("call: ") and "left out" in found[2]:
                             steps.setdefault(f"{call}_left_out_at_ms", 1000 * (at - began))
                         if "moved to" in found[2]:
                             steps.setdefault(f"{call}_moved_at_ms", 1000 * (at - began))
@@ -2083,6 +2091,9 @@ class Proof:
 
     def gaps_with_a_filtered_microphone_unrecorded(self):
         self.gaps_in_calls(True, 3, "12h-unrecorded", True, False)
+
+    def gaps_with_a_filtered_microphone_unrecorded_6(self):
+        self.gaps_in_calls(True, 6, "12q", True, False)
 
     def meter(self):
         """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
@@ -2586,6 +2597,7 @@ class Proof:
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
+                 "12q": [[self.gaps_with_a_filtered_microphone_unrecorded_6]],
                  "12h": [[self.gaps_with_a_filtered_microphone_unrecorded], [self.gaps_with_a_filtered_microphone]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
