@@ -65,6 +65,8 @@ TONE_PEAK = 0.25
 TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
 # Whole cycles in a 10 ms block, so neither tone shows in the other's level.
 MUSIC_HZ, CALL_HZ = 1000, 1700
+# A second app's tone, for two apps read apart.
+SECOND_HZ = 1300
 # The call under music at its own level can't be heard below this.
 CALL_HEARD = -40.0
 # A call is on the other speakers until the first check that finds it, every 0.5 s.
@@ -105,7 +107,7 @@ def tone_dbs(samples):
     size = len(samples)
     if size not in WAVES:
         WAVES[size] = [[[turn(2 * math.pi * hz / 100 * i / size) for i in range(size)] for turn in (math.sin, math.cos)]
-                       for hz in (MUSIC_HZ, CALL_HZ)]
+                       for hz in (MUSIC_HZ, CALL_HZ, SECOND_HZ)]
     return [max(SILENT, 10 * math.log10(2 * sum(sum(map(operator.mul, samples, wave)) ** 2 for wave in waves)
                                         / size ** 2 + 1e-30) - TONE_DB) for waves in WAVES[size]]
 
@@ -117,6 +119,7 @@ class Recording:
         self.name = name
         self.blocks = []
         self.tones = []
+        self.seconds = []
         # The receiver's last 6 s as it came, for a fault worth listening to.
         self.raw = collections.deque(maxlen=600)
 
@@ -129,10 +132,15 @@ class Recording:
 
     def add(self, at, samples, left):
         self.blocks.append((at, block_db(samples)))
-        self.tones.append((at, *tone_dbs(left)))
+        music, voice, second = tone_dbs(left)
+        self.tones.append((at, music, voice))
+        self.seconds.append((at, second))
 
     def music(self, start, end):
         return [music for at, music, _ in list(self.tones) if start <= at < end]
+
+    def second(self, start, end):
+        return [db for at, db in list(self.seconds) if start <= at < end]
 
     def call_heard(self, start, end):
         """When the call was heard: a lone block is a click in the music, which holds every frequency."""
@@ -706,11 +714,11 @@ def make_windows():
     # "play", "pause" with the stream kept, or "close" with none open.
     wanted = ["play"]
 
-    def play(fixed=None, tells=False, peak=TONE_PEAK):
+    def play(fixed=None, tells=False, peak=TONE_PEAK, hz=MUSIC_HZ):
         """The tone on the default output, moving with it as apps do: in front left and right as
         Windows places a stereo app, or in every channel while `every_channel` is set. On the
         output `fixed` when given."""
-        cycle, phase, enumerator = [peak * math.sin(2 * math.pi * i / 48) for i in range(48)], 0, devices()
+        cycle, phase, enumerator = [peak * math.sin(2 * math.pi * hz * i / 48000) for i in range(480)], 0, devices()
         while True:
             while wanted[0] == "close":
                 time.sleep(0.005)
@@ -739,12 +747,12 @@ def make_windows():
                     frames = min(size.value, 2400) - padding.value
                     if frames > 0:
                         sounding = channels if every_channel.is_set() else 2
-                        samples = array.array("f", [cycle[(phase + i) % 48] if c < sounding else 0.0
+                        samples = array.array("f", [cycle[(phase + i) % 480] if c < sounding else 0.0
                                                     for i in range(frames) for c in range(channels)])
                         call(render, 3, c_uint(frames), byref(data))
                         ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
                         call(render, 4, c_uint(frames), c_ulong(0))
-                        phase = (phase + frames) % 48
+                        phase = (phase + frames) % 480
                         wrote += frames
                         total += frames
                     time.sleep(0.005)
@@ -876,7 +884,7 @@ def make_windows():
             while True:
                 time.sleep(60)
         wanted[0] = sink or "play"
-        play(tells=True)
+        play(tells=True, hz=SECOND_HZ if kind == "play-second" else MUSIC_HZ)
 
     def start_helper(*words, env=None, python=sys.executable):
         return subprocess.Popen([python, "-I", "-u", os.path.abspath(__file__), "--helper", *words],
@@ -892,12 +900,13 @@ def make_windows():
                     recording.status = (now(), line[7:].strip())
                     continue
                 try:
-                    at, db, music, voice = map(float, line.split())
+                    at, db, music, voice, *second = map(float, line.split())
                 except ValueError:
                     print(f"recorder {recording.name}: {line.strip()}", flush=True)
                     continue
                 recording.blocks.append((at, db))
                 recording.tones.append((at, music, voice))
+                recording.seconds.extend((at, db) for db in second)
 
         threading.Thread(target=read, daemon=True).start()
         return process
@@ -1005,8 +1014,8 @@ def make_windows():
             self.relay_app = start_helper("relay", source, target, python=path)
             return self.relay_app
 
-        def second_player(self, python):
-            return start_helper("play", "play", python=python)
+        def second_player(self, python, kind="play"):
+            return start_helper(kind, "play", python=python)
 
         def microphone(self):
             return default_id(devices(), 1)
@@ -2366,6 +2375,79 @@ class Proof:
                 player.kill()
                 player.wait(10)
 
+    def two_apps_two_tones(self):
+        """Two players chosen as the source, each its own tone, and a call that starts while both play:
+        each tone once on every speaker at the level it has alone."""
+        host = self.host
+        self.round += 1
+        host.quit()
+        host.play_again()
+        exes = [f"proofapp{self.round}{n}.exe" for n in "ab"]
+        host.player_of_its_own(exes[0])
+        self.set_up(0.7)
+        path = os.path.join(host.data, "settings.json")
+        with open(path, encoding="utf-8") as file:
+            settings = json.load(file)
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(settings | {"source_mix": {"mode": "only", "apps": [{"executable": exe, "name": exe} for exe in exes]}}, out)
+        second = os.path.join(os.path.dirname(sys.executable), exes[1])
+        if not os.path.exists(second):
+            shutil.copy(sys.executable, second)
+        other = None
+        host.launch()
+        try:
+            time.sleep(6)
+            alone = {name: statistics.median(host.recordings[name].music(now() - 3, now()) or [SILENT]) for name in self.names}
+            other = host.second_player(second, "play-second")
+            time.sleep(8)
+            steps, checks = {}, []
+
+            def read(span, tag):
+                start, end = span
+                for name in self.names:
+                    recording, key = host.recordings[name], name.lower()
+                    for tone, levels in (("first", recording.music(start, end)), ("second", recording.second(start, end))):
+                        levels = levels or [SILENT]
+                        steps[f"{key}_{tone}_{tag}"] = statistics.median(levels)
+                        steps[f"{key}_{tone}_{tag}_spread"] = max(levels) - min(levels)
+                        doubled = sum(1 for db in levels if db - alone[name] > 1)
+                        steps[f"{key}_{tone}_{tag}_doubled_blocks"] = doubled
+                        checks.extend([(f"{key}_{tone}_{tag}_at_its_level", abs(steps[f"{key}_{tone}_{tag}"] - alone[name]) <= 1),
+                                       (f"{key}_{tone}_{tag}_once", doubled == 0)])
+
+            for name in self.names:
+                steps[f"{name.lower()}_alone"] = alone[name]
+                checks.append((f"{name.lower()}_heard_alone", alone[name] > SILENT_BELOW))
+            read((now() - 5, now()), "both")
+            host.open_call_app()
+            time.sleep(2)
+            call_began = now()
+            host.tell_call("mic on")
+            time.sleep(0.3)
+            host.tell_call("tone on")
+            sounds = now()
+            time.sleep(8)
+            closed = now()
+            host.tell_call("mic off")
+            time.sleep(4)
+            read((sounds + 2, closed), "in_call")
+            read((closed + 1, closed + 4), "after_call")
+            for name in self.names:
+                recording, key = host.recordings[name], name.lower()
+                steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(sounds, sounds + 2))
+                steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(sounds + 2, closed))
+                steps[f"{key}_first_gap_ms"] = recording.music_gap(call_began - 1, closed + 3, alone[name])
+                if name == "R":
+                    checks.append(("r_call_absent", steps["r_call_at_start_ms"] + steps["r_call_later_ms"] == 0))
+            print(f"playing two-tones {self.round}: {host.playing()}", flush=True)
+            host.end_call_app()
+            self.tell_calls()
+            self.row(f"14a-two-apps-two-tones-{self.round}", checks, **steps)
+        finally:
+            if other:
+                other.kill()
+                other.wait(10)
+
     def surround_one_app(self):
         self.surround_apps(1)
 
@@ -2664,6 +2746,7 @@ class Proof:
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
                  "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
+                 "14t": [[self.two_apps_two_tones]] * 2,
                  "14b": [[self.surround_two_apps]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
