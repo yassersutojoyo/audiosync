@@ -26,7 +26,7 @@ a microphone open and a tone of its own, while the whole system streams; row 13
 mutes in the middle of that call; row 12m, Linux only, has the app record what
 outputs play in place of a microphone, and row 12f has a noise filter on the
 microphone and an equalizer as the default output. Row 14, Windows only: A turned into a 7.1
-output and back while it is captured. Without --new-rules a row only
+output and back while it is captured; row 14a with one or two apps as the source. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -1253,6 +1253,7 @@ class Proof:
         self.out = open(os.path.join(options.work, "rows.txt"), "a", encoding="utf-8")
         self.failed = False
         self.round = 0
+        self.reference = {}
         self.names = [name for name in "AB" if name in host.ids]
         self.step = ("", math.inf)
         self.marks, self.last = [], {}
@@ -1873,12 +1874,23 @@ class Proof:
         steps["call_lines"] = len(self.call_lines())
         self.row(f"12m-app-recording-an-output-{self.round}", [*checks, ("no_call", not steps["call_lines"])], **steps)
 
-    def filters(self):
+    def filters_without_the_equalizer(self):
+        self.filters(False)
+
+    def filters(self, through=True):
         """A noise filter that always listens to the microphone and an equalizer as the default output, both in one
-        process as PipeWire's own filter service runs them, are no call; a real call then leaves alone."""
-        host, equalizer = self.host, "proof-eq"
+        process as PipeWire's own filter service runs them, are no call; a real call then leaves alone. Without
+        `through` the same with A as the default output, which the other speakers are held to."""
+        host, equalizer = self.host, "proof-eq" if through else self.host.ids["A"]
+
+        if not through:
+            self.reference = {}
 
         def prepare():
+            if not through:
+                if host.node_states("proof-filter-input") != ["running"]:
+                    raise RuntimeError("the noise filter does not run")
+                return
             path = os.path.join(host.data, "settings.json")
             with open(path, encoding="utf-8") as file:
                 settings = json.load(file)
@@ -1904,8 +1916,12 @@ class Proof:
                 recording, key = host.recordings[name], f"{tag}_{name.lower()}"
                 steps[f"{key}_music"] = statistics.median(recording.music(start, end) or [SILENT])
                 steps[f"{key}_music_gap_ms"] = recording.music_gap(start, end, steady[name])
+                steps[f"{key}_call"] = recording.call_level(start, end)
                 checks.append((f"{key}_music_stays", steps[f"{key}_music_gap_ms"] == 0
                                and abs(steps[f"{key}_music"] - (own if name == "A" else 0)) <= 1))
+                if through and name != "A" and f"{key}_music" in self.reference:
+                    checks += [(f"{key}_{what}_as_without", abs(steps[f"{key}_{what}"] - self.reference[f"{key}_{what}"]) <= 1)
+                               for what in ("music", "call") if tag == "no_call" or what == "music"]
 
         host.tell_call("tone on")
         time.sleep(2)
@@ -1943,7 +1959,11 @@ class Proof:
         checks.append(("only_the_call_app_left_out", len(left_out) == 1 and "python" in left_out[0]))
         host.end_call_app()
         self.tell_calls()
-        self.row(f"12f-filters-on-the-microphone-and-the-output-{self.round}", checks, **steps)
+        if through:
+            checks.append(("reference_measured", bool(self.reference)))
+        else:
+            self.reference = steps
+        self.row(f"12f-filters-on-the-microphone-and-{'the-output' if through else 'not-the-output'}-{self.round}", checks, **steps)
 
     def muted_in_a_call(self):
         """Three mutes and unmutes during one call. A 10 ms notch is accepted where AudioSync leaves the call out again."""
@@ -1990,16 +2010,58 @@ class Proof:
 
     def surround(self):
         """A from stereo to 7.1, back, and there and back within a second, while AudioSync captures it."""
-        host, a, stereo, wide = self.host, self.host.ids["A"], (2, 0x3), (8, 0x63F)
+        host = self.host
         self.round += 1
         host.quit()
-        host.set_layout(a, *stereo)
+        host.set_layout(host.ids["A"], 2, 0x3)
         time.sleep(3)
         self.set_up(0.7)
         host.launch()
         for name in "CA":
             host.set_default(host.ids[name])
             time.sleep(SETTLE)
+        self.layout_changes("14-layout")
+
+    def surround_apps(self, count):
+        """The changes of row 14 with `count` players chosen as the source, each under an executable of its own."""
+        host = self.host
+        self.round += 1
+        host.quit()
+        host.set_layout(host.ids["A"], 2, 0x3)
+        time.sleep(3)
+        host.play_again()
+        exes = [f"proofapp{self.round}{n}.exe" for n in "ab"[:count]]
+        host.player_of_its_own(exes[0])
+        self.set_up(0.7)
+        others = []
+        for exe in exes[1:]:
+            path = os.path.join(os.path.dirname(sys.executable), exe)
+            if not os.path.exists(path):
+                shutil.copy(sys.executable, path)
+            others.append(start_helper("play", "play", python=path))
+        time.sleep(2)
+        path = os.path.join(host.data, "settings.json")
+        with open(path, encoding="utf-8") as file:
+            settings = json.load(file)
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(settings | {"source_mix": {"mode": "only", "apps": [{"executable": exe, "name": exe} for exe in exes]}}
+                      if count > 1 else settings | {"source": {"kind": "app", "executable": exes[0], "name": exes[0]}}, out)
+        host.launch()
+        try:
+            self.layout_changes(f"14a-{count}-app{'s' if count > 1 else ''}")
+        finally:
+            for player in others:
+                player.kill()
+                player.wait(10)
+
+    def surround_one_app(self):
+        self.surround_apps(1)
+
+    def surround_two_apps(self):
+        self.surround_apps(2)
+
+    def layout_changes(self, label):
+        host, a, stereo, wide = self.host, self.host.ids["A"], (2, 0x3), (8, 0x63F)
         for how, layouts in (("to-7.1", [wide]), ("to-stereo", [stereo]), ("there-and-back", [wide, stereo])):
             before = {name: host.played(name) for name in self.names}
             counted, (seen, _) = self.capture_counts(), host.new_log_lines(0)
@@ -2034,7 +2096,7 @@ class Proof:
             for line in lines:
                 if "status:" not in line and "level:" not in line:
                     print(f"app log: {line[:260]}", flush=True)
-            self.row(f"14-layout-{how}-{self.round}", checks, **steps)
+            self.row(f"{label}-{how}-{self.round}", checks, **steps)
 
     def change_between_sessions(self):
         self.default_change(False)
@@ -2278,9 +2340,10 @@ class Proof:
                  "11s": [[self.comes_back_at_70], [self.comes_back_at_20]],
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
-                 "12f": [[self.filters]] * 2,
+                 "12f": [[self.filters_without_the_equalizer], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
+                 "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],

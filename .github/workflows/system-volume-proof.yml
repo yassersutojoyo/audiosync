@@ -35,15 +35,14 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '50040406753' }}
+  # 0 until a Stranger run has the build to measure; a push before that stops at the download.
+  PACKAGE_RUN: ${{ inputs.package_run || '0' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12,12m,12f' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12f' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
     name: Linux, ${{ matrix.system }}
-    # A push measures Windows only for now.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -132,8 +131,7 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"14","take":1,"cards":1,"cable":true},{"rows":"14","take":2,"cards":1,"cable":true},{"rows":"14","take":3,"cards":1,"cable":true},
-          {"rows":"14","take":4,"cards":2,"cable":true,"second":true},{"rows":"11s","take":1,"cards":1,"cable":true}]') }}
+          {"rows":"14a","take":1,"cards":1,"cable":true},{"rows":"14a","take":2,"cards":1,"cable":true},{"rows":"14a","take":3,"cards":1,"cable":true}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}
