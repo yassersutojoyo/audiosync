@@ -2013,9 +2013,9 @@ class Proof:
         self.set_up(0.7)
         cable = host.ids["C"]
         host.set_volume(cable, 1.0)
-        if through:
-            if not late:
-                host.relay(cable, host.ids["A"])
+        began = host.default()
+        if through and not late:
+            host.relay(cable, host.ids["A"])
             host.set_default(cable)
             time.sleep(3)
         path = os.path.join(host.data, "settings.json")
@@ -2090,7 +2090,7 @@ class Proof:
                 checks.append(("r_doubled_under_3s", steps["r_doubled_ms"] < 3000))
                 host.quit()
                 steps["default_after_quit"] = host.label(host.default())
-                checks.append(("default_back_on_the_cable", host.default() == cable))
+                checks.append(("default_back_where_it_began", host.default() == began))
             self.row(f"12r-eq-relay-{how}-{self.round}", checks, **steps)
         finally:
             if host.relay_app:
