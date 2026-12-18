@@ -37,7 +37,7 @@ permissions:
 env:
   PACKAGE_RUN: ${{ inputs.package_run || '50297683633' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12f' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12g' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "debian-13"]') }}
+        system: [ubuntu-24.04, debian-13]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -114,8 +114,6 @@ jobs:
 
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
-    # A push measures Linux only for now.
-    if: github.event_name == 'workflow_dispatch'
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 34
@@ -132,7 +130,7 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"14b","take":1,"cards":1,"cable":true},{"rows":"14b","take":2,"cards":1,"cable":true}]') }}
+          {"rows":"12g","take":1,"cards":1},{"rows":"12g","take":2,"cards":1},{"rows":"12g","take":3,"cards":1}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}

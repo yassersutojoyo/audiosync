@@ -150,6 +150,10 @@ class Recording:
             longest = max(longest, run)
         return 10 * longest
 
+    def gap_start(self, start, end, steady):
+        """When the music first fell over 20 dB under its steady level."""
+        return next((at for at, music, _ in list(self.tones) if start <= at < end and music < steady - 20), math.nan)
+
     def stall(self, start, end):
         """The longest time no block came at all, in ms. The receiver's come through a pipe, so some lag is normal."""
         times = [start, *(at for at, *_ in list(self.tones) if start <= at < end), end]
@@ -329,6 +333,14 @@ class Host:
         status, text = self.remote.call("GET", "/api/state")
         return json.loads(text) if status == 200 else None
 
+    def record(self, recording, sink):
+        # Without dont-reconnect WirePlumber moves the default output's recorder along with the default.
+        pipe = subprocess.Popen(["parecord", "--raw", "--format=float32le", "--rate=48000", "--channels=2",
+                                 "--latency-msec=20", "--property=node.dont-reconnect=true", "-d", f"{sink}.monitor"],
+                                stdout=subprocess.PIPE)
+        threading.Thread(target=record_pipe, args=(recording, pipe.stdout, 48000, "f"), daemon=True).start()
+        return pipe
+
     def start_recorders(self):
         """Linux records for the whole run."""
 
@@ -432,12 +444,7 @@ class Linux(Host):
         self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
         self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
         for name, sink in self.ids.items():
-            # Without dont-reconnect WirePlumber moves the default output's recorder along with the default.
-            pipe = subprocess.Popen(["parecord", "--raw", "--format=float32le", "--rate=48000", "--channels=2",
-                                     "--latency-msec=20", "--property=node.dont-reconnect=true", "-d", f"{sink}.monitor"],
-                                    stdout=subprocess.PIPE)
-            threading.Thread(target=record_pipe, args=(self.recordings[name], pipe.stdout, 48000, "f"),
-                             daemon=True).start()
+            self.record(self.recordings[name], sink)
         self.tone = tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
         self.player = None
         cycle = array.array("h", [round(32767 * TONE_PEAK * math.sin(2 * math.pi * (i // 2) / 48))
@@ -903,6 +910,9 @@ def make_windows():
             if not self.recorders:
                 self.recorders = [(name, start_recorder(self.recordings[name], sink))
                                   for name, sink in self.ids.items()]
+
+        def record(self, recording, sink):
+            return start_recorder(recording, sink)
 
         def stop_recorders(self):
             for _, process in self.recorders:
@@ -1856,6 +1866,84 @@ class Proof:
     def call_silent_for_60(self):
         self.call(60)
 
+    def gaps_in_calls(self, streaming):
+        """Five calls, each speaker's music beside the system's own output, which AudioSync's stand-in is while it
+        streams, and the app's log lines over each call."""
+        host = self.host
+        if streaming:
+            self.start_for_a_call()
+        else:
+            self.round += 1
+            self.set_up(0.7)
+            host.open_call_app()
+            time.sleep(3)
+        system, kind = host.default(), "with" if streaming else "without"
+        heard = {name: host.recordings[name] for name in (self.names if streaming else ["A"])}
+        recorder = None
+        if streaming:
+            heard["S"] = Recording("S")
+            recorder = host.record(heard["S"], system)
+            time.sleep(3)
+        steady = {name: statistics.median(r.music(now() - 2, now()) or [SILENT]) for name, r in heard.items()}
+        steps = {"system_output": host.label(system) if WINDOWS else system,
+                 **{f"{name.lower()}_music": db for name, db in steady.items()}}
+        checks, offset = [], time.time() - now()
+        stamped = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z (.*)")
+        breaks = re.compile(r"discontinuities (\d+), gap fill (\d+)")
+        for call in range(1, 6):
+            began = now()
+            host.tell_call("mic on")
+            time.sleep(0.3)
+            host.tell_call("tone on")
+            time.sleep(6)
+            host.tell_call("mic off")
+            time.sleep(6)
+            end = now() - 0.5
+            gaps = {}
+            for name, recording in heard.items():
+                key = f"{call}_{name.lower()}"
+                gaps[name] = steps[f"{key}_gap_ms"] = recording.music_gap(began - 1, end, steady[name])
+                steps[f"{key}_gap_at_ms"] = 1000 * (recording.gap_start(began - 1, end, steady[name]) - began)
+                steps[f"{key}_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]
+                steps[f"{key}_stall_ms"] = recording.stall(began - 1, end)
+                checks.append((f"{key}_no_gap", gaps[name] == 0))
+            ours = any(gaps[name] for name in heard if name != "S")
+            steps[f"{call}_whose"] = "none" if not any(gaps.values()) else "system" if gaps.get("S") else \
+                "audiosync" if streaming and ours else "system"
+            counts = []
+            with open(host.log, encoding="utf-8", errors="replace") if streaming else open(os.devnull) as log:
+                for line in log:
+                    found = stamped.match(line)
+                    if not found:
+                        continue
+                    at = datetime.datetime.fromisoformat(found[1] + "+00:00").timestamp() - offset
+                    told = breaks.search(line)
+                    if told and at < end:
+                        counts.append((at, int(told[1]), int(told[2])))
+                    if began - 1 <= at < end and not told and " level: " not in line:
+                        print(f"call {kind} {call}: {1000 * (at - began):+.0f} ms {found[2][:200]}", flush=True)
+                        if " call: " in found[2] and "left out" in found[2]:
+                            steps.setdefault(f"{call}_left_out_at_ms", 1000 * (at - began))
+                        if "moved to" in found[2]:
+                            steps.setdefault(f"{call}_moved_at_ms", 1000 * (at - began))
+            before = [c for c in counts if c[0] < began] or [(0, 0, 0)]
+            if counts:
+                steps[f"{call}_capture_breaks"] = counts[-1][1] - before[-1][1]
+                steps[f"{call}_capture_filled_frames"] = counts[-1][2] - before[-1][2]
+        if recorder:
+            recorder.kill()
+            with open(os.path.join(host.options.work, f"blocks-S-{self.round}.csv"), "w", encoding="ascii") as out:
+                out.writelines(f"S,{at:.4f},{music:.2f}\n" for at, music, _ in list(heard["S"].tones))
+        host.end_call_app()
+        self.tell_calls()
+        self.row(f"12g-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
+
+    def gaps_in_calls_with_audiosync(self):
+        self.gaps_in_calls(True)
+
+    def gaps_in_calls_without_audiosync(self):
+        self.gaps_in_calls(False)
+
     def meter(self):
         """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
         host = self.host
@@ -2357,6 +2445,7 @@ class Proof:
                  "11s": [[self.comes_back_at_70], [self.comes_back_at_20]],
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
+                 "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  "12f": [[self.filters_without_the_equalizer], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
