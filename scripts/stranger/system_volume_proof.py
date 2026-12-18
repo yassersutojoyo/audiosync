@@ -2005,16 +2005,17 @@ class Proof:
             self.tell_calls()
         self.row(f"{row}-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
 
-    def eq_relay(self, through=True):
+    def eq_relay(self, through=True, late=False):
         """An equalizer as Windows users run one, the default output a virtual cable whose sound it plays on to
         the speaker, with AudioSync streaming the whole system to the receiver alone; against the same without it."""
-        host, how = self.host, "through-the-relay" if through else "without-a-relay"
+        host, how = self.host, "started-after-audiosync" if late else "through-the-relay" if through else "without-a-relay"
         self.round += 1
         self.set_up(0.7)
         cable = host.ids["C"]
         host.set_volume(cable, 1.0)
         if through:
-            host.relay(cable, host.ids["A"])
+            if not late:
+                host.relay(cable, host.ids["A"])
             host.set_default(cable)
             time.sleep(3)
         path = os.path.join(host.data, "settings.json")
@@ -2027,9 +2028,24 @@ class Proof:
             host.launch()
             host.open_call_app()
             time.sleep(4)
+            late_steps = {}
+            if late:
+                late_steps["default_before_the_relay"] = host.label(host.default())
+                offset, started = time.time() - now(), now()
+                host.relay(cable, host.ids["A"])
+                time.sleep(15)
+                known = self.reference.get("r_music", math.nan)
+                off = [at for at, music, _ in list(host.recordings["R"].tones)
+                       if started <= at < started + 15 and abs(music - known) > 1]
+                late_steps["r_doubled_ms"] = 1000 * (max(off) - started) if off else 0
+                with open(host.log, encoding="utf-8", errors="replace") as log:
+                    told = [datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp() - offset - started
+                            for line in log if "another app uses the silent endpoint's cable" in line]
+                told = [at for at in told if at > -1]
+                late_steps["notice_after_the_relay_ms"] = 1000 * told[0] if told else math.nan
             # The script's own recorders on A play no sound, yet AudioSync takes them as apps and so hears A.
             names = [name for name in ("A", "C", "R") if name in self.names]
-            steps = {"default_output": host.label(host.default())}
+            steps = {"default_output": host.label(host.default()), **late_steps}
             for name in names:
                 music = host.recordings[name].music(now() - 3, now()) or [SILENT]
                 steps[f"{name.lower()}_music"] = statistics.median(music)
@@ -2070,6 +2086,11 @@ class Proof:
                 checks.append(("relay_not_captured_too", not steps["captured_with_relay"]))
             host.end_call_app()
             self.tell_calls()
+            if late:
+                checks.append(("r_doubled_under_3s", steps["r_doubled_ms"] < 3000))
+                host.quit()
+                steps["default_after_quit"] = host.label(host.default())
+                checks.append(("default_back_on_the_cable", host.default() == cable))
             self.row(f"12r-eq-relay-{how}-{self.round}", checks, **steps)
         finally:
             if host.relay_app:
@@ -2079,6 +2100,9 @@ class Proof:
 
     def eq_relay_without(self):
         self.eq_relay(False)
+
+    def eq_relay_late(self):
+        self.eq_relay(True, True)
 
     def gaps_in_calls_with_audiosync(self):
         self.gaps_in_calls(True)
@@ -2597,6 +2621,7 @@ class Proof:
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
+                 "12s": [[self.eq_relay_without], [self.eq_relay_late], [self.eq_relay_late], [self.eq_relay]],
                  "12q": [[self.gaps_with_a_filtered_microphone_unrecorded_6]],
                  "12h": [[self.gaps_with_a_filtered_microphone_unrecorded], [self.gaps_with_a_filtered_microphone]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
