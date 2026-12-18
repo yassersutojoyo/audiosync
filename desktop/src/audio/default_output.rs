@@ -138,6 +138,11 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
+    /// The capture still hears what plays on the silent endpoint from that
+    /// endpoint, so the default's move would leave a gap in it (S480).
+    hand_back_held: bool,
+    /// A hand back of the silent endpoint waited for that at the last check.
+    hand_back_waits: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -278,6 +283,17 @@ impl DefaultSwitch {
         if self.holds_out_default() {
             self.state = State::Off;
         }
+    }
+
+    /// Holds a hand back of the silent endpoint while `held`, as
+    /// [`DefaultSwitch::hand_back_waits`] then says.
+    pub fn hold_hand_back(&mut self, held: bool) {
+        self.hand_back_held = held;
+    }
+
+    /// Whether the last check held a hand back of the silent endpoint.
+    pub fn hand_back_waits(&self) -> bool {
+        self.hand_back_waits
     }
 
     /// Whether a whole-system stream has been handled since it started.
@@ -446,6 +462,7 @@ impl DefaultSwitch {
         mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
+        self.hand_back_waits = false;
         if let State::AwaitsSilent(seen) = self.state {
             let listed = endpoints
                 .endpoints()
@@ -482,6 +499,10 @@ impl DefaultSwitch {
             .iter()
             .any(|candidate| candidate.id == record.silent && candidate.relayed)
         {
+            if self.hand_back_held {
+                self.hand_back_waits = true;
+                return Vec::new();
+            }
             // The next silent endpoint, if any, is taken after the settle.
             self.state = State::AwaitsSilent(None);
             let mut lines =

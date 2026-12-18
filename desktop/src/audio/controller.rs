@@ -151,6 +151,10 @@ const START_ROUTING_INTERVAL: Duration = Duration::from_millis(250);
 
 const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
 
+/// The longest a hand back of the silent endpoint waits for the apps there
+/// to be heard from their own process loopback (S480).
+const HAND_BACK_WAIT: Duration = Duration::from_secs(1);
+
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
 const MIX_FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
@@ -307,6 +311,12 @@ pub trait CaptureHandle {
     /// true for any other capture.
     fn left_route(&self) -> bool {
         true
+    }
+
+    /// Whether a whole-system capture hears the processes its route takes
+    /// on their own instead of its endpoint (S480); false for any other.
+    fn on_players(&self) -> bool {
+        false
     }
 
     /// Whether a mix has a stream for each of its apps; true for any other
@@ -977,6 +987,10 @@ struct RoutingState {
     players: Vec<String>,
     /// The processes the capture was last told to leave out.
     left_out: Vec<u32>,
+    /// Since when the processes on the endpoint are taken by their own
+    /// process loopback ahead of a hand back of the silent endpoint, and
+    /// those taken (S480).
+    ahead: Option<(Instant, Vec<u32>)>,
 }
 
 /// The audio backend over a driver. See the module documentation.
@@ -2194,9 +2208,25 @@ impl<D: Driver> Controller<D> {
             .map(str::to_owned)
             .collect();
         let chosen: Vec<&str> = chosen.iter().map(String::as_str).collect();
-        let due = self
-            .default_checked
-            .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
+        let due = switch.hand_back_waits()
+            || self
+                .default_checked
+                .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
+        // Process loopback follows a stream the move takes elsewhere, where
+        // the endpoint's loopback would leave a gap (S480).
+        let on_players = self
+            .session
+            .as_ref()
+            .and_then(|session| session.capture.as_ref())
+            .is_some_and(|capture| capture.on_players());
+        switch.hold_hand_back(self.routing.ahead.as_ref().is_none_or(|(at, _)| {
+            let planned = self
+                .routing
+                .route
+                .as_ref()
+                .is_some_and(|route| route.players.is_some());
+            at.elapsed() < HAND_BACK_WAIT && planned && !on_players
+        }));
         let lines = if !whole_system && fading {
             // The PC's own sound comes back only after every output faded
             // and the found levels are back (S186, S491).
@@ -2227,6 +2257,19 @@ impl<D: Driver> Controller<D> {
         };
         self.default_output = Some((endpoints, store));
         self.default_switch = switch;
+        let waits = self.default_switch.hand_back_waits();
+        match &self.routing.ahead {
+            None if waits => {
+                self.routing.ahead = Some((Instant::now(), Vec::new()));
+                self.check_routing_as(Instant::now(), false);
+                return self.sync_default_output(streams_system);
+            }
+            Some((at, _)) if !waits && at.elapsed() >= ROUTING_INTERVAL => {
+                self.routing.ahead = None;
+                self.check_routing_as(Instant::now(), false);
+            }
+            _ => {}
+        }
         if !lines.is_empty() {
             self.system_master.check_soon();
         }
@@ -5428,6 +5471,7 @@ impl<D: Driver> Controller<D> {
                 &local,
                 self.system_endpoint.as_deref(),
                 &self.left_out_pids(&processes),
+                self.routing.ahead.as_ref().map(|(_, kept)| kept.as_slice()),
             );
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
@@ -5522,6 +5566,12 @@ impl<D: Driver> Controller<D> {
             // No copy starts there until the capture has left it.
             let old = self.routing.route.take().map(|old| old.endpoint);
             self.routing.leaving = old.filter(|_| route.is_none());
+            if let (Some((_, kept)), Some(players)) = (
+                self.routing.ahead.as_mut(),
+                route.as_ref().and_then(|route| route.players.as_ref()),
+            ) {
+                kept.clone_from(players);
+            }
             self.routing.route = route;
         }
     }
@@ -8675,6 +8725,39 @@ mod tests {
         backend.poll();
         // Not at the next check of where apps play, seconds later.
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.stop();
+    }
+
+    // covers: S469, S480
+    #[cfg(windows)]
+    #[test]
+    fn a_cable_a_call_records_is_handed_back_once_the_apps_on_it_are_heard_on_their_own() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        let (_, switch, _) = with_switch(&mut backend);
+        with_app_outputs(&mut backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+        backend.driver().hold_capture_players(true);
+        // A call's microphone is the cable's recording side.
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(
+            console(&switch).as_deref(),
+            Some(switch_fakes::CABLE),
+            "not while the player is heard from the cable"
+        );
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.driver().hold_capture_players(false);
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
         backend.stop();
     }
 

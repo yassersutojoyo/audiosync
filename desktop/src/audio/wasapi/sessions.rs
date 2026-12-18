@@ -1,16 +1,16 @@
-//! Noticing an audio session created, or changing state, on any active render
+//! Noticing an audio session created, or changing state, on any active
 //! endpoint, so the double-audio check and the app's move run at once when an
-//! app starts, resumes or leaves an output (S470, S471) instead of at the next
-//! interval.
+//! app starts, resumes or leaves an output (S470, S471), and a call is left out
+//! when its microphone starts (S486), instead of at the next interval.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use windows::Win32::Foundation::{S_OK, WAIT_TIMEOUT};
 use windows::Win32::Media::Audio::{
-    AudioSessionDisconnectReason, AudioSessionState, DEVICE_STATE_ACTIVE, IAudioSessionControl,
-    IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl, IAudioSessionManager2,
-    IAudioSessionNotification, IAudioSessionNotification_Impl, eRender,
+    AudioSessionDisconnectReason, AudioSessionState, DEVICE_STATE_ACTIVE, EDataFlow,
+    IAudioSessionControl, IAudioSessionControl2, IAudioSessionEvents, IAudioSessionEvents_Impl,
+    IAudioSessionManager2, IAudioSessionNotification, IAudioSessionNotification_Impl, eAll,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::WaitForSingleObject;
@@ -24,7 +24,7 @@ use super::devices::enumerator;
 use super::processes::ProcessWatch;
 use crate::audio::backend::BackendError;
 
-/// Follows the render endpoints active when it starts; a thread of its own
+/// Follows the endpoints active when it starts; a thread of its own
 /// holds the registrations, as [`super::devices::DeviceWatcher`] does.
 pub(super) struct SessionWatcher {
     created: Arc<AtomicBool>,
@@ -69,8 +69,12 @@ impl Drop for SessionWatcher {
     }
 }
 
-/// The watcher thread: registers on every active render endpoint, waits for
-/// the stop request, unregisters. An endpoint that fails is left out.
+/// The endpoints followed: a call's microphone session starts on a recording
+/// one, and the poll that leaves the call out (S486) should come then.
+const FLOW: EDataFlow = eAll;
+
+/// The watcher thread: registers on every active endpoint, waits for the stop
+/// request, unregisters. An endpoint that fails is left out.
 fn watch(created: &Arc<AtomicBool>, stop: &Event, ready: Ready) {
     let _apartment = match Apartment::enter() {
         Ok(apartment) => apartment,
@@ -81,7 +85,7 @@ fn watch(created: &Arc<AtomicBool>, stop: &Event, ready: Ready) {
         Err(error) => return ready.fail(error),
     };
     // SAFETY: a call on the live enumerator.
-    let devices = match unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) } {
+    let devices = match unsafe { enumerator.EnumAudioEndpoints(FLOW, DEVICE_STATE_ACTIVE) } {
         Ok(devices) => devices,
         Err(error) => {
             return ready.fail(system_error(
@@ -335,6 +339,12 @@ mod tests {
         DisconnectReasonDeviceRemoval, IAudioSessionEvents,
     };
     use windows_core::Interface;
+
+    // covers: S486
+    #[test]
+    fn a_session_on_a_recording_endpoint_wakes_the_poll_too() {
+        assert_eq!(FLOW, eAll);
+    }
 
     // covers: S471
     #[test]

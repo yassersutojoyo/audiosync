@@ -222,6 +222,12 @@ impl CaptureHandle for LoopbackCapture {
             .is_none_or(|mix| mix.settled.load(Ordering::Acquire) == mix.own)
     }
 
+    fn on_players(&self) -> bool {
+        self.mix
+            .as_ref()
+            .is_some_and(|mix| mix.on_players.load(Ordering::Acquire))
+    }
+
     fn glitches(&self) -> CaptureGlitches {
         self.counters.glitches()
     }
@@ -1477,6 +1483,8 @@ struct MixShare<S = LoopbackLane> {
     /// the endpoint's apps' own process loopback instead of the endpoint's;
     /// 0 while it isn't.
     players: AtomicU64,
+    /// Whether the mix last played that in full.
+    on_players: AtomicBool,
     /// The endpoint loopback's key and render endpoint; only the backend
     /// and the opener take the lock.
     endpoint: Mutex<Option<(u32, String)>>,
@@ -1522,6 +1530,7 @@ impl<S> MixShare<S> {
             reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
             players: AtomicU64::new(0),
+            on_players: AtomicBool::new(false),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
             held: MixPlan::default(),
@@ -1847,6 +1856,9 @@ fn mix_loop<S: MixStream>(
         if selected != NOT_SELECTED && lanes.settled() {
             share.settled.store(selected, Ordering::Release);
         }
+        share
+            .on_players
+            .store(on_players && lanes.settled(), Ordering::Release);
         let has = lanes.held(&mut after);
         if before[..had] != after[..has] {
             share.held.set(&after[..has]);
@@ -1873,6 +1885,7 @@ fn select_side<S: LaneStream>(
     handed: &mut impl FnMut(Box<Opened<S>>),
 ) {
     let from = share.players.load(Ordering::Acquire);
+    let was = *on_players;
     *on_players = from != 0
         && selected == ALL_BUT_OWN
         && (*on_players
@@ -1881,6 +1894,10 @@ fn select_side<S: LaneStream>(
                     .iter()
                     .all(|&key| key & PLAYER_KEY == 0 || lanes.holds(key)));
     if *on_players {
+        // A call sounds meanwhile, so no pause is waited for.
+        if !was {
+            lanes.switch_at_once();
+        }
         lanes.select(share.own, false, 0, ENDPOINT_KEY);
     } else if selected != NOT_SELECTED {
         lanes.select(
@@ -2658,19 +2675,21 @@ mod tests {
 
     // covers: S480
     #[test]
-    fn a_switch_to_the_players_own_streams_and_back_waits_for_silence() {
-        let (mixed, _) = mixed_around_a_call(0.25, 60..63);
-        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
+    fn a_call_on_the_endpoint_is_left_out_as_soon_as_the_players_own_streams_open() {
+        let (mixed, _) = mixed_around_a_call(0.25, 0..0);
         assert!(
-            dipped(&mixed, 0..100) <= 3 * WAKE_FRAMES,
-            "only in the pause"
-        );
-        assert!(
-            mixed[100 * WAKE_FRAMES..150 * WAKE_FRAMES]
+            mixed[55 * WAKE_FRAMES..100 * WAKE_FRAMES]
                 .iter()
-                .all(|&v| v < 0.501)
+                .all(|&v| v < 0.501),
+            "no wait for silence while the call sounds"
         );
+    }
+
+    // covers: S480
+    #[test]
+    fn a_switch_back_to_the_endpoint_after_a_call_waits_for_silence() {
         let (mixed, held) = mixed_around_a_call(0.25, 160..163);
+        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
         assert!(
             dipped(&mixed, 100..200) <= 3 * WAKE_FRAMES,
             "only in the pause"
