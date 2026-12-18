@@ -949,6 +949,9 @@ def make_windows():
             if not os.path.exists(self.player_python):
                 shutil.copy(sys.executable, self.player_python)
 
+        def microphone(self):
+            return default_id(devices(), 1)
+
         def call_python(self):
             """Under an executable of its own: AudioSync leaves an app out by its executable, and this
             script's player must stay in."""
@@ -2048,6 +2051,12 @@ class Proof:
                       if count > 1 else settings | {"source": {"kind": "app", "executable": exes[0], "name": exes[0]}}, out)
         host.launch()
         try:
+            if count == 1 and self.round == 1:
+                # The reopen this would cause has no log line, so only the levels tell.
+                try:
+                    self.layout_changes("14a-1-app-microphone", host.microphone(), [("to-mono", [(1, 0x4)])])
+                except (OSError, RuntimeError) as error:
+                    self.line(f"ROW row=14a-1-app-microphone verdict=NOT_MEASURED why={type(error).__name__}: {error}")
             self.layout_changes(f"14a-{count}-app{'s' if count > 1 else ''}")
         finally:
             for player in others:
@@ -2060,9 +2069,11 @@ class Proof:
     def surround_two_apps(self):
         self.surround_apps(2)
 
-    def layout_changes(self, label):
-        host, a, stereo, wide = self.host, self.host.ids["A"], (2, 0x3), (8, 0x63F)
-        for how, layouts in (("to-7.1", [wide]), ("to-stereo", [stereo]), ("there-and-back", [wide, stereo])):
+    def layout_changes(self, label, a=None, changes=None):
+        """Each change of `changes` to the output or input `a`, A by default, and every speaker before and after it."""
+        host, stereo, wide = self.host, (2, 0x3), (8, 0x63F)
+        a = a or host.ids["A"]
+        for how, layouts in changes or (("to-7.1", [wide]), ("to-stereo", [stereo]), ("there-and-back", [wide, stereo])):
             before = {name: host.played(name) for name in self.names}
             counted, (seen, _) = self.capture_counts(), host.new_log_lines(0)
             changed = now()
@@ -2074,7 +2085,7 @@ class Proof:
             time.sleep(15)
             facts, lines = host.facts(a), host.new_log_lines(seen)[1]
             if not facts.startswith(f"channels={layouts[-1][0]} "):
-                raise RuntimeError(f"{how}: A is {facts}")
+                raise RuntimeError(f"{how}: {a} is {facts}")
             if len(layouts) > 1 and took > 1000:
                 raise RuntimeError(f"there and back took {took:.0f} ms")
             steps, checks = {"change_took_ms": took}, []
