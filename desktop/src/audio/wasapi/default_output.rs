@@ -8,8 +8,9 @@ use std::ffi::c_void;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionManager2,
-    IMMDevice, IMMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+    AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, eCapture, eCommunications, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
@@ -65,10 +66,22 @@ impl DefaultEndpoints for WasapiDefaults {
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
         let enumerator = enumerator().map_err(|error| error.to_string())?;
-        let recorded: Vec<GUID> = active_devices(&enumerator, eCapture)?
+        let captures = active_devices(&enumerator, eCapture)?;
+        let recorded: Vec<GUID> = captures
             .iter()
-            .filter(|device| records(device))
+            .filter(|device| records(device, None))
             .filter_map(container)
+            .collect();
+        let renders = active_devices(&enumerator, eRender)?;
+        let own = std::process::id();
+        let cable_in_use: Vec<String> = captures
+            .iter()
+            .chain(&renders)
+            .filter(|device| {
+                properties(device).is_ok_and(|properties| properties.vb_cable)
+                    && records(device, Some(own))
+            })
+            .filter_map(|device| device_id(device).ok())
             .collect();
         // SAFETY: a call on the live enumerator; no endpoint with the role is
         // an error, which leaves it empty.
@@ -76,7 +89,7 @@ impl DefaultEndpoints for WasapiDefaults {
             unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eCommunications) }
                 .ok()
                 .and_then(|device| device_id(&device).ok());
-        Ok(active_devices(&enumerator, eRender)?
+        Ok(renders
             .iter()
             .filter_map(|device| {
                 let id = device_id(device).ok()?;
@@ -87,11 +100,13 @@ impl DefaultEndpoints for WasapiDefaults {
                     properties.display_port,
                 );
                 let listened = container(device).is_some_and(|guid| recorded.contains(&guid));
+                let relayed = properties.vb_cable && cable_in_use.iter().any(|used| *used != id);
                 Some(Candidate {
                     communications: communications.as_deref() == Some(id.as_str()),
                     id,
                     kind,
                     listened,
+                    relayed,
                     vb_cable: properties.vb_cable,
                     channels: properties.channels,
                     oem_channels: oem_channels(device),
@@ -151,8 +166,9 @@ fn active_devices(
     }
 }
 
-/// Whether an app records from the capture endpoint now.
-fn records(device: &IMMDevice) -> bool {
+/// Whether an app other than `except` has an active session on the endpoint
+/// now; one whose process can't be read counts.
+fn records(device: &IMMDevice, except: Option<u32>) -> bool {
     // SAFETY: calls on live COM objects this function owns; only reads.
     unsafe {
         let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
@@ -167,6 +183,13 @@ fn records(device: &IMMDevice) -> bool {
                 session
                     .GetState()
                     .is_ok_and(|state| state == AudioSessionStateActive)
+                    && except.is_none_or(|own| {
+                        session
+                            .cast::<IAudioSessionControl2>()
+                            .and_then(|control| control.GetProcessId())
+                            .ok()
+                            .is_none_or(|pid| pid != own)
+                    })
             })
         })
     }

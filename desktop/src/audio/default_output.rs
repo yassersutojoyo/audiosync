@@ -77,6 +77,10 @@ pub struct Candidate {
     /// Whether something records the same device's input side, as with a
     /// loopback cable an app listens to: such an endpoint is taken last.
     pub listened: bool,
+    /// Whether a process other than AudioSync has an active session on
+    /// another endpoint of its VB-CABLE, as an equalizer that records the
+    /// cable does: such an endpoint is never the silent one (S469).
+    pub relayed: bool,
     /// Whether it holds Windows' communications role, where a call plays:
     /// such an endpoint is never the silent one (S486).
     pub communications: bool,
@@ -150,6 +154,7 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
                     && (candidate.channels != Some(2)
                         || candidate.form_factor != Some(form_factor::SPEAKERS)))
                 && !candidate.communications
+                && !candidate.relayed
                 && !chosen.contains(&candidate.id.as_str())
         })
         .min_by_key(|candidate| {
@@ -738,6 +743,7 @@ pub(crate) mod tests {
             id: id.to_owned(),
             kind,
             listened: false,
+            relayed: false,
             communications: false,
             vb_cable: false,
             channels: None,
@@ -1058,6 +1064,19 @@ pub(crate) mod tests {
         assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
         assert_eq!(silent_endpoint(&listed, &[MIXER]), Some(CABLE));
         assert_eq!(silent_endpoint(&listed[..1], &[]), None);
+    }
+
+    // covers: S469
+    #[test]
+    fn a_cable_endpoint_another_app_uses_the_cable_beside_is_never_the_silent_one() {
+        let mut listed = vec![
+            candidate(MIXER, OutputKind::Virtual),
+            candidate(CABLE, OutputKind::Virtual),
+        ];
+        listed[1].relayed = true;
+        assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
+        listed[0].relayed = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
     }
 
     // covers: S486

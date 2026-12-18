@@ -447,6 +447,7 @@ impl DefaultEndpoints for SinkDefaults {
             .into_iter()
             .map(|endpoint| Candidate {
                 listened: endpoint.kind == OutputKind::Virtual,
+                relayed: false,
                 communications: false,
                 kind: endpoint.kind,
                 id: endpoint.id,
@@ -461,6 +462,7 @@ impl DefaultEndpoints for SinkDefaults {
                 id: OWN_SINK.to_owned(),
                 kind: OutputKind::Virtual,
                 listened: false,
+                relayed: false,
                 communications: false,
                 vb_cable: false,
                 channels: None,
