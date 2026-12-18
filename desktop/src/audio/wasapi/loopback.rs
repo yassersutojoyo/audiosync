@@ -197,7 +197,7 @@ impl CaptureHandle for LoopbackCapture {
     }
 
     fn format_changed(&mut self) {
-        if let Some(mix) = self.mix.as_ref().filter(|mix| mix.own != 0) {
+        if let Some(mix) = self.mix.as_ref() {
             mix.retry_missing(&self.mix_pids);
             mix.reopen_own.store(true, Ordering::Release);
             mix.wake.set();
@@ -280,10 +280,18 @@ pub(super) fn start(
     };
     let mix_pids = match &target {
         CaptureTarget::Mix(activations) => pids_of(activations),
+        CaptureTarget::Loopback(activation) if activation.mode == LoopbackMode::IncludeTree => {
+            vec![activation.target_pid]
+        }
         _ => Vec::new(),
     };
     let mix = match target {
-        CaptureTarget::Mix(_) => {
+        // One app is a mix of one, so it is opened again as several are (S480).
+        CaptureTarget::Mix(_)
+        | CaptureTarget::Loopback(Activation {
+            mode: LoopbackMode::IncludeTree,
+            ..
+        }) => {
             let share = MixShare::new(0)?;
             share.plan.set(&mix_pids);
             Some(Arc::new(share))
@@ -646,6 +654,13 @@ fn heard_layout(endpoint: Option<&str>) -> (Vec<CaptureAttempt>, u32) {
         Some(mix) if mix.channel_mask != 0 => (fold_attempts(mix.channels), mix.channel_mask),
         _ => (Vec::new(), 0),
     }
+}
+
+/// The speaker mask a loopback opened on a layout [`heard_layout`] read is
+/// folded by, as [`MixShare::note_fold`] keeps it.
+fn heard_fold((attempts, mask): (Vec<CaptureAttempt>, u32)) -> u32 {
+    // Nothing folds at two channels or fewer, whatever the mask.
+    if attempts.is_empty() { 0 } else { mask }
 }
 
 /// An `IAudioClient` for the input device of capture endpoint `endpoint_id`:
@@ -1056,7 +1071,13 @@ impl LoopbackLane {
         frequency: i64,
         counters: &Arc<CaptureCounters>,
     ) -> Result<Box<Opened<LoopbackLane>>, BackendError> {
-        if share.own == 0 || key & ENDPOINT_KEY == 0 && key != share.own {
+        if share.own == 0 {
+            let lane =
+                LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters)?;
+            share.note_fold(share.own, lane.stream.stream.fold);
+            return Ok(lane);
+        }
+        if key & ENDPOINT_KEY == 0 && key != share.own {
             return LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters);
         }
         if key == share.own {
@@ -1422,8 +1443,9 @@ struct MixShare<S = LoopbackLane> {
     selected: AtomicU32,
     /// The value of `selected` the mix last played in full.
     settled: AtomicU32,
-    /// The speaker mask `own`'s process loopback is folded by, 0 without a
-    /// fold, and whether it has to be opened again for another one (S480).
+    /// The speaker mask `own`'s process loopback is folded by (the apps' in
+    /// a mix of apps), 0 without a fold, and whether it has to be opened
+    /// again for another one (S480).
     own_fold: AtomicU32,
     reopen_own: AtomicBool,
     /// Whether it couldn't be, for the next route check to try again.
@@ -1537,11 +1559,13 @@ impl<S> Drop for MixShare<S> {
 
 /// The opener thread of a mix: opens the loopback of each app the plan
 /// names that the mix doesn't hold yet, once per plan, and AudioSync's own
-/// again when the endpoint's channels changed, and stops the ones the mix
-/// let go, until the mix quits.
+/// again when the endpoint's channels changed, or in a mix of apps every app
+/// when `layout`, the default output's speaker mask, changed, and stops the
+/// ones the mix let go, until the mix quits.
 fn opener(
     share: &MixShare,
     mut open: impl FnMut(u32) -> Result<Box<Opened<LoopbackLane>>, BackendError>,
+    layout: impl Fn() -> u32,
 ) {
     let _apartment = Apartment::enter();
     let (mut seen, mut count) = (0, 0);
@@ -1586,14 +1610,31 @@ fn opener(
             }
             if share.reopen_own.swap(false, Ordering::AcqRel) && !share.quit.load(Ordering::Acquire)
             {
-                if let Ok(lane) = open(share.own) {
-                    // The old stream plays on until the new one holds all that comes after it.
-                    thread::sleep(REOPEN_OVERLAP);
-                    if let Ok(index) = MixShare::post(&share.ready, lane) {
-                        posted[index] = share.own;
-                    }
+                let own = [share.own];
+                // A notice of an input, or of another output, leaves the apps as they are.
+                let again = if share.own != 0 {
+                    &own[..]
+                } else if layout() != share.own_fold.load(Ordering::Relaxed) {
+                    &held[..holding]
                 } else {
-                    share.reopen_failed.store(true, Ordering::Release);
+                    &[]
+                };
+                let mut lanes = Vec::new();
+                for &pid in again {
+                    match open(pid) {
+                        Ok(lane) => lanes.push(lane),
+                        Err(_) => share.reopen_failed.store(true, Ordering::Release),
+                    }
+                }
+                if !lanes.is_empty() {
+                    // The old streams play on until the new ones hold all that comes after them.
+                    thread::sleep(REOPEN_OVERLAP);
+                }
+                for lane in lanes {
+                    let pid = lane.pid;
+                    if let Ok(index) = MixShare::post(&share.ready, lane) {
+                        posted[index] = pid;
+                    }
                 }
             }
         }
@@ -1673,9 +1714,11 @@ fn run_mix(
         thread::Builder::new()
             .name("audiosync-mix-opener".into())
             .spawn(move || {
-                opener(&share, |pid| {
-                    LoopbackLane::open_in(&share, pid, frequency, &counters)
-                })
+                opener(
+                    &share,
+                    |pid| LoopbackLane::open_in(&share, pid, frequency, &counters),
+                    || heard_fold(heard_layout(None)),
+                )
             })
     };
     let opener_thread = match opener_thread {
@@ -2190,14 +2233,18 @@ mod tests {
         };
         let seen = thread::scope(|scope| {
             scope.spawn(|| {
-                opener(&share, |pid| {
-                    if pid == ENDPOINT_KEY {
-                        share.note_fold(pid, Some(0x63f));
-                    } else {
-                        tries.fetch_add(1, Ordering::Relaxed);
-                    }
-                    Err(BackendError::NotResponding)
-                });
+                opener(
+                    &share,
+                    |pid| {
+                        if pid == ENDPOINT_KEY {
+                            share.note_fold(pid, Some(0x63f));
+                        } else {
+                            tries.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(BackendError::NotResponding)
+                    },
+                    || 0,
+                );
             });
             let first = tried();
             share.retry_reopen();
@@ -2218,16 +2265,20 @@ mod tests {
             share.held.set(&[OWN]);
             share.plan.set(&[OWN, ENDPOINT_KEY]);
             let mut opens = Vec::new();
-            opener(&share, |pid| {
-                opens.push(pid);
-                if pid == ENDPOINT_KEY {
-                    share.note_fold(pid, Some(folds[1]).filter(|&mask| mask != 0));
-                }
-                if pid == OWN || folds[0] == folds[1] {
-                    share.quit.store(true, Ordering::Release);
-                }
-                Err(BackendError::NotResponding)
-            });
+            opener(
+                &share,
+                |pid| {
+                    opens.push(pid);
+                    if pid == ENDPOINT_KEY {
+                        share.note_fold(pid, Some(folds[1]).filter(|&mask| mask != 0));
+                    }
+                    if pid == OWN || folds[0] == folds[1] {
+                        share.quit.store(true, Ordering::Release);
+                    }
+                    Err(BackendError::NotResponding)
+                },
+                || 0,
+            );
             opens
         };
         assert_eq!(opened_for([0, 0x63f]), [ENDPOINT_KEY, OWN]);
@@ -2246,11 +2297,15 @@ mod tests {
         }
     }
 
-    /// The lanes the opener of a whole-system capture opens, none of which
-    /// opens but for its `folds`, while `script` runs. Each step of the
-    /// script gives them up to then.
+    /// The lanes the opener of a mix holding `lanes` opens, none of which
+    /// opens but for its `folds`, while `script` runs: a whole-system
+    /// capture's, or a mix of apps' when `own` is 0, whose default output
+    /// has speaker mask `layout`. Each step of the script gives them up to
+    /// then.
     fn opened_while(
         own: u32,
+        lanes: &[u32],
+        layout: u32,
         fold: impl Fn(usize) -> u32 + Sync,
         script: impl FnOnce(&mut LoopbackCapture, &dyn Fn() -> Vec<u32>),
     ) {
@@ -2261,8 +2316,8 @@ mod tests {
         .expect("it starts");
         let share = Arc::new(MixShare::new(own).expect("a share"));
         share.note_fold(own, Some(fold(0)).filter(|&mask| mask != 0));
-        share.held.set(&[own]);
-        share.plan.set(&[own]);
+        share.held.set(lanes);
+        share.plan.set(lanes);
         let mut capture = LoopbackCapture {
             stop: Arc::new(Event::manual_reset().expect("an event")),
             failure: Arc::new(AtomicI32::new(0)),
@@ -2281,15 +2336,19 @@ mod tests {
         thread::scope(|scope| {
             let _quit = QuitOpener(&share);
             scope.spawn(|| {
-                opener(&share, |key| {
-                    let mut opens = opens.lock().unwrap();
-                    opens.push(key);
-                    if key != own {
-                        let tries = opens.iter().filter(|&&open| open == key).count();
-                        share.note_fold(key, Some(fold(tries - 1)).filter(|&mask| mask != 0));
-                    }
-                    Err(BackendError::NotResponding)
-                });
+                opener(
+                    &share,
+                    |key| {
+                        let mut opens = opens.lock().unwrap();
+                        opens.push(key);
+                        if key != own {
+                            let tries = opens.iter().filter(|&&open| open == key).count();
+                            share.note_fold(key, Some(fold(tries - 1)).filter(|&mask| mask != 0));
+                        }
+                        Err(BackendError::NotResponding)
+                    },
+                    || layout,
+                );
             });
             script(&mut capture, &|| {
                 // Longer than the opener waits between two looks at the share.
@@ -2309,7 +2368,7 @@ mod tests {
         };
         for (before, after) in [(0, 0x63f), (0x63f, 0)] {
             let fold = move |tries| if tries == 0 { before } else { after };
-            opened_while(OWN, fold, |capture, opened| {
+            opened_while(OWN, &[OWN], 0, fold, |capture, opened| {
                 capture.route(Some(&route));
                 assert_eq!(opened(), [ENDPOINT_KEY]);
                 let held = &capture.mix.as_ref().unwrap().held;
@@ -2332,6 +2391,8 @@ mod tests {
         };
         opened_while(
             OWN,
+            &[OWN],
+            0,
             |_| 0,
             |capture, opened| {
                 capture.route(Some(&route));
@@ -2348,6 +2409,8 @@ mod tests {
         const OWN: u32 = 7;
         opened_while(
             OWN,
+            &[OWN],
+            0,
             |_| 0,
             |capture, opened| {
                 capture.route(None);
@@ -2365,6 +2428,8 @@ mod tests {
         const OWN: u32 = 7;
         opened_while(
             OWN,
+            &[OWN],
+            0,
             |_| 0,
             |capture, opened| {
                 capture.route(None);
@@ -2372,6 +2437,46 @@ mod tests {
                 assert_eq!(opened(), [OWN]);
                 capture.route(None);
                 assert_eq!(opened(), [OWN, OWN]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn the_apps_of_a_mix_are_opened_again_when_the_default_outputs_channels_change() {
+        opened_while(
+            0,
+            &[11, 12],
+            0x63f,
+            |_| 0,
+            |capture, opened| {
+                assert!(opened().is_empty());
+                capture.format_changed();
+                assert_eq!(opened(), [11, 12]);
+                assert_eq!(opened(), [11, 12]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_stereo_output_counts_as_no_fold_and_a_surround_one_as_its_mask() {
+        assert_eq!(heard_fold((fold_attempts(2), 0x3)), 0);
+        assert_eq!(heard_fold((Vec::new(), 0)), 0);
+        assert_eq!(heard_fold((fold_attempts(8), 0x63f)), 0x63f);
+    }
+
+    // covers: S480
+    #[test]
+    fn a_format_notice_that_leaves_the_default_outputs_channels_opens_no_app_again() {
+        opened_while(
+            0,
+            &[11, 12],
+            0,
+            |_| 0,
+            |capture, opened| {
+                capture.format_changed();
+                assert!(opened().is_empty());
             },
         );
     }
@@ -2540,12 +2645,16 @@ mod tests {
         let share = MixShare::new(0).expect("a share");
         share.plan.set(&[1, 2, 3]);
         let mut tried = Vec::new();
-        opener(&share, |pid| {
-            tried.push(pid);
-            // The mix stops while Windows audio hangs in this open.
-            share.quit.store(true, Ordering::Release);
-            Err(BackendError::NotResponding)
-        });
+        opener(
+            &share,
+            |pid| {
+                tried.push(pid);
+                // The mix stops while Windows audio hangs in this open.
+                share.quit.store(true, Ordering::Release);
+                Err(BackendError::NotResponding)
+            },
+            || 0,
+        );
         assert_eq!(tried, [1]);
     }
 
