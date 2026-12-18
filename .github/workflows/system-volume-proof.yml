@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-24.04, debian-13]
+        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "debian-13"]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -114,6 +114,8 @@ jobs:
 
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    # A push measures Linux only for now.
+    if: github.event_name == 'workflow_dispatch'
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 34

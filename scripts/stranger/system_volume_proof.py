@@ -457,14 +457,14 @@ class Linux(Host):
             self.player.wait(10)
         self.player = subprocess.Popen(["pw-play", self.tone])
 
-    def save_state(self, why):
-        """The sound server's whole graph and links at a moment nothing played."""
-        name = os.path.join(self.options.work, f"silent-{self.options.rows}-{time.strftime('%H%M%S')}")
+    def save_state(self, why, tag="silent"):
+        """The sound server's whole graph and links at a moment nothing played, or at a moment `tag` names."""
+        name = os.path.join(self.options.work, f"{tag}-{self.options.rows}-{time.strftime('%H%M%S')}")
         player = self.player.poll()
         print(f"silent: {why}; player {'running' if player is None else f'ended {player}'}; "
               f"default {self.default()}; {os.path.basename(name)}", flush=True)
         for command, ending in ((["pw-dump"], "pw-dump.json"), (["pw-link", "-l", "-I"], "links.txt"),
-                                (["wpctl", "status"], "wpctl.txt"),
+                                (["wpctl", "status"], "wpctl.txt"), (["pw-cli", "ls", "Node"], "nodes.txt"),
                                 (["pactl", "list", "sink-inputs"], "sink-inputs.txt")):
             try:
                 with open(f"{name}-{ending}", "wb") as out:
@@ -1912,8 +1912,11 @@ class Proof:
             if states != ["running", "running"] or abs(heard - host.volume_db(equalizer)) > 1:
                 host.save_state("the filters before AudioSync starts")
                 raise RuntimeError(f"the filters are {states} and the speaker behind the equalizer plays at {heard:.2f} dB")
+            host.save_state("the equalizer is the default and the music plays, before AudioSync starts", "graph-before")
 
         steady = self.start_for_a_call(prepare)
+        if through:
+            host.save_state("about 10 s after the whole system started streaming", "graph-streaming")
         own = host.volume_db(equalizer)
         steps, checks = {}, []
 
