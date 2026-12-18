@@ -796,6 +796,36 @@ def make_windows():
         release(render)
         release(client)
 
+    def relay(source, target):
+        """What an equalizer on a virtual cable does: the cable's loopback played on to a speaker."""
+        client, rate, channels = open_stream(source, 0x20000)
+        out, out_rate, out_channels = open_stream(target, 0)
+        if rate != out_rate:
+            raise OSError(f"the cable runs at {rate} Hz, the speaker at {out_rate} Hz")
+        capture = service(client, "{C8ADBD64-E71E-48A0-A4DE-185C395CD317}")
+        render, size = service(out, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint()
+        call(out, 4, byref(size))
+        call(client, 10)
+        call(out, 10)
+        while True:
+            data, frames, flags = c_void_p(), c_uint(), c_ulong()
+            if call(capture, 3, byref(data), byref(frames), byref(flags), c_void_p(), c_void_p()) != 0:
+                time.sleep(0.002)
+                continue
+            heard = array.array("f", [0.0] * (frames.value * channels))
+            if not flags.value & 2:
+                heard = array.array("f", ctypes.string_at(data, frames.value * channels * 4))
+            call(capture, 4, frames)
+            padding, buffer = c_uint(), c_void_p()
+            call(out, 6, byref(padding))
+            count = min(frames.value, size.value - padding.value)
+            if count > 0:
+                samples = array.array("f", [heard[i * channels + c] if c < min(2, channels) else 0.0
+                                            for i in range(count) for c in range(out_channels)])
+                call(render, 3, c_uint(count), byref(buffer))
+                ctypes.memmove(buffer, samples.tobytes(), len(samples) * 4)
+                call(render, 4, c_uint(count), c_ulong(0))
+
     def helper(kind, sink="", app=""):
         """A player or a recorder as a process of its own, as a user's are: AudioSync captures the whole
         tree of a process that plays on another output, and this script started AudioSync."""
@@ -804,6 +834,8 @@ def make_windows():
 
         if kind == "call":
             run_call_app(mic=call_mic, tone=call_tone)
+        if kind == "relay":
+            relay(sink, app)
         if kind == "middle":
             print(start(), flush=True)
             os._exit(0)
@@ -901,7 +933,7 @@ def make_windows():
             self.enumerator = devices()
             self.recorders = []
             self.start_recorders()
-            self.player = self.starter = None
+            self.player = self.starter = self.relay_app = None
             self.player_python = sys.executable
             self.starter_sink, self.starter_kind = None, "start"
             self.play_again()
@@ -958,6 +990,14 @@ def make_windows():
             self.player_python = os.path.join(os.path.dirname(sys.executable), exe)
             if not os.path.exists(self.player_python):
                 shutil.copy(sys.executable, self.player_python)
+
+        def relay(self, source, target):
+            """Under an executable of its own, as an equalizer app is."""
+            path = os.path.join(os.path.dirname(sys.executable), "proofeq.exe")
+            if not os.path.exists(path):
+                shutil.copy(sys.executable, path)
+            self.relay_app = start_helper("relay", source, target, python=path)
+            return self.relay_app
 
         def second_player(self, python):
             return start_helper("play", "play", python=python)
@@ -1107,6 +1147,8 @@ def make_windows():
             names |= {self.player.pid: "player", self.app.pid: "app"}
             if self.starter:
                 names[self.starter.pid] = "launcher"
+            if self.relay_app:
+                names[self.relay_app.pid] = "relay"
             return names
 
         def routes(self, lines):
@@ -1938,6 +1980,81 @@ class Proof:
         self.tell_calls()
         self.row(f"12g-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
 
+    def eq_relay(self, through=True):
+        """An equalizer as Windows users run one, the default output a virtual cable whose sound it plays on to
+        the speaker, with AudioSync streaming the whole system to the receiver alone; against the same without it."""
+        host, how = self.host, "through-the-relay" if through else "without-a-relay"
+        self.round += 1
+        self.set_up(0.7)
+        cable = host.ids["C"]
+        host.set_volume(cable, 1.0)
+        if through:
+            host.relay(cable, host.ids["A"])
+            host.set_default(cable)
+            time.sleep(3)
+        path = os.path.join(host.data, "settings.json")
+        with open(path, encoding="utf-8") as file:
+            settings = json.load(file)
+        settings["outputs"][host.ids["A"]]["enabled"] = False
+        with open(path, "w", encoding="utf-8") as out:
+            json.dump(settings, out)
+        try:
+            host.launch()
+            host.open_call_app()
+            time.sleep(4)
+            names = [name for name in ("A", "C", "R") if name in host.recordings]
+            steps = {"default_output": host.label(host.default())}
+            for name in names:
+                music = host.recordings[name].music(now() - 3, now()) or [SILENT]
+                steps[f"{name.lower()}_music"] = statistics.median(music)
+                steps[f"{name.lower()}_music_spread"] = max(music) - min(music)
+            checks = []
+            if through:
+                for name in ("a", "r"):
+                    known = self.reference.get(f"{name}_music")
+                    if known is not None:
+                        steps[f"{name}_music_without"] = known
+                        checks.append((f"{name}_music_as_without", abs(steps[f"{name}_music"] - known) <= 1))
+                checks.append(("reference_measured", "r_music" in self.reference))
+                checks.append(("r_no_echo", steps["r_music_spread"] <= 1))
+            else:
+                self.reference = {key: steps[key] for key in ("a_music", "r_music")}
+            began = now()
+            host.tell_call("mic on")
+            time.sleep(0.3)
+            host.tell_call("tone on")
+            sounds = now()
+            time.sleep(8)
+            closed = now()
+            host.tell_call("mic off")
+            time.sleep(4)
+            for name in names:
+                recording, key = host.recordings[name], name.lower()
+                steps[f"{key}_call_level"] = recording.call_level(sounds + 3, closed)
+                steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(sounds, sounds + 2))
+                steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(sounds + 2, closed))
+                steps[f"{key}_music_gap_ms"] = recording.music_gap(began - 1, closed + 3, steps[f"{key}_music"])
+            checks += [("r_call_gone_in_time", steps["r_call_at_start_ms"] <= CALL_START_LIMIT),
+                       ("r_call_absent", steps["r_call_later_ms"] == 0)]
+            _, lines = host.new_log_lines(0)
+            captured = sorted({route for _, route in host.routes(lines)})
+            print(f"captured {how} {self.round}: " + " | ".join(captured or ["no route line"]), flush=True)
+            print(f"playing {how} {self.round}: {host.playing()}", flush=True)
+            steps["captured_with_relay"] = any("relay" in route for route in captured)
+            if through:
+                checks.append(("relay_not_captured_too", not steps["captured_with_relay"]))
+            host.end_call_app()
+            self.tell_calls()
+            self.row(f"12r-eq-relay-{how}-{self.round}", checks, **steps)
+        finally:
+            if host.relay_app:
+                host.relay_app.kill()
+                host.relay_app.wait(10)
+                host.relay_app = None
+
+    def eq_relay_without(self):
+        self.eq_relay(False)
+
     def gaps_in_calls_with_audiosync(self):
         self.gaps_in_calls(True)
 
@@ -2445,6 +2562,7 @@ class Proof:
                  "11s": [[self.comes_back_at_70], [self.comes_back_at_20]],
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
+                 "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  "12f": [[self.filters_without_the_equalizer], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
