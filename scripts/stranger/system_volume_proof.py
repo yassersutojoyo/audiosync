@@ -2002,7 +2002,8 @@ class Proof:
             host.launch()
             host.open_call_app()
             time.sleep(4)
-            names = [name for name in ("A", "C", "R") if name in host.recordings]
+            # The script's own recorders on A play no sound, yet AudioSync takes them as apps and so hears A.
+            names = [name for name in ("A", "C", "R") if name in self.names]
             steps = {"default_output": host.label(host.default())}
             for name in names:
                 music = host.recordings[name].music(now() - 3, now()) or [SILENT]
@@ -2010,15 +2011,14 @@ class Proof:
                 steps[f"{name.lower()}_music_spread"] = max(music) - min(music)
             checks = []
             if through:
-                for name in ("a", "r"):
-                    known = self.reference.get(f"{name}_music")
-                    if known is not None:
-                        steps[f"{name}_music_without"] = known
-                        checks.append((f"{name}_music_as_without", abs(steps[f"{name}_music"] - known) <= 1))
+                known = self.reference.get("r_music")
+                if known is not None:
+                    steps["r_music_without"] = known
+                    checks.append(("r_music_as_without", abs(steps["r_music"] - known) <= 1))
                 checks.append(("reference_measured", "r_music" in self.reference))
                 checks.append(("r_no_echo", steps["r_music_spread"] <= 1))
             else:
-                self.reference = {key: steps[key] for key in ("a_music", "r_music")}
+                self.reference = {"r_music": steps["r_music"]}
             began = now()
             host.tell_call("mic on")
             time.sleep(0.3)
