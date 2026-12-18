@@ -340,12 +340,6 @@ mod tests {
     };
     use windows_core::Interface;
 
-    // covers: S486
-    #[test]
-    fn a_session_on_a_recording_endpoint_wakes_the_poll_too() {
-        assert_eq!(FLOW, eAll);
-    }
-
     // covers: S471
     #[test]
     fn a_session_turning_active_counts_as_a_new_one_and_wakes_once() {

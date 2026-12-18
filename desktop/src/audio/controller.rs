@@ -5296,6 +5296,9 @@ impl<D: Driver> Controller<D> {
         if !self.driver.new_audio_sessions() {
             return false;
         }
+        // A call's microphone on a cable's recording side ends the cable's
+        // use as the silent endpoint (S469).
+        self.default_checked = None;
         self.check_routing(now);
         self.sync_app_output(true);
         // The app may be leaving the outputs it just opened its session on
@@ -8756,6 +8759,62 @@ mod tests {
         );
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
         backend.driver().hold_capture_players(false);
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        backend.stop();
+    }
+
+    /// A whole-system stream on the silent cable while a player plays there,
+    /// the original output listed too; the switch's fake.
+    #[cfg(windows)]
+    fn with_a_player_on_the_cable(
+        backend: &mut MockBackend,
+    ) -> switch_fakes::Shared<switch_fakes::Fake> {
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        let (_, switch, _) = with_switch(backend);
+        with_app_outputs(backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.check_routing_now();
+        switch
+    }
+
+    // covers: S469, S480
+    #[cfg(windows)]
+    #[test]
+    fn a_stop_while_a_hand_back_waits_takes_no_apps_ahead_in_the_next_stream() {
+        let mut backend = backend();
+        let switch = with_a_player_on_the_cable(&mut backend);
+        backend.driver().hold_capture_players(true);
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
+        backend.stop();
+        switch.0.borrow_mut().endpoints[2].relayed = false;
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+        backend.stop();
+    }
+
+    // covers: S469, S486
+    #[cfg(windows)]
+    #[test]
+    fn a_new_session_checks_at_once_whether_a_call_records_the_cable() {
+        let mut backend = backend();
+        let switch = with_a_player_on_the_cable(&mut backend);
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = Some(Instant::now());
+        // The call's microphone session on the cable's recording side.
+        backend.add_app(CALL_PID, "call.exe");
+        backend.open_session(CALL_PID, switch_fakes::SPEAKERS);
+        backend.poll();
         backend.poll();
         assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
         backend.stop();

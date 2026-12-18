@@ -335,6 +335,7 @@ impl DefaultSwitch {
         mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
+        self.hand_back_waits = false;
         match self.try_engage(endpoints, store, mirror, chosen) {
             Ok(line) => vec![line],
             Err(mut lines) => {
@@ -530,6 +531,7 @@ impl DefaultSwitch {
         store: &mut dyn RecordStore,
         streaming: bool,
     ) -> Vec<String> {
+        self.hand_back_waits = false;
         let state = std::mem::take(&mut self.state);
         if streaming {
             self.state = State::Fallback;
