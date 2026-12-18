@@ -949,6 +949,9 @@ def make_windows():
             if not os.path.exists(self.player_python):
                 shutil.copy(sys.executable, self.player_python)
 
+        def second_player(self, python):
+            return start_helper("play", "play", python=python)
+
         def microphone(self):
             return default_id(devices(), 1)
 
@@ -1923,8 +1926,8 @@ class Proof:
                 checks.append((f"{key}_music_stays", steps[f"{key}_music_gap_ms"] == 0
                                and abs(steps[f"{key}_music"] - (own if name == "A" else 0)) <= 1))
                 if through and name != "A" and f"{key}_music" in self.reference:
-                    checks += [(f"{key}_{what}_as_without", abs(steps[f"{key}_{what}"] - self.reference[f"{key}_{what}"]) <= 1)
-                               for what in ("music", "call") if tag == "no_call" or what == "music"]
+                    checks.extend([(f"{key}_{what}_as_without", abs(steps[f"{key}_{what}"] - self.reference[f"{key}_{what}"]) <= 1)
+                               for what in ("music", "call") if tag == "no_call" or what == "music"])
 
         host.tell_call("tone on")
         time.sleep(2)
@@ -2041,7 +2044,7 @@ class Proof:
             path = os.path.join(os.path.dirname(sys.executable), exe)
             if not os.path.exists(path):
                 shutil.copy(sys.executable, path)
-            others.append(start_helper("play", "play", python=path))
+            others.append(host.second_player(path))
         time.sleep(2)
         path = os.path.join(host.data, "settings.json")
         with open(path, encoding="utf-8") as file:
@@ -2355,6 +2358,7 @@ class Proof:
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
                  "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
+                 "14b": [[self.surround_two_apps]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
