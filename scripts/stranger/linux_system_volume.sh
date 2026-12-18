@@ -99,7 +99,7 @@ status=0
 for row in ${rows//,/ }; do
   kind=proof monitor=()
   [[ "$row" != 4* ]] || { kind=plain monitor=(--monitor-before-volume); }
-  if [ "$row" = 12f ] || [ "$row" = 12h ]; then
+  if [ "$row" = 12f ] || [ "$row" = 12h ] || [ "$row" = 12q ]; then
     pipewire -c filter-chain.conf > "$work/filters.out" 2>&1 &
     pids+=($!)
     for _ in $(seq 20); do
