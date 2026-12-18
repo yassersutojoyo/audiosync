@@ -37,7 +37,7 @@ permissions:
 env:
   PACKAGE_RUN: ${{ inputs.package_run || '50372512978' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12s' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12t' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
@@ -132,7 +132,7 @@ jobs:
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
-          {"rows":"12s","take":1,"cards":1,"cable":true,"only":true},{"rows":"12s","take":2,"cards":1,"cable":true,"only":true}]') }}
+          {"rows":"12t","take":1,"cards":1,"cable":true,"only":true},{"rows":"12t","take":2,"cards":1,"cable":true,"only":true}]') }}
     env:
       CARDS: ${{ matrix.cards }}
       CABLE_AS_C: ${{ matrix.cable || false }}

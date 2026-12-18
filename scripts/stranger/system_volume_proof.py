@@ -2005,7 +2005,7 @@ class Proof:
             self.tell_calls()
         self.row(f"{row}-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
 
-    def eq_relay(self, through=True, late=False):
+    def eq_relay(self, through=True, late=False, poll=False):
         """An equalizer as Windows users run one, the default output a virtual cable whose sound it plays on to
         the speaker, with AudioSync streaming the whole system to the receiver alone; against the same without it."""
         host, how = self.host, "started-after-audiosync" if late else "through-the-relay" if through else "without-a-relay"
@@ -2068,7 +2068,13 @@ class Proof:
             time.sleep(0.3)
             host.tell_call("tone on")
             sounds = now()
-            time.sleep(8)
+            if poll:
+                # Which endpoint the player's session plays on and how loud, from mic on, as Windows reports it.
+                with open(os.path.join(host.options.work, f"sessions-{self.round}.txt"), "w", encoding="utf-8") as out:
+                    while now() < sounds + 3:
+                        at = datetime.datetime.fromtimestamp(time.time(), datetime.timezone.utc).isoformat(timespec="milliseconds")
+                        out.write(f"{at} +{1000 * (now() - call_began):.0f} {host.playing()}\n")
+            time.sleep(max(0, sounds + 8 - now()))
             closed = now()
             host.tell_call("mic off")
             time.sleep(4)
@@ -2119,6 +2125,9 @@ class Proof:
 
     def eq_relay_without(self):
         self.eq_relay(False)
+
+    def eq_relay_polled(self):
+        self.eq_relay(False, poll=True)
 
     def eq_relay_late(self):
         self.eq_relay(True, True)
@@ -2640,6 +2649,7 @@ class Proof:
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
+                 "12t": [[self.eq_relay_polled]] * 2,
                  "12s": [[self.eq_relay_without], [self.eq_relay_late], [self.eq_relay_late], [self.eq_relay]],
                  "12q": [[self.gaps_with_a_filtered_microphone_unrecorded_6]],
                  "12h": [[self.gaps_with_a_filtered_microphone_unrecorded], [self.gaps_with_a_filtered_microphone]] * 2,
