@@ -2063,7 +2063,7 @@ class Proof:
                 checks.append(("r_no_echo", steps["r_music_spread"] <= 1))
             else:
                 self.reference = {"r_music": steps["r_music"]}
-            began = now()
+            measured, call_began = now() - 3, now()
             host.tell_call("mic on")
             time.sleep(0.3)
             host.tell_call("tone on")
@@ -2077,7 +2077,18 @@ class Proof:
                 steps[f"{key}_call_level"] = recording.call_level(sounds + 3, closed)
                 steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(sounds, sounds + 2))
                 steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(sounds + 2, closed))
-                steps[f"{key}_music_gap_ms"] = recording.music_gap(began - 1, closed + 3, steps[f"{key}_music"])
+                steps[f"{key}_music_gap_ms"] = recording.music_gap(call_began - 1, closed + 3, steps[f"{key}_music"])
+            r, steady = host.recordings["R"], self.reference.get("r_music", steps["r_music"])
+            steps["r_dip_at_call_start_ms"] = r.music_gap(call_began - 0.5, sounds + 1.5, steady)
+            steps["r_dip_at_call_end_ms"] = r.music_gap(closed - 0.5, closed + 2, steady)
+            back = r.music(closed + 1, closed + 4) or [SILENT]
+            steps["r_music_after_call"] = statistics.median(back)
+            switches = [(call_began - 0.5, sounds + 1.5), (closed - 0.5, closed + 2)]
+            steps["r_doubled_blocks"] = sum(1 for at, music, _ in list(r.tones) if measured <= at < closed + 4
+                                            and not any(a <= at < z for a, z in switches) and music - steady > 1)
+            checks += [("r_call_not_heard", steps["r_call_at_start_ms"] <= 20 and steps["r_call_later_ms"] == 0),
+                       ("r_music_back_after_call", abs(steps["r_music_after_call"] - steady) <= 1),
+                       ("r_no_doubled_block", steps["r_doubled_blocks"] == 0)]
             checks += [("r_call_gone_in_time", steps["r_call_at_start_ms"] <= CALL_START_LIMIT),
                        ("r_call_absent", steps["r_call_later_ms"] == 0)]
             _, lines = host.new_log_lines(0)
