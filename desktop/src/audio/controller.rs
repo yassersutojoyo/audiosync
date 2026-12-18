@@ -8699,8 +8699,8 @@ mod tests {
         // The call's microphone session on the cable's recording side.
         backend.add_app(CALL_PID, "call.exe");
         backend.open_session(CALL_PID, switch_fakes::SPEAKERS);
-        backend.poll();
-        backend.poll();
+        // At Windows' notice, not at the next poll up to 500 ms later.
+        backend.follow_new_sessions();
         assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
         backend.stop();
     }
