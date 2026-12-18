@@ -222,12 +222,6 @@ impl CaptureHandle for LoopbackCapture {
             .is_none_or(|mix| mix.settled.load(Ordering::Acquire) == mix.own)
     }
 
-    fn on_players(&self) -> bool {
-        self.mix
-            .as_ref()
-            .is_some_and(|mix| mix.on_players.load(Ordering::Acquire))
-    }
-
     fn glitches(&self) -> CaptureGlitches {
         self.counters.glitches()
     }
@@ -1483,8 +1477,6 @@ struct MixShare<S = LoopbackLane> {
     /// the endpoint's apps' own process loopback instead of the endpoint's;
     /// 0 while it isn't.
     players: AtomicU64,
-    /// Whether the mix last played that in full.
-    on_players: AtomicBool,
     /// The endpoint loopback's key and render endpoint; only the backend
     /// and the opener take the lock.
     endpoint: Mutex<Option<(u32, String)>>,
@@ -1530,7 +1522,6 @@ impl<S> MixShare<S> {
             reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
             players: AtomicU64::new(0),
-            on_players: AtomicBool::new(false),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
             held: MixPlan::default(),
@@ -1856,9 +1847,6 @@ fn mix_loop<S: MixStream>(
         if selected != NOT_SELECTED && lanes.settled() {
             share.settled.store(selected, Ordering::Release);
         }
-        share
-            .on_players
-            .store(on_players && lanes.settled(), Ordering::Release);
         let has = lanes.held(&mut after);
         if before[..had] != after[..has] {
             share.held.set(&after[..has]);

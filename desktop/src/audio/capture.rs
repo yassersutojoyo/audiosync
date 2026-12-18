@@ -300,9 +300,7 @@ pub struct SystemRoute {
 /// those of `left_out` (a call's, S486) and relays of another endpoint's
 /// sound. While one of `left_out` but a relay plays on that endpoint, the other
 /// processes there are taken by process loopback too, when their trees are
-/// apart from every other one taken, from AudioSync's and from `left_out`'s;
-/// so are they with `ahead`, before the default output moves, and the
-/// processes of `ahead` wherever they play, as when they were taken last.
+/// apart from every other one taken, from AudioSync's and from `left_out`'s.
 /// `None`, process loopback without AudioSync's tree, when that endpoint isn't
 /// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
 /// captured on its own also plays there or holds AudioSync, or the trees
@@ -314,9 +312,7 @@ pub fn system_route(
     local_outputs: &[String],
     named: Option<&str>,
     left_out: &[u32],
-    ahead: Option<&[u32]>,
 ) -> Option<SystemRoute> {
-    let kept = ahead.unwrap_or_default();
     let relays = relays(audio, processes);
     let players = |endpoint: &EndpointAudio| {
         let mut pids = players_on(endpoint, own_pid, processes);
@@ -334,7 +330,7 @@ pub fn system_route(
     let mut apps: Vec<u32> = Vec::new();
     for other in audio.iter().filter(|other| other.id != endpoint.id) {
         for pid in players(other) {
-            if apps.contains(&pid) || left_out.contains(&pid) || kept.contains(&pid) {
+            if apps.contains(&pid) || left_out.contains(&pid) {
                 continue;
             }
             if !processes.contains(own_pid)
@@ -350,10 +346,11 @@ pub fn system_route(
         .active_pids
         .iter()
         .any(|pid| left_out.contains(pid) && !relays.contains(pid));
-    let playing = |pid: &u32| audio.iter().any(|other| players(other).contains(pid));
-    let mut players: Vec<u32> = kept.iter().copied().filter(playing).collect();
-    players.extend(there.iter().filter(|pid| !kept.contains(pid)));
-    players.retain(|pid| !left_out.contains(pid));
+    let players: Vec<u32> = there
+        .iter()
+        .copied()
+        .filter(|pid| !left_out.contains(pid))
+        .collect();
     let heard: Vec<u32> = apps.iter().chain(&players).copied().collect();
     let apart = players.iter().all(|&player| {
         let others = heard.iter().chain(left_out).chain([&own_pid]);
@@ -361,8 +358,7 @@ pub fn system_route(
             .filter(|&&other| other != player)
             .all(|&other| !processes.in_tree(other, player) && !processes.in_tree(player, other))
     });
-    let players = ((call_there || ahead.is_some()) && apart && heard.len() + 2 <= MAX_MIX_APPS)
-        .then_some(players);
+    let players = (call_there && apart && heard.len() + 2 <= MAX_MIX_APPS).then_some(players);
     (apps.len() + 2 <= MAX_MIX_APPS).then(|| SystemRoute {
         endpoint: endpoint.id.clone(),
         apps,
@@ -1975,7 +1971,7 @@ mod tests {
         named: Option<&str>,
     ) -> Option<SystemRoute> {
         let local: Vec<String> = local.iter().map(|id| (*id).to_owned()).collect();
-        system_route(audio, OWN_PID, &desktop(), &local, named, &[], None)
+        system_route(audio, OWN_PID, &desktop(), &local, named, &[])
     }
 
     // covers: S480
@@ -2055,7 +2051,7 @@ mod tests {
             render("headphones", false, &[200, 500]),
         ];
         assert_eq!(
-            system_route(&audio, OWN_PID, &desktop(), &[], None, &[200, 202], None),
+            system_route(&audio, OWN_PID, &desktop(), &[], None, &[200, 202]),
             Some(SystemRoute {
                 endpoint: "speakers".to_owned(),
                 apps: vec![500],
@@ -2130,7 +2126,7 @@ mod tests {
             ]
         };
         let route = |there: &[u32], call: &[u32]| {
-            system_route(&audio(there), OWN_PID, &desktop(), &[], None, call, None)
+            system_route(&audio(there), OWN_PID, &desktop(), &[], None, call)
         };
         let players = |there: &[u32], call: &[u32]| route(there, call).and_then(|r| r.players);
         assert_eq!(
@@ -2150,30 +2146,6 @@ mod tests {
         assert_eq!(players(&[300, 700], &[700]), None);
     }
 
-    // covers: S469, S480
-    #[test]
-    fn the_apps_taken_ahead_of_a_hand_back_stay_on_their_own_wherever_they_play() {
-        // A player (202) on the silent cable, another app (500) on the speakers.
-        let route = |moved: bool, cable: &[u32], ahead: &[u32]| {
-            let speakers: &[u32] = if moved { &[202, 500] } else { &[500] };
-            let audio = [
-                render("cable", !moved, cable),
-                render("speakers", moved, speakers),
-            ];
-            system_route(&audio, OWN_PID, &desktop(), &[], None, &[], Some(ahead))
-                .map(|route| (route.apps, route.players))
-        };
-        assert_eq!(
-            route(false, &[202], &[]),
-            Some((vec![500], Some(vec![202])))
-        );
-        // The default's move took the player along, while the cable may
-        // still list it.
-        let kept = Some((Vec::new(), Some(vec![202, 500])));
-        assert_eq!(route(true, &[], &[202]), kept);
-        assert_eq!(route(true, &[202], &[202]), kept);
-    }
-
     // covers: S480, S485
     #[test]
     fn a_relay_left_out_for_recording_a_cable_is_no_call_on_the_endpoint() {
@@ -2187,7 +2159,7 @@ mod tests {
             [cable, render("speakers", false, &[600])]
         };
         let players = |call: &[u32], left_out: &[u32]| {
-            system_route(&audio(call), OWN_PID, &desktop(), &[], None, left_out, None)
+            system_route(&audio(call), OWN_PID, &desktop(), &[], None, left_out)
                 .and_then(|route| route.players)
         };
         assert_eq!(players(&[], &[600]), None);
@@ -2215,15 +2187,7 @@ mod tests {
             render("cable", false, &[200]),
         ];
         assert_eq!(
-            system_route(
-                &browser,
-                OWN_PID,
-                &ProcessTable::default(),
-                &[],
-                None,
-                &[],
-                None
-            ),
+            system_route(&browser, OWN_PID, &ProcessTable::default(), &[], None, &[]),
             None,
         );
         // On the endpoint itself only the endpoint is captured, with no tree.

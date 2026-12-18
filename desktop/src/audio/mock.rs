@@ -198,8 +198,6 @@ struct CaptureLink {
     format_changes: u32,
     /// Whether it still hears its endpoint loopback after `route(None)`.
     unmoved: bool,
-    /// Whether it still hears its endpoint after a route with players.
-    players_late: bool,
     /// The format it captures in.
     setup: CaptureAttempt,
     /// The error code its app's process refused a wait with, as an app
@@ -285,11 +283,6 @@ impl CaptureHandle for MockCapture {
 
     fn left_route(&self) -> bool {
         !lock(&self.link).unmoved
-    }
-
-    fn on_players(&self) -> bool {
-        let link = lock(&self.link);
-        link.players.is_some() && !link.players_late
     }
 
     fn watch_refused(&self) -> Option<i32> {
@@ -631,15 +624,6 @@ impl MockDriver {
     pub fn hold_capture_move(&self, hold: bool) {
         if let Some(link) = &self.capture {
             lock(link).unmoved = hold;
-        }
-    }
-
-    /// Keeps the running capture on its endpoint after a route with
-    /// players, while `hold`.
-    #[cfg(windows)]
-    pub fn hold_capture_players(&self, hold: bool) {
-        if let Some(link) = &self.capture {
-            lock(link).players_late = hold;
         }
     }
 
@@ -1126,7 +1110,6 @@ impl Driver for MockDriver {
             left_out: Vec::new(),
             format_changes: 0,
             unmoved: false,
-            players_late: false,
             setup: self.capture_setup,
             watch_refused,
             unwatchable: self.unwatchable.clone(),
