@@ -35,15 +35,13 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '50297683633' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '50316266770' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12r' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12f' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
     name: Linux, ${{ matrix.system }}
-    # A push measures Windows only for now.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -116,6 +114,8 @@ jobs:
 
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    # A push measures Linux only for now.
+    if: github.event_name == 'workflow_dispatch'
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 34

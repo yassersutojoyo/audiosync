@@ -2564,7 +2564,7 @@ class Proof:
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
-                 "12f": [[self.filters_without_the_equalizer], [self.filters]] * 2,
+                 "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
                  "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
