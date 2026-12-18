@@ -293,7 +293,8 @@ pub struct SystemRoute {
 /// render endpoint, or of `named` (an endpoint's ID or name) when given,
 /// whatever plays where and at any volume, which the capture undoes; and
 /// process loopback of each process that plays on another endpoint, but
-/// those of `left_out` (a call's, S486). `None`,
+/// those of `left_out` (a call's, S486) and relays of another endpoint's
+/// sound. `None`,
 /// process loopback without AudioSync's tree, when that endpoint isn't
 /// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
 /// captured on its own also plays there or holds AudioSync, or the trees
@@ -306,7 +307,12 @@ pub fn system_route(
     named: Option<&str>,
     left_out: &[u32],
 ) -> Option<SystemRoute> {
-    let players = |endpoint: &EndpointAudio| players_on(endpoint, own_pid, processes);
+    let relays = relays(audio);
+    let players = |endpoint: &EndpointAudio| {
+        let mut pids = players_on(endpoint, own_pid, processes);
+        pids.retain(|pid| !relays.contains(pid));
+        pids
+    };
     let endpoint = audio.iter().find(|endpoint| match named {
         Some(named) => endpoint.id == named || endpoint.name == named,
         None => endpoint.is_default,
@@ -334,6 +340,35 @@ pub fn system_route(
         endpoint: endpoint.id.clone(),
         apps,
     })
+}
+
+/// The processes that look like a recorder of one endpoint passing its sound
+/// on to another, as an equalizer on a virtual cable does: active on two
+/// endpoints or more, at one's whole mix while sounding on another, or
+/// silent on all. What they record is captured already (S480).
+fn relays(audio: &[EndpointAudio]) -> Vec<u32> {
+    let mut pids: Vec<u32> = audio
+        .iter()
+        .flat_map(|endpoint| endpoint.active_pids.iter().copied())
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.retain(|&pid| {
+        let on: Vec<&EndpointAudio> = audio
+            .iter()
+            .filter(|endpoint| endpoint.active_pids.contains(&pid))
+            .collect();
+        let sounding = |endpoint: &EndpointAudio| !endpoint.silent_pids.contains(&pid);
+        on.len() >= 2
+            && (!on.iter().any(|endpoint| sounding(endpoint))
+                || on.iter().any(|recorded| {
+                    recorded.mix_pids.contains(&pid)
+                        && on
+                            .iter()
+                            .any(|other| other.id != recorded.id && sounding(other))
+                }))
+    });
+    pids
 }
 
 /// The processes outside AudioSync's tree with an active session on
@@ -1991,6 +2026,51 @@ mod tests {
                 apps: vec![500],
             }),
         );
+    }
+
+    // covers: S480
+    #[test]
+    fn an_app_that_plays_on_what_it_records_from_an_endpoint_is_left_out() {
+        // An equalizer (600) records the cable, the user's default, and
+        // plays it on the speakers, as on the CI runners in run 50318029127;
+        // 500 plays on the speakers on its own.
+        let relay = |default: bool, sounding: bool| {
+            let mut cable = render("cable", default, &[600]);
+            let mut speakers = render("speakers", false, &[600, 500]);
+            if sounding {
+                cable.mix_pids = vec![600];
+            } else {
+                cable.silent_pids = vec![600];
+                speakers.silent_pids = vec![600];
+            }
+            [cable, speakers]
+        };
+        for sounding in [true, false] {
+            assert_eq!(
+                full_route(&relay(true, sounding), &[], None),
+                Some(SystemRoute {
+                    endpoint: "cable".to_owned(),
+                    apps: vec![500],
+                }),
+            );
+            // S469 moved the default to a silent endpoint.
+            let [cable, speakers] = relay(false, sounding);
+            let moved = [render("stand-in", true, &[200]), cable, speakers];
+            assert_eq!(
+                full_route(&moved, &[], None),
+                Some(SystemRoute {
+                    endpoint: "stand-in".to_owned(),
+                    apps: vec![500],
+                }),
+            );
+        }
+        // A game silent on the default while it plays on the headphones
+        // records nothing: it still plays on the endpoint.
+        let mut speakers = render("speakers", true, &[700]);
+        speakers.silent_pids = vec![700];
+        let mut headphones = render("headphones", false, &[700]);
+        headphones.mix_pids = vec![700];
+        assert_eq!(full_route(&[speakers, headphones], &[], None), None);
     }
 
     // covers: S480
