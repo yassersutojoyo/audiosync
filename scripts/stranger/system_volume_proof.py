@@ -1908,7 +1908,7 @@ class Proof:
     def call_silent_for_60(self):
         self.call(60)
 
-    def gaps_in_calls(self, streaming, calls=5, row="12g"):
+    def gaps_in_calls(self, streaming, calls=5, row="12g", fresh=False):
         """Five calls, each speaker's music beside the system's own output, which AudioSync's stand-in is while it
         streams, and the app's log lines over each call."""
         host = self.host
@@ -1934,13 +1934,21 @@ class Proof:
         stamped = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z (.*)")
         breaks = re.compile(r"discontinuities (\d+), gap fill (\d+)")
         for call in range(1, calls + 1):
+            if fresh:
+                # As row 12f has it: a new app whose sound has played in the stream for 12 s when its call starts.
+                host.end_call_app()
+                host.open_call_app()
+                time.sleep(3)
+                host.tell_call("tone on")
+                time.sleep(12)
             began = now()
             host.tell_call("mic on")
-            time.sleep(0.3)
-            host.tell_call("tone on")
-            time.sleep(6)
+            if not fresh:
+                time.sleep(0.3)
+                host.tell_call("tone on")
+            time.sleep(10 if fresh else 6)
             host.tell_call("mic off")
-            time.sleep(6)
+            time.sleep(9 if fresh else 6)
             end = now() - 0.5
             gaps = {}
             for name, recording in heard.items():
@@ -2064,10 +2072,10 @@ class Proof:
         self.gaps_in_calls(False)
 
     def gaps_with_a_filtered_microphone(self):
-        self.gaps_in_calls(True, 6, "12h")
+        self.gaps_in_calls(True, 6, "12h", True)
 
     def gaps_with_a_filtered_microphone_without_audiosync(self):
-        self.gaps_in_calls(False, 4, "12h")
+        self.gaps_in_calls(False, 4, "12h", True)
 
     def meter(self):
         """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
