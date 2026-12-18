@@ -59,6 +59,9 @@ pub struct Node {
     pub loudest: f32,
     /// The rate and channels its `Format` param last said.
     pub format: Option<(u32, u16)>,
+    /// Whether `props` are its info's, which hold `node.link-group`; the
+    /// registry's copy doesn't.
+    pub described: bool,
 }
 
 impl Node {
@@ -534,17 +537,61 @@ impl Graph {
     /// The links a capture keeps, `takes` saying which streams it records:
     /// for the whole system (`whole_system`) the default output's monitor
     /// while it holds none of AudioSync's streams, else each stream's own
-    /// links.
+    /// links. The whole system never takes a filter's playback (S479).
     pub fn capture_links(
         &self,
         capture: u32,
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
     ) -> BTreeSet<Link> {
-        if whole_system && let Some(links) = self.monitor_links(capture, &takes) {
+        // A filter's output side (an equalizer sink's playback) shares a link
+        // group with its sink or reads the sink's monitor: it plays audio
+        // that arrives once already, a call or AudioSync's own copy with it.
+        let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
+        let groups: BTreeSet<&str> = self
+            .sinks()
+            .filter_map(|(_, node)| node.prop("node.link-group"))
+            .collect();
+        let filter = |id: u32| {
+            self.nodes
+                .get(&id)
+                .and_then(|node| node.prop("node.link-group"))
+                .is_some_and(|group| groups.contains(group))
+                || self.links.values().any(|link| {
+                    link.input_node == id
+                        && sinks.contains(&link.output_node)
+                        && self
+                            .ports
+                            .get(&link.output_port)
+                            .is_some_and(|port| port.monitor)
+                })
+        };
+        // Until its info and its sinks' have come, a stream of a client that
+        // also made a sink may be one: it waits, about one round trip.
+        let waits = |id: u32| {
+            whole_system
+                && self.nodes.get(&id).is_some_and(|node| {
+                    node.prop("client.id").is_some_and(|client| {
+                        self.sinks().any(|(_, sink)| {
+                            sink.prop("client.id") == Some(client)
+                                && !(sink.described && node.described)
+                        })
+                    })
+                })
+        };
+        let takes = |id: u32| takes(id) && !waits(id) && !(whole_system && filter(id));
+        if whole_system && let Some(links) = self.monitor_links(capture, &takes, &waits) {
             return links;
         }
         self.wanted_links(capture, takes)
+    }
+
+    /// Takes info `props` for node `id`: all its properties.
+    pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.props = props;
+            node.described = true;
+        }
     }
 
     /// Takes the links of the streams owned by `pids` out of a capture's
@@ -559,8 +606,14 @@ impl Graph {
     /// AudioSync's streams: each of those plays into another output, or
     /// names one by `target.object` before it is linked. A taken stream
     /// that plays only into other outputs is linked beside it. A stream in
-    /// the default output reaches the capture from its first buffer.
-    fn monitor_links(&self, capture: u32, takes: &impl Fn(u32) -> bool) -> Option<BTreeSet<Link>> {
+    /// the default output reaches the capture from its first buffer. A
+    /// stream that `waits` changes nothing yet.
+    fn monitor_links(
+        &self,
+        capture: u32,
+        takes: &impl Fn(u32) -> bool,
+        waits: &impl Fn(u32) -> bool,
+    ) -> Option<BTreeSet<Link>> {
         let (default, node) = self.named(self.default_sink.as_deref()?)?;
         let serial = node.prop("object.serial");
         let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
@@ -568,7 +621,7 @@ impl Graph {
         if links.is_empty() {
             return None;
         }
-        for stream in self.streams().filter(|&id| id != capture) {
+        for stream in self.streams().filter(|&id| id != capture && !waits(id)) {
             let outputs: BTreeSet<u32> = self
                 .links
                 .values()
@@ -1227,6 +1280,246 @@ mod tests {
             }
         }
         assert_eq!(capture(&graph), BTreeSet::from([1]));
+    }
+
+    /// Adds playback stream `stream`, with `extra` properties, linked into
+    /// sink `into`.
+    fn played_into(graph: &mut Graph, stream: u32, into: u32, extra: &[(&str, &str)]) {
+        let mut all = props(&[("media.class", STREAM_CLASS)]);
+        all.extend(props(extra));
+        graph.add(stream, Kind::Node, all);
+        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
+            let port = stream * 10 + index as u32;
+            graph.add(
+                port,
+                Kind::Port,
+                props(&[
+                    ("node.id", &stream.to_string()),
+                    ("port.direction", "out"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                port + 6000,
+                Kind::Link,
+                props(&[
+                    ("link.output.node", &stream.to_string()),
+                    ("link.output.port", &port.to_string()),
+                    ("link.input.node", &into.to_string()),
+                    ("link.input.port", "78"),
+                ]),
+            );
+        }
+    }
+
+    /// The sources of [`monitored_graph`]'s whole-system capture with app 60
+    /// left out.
+    fn captured_without_the_call(graph: &Graph, processes: &ProcessTable) -> BTreeSet<u32> {
+        let mut links = graph.capture_links(90, true, |id| {
+            Filter::Except(50).takes(graph.owner_pid(id, processes), processes)
+        });
+        graph.leave_out(&mut links, &[60], processes);
+        links.iter().map(|link| link.output_node).collect()
+    }
+
+    // An equalizer sink that was the default: its playback stream, the other
+    // half of the filter, plays AudioSync's copy and the call on to the
+    // device. A filter-chain's two halves share a link group in their info
+    // (Ubuntu 24.04, PipeWire 1.0.5); another filter reads the sink's
+    // monitor.
+    // covers: S479, S487
+    #[test]
+    fn an_equalizers_own_playback_is_never_captured() {
+        let equalizer = || {
+            let (mut graph, processes) = monitored_graph();
+            for link in graph.links.values_mut() {
+                if link.output_node == 21 || link.output_node == 22 {
+                    link.input_node = 3;
+                }
+            }
+            (graph, processes)
+        };
+        let (mut graph, processes) = equalizer();
+        let half = |name: &'static str, serial: &'static str| {
+            [
+                ("object.serial", serial),
+                ("factory.id", "6"),
+                ("client.id", "72"),
+                ("node.description", "Equalizer"),
+                ("node.name", name),
+            ]
+        };
+        sink(&mut graph, 3, &half("proof-eq", "89"));
+        played_into(&mut graph, 30, 2, &half("proof-eq-output", "90"));
+        for id in [3, 30] {
+            info(
+                &mut graph,
+                id,
+                &[("node.link-group", "filter-chain-4647-8")],
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+        let (mut graph, processes) = equalizer();
+        sink(&mut graph, 3, &[("node.name", "eq")]);
+        played_into(&mut graph, 30, 2, &[]);
+        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
+            let (monitor, input) = (380 + index as u32, 390 + index as u32);
+            graph.add(
+                monitor,
+                Kind::Port,
+                props(&[
+                    ("node.id", "3"),
+                    ("port.direction", "out"),
+                    ("port.monitor", "true"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                input,
+                Kind::Port,
+                props(&[
+                    ("node.id", "30"),
+                    ("port.direction", "in"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                6500 + index as u32,
+                Kind::Link,
+                props(&[
+                    ("link.output.node", "3"),
+                    ("link.output.port", &monitor.to_string()),
+                    ("link.input.node", "30"),
+                    ("link.input.port", &input.to_string()),
+                ]),
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    /// The node's info event: all its properties, past the registry's.
+    fn info(graph: &mut Graph, id: u32, extra: &[(&str, &str)]) {
+        let mut all = graph.nodes[&id].props.clone();
+        all.extend(props(extra));
+        graph.described(id, all);
+    }
+
+    // The registry announces a filter-chain's halves with no link group and
+    // with descriptions of their own; the link group comes in each node's
+    // info a moment later. The playback stays out before and after.
+    // covers: S479, S487
+    #[test]
+    fn an_equalizers_playback_stays_out_before_and_after_its_info() {
+        let (mut graph, processes) = monitored_graph();
+        for link in graph.links.values_mut() {
+            if link.output_node == 21 || link.output_node == 22 {
+                link.input_node = 3;
+            }
+        }
+        let announced = |name: &'static str, description: &'static str| {
+            [
+                ("factory.id", "6"),
+                ("client.id", "72"),
+                ("node.description", description),
+                ("node.name", name),
+            ]
+        };
+        sink(&mut graph, 3, &announced("proof-eq", "Equalizer"));
+        played_into(
+            &mut graph,
+            30,
+            2,
+            &announced("proof-eq-output", "Equalizer output"),
+        );
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+        for id in [3, 30] {
+            info(
+                &mut graph,
+                id,
+                &[("node.link-group", "filter-chain-4647-8")],
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // A line-in loopback the PulseAudio server made on the client that holds
+    // a null sink of its own: it plays into the default output, so the
+    // monitor carries it.
+    // covers: S479
+    #[test]
+    fn a_loopback_beside_a_sink_of_the_same_client_is_captured() {
+        let (mut graph, processes) = monitored_graph();
+        graph.add(130, Kind::Client, props(&[("pipewire.sec.pid", "7")]));
+        sink(
+            &mut graph,
+            3,
+            &[
+                ("node.name", "null"),
+                ("node.description", "Null Output"),
+                ("client.id", "130"),
+            ],
+        );
+        graph.add(
+            31,
+            Kind::Node,
+            props(&[
+                ("media.class", INPUT_STREAM_CLASS),
+                ("client.id", "130"),
+                ("node.link-group", "line-in"),
+            ]),
+        );
+        played_into(
+            &mut graph,
+            30,
+            1,
+            &[
+                ("client.id", "130"),
+                ("node.description", "Loopback of line-in"),
+                ("node.link-group", "line-in"),
+            ],
+        );
+        for id in [3, 30] {
+            info(&mut graph, id, &[]);
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // A phone playing to the computer over Bluetooth: the session manager
+    // makes that stream and every hardware sink.
+    // covers: S479
+    #[test]
+    fn a_stream_of_the_session_managers_client_is_captured() {
+        let (mut graph, processes) = monitored_graph();
+        graph.add(140, Kind::Client, props(&[("pipewire.sec.pid", "8")]));
+        graph
+            .nodes
+            .get_mut(&2)
+            .unwrap()
+            .props
+            .insert("client.id".to_owned(), "140".to_owned());
+        played_into(&mut graph, 32, 1, &[("client.id", "140")]);
+        for id in [2, 32] {
+            info(&mut graph, id, &[]);
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
     }
 
     // covers: S479

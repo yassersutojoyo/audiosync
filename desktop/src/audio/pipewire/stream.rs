@@ -868,6 +868,7 @@ struct Following {
     _listener: pw::registry::Listener,
     _core_listener: pw::core::Listener,
     _clients: Rc<RefCell<HashMap<u32, registry::FollowedClient>>>,
+    _nodes: Rc<RefCell<HashMap<u32, registry::FollowedNode>>>,
     /// The `default` metadata, for the output whose monitor it may take.
     _defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>>,
 }
@@ -977,12 +978,14 @@ impl Linker {
             relink_sync: None,
         }));
         let clients: Rc<RefCell<HashMap<u32, registry::FollowedClient>>> = Rc::default();
+        let nodes: Rc<RefCell<HashMap<u32, registry::FollowedNode>>> = Rc::default();
         let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
         let listener = registry
             .add_listener_local()
             .global({
                 let linker = Rc::clone(&linker);
                 let clients = Rc::clone(&clients);
+                let nodes = Rc::clone(&nodes);
                 let defaults = Rc::clone(&defaults);
                 let bind = registry.clone();
                 move |global| {
@@ -999,6 +1002,22 @@ impl Linker {
                     else {
                         return;
                     };
+                    let class = props.get("media.class");
+                    if kind == graph::Kind::Node
+                        && (class == Some(graph::SINK_CLASS) || class == Some(graph::STREAM_CLASS))
+                    {
+                        let id = global.id;
+                        let linker = Rc::clone(&linker);
+                        let followed = registry::follow_node(&bind, global, move |props| {
+                            if let Ok(mut linker) = linker.try_borrow_mut() {
+                                linker.graph.described(id, props);
+                                linker.relink_soon();
+                            }
+                        });
+                        if let Some(followed) = followed {
+                            nodes.borrow_mut().insert(id, followed);
+                        }
+                    }
                     if let Ok(mut linker) = linker.try_borrow_mut() {
                         linker.graph.add(global.id, kind, registry::owned(props));
                         linker.dirty = true;
@@ -1027,8 +1046,10 @@ impl Linker {
             .global_remove({
                 let linker = Rc::clone(&linker);
                 let clients = Rc::clone(&clients);
+                let nodes = Rc::clone(&nodes);
                 move |id| {
                     clients.borrow_mut().remove(&id);
+                    nodes.borrow_mut().remove(&id);
                     if let Ok(mut linker) = linker.try_borrow_mut() {
                         let link = linker.graph.links.contains_key(&id);
                         linker.graph.remove(id);
@@ -1062,6 +1083,7 @@ impl Linker {
             _listener: listener,
             _core_listener: core_listener,
             _clients: clients,
+            _nodes: nodes,
             _defaults: defaults,
         }
     }

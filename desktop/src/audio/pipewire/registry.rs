@@ -101,6 +101,37 @@ pub fn follow_client(
     })
 }
 
+/// A node followed for its info, which lives while this does.
+pub struct FollowedNode {
+    _proxy: NodeProxy,
+    _listener: NodeListener,
+}
+
+/// Binds node `global` and hands its info's properties to `changed` each
+/// time they change: the registry's copy lacks some, `node.link-group` among
+/// them.
+pub fn follow_node(
+    registry: &pw::registry::RegistryRc,
+    global: &pw::registry::GlobalObject<&DictRef>,
+    changed: impl Fn(BTreeMap<String, String>) + 'static,
+) -> Option<FollowedNode> {
+    let proxy: NodeProxy = registry.bind(global).ok()?;
+    let listener = proxy
+        .add_listener_local()
+        .info(move |info| {
+            if info.change_mask().contains(NodeChangeMask::PROPS)
+                && let Some(props) = info.props()
+            {
+                changed(owned(props));
+            }
+        })
+        .register();
+    Some(FollowedNode {
+        _proxy: proxy,
+        _listener: listener,
+    })
+}
+
 /// What the controller shares with the graph thread.
 #[derive(Default)]
 struct Shared {
