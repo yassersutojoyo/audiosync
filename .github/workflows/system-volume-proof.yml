@@ -37,7 +37,7 @@ permissions:
 env:
   PACKAGE_RUN: ${{ inputs.package_run || '50316266770' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
-  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12f' || '6,1,4,4d,4e,5' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12h' || '6,1,4,4d,4e,5' }}
 
 jobs:
   linux:
@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        system: [ubuntu-24.04, debian-13]
+        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "debian-13"]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:

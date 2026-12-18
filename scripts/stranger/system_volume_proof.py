@@ -1908,7 +1908,7 @@ class Proof:
     def call_silent_for_60(self):
         self.call(60)
 
-    def gaps_in_calls(self, streaming):
+    def gaps_in_calls(self, streaming, calls=5, row="12g"):
         """Five calls, each speaker's music beside the system's own output, which AudioSync's stand-in is while it
         streams, and the app's log lines over each call."""
         host = self.host
@@ -1928,11 +1928,12 @@ class Proof:
             time.sleep(3)
         steady = {name: statistics.median(r.music(now() - 2, now()) or [SILENT]) for name, r in heard.items()}
         steps = {"system_output": host.label(system) if WINDOWS else system,
+                 **({} if WINDOWS else {"noise_filter": host.node_states("proof-filter-input")[0]}),
                  **{f"{name.lower()}_music": db for name, db in steady.items()}}
         checks, offset = [], time.time() - now()
         stamped = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z (.*)")
         breaks = re.compile(r"discontinuities (\d+), gap fill (\d+)")
-        for call in range(1, 6):
+        for call in range(1, calls + 1):
             began = now()
             host.tell_call("mic on")
             time.sleep(0.3)
@@ -1977,8 +1978,9 @@ class Proof:
             with open(os.path.join(host.options.work, f"blocks-S-{self.round}.csv"), "w", encoding="ascii") as out:
                 out.writelines(f"S,{at:.4f},{music:.2f}\n" for at, music, _ in list(heard["S"].tones))
         host.end_call_app()
-        self.tell_calls()
-        self.row(f"12g-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
+        if streaming:
+            self.tell_calls()
+        self.row(f"{row}-music-in-calls-{kind}-audiosync-{self.round}", checks, **steps)
 
     def eq_relay(self, through=True):
         """An equalizer as Windows users run one, the default output a virtual cable whose sound it plays on to
@@ -2060,6 +2062,12 @@ class Proof:
 
     def gaps_in_calls_without_audiosync(self):
         self.gaps_in_calls(False)
+
+    def gaps_with_a_filtered_microphone(self):
+        self.gaps_in_calls(True, 6, "12h")
+
+    def gaps_with_a_filtered_microphone_without_audiosync(self):
+        self.gaps_in_calls(False, 4, "12h")
 
     def meter(self):
         """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
@@ -2563,6 +2571,7 @@ class Proof:
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
+                 "12h": [[self.gaps_with_a_filtered_microphone_without_audiosync], [self.gaps_with_a_filtered_microphone]],
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
