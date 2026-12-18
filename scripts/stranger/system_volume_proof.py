@@ -1908,7 +1908,7 @@ class Proof:
     def call_silent_for_60(self):
         self.call(60)
 
-    def gaps_in_calls(self, streaming, calls=5, row="12g", fresh=False):
+    def gaps_in_calls(self, streaming, calls=5, row="12g", fresh=False, system_recorder=True):
         """Five calls, each speaker's music beside the system's own output, which AudioSync's stand-in is while it
         streams, and the app's log lines over each call."""
         host = self.host
@@ -1922,17 +1922,17 @@ class Proof:
         system, kind = host.default(), "with" if streaming else "without"
         heard = {name: host.recordings[name] for name in (self.names if streaming else ["A"])}
         recorder = None
-        if streaming:
+        if streaming and system_recorder:
             heard["S"] = Recording("S")
             recorder = host.record(heard["S"], system)
             time.sleep(3)
         steady = {name: statistics.median(r.music(now() - 2, now()) or [SILENT]) for name, r in heard.items()}
-        steps = {"system_output": host.label(system) if WINDOWS else system,
+        steps = {"system_output": host.label(system) if WINDOWS else system, "system_recorder": bool(recorder),
                  **({} if WINDOWS else {"noise_filter": host.node_states("proof-filter-input")[0]}),
                  **{f"{name.lower()}_music": db for name, db in steady.items()}}
         checks, offset = [], time.time() - now()
         stamped = re.compile(r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d+)Z (.*)")
-        breaks = re.compile(r"discontinuities (\d+), gap fill (\d+)")
+        breaks = re.compile(r"discontinuities (\d+), gap fill (\d+).*?zero holes (\d+)")
         for call in range(1, calls + 1):
             if fresh:
                 # As row 12f has it: a new app whose sound has played in the stream for 12 s when its call starts.
@@ -1958,6 +1958,12 @@ class Proof:
                 steps[f"{key}_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]
                 steps[f"{key}_stall_ms"] = recording.stall(began - 1, end)
                 checks.append((f"{key}_no_gap", gaps[name] == 0))
+                # Where the call's own tone breaks off and comes back around the mic opening, before it is left out.
+                tones = [(at, call > CALL_HEARD) for at, _, call in list(recording.tones) if began - 0.5 <= at < began + 2]
+                off = next((i for i, (_, on) in enumerate(tones) if not on and i and tones[i - 1][1]), None)
+                back = next((at for at, on in tones[off:] if on), math.nan) if off is not None else math.nan
+                steps[f"{key}_call_off_at_ms"] = 1000 * (tones[off][0] - began) if off is not None else math.nan
+                steps[f"{key}_call_back_at_ms"] = 1000 * (back - began)
             ours = any(gaps[name] for name in heard if name != "S")
             steps[f"{call}_whose"] = "none" if not any(gaps.values()) else "system" if gaps.get("S") else \
                 "audiosync" if streaming and ours else "system"
@@ -1970,17 +1976,18 @@ class Proof:
                     at = datetime.datetime.fromisoformat(found[1] + "+00:00").timestamp() - offset
                     told = breaks.search(line)
                     if told and at < end:
-                        counts.append((at, int(told[1]), int(told[2])))
+                        counts.append((at, int(told[1]), int(told[2]), int(told[3])))
                     if began - 1 <= at < end and not told and " level: " not in line:
                         print(f"call {kind} {call}: {1000 * (at - began):+.0f} ms {found[2][:200]}", flush=True)
                         if " call: " in found[2] and "left out" in found[2]:
                             steps.setdefault(f"{call}_left_out_at_ms", 1000 * (at - began))
                         if "moved to" in found[2]:
                             steps.setdefault(f"{call}_moved_at_ms", 1000 * (at - began))
-            before = [c for c in counts if c[0] < began] or [(0, 0, 0)]
+            before = [c for c in counts if c[0] < began] or [(0, 0, 0, 0)]
             if counts:
                 steps[f"{call}_capture_breaks"] = counts[-1][1] - before[-1][1]
                 steps[f"{call}_capture_filled_frames"] = counts[-1][2] - before[-1][2]
+                steps[f"{call}_capture_zero_holes"] = counts[-1][3] - before[-1][3]
         if recorder:
             recorder.kill()
             with open(os.path.join(host.options.work, f"blocks-S-{self.round}.csv"), "w", encoding="ascii") as out:
@@ -2072,10 +2079,10 @@ class Proof:
         self.gaps_in_calls(False)
 
     def gaps_with_a_filtered_microphone(self):
-        self.gaps_in_calls(True, 6, "12h", True)
+        self.gaps_in_calls(True, 3, "12h", True)
 
-    def gaps_with_a_filtered_microphone_without_audiosync(self):
-        self.gaps_in_calls(False, 4, "12h", True)
+    def gaps_with_a_filtered_microphone_unrecorded(self):
+        self.gaps_in_calls(True, 3, "12h-unrecorded", True, False)
 
     def meter(self):
         """An app that plays and records what an output plays, as a level meter does: no call, so it stays in."""
@@ -2579,7 +2586,7 @@ class Proof:
                  "12": [[self.call], [self.call_silent_for_5], [self.call_silent_for_60], [self.call], [self.call_silent_for_5]],
                  "12m": [[self.meter]],
                  "12r": [[self.eq_relay_without], [self.eq_relay], [self.eq_relay]] * 2,
-                 "12h": [[self.gaps_with_a_filtered_microphone_without_audiosync], [self.gaps_with_a_filtered_microphone]],
+                 "12h": [[self.gaps_with_a_filtered_microphone_unrecorded], [self.gaps_with_a_filtered_microphone]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
