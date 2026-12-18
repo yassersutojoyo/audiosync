@@ -19,7 +19,7 @@ use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR};
 
 use super::com::Apartment;
 use super::devices::{device_id, enumerator, oem_channels, properties};
-use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
+use crate::audio::default_output::{Candidate, DefaultEndpoints, Role, cable_used_beside};
 use crate::audio::outputs::output_kind;
 
 /// `CPolicyConfigClient`.
@@ -69,19 +69,15 @@ impl DefaultEndpoints for WasapiDefaults {
         let captures = active_devices(&enumerator, eCapture)?;
         let recorded: Vec<GUID> = captures
             .iter()
-            .filter(|device| records(device, None))
+            .filter(|device| !session_pids(device).is_empty())
             .filter_map(container)
             .collect();
         let renders = active_devices(&enumerator, eRender)?;
-        let own = std::process::id();
-        let cable_in_use: Vec<String> = captures
+        let cable: Vec<(String, Vec<Option<u32>>)> = captures
             .iter()
             .chain(&renders)
-            .filter(|device| {
-                properties(device).is_ok_and(|properties| properties.vb_cable)
-                    && records(device, Some(own))
-            })
-            .filter_map(|device| device_id(device).ok())
+            .filter(|device| properties(device).is_ok_and(|properties| properties.vb_cable))
+            .filter_map(|device| Some((device_id(device).ok()?, session_pids(device))))
             .collect();
         // SAFETY: a call on the live enumerator; no endpoint with the role is
         // an error, which leaves it empty.
@@ -100,7 +96,8 @@ impl DefaultEndpoints for WasapiDefaults {
                     properties.display_port,
                 );
                 let listened = container(device).is_some_and(|guid| recorded.contains(&guid));
-                let relayed = properties.vb_cable && cable_in_use.iter().any(|used| *used != id);
+                let relayed =
+                    properties.vb_cable && cable_used_beside(&id, &cable, std::process::id());
                 Some(Candidate {
                     communications: communications.as_deref() == Some(id.as_str()),
                     id,
@@ -166,32 +163,32 @@ fn active_devices(
     }
 }
 
-/// Whether an app other than `except` has an active session on the endpoint
-/// now; one whose process can't be read counts.
-fn records(device: &IMMDevice, except: Option<u32>) -> bool {
+/// The process of each active session on the endpoint, `None` where it
+/// can't be read.
+fn session_pids(device: &IMMDevice) -> Vec<Option<u32>> {
     // SAFETY: calls on live COM objects this function owns; only reads.
     unsafe {
         let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
-            return false;
+            return Vec::new();
         };
         let Ok(sessions) = manager.GetSessionEnumerator() else {
-            return false;
+            return Vec::new();
         };
         let count = sessions.GetCount().unwrap_or(0);
-        (0..count).any(|index| {
-            sessions.GetSession(index).is_ok_and(|session| {
+        (0..count)
+            .filter_map(|index| sessions.GetSession(index).ok())
+            .filter(|session| {
                 session
                     .GetState()
                     .is_ok_and(|state| state == AudioSessionStateActive)
-                    && except.is_none_or(|own| {
-                        session
-                            .cast::<IAudioSessionControl2>()
-                            .and_then(|control| control.GetProcessId())
-                            .ok()
-                            .is_none_or(|pid| pid != own)
-                    })
             })
-        })
+            .map(|session| {
+                session
+                    .cast::<IAudioSessionControl2>()
+                    .and_then(|control| control.GetProcessId())
+                    .ok()
+            })
+            .collect()
     }
 }
 

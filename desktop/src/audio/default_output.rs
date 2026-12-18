@@ -167,6 +167,16 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
         .map(|candidate| candidate.id.as_str())
 }
 
+/// Whether a process other than `own` has an active session on an endpoint
+/// of the cable other than `id`; `cable` holds each of the cable's endpoints
+/// with the process of each active session, `None` where it can't be read.
+#[cfg(any(windows, test))]
+pub(crate) fn cable_used_beside(id: &str, cable: &[(String, Vec<Option<u32>>)], own: u32) -> bool {
+    cable
+        .iter()
+        .any(|(other, pids)| other != id && pids.iter().any(|&pid| pid != Some(own)))
+}
+
 /// What the choice read of each of `endpoints`, for the switch's log line.
 fn described(endpoints: &[Candidate]) -> String {
     endpoints
@@ -468,6 +478,16 @@ impl DefaultSwitch {
                 .is_ok_and(|id| id.is_some_and(|id| id != record.silent))
         }) {
             ("the default output was changed outside AudioSync", false)
+        } else if listed
+            .iter()
+            .any(|candidate| candidate.id == record.silent && candidate.relayed)
+        {
+            // The next silent endpoint, if any, is taken after the settle.
+            self.state = State::AwaitsSilent(None);
+            let mut lines =
+                vec!["default output: another app uses the silent endpoint's cable".to_owned()];
+            lines.extend(self.put_back(endpoints, store, &record, false));
+            return lines;
         } else {
             return Vec::new();
         };
@@ -955,6 +975,30 @@ pub(crate) mod tests {
         assert!(switch.holds_out_default());
     }
 
+    // covers: S469
+    #[test]
+    fn a_cable_another_app_starts_using_hands_the_switch_to_the_next_silent_endpoint() {
+        let (_, mut fake, mut store) = world();
+        fake.endpoints.push(Candidate {
+            channels: Some(2),
+            form_factor: Some(form_factor::SPEAKERS),
+            ..candidate(MIXER, OutputKind::Virtual)
+        });
+        let mut switch = switched(&mut fake, &mut store);
+        assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
+        // An equalizer starts recording the cable.
+        for listed in &mut fake.endpoints {
+            listed.relayed = listed.id == CABLE;
+        }
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        assert_eq!(store.record, None);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        switch.settled();
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(MIXER), Some(MIXER)));
+    }
+
     // covers: S469, S470
     #[test]
     fn choosing_the_silent_endpoint_as_an_output_ends_the_switch() {
@@ -1077,6 +1121,22 @@ pub(crate) mod tests {
         assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
         listed[0].relayed = true;
         assert_eq!(silent_endpoint(&listed, &[]), None);
+    }
+
+    // covers: S469
+    #[test]
+    fn a_cable_counts_as_used_by_another_apps_session_on_another_of_its_endpoints() {
+        const OWN: u32 = 400;
+        let cable = |pids: Vec<Option<u32>>| {
+            vec![
+                (CABLE.to_owned(), vec![Some(OWN), Some(7)]),
+                ("{0.0.1.00000000}.cable-output".to_owned(), pids),
+            ]
+        };
+        assert!(!cable_used_beside(CABLE, &cable(vec![]), OWN));
+        assert!(!cable_used_beside(CABLE, &cable(vec![Some(OWN)]), OWN));
+        assert!(cable_used_beside(CABLE, &cable(vec![Some(7)]), OWN));
+        assert!(cable_used_beside(CABLE, &cable(vec![None]), OWN));
     }
 
     // covers: S486
