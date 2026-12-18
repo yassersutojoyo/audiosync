@@ -2063,7 +2063,7 @@ class Proof:
                 checks.append(("r_no_echo", steps["r_music_spread"] <= 1))
             else:
                 self.reference = {"r_music": steps["r_music"]}
-            measured, call_began = now() - 3, now()
+            measured, call_began, wall = now() - 3, now(), time.time() - now()
             host.tell_call("mic on")
             time.sleep(0.3)
             host.tell_call("tone on")
@@ -2081,6 +2081,11 @@ class Proof:
             r, steady = host.recordings["R"], self.reference.get("r_music", steps["r_music"])
             steps["r_dip_at_call_start_ms"] = r.music_gap(call_began - 0.5, sounds + 1.5, steady)
             steps["r_dip_at_call_end_ms"] = r.music_gap(closed - 0.5, closed + 2, steady)
+            steps["r_dip_start_after_mic_ms"] = 1000 * (r.gap_start(call_began - 0.5, sounds + 1.5, steady) - call_began)
+            with open(host.log, encoding="utf-8", errors="replace") as log:
+                restored = [datetime.datetime.fromisoformat(line.split()[0].replace("Z", "+00:00")).timestamp() - wall - call_began
+                            for line in log if "default output:" in line and " restored to " in line]
+            steps["restored_after_mic_ms"] = 1000 * min((at for at in restored if at > -5), key=abs, default=math.nan)
             back = r.music(closed + 1, closed + 4) or [SILENT]
             steps["r_music_after_call"] = statistics.median(back)
             switches = [(call_began - 0.5, sounds + 1.5), (closed - 0.5, closed + 2)]

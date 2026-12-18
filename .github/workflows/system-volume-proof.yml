@@ -35,7 +35,7 @@ permissions:
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '50363651739' }}
+  PACKAGE_RUN: ${{ inputs.package_run || '50372512978' }}
   NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
   ROWS: ${{ inputs.rows || github.event_name == 'push' && '12s' || '6,1,4,4d,4e,5' }}
 
