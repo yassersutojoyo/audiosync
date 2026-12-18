@@ -548,6 +548,11 @@ impl DefaultSwitch {
             if !every_role {
                 match endpoints.default_id(role) {
                     Ok(Some(id)) if id == record.silent => {}
+                    // Already back, as when putting back the role before it moved this one.
+                    Ok(Some(id)) if id == record.previous(role) => {
+                        lines.push(format!("default output: {role:?} is back on {id}"));
+                        continue;
+                    }
                     Ok(_) => {
                         lines.push(format!(
                             "default output: {role:?} left as it is, it isn't on the silent \

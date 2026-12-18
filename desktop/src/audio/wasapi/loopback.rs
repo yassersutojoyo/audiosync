@@ -162,6 +162,7 @@ impl CaptureHandle for LoopbackCapture {
         };
         mix.retry_reopen();
         let Some(route) = route else {
+            mix.players.store(0, Ordering::Release);
             mix.selected.store(mix.own, Ordering::Release);
             return;
         };
@@ -180,12 +181,22 @@ impl CaptureHandle for LoopbackCapture {
         };
         let mut plan = vec![mix.own, key];
         plan.extend(&route.apps);
+        let players = route.players.as_deref();
+        plan.extend(players.into_iter().flatten().map(|pid| PLAYER_KEY | pid));
+        // The mix leaves the players' own streams before a plan without them
+        // comes, and goes to them only once it has read the plan that has them.
+        if players.is_none() {
+            mix.players.store(0, Ordering::Release);
+        }
         if self.mix_pids != plan {
             mix.plan.set(&plan);
             mix.wake.set();
             self.mix_pids = plan;
         } else {
             mix.retry_missing(&plan);
+        }
+        if players.is_some() {
+            mix.players.store(mix.plan.version(), Ordering::Release);
         }
         mix.selected.store(ALL_BUT_OWN, Ordering::Release);
     }
@@ -1037,6 +1048,10 @@ const ALL_BUT_OWN: u32 = 0;
 /// process IDs stay below it.
 const ENDPOINT_KEY: u32 = 1 << 31;
 
+/// The bit that marks a whole-system lane's key as the process loopback of
+/// an app on the endpoint, heard instead of it while a call plays there.
+const PLAYER_KEY: u32 = 1 << 30;
+
 /// How often the opener looks at the plan when nothing wakes it, in ms.
 const OPENER_WAIT_MS: u32 = 50;
 
@@ -1076,6 +1091,12 @@ impl LoopbackLane {
                 LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters)?;
             share.note_fold(share.own, lane.stream.stream.fold);
             return Ok(lane);
+        }
+        if key & PLAYER_KEY != 0 && key & ENDPOINT_KEY == 0 {
+            let pid = key & !PLAYER_KEY;
+            let lane =
+                LoopbackLane::open(pid, LoopbackMode::IncludeTree, None, frequency, counters)?;
+            return Ok(Box::new(Opened { pid: key, ..*lane }));
         }
         if key & ENDPOINT_KEY == 0 && key != share.own {
             return LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters);
@@ -1452,6 +1473,10 @@ struct MixShare<S = LoopbackLane> {
     reopen_failed: AtomicBool,
     /// Whether an app is left out for a call (S485).
     app_left_out: AtomicBool,
+    /// The version of `plan` from which on the whole system is heard from
+    /// the endpoint's apps' own process loopback instead of the endpoint's;
+    /// 0 while it isn't.
+    players: AtomicU64,
     /// The endpoint loopback's key and render endpoint; only the backend
     /// and the opener take the lock.
     endpoint: Mutex<Option<(u32, String)>>,
@@ -1496,6 +1521,7 @@ impl<S> MixShare<S> {
             reopen_own: AtomicBool::new(false),
             reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
+            players: AtomicU64::new(0),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
             held: MixPlan::default(),
@@ -1772,6 +1798,7 @@ fn mix_loop<S: MixStream>(
     };
     let mut handed = |lane| retire(&share.retired, lane);
     let mut leveler = EndpointLeveler::default();
+    let mut on_players = false;
     loop {
         // SAFETY: every handle lives as long as its stream, which lives
         // until the handles are taken again below.
@@ -1787,8 +1814,6 @@ fn mix_loop<S: MixStream>(
         let had = lanes.held(&mut before);
         if let Some((apps, version)) = share.plan.read(seen, &mut planned) {
             (seen, wanted) = (version, apps);
-            let keep = &planned[..wanted];
-            lanes.retire_unless(|pid| keep.contains(&pid), &mut handed);
         }
         for slot in &share.ready {
             let lane = slot.swap(ptr::null_mut(), Ordering::AcqRel);
@@ -1810,13 +1835,14 @@ fn mix_loop<S: MixStream>(
             share.app_left_out.load(Ordering::Relaxed),
         );
         let selected = share.selected.load(Ordering::Acquire);
-        if selected != NOT_SELECTED {
-            lanes.select(
-                share.own,
-                selected != ALL_BUT_OWN || own_alone,
-                ENDPOINT_KEY,
-            );
-        }
+        select_side(
+            lanes,
+            share,
+            (selected, own_alone),
+            (&planned[..wanted], seen),
+            &mut on_players,
+            &mut handed,
+        );
         lanes.read(now, &mut sink, &mut handed).map_err(HRESULT)?;
         if selected != NOT_SELECTED && lanes.settled() {
             share.settled.store(selected, Ordering::Release);
@@ -1830,6 +1856,41 @@ fn mix_loop<S: MixStream>(
         // the same ID, and the opener closes the old one's event.
         count = wait_handles(lanes, stop, &mut handles);
     }
+}
+
+/// Selects the side of the whole system `selected` (as [`MixShare::selected`]
+/// read) and `own_alone` ask for (S480), and lets go of every lane the plan
+/// `planned`, of version `seen`, no longer holds. The endpoint's apps' own
+/// streams are heard, as `on_players` keeps, once each one planned is in
+/// the mix, so none is missing from the switch on. Called on the mix's
+/// real-time thread.
+fn select_side<S: LaneStream>(
+    lanes: &mut MixLanes<S>,
+    share: &MixShare<S>,
+    (selected, own_alone): (u32, bool),
+    (planned, seen): (&[u32], u64),
+    on_players: &mut bool,
+    handed: &mut impl FnMut(Box<Opened<S>>),
+) {
+    let from = share.players.load(Ordering::Acquire);
+    *on_players = from != 0
+        && selected == ALL_BUT_OWN
+        && (*on_players
+            || from <= seen
+                && planned
+                    .iter()
+                    .all(|&key| key & PLAYER_KEY == 0 || lanes.holds(key)));
+    if *on_players {
+        lanes.select(share.own, false, 0, ENDPOINT_KEY);
+    } else if selected != NOT_SELECTED {
+        lanes.select(
+            share.own,
+            selected != ALL_BUT_OWN || own_alone,
+            ENDPOINT_KEY,
+            PLAYER_KEY,
+        );
+    }
+    lanes.retire_unless(|pid| planned.contains(&pid), handed);
 }
 
 /// Hands `lane`, which the mix let go, to the opener through `retired`;
@@ -2193,7 +2254,7 @@ mod tests {
         let now = now_hns(frequency);
         let mut lanes = MixLanes::new(now);
         assert!(lanes.adopt(lane(), now).is_ok());
-        lanes.select(OWN, true, ENDPOINT_KEY);
+        lanes.select(OWN, true, ENDPOINT_KEY, 0);
         assert!(MixShare::post(&share.ready, lane()).is_ok());
         let stop = Event::manual_reset().expect("an event");
         let mixed = thread::scope(|scope| {
@@ -2365,6 +2426,7 @@ mod tests {
         let route = SystemRoute {
             endpoint: "the default output".to_owned(),
             apps: Vec::new(),
+            players: None,
         };
         for (before, after) in [(0, 0x63f), (0x63f, 0)] {
             let fold = move |tries| if tries == 0 { before } else { after };
@@ -2388,6 +2450,7 @@ mod tests {
         let route = SystemRoute {
             endpoint: "the default output".to_owned(),
             apps: Vec::new(),
+            players: None,
         };
         opened_while(
             OWN,
@@ -2498,6 +2561,124 @@ mod tests {
         }
     }
 
+    /// What the whole system's mix hands on over 2 s, the first channel
+    /// sample by sample, while music plays at 0.5 and a call left out at
+    /// `call`, but for silence in the wakes of `pause`. AudioSync's process
+    /// loopback and the endpoint's carry both, the player's own the music
+    /// alone. From wake 50 to wake 150 the plan asks for the player's own,
+    /// which opens 3 wakes later. Also whether the mix still holds it.
+    fn mixed_around_a_call(call: f32, pause: std::ops::Range<u64>) -> (Vec<f32>, bool) {
+        const OWN: u32 = 7;
+        const PLAYER: u32 = PLAYER_KEY | 202;
+        let share = MixShare::new(OWN).expect("a share");
+        share.selected.store(ALL_BUT_OWN, Ordering::Release);
+        let mut lanes = MixLanes::new(0);
+        let [own, endpoint] = [OWN, ENDPOINT_KEY].map(|pid| {
+            let (lane, level) = fake_lane(pid, None);
+            assert!(lanes.adopt(lane, 0).is_ok());
+            level
+        });
+        let (mut player_lane, player) = fake_lane(PLAYER, None);
+        let mut player_lane = Some({
+            player_lane.stream.wake = 53;
+            player_lane
+        });
+        let (mut seen, mut planned, mut wanted) = (0, [0_u32; MAX_MIX_APPS], 0);
+        let mut on_players = false;
+        let mut mixed = Vec::new();
+        for wake in 0..200 {
+            let now = (wake + 1) * WAKE_HNS;
+            let (music, call) = if pause.contains(&wake) {
+                (0.0, 0.0)
+            } else {
+                (0.5, call)
+            };
+            own.set(music + call);
+            endpoint.set(music + call);
+            player.set(music);
+            match wake {
+                0 => share.plan.set(&[OWN, ENDPOINT_KEY]),
+                50 => {
+                    share.plan.set(&[OWN, ENDPOINT_KEY, PLAYER]);
+                    share.players.store(share.plan.version(), Ordering::Release);
+                }
+                53 => assert!(lanes.adopt(player_lane.take().unwrap(), now).is_ok()),
+                150 => {
+                    share.players.store(0, Ordering::Release);
+                    share.plan.set(&[OWN, ENDPOINT_KEY]);
+                }
+                _ => {}
+            }
+            if let Some((apps, version)) = share.plan.read(seen, &mut planned) {
+                (seen, wanted) = (version, apps);
+            }
+            select_side(
+                &mut lanes,
+                &share,
+                (ALL_BUT_OWN, false),
+                (&planned[..wanted], seen),
+                &mut on_players,
+                &mut drop,
+            );
+            let mut sink = |out: &[f32], frames: usize, _: &[bool]| {
+                mixed.extend(out[..frames * 2].iter().step_by(2));
+            };
+            lanes
+                .read(now, &mut sink, &mut |_| panic!("no stream fails"))
+                .unwrap();
+        }
+        (mixed, lanes.holds(PLAYER))
+    }
+
+    /// The samples of `mixed` from `wakes` that are below the music's 0.5,
+    /// past the streams' own fade in at the start.
+    fn dipped(mixed: &[f32], wakes: std::ops::Range<usize>) -> usize {
+        let frames = wakes.start.max(5) * WAKE_FRAMES..(wakes.end * WAKE_FRAMES).min(mixed.len());
+        mixed[frames].iter().filter(|&&v| v < 0.499).count()
+    }
+
+    // covers: S480
+    #[test]
+    fn a_call_on_the_endpoint_is_left_out_by_the_players_own_streams_never_twice() {
+        let (mixed, held) = mixed_around_a_call(0.25, 0..0);
+        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
+        let call_out = 100 * WAKE_FRAMES..150 * WAKE_FRAMES;
+        assert!(
+            mixed[call_out].iter().all(|&v| (v - 0.5).abs() < 1e-3),
+            "the call left out"
+        );
+        assert!(mixed[180 * WAKE_FRAMES..].iter().all(|&v| v > 0.749));
+        // No silence comes, so each way fades out over 5 ms, stays silent
+        // for the rest of that wake and fades in over 5 ms: 13.3 ms below.
+        let fades = 3 * WAKE_FRAMES / 2;
+        assert!(dipped(&mixed, 0..100) <= fades, "into the players' own");
+        assert!(dipped(&mixed, 100..200) <= fades, "back to the endpoint");
+        assert!(!held, "the player's own let go once the endpoint is heard");
+    }
+
+    // covers: S480
+    #[test]
+    fn a_switch_to_the_players_own_streams_and_back_waits_for_silence() {
+        let (mixed, _) = mixed_around_a_call(0.25, 60..63);
+        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
+        assert!(
+            dipped(&mixed, 0..100) <= 3 * WAKE_FRAMES,
+            "only in the pause"
+        );
+        assert!(
+            mixed[100 * WAKE_FRAMES..150 * WAKE_FRAMES]
+                .iter()
+                .all(|&v| v < 0.501)
+        );
+        let (mixed, held) = mixed_around_a_call(0.25, 160..163);
+        assert!(
+            dipped(&mixed, 100..200) <= 3 * WAKE_FRAMES,
+            "only in the pause"
+        );
+        assert!(mixed[180 * WAKE_FRAMES..].iter().all(|&v| v > 0.749));
+        assert!(!held);
+    }
+
     /// What the whole system's mix hands on per wake over 2 s, as the
     /// quietest and loudest sample, while the source plays at 0.5 but for a
     /// pause in wakes 150 to 154. The endpoint is at `db`; its loopback comes
@@ -2542,7 +2723,7 @@ mod tests {
                 reader.read(now);
             }
             let own_alone = leveler.level(&mut lanes, |lane| lane.levels.as_deref(), call > 0.0);
-            lanes.select(OWN, own_alone, ENDPOINT_KEY);
+            lanes.select(OWN, own_alone, ENDPOINT_KEY, 0);
             let mut range = (f32::MAX, f32::MIN);
             let mut sink = |out: &[f32], frames: usize, _: &[bool]| {
                 for &sample in &out[..frames * 2] {

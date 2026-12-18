@@ -975,6 +975,8 @@ struct RoutingState {
     /// The endpoints apps played on, with their processes, when process
     /// loopback was last kept for them, for the log.
     players: Vec<String>,
+    /// The processes the capture was last told to leave out.
+    left_out: Vec<u32>,
 }
 
 /// The audio backend over a driver. See the module documentation.
@@ -1949,10 +1951,12 @@ impl<D: Driver> Controller<D> {
 
     /// Leaves an app listening to a microphone out of a whole-system stream
     /// while S469's switch holds, by pinning its output to the default the
-    /// switch recorded, and puts it back when the core says it rejoins
+    /// switch recorded, or while S470's rule holds instead, where the capture
+    /// alone leaves it out, and puts it back when the core says it rejoins
     /// (S485, S486).
     fn sync_call_listeners(&mut self) {
-        let whole_system = self.default_switch.switched()
+        let whole_system = (self.default_switch.switched()
+            || self.default_switch.holds_out_default())
             && (self.app_output.is_some() || self.driver.targets_streams());
         let pinned = self
             .app_redirect
@@ -2148,11 +2152,22 @@ impl<D: Driver> Controller<D> {
         {
             capture.leave_out(pids);
         }
+        let players =
+            |route: &SystemRoute| route.players.iter().flatten().any(|pid| pids.contains(pid));
         if let Some(mut route) = self.routing.route.clone()
-            && route.apps.iter().any(|pid| pids.contains(pid))
+            && (route.apps.iter().any(|pid| pids.contains(pid)) || players(&route))
         {
             route.apps.retain(|pid| !pids.contains(pid));
+            if let Some(players) = route.players.as_mut() {
+                players.retain(|pid| !pids.contains(pid));
+            }
             self.route_system(Some(route));
+        }
+        // A call that plays on the endpoint captured is left out of it now
+        // (S480), not at the next check of where apps play.
+        if self.routing.left_out != pids {
+            self.routing.left_out = pids.to_vec();
+            self.check_routing_as(Instant::now(), false);
         }
     }
 
@@ -5435,7 +5450,13 @@ impl<D: Driver> Controller<D> {
                     let default = endpoints.iter().find(|endpoint| endpoint.is_default);
                     default.is_none_or(|endpoint| endpoint.id != old.endpoint)
                 });
-            if report || left || route.as_ref().is_some_and(|route| route.apps.is_empty()) {
+            let players =
+                |route: &Option<SystemRoute>| route.as_ref().map(|route| route.players.clone());
+            if report
+                || left
+                || route.as_ref().is_some_and(|route| route.apps.is_empty())
+                || players(&route) != players(&self.routing.route)
+            {
                 self.route_system(route);
             }
         }
@@ -5484,11 +5505,18 @@ impl<D: Driver> Controller<D> {
         }
         if route != self.routing.route {
             self.log.log(|| match &route {
-                Some(route) => format!(
-                    "whole system: captured from endpoint {} by endpoint loopback, and processes {:?} \
-                     on other endpoints by process loopback",
-                    route.endpoint, route.apps
-                ),
+                Some(route) => match &route.players {
+                    Some(players) => format!(
+                        "whole system: a call plays on endpoint {}, so processes {:?} there and {:?} \
+                         on other endpoints are captured by process loopback",
+                        route.endpoint, players, route.apps
+                    ),
+                    None => format!(
+                        "whole system: captured from endpoint {} by endpoint loopback, and processes {:?} \
+                         on other endpoints by process loopback",
+                        route.endpoint, route.apps
+                    ),
+                },
                 None => "whole system: captured by process loopback without AudioSync".to_owned(),
             });
             // No copy starts there until the capture has left it.
@@ -8602,6 +8630,51 @@ mod tests {
         backend.calls_clock -= Duration::from_secs_f64(HOLD);
         backend.poll();
         assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        backend.stop();
+    }
+
+    // covers: S485, S486
+    #[test]
+    fn a_call_whose_microphone_is_the_cable_is_left_out_without_the_switch() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        // The call records the cable's recording side, so the cable is never
+        // the silent endpoint (S469) and S470's rule holds instead.
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        with_app_outputs(&mut backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_left_out_has_the_apps_on_the_endpoint_heard_on_their_own_at_once() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        with_app_outputs(&mut backend, None);
+        backend.set_default_output(switch_fakes::SPEAKERS);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(PLAYER_PID, switch_fakes::SPEAKERS);
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        // Not at the next check of where apps play, seconds later.
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
         backend.stop();
     }
 

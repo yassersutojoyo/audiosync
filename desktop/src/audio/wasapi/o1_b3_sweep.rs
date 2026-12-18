@@ -241,6 +241,7 @@ fn o1_b3_volume_sweep_never_overshoots() {
     capture.route(Some(&SystemRoute {
         endpoint: endpoint.clone(),
         apps: Vec::new(),
+        players: None,
     }));
     thread::sleep(Duration::from_millis(1500));
 

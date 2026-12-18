@@ -333,6 +333,12 @@ impl MixPlan {
         self.version.store(version + 2, Ordering::Release);
     }
 
+    /// The version of the plan last set, read by the thread that sets it.
+    #[cfg(windows)]
+    pub fn version(&self) -> u64 {
+        self.version.load(Ordering::Relaxed)
+    }
+
     /// The apps into `out`, when the plan changed since version `seen` and
     /// isn't being written: their count and the version read.
     pub fn read(&self, seen: u64, out: &mut [u32; MAX_MIX_APPS]) -> Option<(usize, u64)> {
@@ -398,8 +404,10 @@ pub struct MixLanes<S> {
     /// The bits one of the other streams' apps must have for them to be
     /// heard instead of `pid`'s.
     needs: u32,
+    /// The bits of the other streams' apps that are never heard.
+    unheard: u32,
     /// The selection the mix plays now, as [`MixLanes::effective`] gives it.
-    heard: Option<(u32, bool)>,
+    heard: Option<(u32, bool, u32)>,
     /// When the switch to a new selection was asked for, while it waits.
     switch_since: Option<u64>,
     /// Whether the streams heard are fading out for a switch.
@@ -422,6 +430,7 @@ impl<S: LaneStream> MixLanes<S> {
             pace: GapFill::started(SESSION_RATE, now),
             selected: None,
             needs: 0,
+            unheard: 0,
             heard: None,
             switch_since: None,
             fading: false,
@@ -430,30 +439,36 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Hears only the stream of `pid` when `alone`, else every stream but
-    /// it while one of them is an app with every bit of `needs`; `pid`'s
+    /// it and those of apps with a bit of `unheard`, while one of them is an
+    /// app with every bit of `needs` or always with `needs` 0; `pid`'s
     /// alone otherwise, which is silence while it isn't in the mix. The mix
     /// moves at a read: at once in 10 ms of silence that comes within
     /// [`SILENCE_WAIT_HNS`], else, and always toward `pid` alone, by fading
     /// out to nothing, then the new streams in, over [`FADE_FRAMES`] each;
     /// two live streams are never cross-faded (S480).
-    pub fn select(&mut self, pid: u32, alone: bool, needs: u32) {
+    pub fn select(&mut self, pid: u32, alone: bool, needs: u32, unheard: u32) {
         self.selected = Some((pid, alone));
         self.needs = needs;
+        self.unheard = unheard;
     }
 
     /// The selection as it can be heard with the streams in the mix.
-    fn effective(&self) -> Option<(u32, bool)> {
+    fn effective(&self) -> Option<(u32, bool, u32)> {
         let (pid, alone) = self.selected?;
         let needed = self
             .slots
             .iter()
             .flatten()
             .any(|slot| slot.opened.pid != pid && slot.opened.pid & self.needs == self.needs);
-        Some((pid, alone || !needed))
+        let alone = alone || (self.needs != 0 && !needed);
+        Some((pid, alone, if alone { 0 } else { self.unheard }))
     }
 
-    fn heard_by(selection: Option<(u32, bool)>, slot: &Slot<S>) -> bool {
-        selection.is_none_or(|(pid, alone)| (slot.opened.pid == pid) == alone)
+    fn heard_by(selection: Option<(u32, bool, u32)>, slot: &Slot<S>) -> bool {
+        selection.is_none_or(|(pid, alone, unheard)| {
+            let other = slot.opened.pid != pid && slot.opened.pid & unheard == 0;
+            if alone { slot.opened.pid == pid } else { other }
+        })
     }
 
     /// Whether the mix plays the selection, past any wait or fade out.
@@ -505,7 +520,7 @@ impl<S: LaneStream> MixLanes<S> {
             }
         } else if self.quiet < QUIET_FRAMES {
             // Its own stream alone shuts out sound that may come twice: no wait.
-            let alone = wanted.is_some_and(|(_, alone)| alone);
+            let alone = wanted.is_some_and(|(_, alone, _)| alone);
             if alone || now.saturating_sub(since) >= SILENCE_WAIT_HNS {
                 self.fading = true;
                 self.aim_heard(0.0);
@@ -567,17 +582,19 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Leaves out every stream whose app `keep` rejects, handing each to
-    /// `retired`.
+    /// `retired`, but for one heard while the mix moves off it, which
+    /// stays until the move is done.
     pub fn retire_unless(
         &mut self,
         keep: impl Fn(u32) -> bool,
         retired: &mut impl FnMut(Box<Opened<S>>),
     ) {
+        let wanted = self.effective();
         for index in 0..self.slots.len() {
-            if self.slots[index]
-                .as_ref()
-                .is_some_and(|slot| !keep(slot.opened.pid))
-            {
+            if self.slots[index].as_ref().is_some_and(|slot| {
+                !keep(slot.opened.pid)
+                    && (!Self::heard_by(self.heard, slot) || Self::heard_by(wanted, slot))
+            }) {
                 self.retire(index, retired);
             }
         }
@@ -612,7 +629,7 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Whether app `pid`'s stream is in the mix.
-    #[cfg(test)]
+    #[cfg(any(windows, test))]
     pub fn holds(&self, pid: u32) -> bool {
         self.slots
             .iter()
@@ -1345,7 +1362,7 @@ mod tests {
             .collect();
         let mut lanes = MixLanes::new(0);
         assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
-        lanes.select(1, true, 0);
+        lanes.select(1, true, 0, 0);
         assert!(lanes.adopt(opened(2, &scripts[1]), 0).is_ok());
         let mut mixed: Vec<f32> = Vec::new();
         for tick in 1..=ticks {
@@ -1359,7 +1376,7 @@ mod tests {
                 .packets
                 .push((start, 480, second(tick)));
             if tick == switch_at {
-                lanes.select(1, false, 0);
+                lanes.select(1, false, 0, 0);
             }
             lanes
                 .read(
@@ -1392,7 +1409,7 @@ mod tests {
         let mut lanes = MixLanes::new(0);
         assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
         if selected {
-            lanes.select(1, true, 0);
+            lanes.select(1, true, 0, 0);
         }
         let mut mixed: Vec<f32> = Vec::new();
         for tick in 1..=100 {
@@ -1570,7 +1587,7 @@ mod tests {
         assert!(lanes.adopt(opened(1, &scripts[0].1), 0).is_ok());
         assert!(lanes.adopt(opened(5, &scripts[1].1), 0).is_ok());
         let mixed = mix_ticks(&mut lanes, &scripts, 1..=60, |lanes, _| {
-            lanes.select(1, false, ENDPOINT);
+            lanes.select(1, false, ENDPOINT, 0);
         });
         assert!(
             (mixed[mixed.len() - 1] - 0.5).abs() < 1e-6,
@@ -1588,7 +1605,7 @@ mod tests {
         assert!(lanes.adopt(opened(ENDPOINT | 2, &scripts[0].1), 0).is_ok());
         assert!(lanes.adopt(opened(5, &scripts[1].1), 0).is_ok());
         let mixed = mix_ticks(&mut lanes, &scripts, 1..=60, |lanes, _| {
-            lanes.select(1, true, ENDPOINT);
+            lanes.select(1, true, ENDPOINT, 0);
         });
         assert_eq!(mixed[mixed.len() - 1], 0.0);
         assert!(lanes.settled());
@@ -1603,7 +1620,7 @@ mod tests {
         assert!(lanes.adopt(opened(1, &scripts[0].1), 0).is_ok());
         assert!(lanes.adopt(opened(ENDPOINT | 2, &scripts[1].1), 0).is_ok());
         let mixed = mix_ticks(&mut lanes, &scripts, 1..=60, |lanes, tick| {
-            lanes.select(1, tick > 40, ENDPOINT);
+            lanes.select(1, tick > 40, ENDPOINT, 0);
         });
         assert!((mixed[39 * 480] - 0.25).abs() < 1e-6, "the endpoint before");
         assert!(
@@ -1628,7 +1645,7 @@ mod tests {
             assert!(lanes.adopt(opened(old, &scripts[1].1), 0).is_ok());
             assert!(lanes.adopt(opened(recorder, &script(6)), 0).is_ok());
             let mixed = mix_ticks(&mut lanes, &scripts, 1..=100, |lanes, tick| {
-                lanes.select(1, false, ENDPOINT);
+                lanes.select(1, false, ENDPOINT, 0);
                 if tick == 40 {
                     lanes.retire_unless(|pid| pid != old, &mut |_| {});
                 }
