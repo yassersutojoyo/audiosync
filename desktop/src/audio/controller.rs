@@ -5254,8 +5254,10 @@ impl<D: Driver> Controller<D> {
             return false;
         }
         // A call's microphone on a cable's recording side ends the cable's
-        // use as the silent endpoint (S469).
+        // use as the silent endpoint (S469). Checked before the routing, so
+        // the capture moves once for the call, not again at the next poll.
         self.default_checked = None;
+        self.sync_default_output(moves_default(self.running_source().as_ref()));
         self.check_routing(now);
         self.sync_app_output(true);
         // The app may be leaving the outputs it just opened its session on
@@ -8702,6 +8704,10 @@ mod tests {
         // At Windows' notice, not at the next poll up to 500 ms later.
         backend.follow_new_sessions();
         assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        // The capture moved for the call at the notice; the poll moves it no more.
+        let moved = backend.driver().capture_routes();
+        backend.poll();
+        assert_eq!(backend.driver().capture_routes(), moved);
         backend.stop();
     }
 
