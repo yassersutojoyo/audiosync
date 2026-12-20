@@ -14,6 +14,9 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main
 #
+# With hole_linux as well, four Linux runners count them instead, with the call
+# heard on the other speakers and the music in the call's microphone.
+#
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
@@ -34,6 +37,10 @@ on:
       hole_count:
         description: Ref whose build row 12n counts holes on (main, v0.9.4); empty for the rows above
         default: ''
+      hole_linux:
+        description: Count the holes on Linux instead of Windows
+        type: boolean
+        default: false
 
 concurrency:
   group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}
@@ -125,7 +132,7 @@ jobs:
 
   hole-build:
     name: The installer of ${{ inputs.hole_count }}
-    if: inputs.hole_count
+    if: inputs.hole_count && !inputs.hole_linux
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -187,7 +194,7 @@ jobs:
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
     needs: [hole-build]
-    if: ${{ !cancelled() && needs.hole-build.result != 'failure' }}
+    if: ${{ !cancelled() && needs.hole-build.result != 'failure' && !inputs.hole_linux }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 34
@@ -280,9 +287,104 @@ jobs:
           path: system-volume
           retention-days: 14
 
+  hole-build-linux:
+    name: The Linux package of ${{ inputs.hole_count }}
+    if: inputs.hole_count && inputs.hole_linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.hole_count }}
+          persist-credentials: false
+
+      # As stranger.yml builds it.
+      - name: Release build, the package and the stand-in tray host
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cargo build --locked --release
+          cargo build --locked --release --example sni_watcher_stub
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" \
+            "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hole-count-linux-package
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-holes:
+    name: Linux row 12n, take ${{ matrix.take }}
+    needs: [hole-build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        take: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: hole-count-linux-package
+          path: pkg
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      # As the linux job measures, with time for row 12n's sixty calls.
+      - name: Measure
+        timeout-minutes: 50
+        env:
+          ROW_SECONDS: '2700'
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx 12n
+
+      - name: Rows in the summary
+        if: always()
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: system-volume-linux-12n-${{ matrix.take }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
   hole-count:
     name: Holes in calls, ${{ inputs.hole_count }}
-    needs: [windows]
+    needs: [windows, linux-holes]
     if: ${{ always() && inputs.hole_count }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -293,7 +395,7 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          pattern: system-volume-windows-12n-*
+          pattern: system-volume-*-12n-*
           path: takes
 
       - name: Count

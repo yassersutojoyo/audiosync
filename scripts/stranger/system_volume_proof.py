@@ -277,8 +277,11 @@ def linux_call_app(second):
     def mic(on, tell, device=None):
         stream, heard = opened(2, 1, device), ctypes.create_string_buffer(1920)
         tell()
-        while on.is_set():
-            use(simple.pa_simple_read, stream, heard, 1920)
+        # The music level in each 10 ms the call itself hears, for row 12n's count of music in the call.
+        with open(os.environ.get("PROOF_MIC") if device is None else os.devnull, "a", encoding="ascii") as out:
+            while on.is_set():
+                use(simple.pa_simple_read, stream, heard, 1920)
+                out.write(f"{time.perf_counter():.4f} {tone_dbs(array.array('f', heard.raw))[0]:.1f}\n")
         simple.pa_simple_free(stream)
 
     def tone(on, tell):
@@ -358,7 +361,8 @@ class Host:
     def open_call_app(self):
         self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call",
                                           self.ids.get("B", "")],
-                                         stdin=subprocess.PIPE, text=True)
+                                         stdin=subprocess.PIPE, text=True,
+                                         env={**os.environ, "PROOF_MIC": os.path.join(self.options.work, "mic-music.txt")})
 
     def tell_call(self, words):
         self.call_app.stdin.write(words + "\n")
@@ -1970,12 +1974,21 @@ class Proof:
                 time.sleep(0.3)
                 host.tell_call("tone on")
             time.sleep(10 if fresh else 6)
+            closed = now()
             host.tell_call("mic off")
             time.sleep(9 if fresh else 6)
             end = now() - 0.5
             gaps = {}
+            if not WINDOWS:
+                with open(os.path.join(host.options.work, "mic-music.txt"), encoding="ascii") as file:
+                    mic = [float(db) for at, db in (line.split() for line in file) if began <= float(at) < closed]
+                steps[f"{call}_mic_music_ms"] = 10 * sum(db > CALL_HEARD for db in mic)
+                steps[f"{call}_mic_music_max"] = max(mic, default=SILENT)
             for name, recording in heard.items():
                 key = f"{call}_{name.lower()}"
+                if name not in "AS":
+                    steps[f"{key}_call_at_start_ms"] = 10 * len(recording.call_heard(began, began + 2))
+                    steps[f"{key}_call_later_ms"] = 10 * len(recording.call_heard(began + 2, closed))
                 gaps[name] = steps[f"{key}_gap_ms"] = recording.music_gap(began - 1, end, steady[name])
                 steps[f"{key}_gap_at_ms"] = 1000 * (recording.gap_start(began - 1, end, steady[name]) - began)
                 steps[f"{key}_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]

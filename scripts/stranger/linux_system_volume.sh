@@ -110,7 +110,7 @@ for row in ${rows//,/ }; do
     # On failure the row itself says what is missing.
     timeout 20 pactl set-default-source proof-filtered-mic || true
   fi
-  timeout -k 10 900 python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
+  timeout -k 10 "${ROW_SECONDS:-900}" python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1
   sudo pkill -f "$rx" || true
