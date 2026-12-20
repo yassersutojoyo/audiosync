@@ -242,3 +242,4 @@ S495 host only (Windows, Linux): the stand-in takes the replaced speaker's slide
 S497 host only (Windows, Linux): nothing written to the replaced speaker at a stop, then the stand-in's found volume back.
 S499 host only (Mac, Windows, Linux): how each system's volume is read in dB; the core only takes the value.
 S501 host only (Mac, Windows, Linux): the time from a volume change to the first sample with the new gain.
+S508 Windows host only: a switch of the whole system's mix waits for the first sound of a stream just taken in; the desktop test checks the mix keeps playing until then.

@@ -39,6 +39,10 @@ const FADE_FRAMES: f32 = SESSION_RATE as f32 * 0.005;
 /// back in instead, in 100 ns units (S480).
 const SILENCE_WAIT_HNS: u64 = 2_000_000;
 
+/// How long a switch waits at most for a stream just taken in to sound, in
+/// 100 ns units: a paused app's stream never does (S508).
+const FIRST_SOUND_WAIT_HNS: u64 = 1_000_000;
+
 /// The silence a switch waits for: 10 ms of the mix below [`QUIET_LEVEL`].
 const QUIET_FRAMES: usize = SESSION_RATE as usize / 100;
 const QUIET_LEVEL: f32 = 1e-4;
@@ -388,6 +392,10 @@ pub struct Opened<S> {
 struct Slot<S> {
     opened: Box<Opened<S>>,
     gaps: GapFill,
+    /// Whether it delivered a sample that isn't zero yet.
+    sounded: bool,
+    /// When it was taken in, in 100 ns units.
+    since: u64,
 }
 
 /// The streams of a running mix, one lane each, and a pace lane of silence
@@ -477,7 +485,7 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Has the next switch fade at once instead of waiting for silence.
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn switch_at_once(&mut self) {
         self.switch_since = Some(0);
     }
@@ -509,6 +517,19 @@ impl<S: LaneStream> MixLanes<S> {
             }
             self.switch_since = None;
             self.fading = false;
+            return;
+        }
+        // A process loopback gives zeros until its first sound, so the mix plays
+        // on what it plays until a stream it moves to has sounded (S508); an app
+        // with a silent session among them never does.
+        let (mut waiting, mut sounding) = (false, false);
+        for slot in self.slots.iter().flatten() {
+            if Self::heard_by(wanted, slot) && !Self::heard_by(self.heard, slot) {
+                sounding |= slot.sounded;
+                waiting |= now.saturating_sub(slot.since) < FIRST_SOUND_WAIT_HNS;
+            }
+        }
+        if !self.fading && waiting && !sounding {
             return;
         }
         let since = *self.switch_since.get_or_insert(now);
@@ -568,7 +589,12 @@ impl<S: LaneStream> MixLanes<S> {
             self.mixer.close_lane(0);
         }
         let gaps = GapFill::started(opened.rate, now);
-        self.slots[index] = Some(Slot { opened, gaps });
+        self.slots[index] = Some(Slot {
+            opened,
+            gaps,
+            sounded: false,
+            since: now,
+        });
         self.mixer.open_lane(index + 1);
         if self.selected.is_some() {
             let heard = self.slots[index]
@@ -704,9 +730,12 @@ impl<S: LaneStream> MixLanes<S> {
             };
             let mixer = &mut self.mixer;
             let Opened { stream, input, .. } = &mut *slot.opened;
-            let gaps = &mut slot.gaps;
+            let (gaps, sounded) = (&mut slot.gaps, &mut slot.sounded);
             let mut deliver = |data: &[u8], frames: usize, silent: bool| {
                 input.convert(data, frames, silent, &mut |stereo: &[f32], filled: bool| {
+                    if !*sounded && !filled {
+                        *sounded = stereo.iter().any(|&v| v != 0.0);
+                    }
                     mixer.push(index + 1, stereo, filled, sink);
                 });
             };
@@ -1627,6 +1656,130 @@ mod tests {
             mixed[43 * 480..].iter().all(|&v| (v - 0.5).abs() < 1e-6),
             "within 30 ms"
         );
+    }
+
+    // covers: S508
+    #[test]
+    fn a_switch_to_a_stream_just_taken_in_waits_for_its_first_sound() {
+        const PLAYER: u32 = 1 << 30;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint, player) = (script(), script(), script());
+        let mut lanes = MixLanes::new(0);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        for tick in 1..=100_u64 {
+            let start = (tick - 1) * 100_000;
+            if tick == 40 {
+                // As a call starts: the player's own stream comes in and the mix moves to it at once.
+                assert!(lanes.adopt(opened(PLAYER | 3, &player), start).is_ok());
+                lanes.switch_at_once();
+            }
+            if tick < 40 {
+                lanes.select(1, false, ENDPOINT, PLAYER);
+            } else {
+                lanes.select(1, false, 0, ENDPOINT);
+            }
+            own.borrow_mut().packets.push((start, 480, 0.5));
+            endpoint.borrow_mut().packets.push((start, 480, 0.25));
+            if tick >= 40 {
+                // A process loopback's first packets carry zeros.
+                let value = if tick < 43 { 0.0 } else { 0.125 };
+                player.borrow_mut().packets.push((start, 480, value));
+            }
+            lanes
+                .read(
+                    tick * 100_000,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        let (mut run, mut longest) = (0, 0);
+        for &value in &mixed[10 * 480..] {
+            run = if value.abs() < 1e-3 { run + 1 } else { 0 };
+            longest = longest.max(run);
+        }
+        // The fade out takes 5 ms and the rest of that wake stays silent (S480).
+        assert!(longest <= 480, "a hole of {longest} frames");
+        assert!((mixed[mixed.len() - 1] - 0.125).abs() < 1e-6, "the player");
+    }
+
+    /// Moves the whole system's mix from the endpoint (0.25) to players
+    /// taken in at wake 40, each giving 0.125 from the wake it names, or
+    /// zeros for good with none; returns the mix and whether it settled.
+    fn switch_to_players_taken_in(first_sound: &[Option<u64>]) -> (Vec<f32>, bool) {
+        const PLAYER: u32 = 1 << 30;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint) = (script(), script());
+        let players: Vec<_> = first_sound.iter().map(|_| script()).collect();
+        let mut lanes = MixLanes::new(0);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        for tick in 1..=100_u64 {
+            let start = (tick - 1) * 100_000;
+            if tick == 40 {
+                for (index, player) in players.iter().enumerate() {
+                    let pid = PLAYER | (3 + index as u32);
+                    assert!(lanes.adopt(opened(pid, player), start).is_ok());
+                }
+                lanes.switch_at_once();
+            }
+            if tick < 40 {
+                lanes.select(1, false, ENDPOINT, PLAYER);
+            } else {
+                lanes.select(1, false, 0, ENDPOINT);
+            }
+            own.borrow_mut().packets.push((start, 480, 0.5));
+            endpoint.borrow_mut().packets.push((start, 480, 0.25));
+            if tick >= 40 {
+                for (player, first) in players.iter().zip(first_sound) {
+                    let value = if first.is_some_and(|first| tick >= first) {
+                        0.125
+                    } else {
+                        0.0
+                    };
+                    player.borrow_mut().packets.push((start, 480, value));
+                }
+            }
+            lanes
+                .read(
+                    tick * 100_000,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        (mixed, lanes.settled())
+    }
+
+    // covers: S508
+    #[test]
+    fn a_switch_to_streams_that_never_sound_moves_after_100_ms() {
+        let (mixed, settled) = switch_to_players_taken_in(&[None, None]);
+        assert!((mixed[45 * 480] - 0.25).abs() < 1e-6, "held 60 ms in");
+        assert!(settled, "held for good");
+        assert!(mixed[60 * 480..].iter().all(|&v| v == 0.0), "the players");
+    }
+
+    // covers: S508
+    #[test]
+    fn a_switch_to_several_streams_ends_its_wait_when_one_sounds() {
+        let (mixed, settled) = switch_to_players_taken_in(&[None, Some(43), None]);
+        assert!(
+            (mixed[41 * 480] - 0.25).abs() < 1e-6,
+            "held before the sound"
+        );
+        assert!(
+            mixed[47 * 480..].iter().all(|&v| (v - 0.125).abs() < 1e-6),
+            "moved before the 100 ms cap"
+        );
+        assert!(settled);
     }
 
     // covers: S480
