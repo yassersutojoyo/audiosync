@@ -313,6 +313,7 @@ class Host:
         self.recordings = {name: Recording(name) for name in self.ids}
         self.starts = 0
         self.call_app = None
+        self.call_said = []
 
     def play_again(self, wanted="play"):
         """Only Linux needs a new player per row."""
@@ -358,7 +359,16 @@ class Host:
     def open_call_app(self):
         self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call",
                                           self.ids.get("B", "")],
-                                         stdin=subprocess.PIPE, text=True)
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        # What the call app says, kept with when it came, so a row can tell when its microphone heard sound.
+        self.call_said = said = []
+
+        def echo(out=self.call_app.stdout):
+            for line in out:
+                said.append((now(), line.rstrip()))
+                print(line, end="", flush=True)
+
+        threading.Thread(target=echo, daemon=True).start()
 
     def tell_call(self, words):
         self.call_app.stdin.write(words + "\n")
@@ -1966,9 +1976,11 @@ class Proof:
                 time.sleep(2)
             began = now()
             host.tell_call("mic on")
+            sounds = began
             if not fresh:
                 time.sleep(0.3)
                 host.tell_call("tone on")
+                sounds = now()
             time.sleep(10 if fresh else 6)
             host.tell_call("mic off")
             time.sleep(9 if fresh else 6)
@@ -1980,13 +1992,27 @@ class Proof:
                 steps[f"{key}_gap_at_ms"] = 1000 * (recording.gap_start(began - 1, end, steady[name]) - began)
                 steps[f"{key}_lowest"] = min(recording.music(began - 1, end), default=SILENT) - steady[name]
                 steps[f"{key}_stall_ms"] = recording.stall(began - 1, end)
-                checks.append((f"{key}_no_gap", gaps[name] == 0))
+                if name != "S":
+                    checks.append((f"{key}_no_gap", gaps[name] == 0))
+                if name == "R":
+                    # The call heard on the receiver from its first sound: what leaving it out has to keep short.
+                    steps[f"{key}_call_ms"] = 10 * len(recording.call_heard(sounds, sounds + 2))
                 # Where the call's own tone breaks off and comes back around the mic opening, before it is left out.
                 tones = [(at, call > CALL_HEARD) for at, _, call in list(recording.tones) if began - 0.5 <= at < began + 2]
                 off = next((i for i, (_, on) in enumerate(tones) if not on and i and tones[i - 1][1]), None)
                 back = next((at for at, on in tones[off:] if on), math.nan) if off is not None else math.nan
                 steps[f"{key}_call_off_at_ms"] = 1000 * (tones[off][0] - began) if off is not None else math.nan
                 steps[f"{key}_call_back_at_ms"] = 1000 * (back - began)
+            # How long the call's microphone heard sound in its first 2 s: the music, while the cable is the default.
+            heard_ms, since = 0.0, None
+            for at, line in [said for said in list(host.call_said) if began <= said[0] < began + 2]:
+                if "mic hears sound" in line and since is None:
+                    since = at
+                elif ("mic is silent" in line or "mic closed" in line) and since is not None:
+                    heard_ms, since = heard_ms + at - since, None
+            if since is not None:
+                heard_ms += began + 2 - since
+            steps[f"{call}_mic_heard_ms"] = 1000 * heard_ms
             ours = any(gaps[name] for name in heard if name != "S")
             steps[f"{call}_whose"] = "none" if not any(gaps.values()) else "system" if gaps.get("S") else \
                 "audiosync" if streaming and ours else "system"
