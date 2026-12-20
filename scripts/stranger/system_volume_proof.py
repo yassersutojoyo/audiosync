@@ -2742,6 +2742,8 @@ class Proof:
                  "12q": [[self.gaps_with_a_filtered_microphone_unrecorded_6]],
                  "12h": [[self.gaps_with_a_filtered_microphone_unrecorded], [self.gaps_with_a_filtered_microphone]] * 2,
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
+                 # Row 12g's count, 30 calls a side; with first, as the side without reads the app's log.
+                 "12n": [[self.gaps_in_calls_with_audiosync], [self.gaps_in_calls_without_audiosync]] * 6,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,

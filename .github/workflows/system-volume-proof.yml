@@ -8,6 +8,12 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml -f package_run=<Stranger run id> -f new_rules=true
 #
+# With hole_count, row 12n on four Windows runners counts the calls where the
+# music breaks off, with AudioSync and without it, on that ref's build (v0.9.4:
+# the released installer, whose Skia archive the cache no longer holds).
+#
+#   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main
+#
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
@@ -25,9 +31,12 @@ on:
       rows:
         description: Rows to run, on one machine; all of them when empty
         default: ''
+      hole_count:
+        description: Ref whose build row 12n counts holes on (main, v0.9.4); empty for the rows above
+        default: ''
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}
   cancel-in-progress: true
 
 permissions:
@@ -43,7 +52,7 @@ jobs:
   linux:
     name: Linux, ${{ matrix.system }}
     # A push measures Windows only for now.
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && !inputs.hole_count
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
@@ -114,8 +123,71 @@ jobs:
             system-volume/*.out
           retention-days: 14
 
+  hole-build:
+    name: The installer of ${{ inputs.hole_count }}
+    if: inputs.hole_count
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD: ${{ inputs.hole_count != 'v0.9.4' }}
+      SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.BUILD == 'true' && inputs.hole_count || '' }}
+          persist-credentials: false
+
+      - name: The released 0.9.4
+        if: env.BUILD != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D desktop/target/installer-x64
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  desktop/target/installer-x64/AudioSync-Setup.exe' | sha256sum -c -
+
+      # As stranger.yml builds it.
+      - name: Rust toolchain (1.100.1) and the Skia cache key
+        if: env.BUILD == 'true'
+        id: skia
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+          echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        if: env.BUILD == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Release build and installer
+        if: env.BUILD == 'true'
+        working-directory: desktop
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
+          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
+          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+          bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hole-count-setup
+          path: desktop/target/installer-x64/AudioSync-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    needs: [hole-build]
+    if: ${{ !cancelled() && needs.hole-build.result != 'failure' }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 34
@@ -128,7 +200,7 @@ jobs:
         # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
         include: >-
-          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          ${{ fromJSON(inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
@@ -150,11 +222,18 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: ${{ !inputs.hole_count }}
         with:
           name: stranger-windows-setup
           path: pkg
           run-id: ${{ env.PACKAGE_RUN }}
           github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: inputs.hole_count
+        with:
+          name: hole-count-setup
+          path: pkg
 
       - name: The fake AirPlay receiver
         shell: bash
@@ -200,6 +279,25 @@ jobs:
           name: system-volume-windows-${{ matrix.rows }}-${{ matrix.take }}
           path: system-volume
           retention-days: 14
+
+  hole-count:
+    name: Holes in calls, ${{ inputs.hole_count }}
+    needs: [windows]
+    if: ${{ always() && inputs.hole_count }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: system-volume-windows-12n-*
+          path: takes
+
+      - name: Count
+        run: python3 -I scripts/stranger/hole_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,
