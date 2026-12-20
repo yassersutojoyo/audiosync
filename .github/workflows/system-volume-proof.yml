@@ -11,6 +11,8 @@ name: System volume proof
 # With hole_count, row 12n on four Windows runners counts the calls where the
 # music breaks off, with AudioSync and without it, on that ref's build (v0.9.4:
 # the released installer, whose Skia archive the cache no longer holds).
+# A fifth runner measures AudioSync's CPU and memory with three players (row 12c).
+# Leave new_rules off: the count job is the verdict.
 #
 #   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main
 #
@@ -200,7 +202,7 @@ jobs:
         # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
         include: >-
-          ${{ fromJSON(inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          ${{ fromJSON(inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1},{"rows":"12c","take":5,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
@@ -293,11 +295,14 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          pattern: system-volume-windows-12n-*
+          pattern: system-volume-windows-12[nc]-*
           path: takes
 
+      # The counter's verdict is the job's: red on FAIL, green on PASS.
       - name: Count
-        run: python3 -I scripts/stranger/hole_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
+        run: |
+          set -o pipefail
+          python3 -I scripts/stranger/hole_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,

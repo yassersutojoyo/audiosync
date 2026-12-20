@@ -2179,6 +2179,32 @@ class Proof:
     def gaps_in_calls_without_audiosync(self):
         self.gaps_in_calls(False)
 
+    def cost_with_three_players(self):
+        """AudioSync's CPU, in % of one core, and private memory while it streams the whole system with three
+        players on the default output and no call."""
+        host = self.host
+        self.start_for_a_call()
+        others = [host.second_player(sys.executable) for _ in range(2)]
+        time.sleep(10)
+        pid = host.audiosync_pids()[0]
+
+        def sample():
+            told = subprocess.run(["pwsh", "-NoProfile", "-Command",
+                                   f"$p = Get-Process -Id {pid}; \"$($p.TotalProcessorTime.TotalMilliseconds) "
+                                   f"$($p.PrivateMemorySize64)\""], capture_output=True, text=True, timeout=60).stdout.split()
+            return time.monotonic(), float(told[0]), int(told[1])
+
+        began, cpu_before, _ = sample()
+        time.sleep(30)
+        ended, cpu_after, memory = sample()
+        for other in others:
+            other.kill()
+            other.wait(10)
+        host.end_call_app()
+        self.row(f"12c-cost-three-players-{self.round}", [],
+                 cpu_percent_of_a_core=100 * (cpu_after - cpu_before) / 1000 / (ended - began),
+                 private_mb=memory / 2**20)
+
     def gaps_with_a_filtered_microphone(self):
         self.gaps_in_calls(True, 3, "12h", True)
 
@@ -2770,6 +2796,7 @@ class Proof:
                  "12g": [[self.gaps_in_calls_without_audiosync], [self.gaps_in_calls_with_audiosync]] * 2,
                  # Row 12g's count, 30 calls a side; with first, as the side without reads the app's log.
                  "12n": [[self.gaps_in_calls_with_audiosync], [self.gaps_in_calls_without_audiosync]] * 6,
+                 "12c": [[self.cost_with_three_players]] * 3,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
