@@ -298,11 +298,13 @@ jobs:
           ref: ${{ inputs.hole_count }}
           persist-credentials: false
 
-      # As stranger.yml builds it.
+      # As stranger.yml builds it; v0.9.4 is the released package, with the stand-in built from its tag.
       - name: Release build, the package and the stand-in tray host
         working-directory: desktop
         env:
           AUDIOSYNC_RELEASE_BUILD: '1'
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ inputs.hole_count == 'v0.9.4' }}
         run: |
           rustup toolchain install 1.100.1 --profile minimal
           rustup default 1.100.1
@@ -310,8 +312,13 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
             libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
-          cargo build --locked --release
           cargo build --locked --release --example sni_watcher_stub
+          if [ "$RELEASED" = true ]; then
+            gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D ../dist
+            echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  ../dist/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+            exit 0
+          fi
+          cargo build --locked --release
           python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
           version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
           mkdir -p ../dist
