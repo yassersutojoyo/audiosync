@@ -65,6 +65,9 @@ pub enum OnLoad {
     /// No reply; the connection drops, as on a device whose network went
     /// away during the `LOAD`.
     Drop,
+    /// The device starts a new media session for the `LOAD`, then the
+    /// connection drops before any reply.
+    DropAfterStart,
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
@@ -839,6 +842,11 @@ impl Device {
             return Vec::new();
         }
         if on_load == OnLoad::Drop {
+            let _ = self.commands.send(Command::DropConnection);
+            return Vec::new();
+        }
+        if on_load == OnLoad::DropAfterStart {
+            self.media_session += 1;
             let _ = self.commands.send(Command::DropConnection);
             return Vec::new();
         }
