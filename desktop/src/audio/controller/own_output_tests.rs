@@ -106,7 +106,7 @@ impl World {
     fn knows_app(&mut self, pid: u32, exe: &str) -> app_fakes::Shared<app_fakes::Fake> {
         self.stops();
         self.backend.add_app(pid, exe);
-        let calls = app_fakes::Calls::default();
+        let calls = Arc::clone(&self.calls);
         let known = [app_fakes::process(pid, exe)];
         let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
             &calls, &known,
@@ -609,6 +609,65 @@ fn a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays
         world.has_given_way();
         world.call_is_left_out(&apps, &render_interface(SPEAKERS));
     }
+}
+
+/// Sent there after the move, it had followed the default onto the cable, and
+/// the other speakers played it for a moment.
+// covers: S162, S486
+#[test]
+fn a_call_is_sent_to_its_output_before_the_default_moves_for_the_first_speaker() {
+    let mut world = World::new();
+    let apps = world.with_call_app();
+    world.call_is(true);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.calls.borrow_mut().clear();
+    world.passes(L);
+    world.has_given_way();
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+    assert_in_order(
+        &world.calls.borrow(),
+        &[
+            "set call.exe console",
+            "set call.exe multimedia",
+            "set Console",
+            "set Multimedia",
+        ],
+    );
+}
+
+/// Nothing left it out yet: the default moves before the capture opens.
+// covers: S469, S485, S486
+#[test]
+fn a_call_that_runs_as_the_stream_starts_is_sent_to_its_output_before_the_default_moves() {
+    let mut world = World::new();
+    let apps = world.knows_app(CALL_PID, "call.exe");
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    world.backend.play_on(CALL_PID, SPEAKERS);
+    world.backend.listen(CALL_PID, true);
+    world.calls.borrow_mut().clear();
+    world.backend.start(&SourceId::WholeSystem).unwrap();
+    assert_eq!(world.console().as_deref(), Some(CABLE));
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+    let order = ["set call.exe console", "set Console"];
+    assert_in_order(&world.calls.borrow(), &order);
+}
+
+// covers: S162, S487
+#[test]
+fn on_linux_a_call_is_pointed_at_its_output_before_the_default_moves() {
+    let mut world = World::new();
+    world.backend.point_streams();
+    world.backend.add_app(CALL_PID, "call");
+    world.backend.play_on(CALL_PID, SPEAKERS);
+    world.call_is(true);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.calls.borrow_mut().clear();
+    world.backend.log_captures_to(&world.calls);
+    world.passes(L);
+    world.has_given_way();
+    assert_in_order(&world.calls.borrow(), &["point 2100 Some", "set Console"]);
 }
 
 /// The music's own streams carry it from the click on, wherever the call

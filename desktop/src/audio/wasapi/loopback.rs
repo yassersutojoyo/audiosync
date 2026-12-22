@@ -114,6 +114,9 @@ pub struct LoopbackCapture {
     mix: Option<Arc<MixShare>>,
     /// The apps a mix should capture.
     mix_pids: Vec<u32>,
+    /// The apps on the endpoint captured whose own streams are to be open
+    /// before a call needs them (S480).
+    ready: Vec<u32>,
     /// How Windows accepted to deliver the capture.
     setup: CaptureAttempt,
     /// What the log calls the capture when it fails.
@@ -187,7 +190,9 @@ impl CaptureHandle for LoopbackCapture {
         let mut plan = vec![mix.own, key];
         plan.extend(&route.apps);
         let players = route.players.as_deref();
-        plan.extend(players.into_iter().flatten().map(|pid| PLAYER_KEY | pid));
+        let ready = plan.len() + self.ready.len() <= MAX_MIX_APPS;
+        let open = players.unwrap_or(if ready { &self.ready } else { &[] });
+        plan.extend(open.iter().map(|pid| PLAYER_KEY | pid));
         // The mix leaves the players' own streams before a plan without them
         // comes, and goes to them only once it has read the plan that has them.
         if players.is_none() {
@@ -200,9 +205,7 @@ impl CaptureHandle for LoopbackCapture {
         } else {
             mix.retry_missing(&plan);
         }
-        if players.is_some() {
-            mix.players.store(mix.plan.version(), Ordering::Release);
-        }
+        mix.ask_players(players.is_some());
         mix.selected.store(ALL_BUT_OWN, Ordering::Release);
     }
 
@@ -210,6 +213,10 @@ impl CaptureHandle for LoopbackCapture {
         if let Some(mix) = &self.mix {
             mix.app_left_out.store(!pids.is_empty(), Ordering::Relaxed);
         }
+    }
+
+    fn make_ready(&mut self, players: &[u32]) {
+        self.ready = players.to_vec();
     }
 
     fn format_changed(&mut self) {
@@ -370,6 +377,7 @@ pub(super) fn start(
         watch_refused,
         mix,
         mix_pids,
+        ready: Vec::new(),
         setup,
         call,
         input,
@@ -1493,12 +1501,23 @@ struct MixShare<S = LoopbackLane> {
     /// the endpoint's apps' own process loopback instead of the endpoint's;
     /// 0 while it isn't.
     players: AtomicU64,
+    /// The version of a plan that only keeps those open, unheard.
+    kept: AtomicU64,
     /// The endpoint loopback's key and render endpoint; only the backend
     /// and the opener take the lock.
     endpoint: Mutex<Option<(u32, String)>>,
 }
 
 impl<S> MixShare<S> {
+    /// Has the endpoint's apps heard from their own process loopbacks in the
+    /// plan last set when `asked`, else has it only keep those open.
+    fn ask_players(&self, asked: bool) {
+        let version = self.plan.version();
+        let (kept, players) = if asked { (0, version) } else { (version, 0) };
+        self.kept.store(kept, Ordering::Release);
+        self.players.store(players, Ordering::Release);
+    }
+
     /// Has the process loopbacks opened again whose last try failed.
     fn retry_reopen(&self) {
         if self.reopen_failed.swap(false, Ordering::AcqRel) {
@@ -1562,6 +1581,7 @@ impl<S> MixShare<S> {
             reopen_failed: AtomicBool::new(false),
             app_left_out: AtomicBool::new(false),
             players: AtomicU64::new(0),
+            kept: AtomicU64::new(0),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
             held: MixPlan::default(),
@@ -1956,8 +1976,9 @@ fn select_side<S: LaneStream>(
     if left_out && lanes.hears_alone() {
         leave = Leave::Now;
     } else if left_out && !*on_players {
-        // A plan with players none ask for is about to be replaced.
-        let players = from != 0 || planned.iter().any(|&key| key & PLAYER_KEY != 0);
+        // A plan with players none ask for, nor keep open, is about to be replaced.
+        let kept = share.kept.load(Ordering::Acquire) == seen;
+        let players = from != 0 || !kept && planned.iter().any(|&key| key & PLAYER_KEY != 0);
         if players || opens(lanes, ENDPOINT_KEY) {
             leave = Leave::Hold;
         }
@@ -2485,6 +2506,7 @@ mod tests {
             watch_refused: None,
             mix: Some(Arc::clone(&share)),
             mix_pids: Vec::new(),
+            ready: Vec::new(),
             setup: CAPTURE_ATTEMPTS[0],
             call: "process loopback capture",
             input: false,
@@ -3141,10 +3163,7 @@ mod tests {
                 share.players.store(0, Ordering::Release);
             }
             share.plan.set(keys);
-            if players {
-                let version = share.plan.version();
-                share.players.store(version, Ordering::Release);
-            }
+            share.ask_players(players);
         }
 
         /// The loudest sample of each of the next `wakes`, and how many of
@@ -3213,6 +3232,84 @@ mod tests {
         loudest.extend(mix.mixes(40).0);
         assert!(no_call(&loudest), "{loudest:?}");
         assert_eq!(mix.mixes(10).1, 0, "the player's own");
+    }
+
+    /// The call sounds 20 ms after its app is left out, and a stream opens
+    /// in 50 ms.
+    // covers: S480, S485
+    #[test]
+    fn a_call_that_sounds_as_soon_as_its_app_is_left_out_stays_out() {
+        fn route(players: Option<Vec<u32>>) -> SystemRoute {
+            SystemRoute {
+                endpoint: "the default output".to_owned(),
+                apps: Vec::new(),
+                players,
+            }
+        }
+        fn plan(capture: &LoopbackCapture) -> Vec<u32> {
+            let mut keys = capture.mix_pids.clone();
+            for key in keys.iter_mut().filter(|key| **key & ENDPOINT_KEY != 0) {
+                *key = CallMix::OLD;
+            }
+            keys
+        }
+        let player = CallMix::PLAYER & !PLAYER_KEY;
+        opened_while(
+            CallMix::OWN,
+            &[CallMix::OWN],
+            0,
+            |_| 0,
+            |capture, _| {
+                let mut mix = CallMix::new(false);
+                mix.share.app_left_out.store(false, Ordering::Relaxed);
+                let endpoint = mix.lanes.find(|key| key == CallMix::OLD).unwrap().1;
+                let endpoint = Rc::clone(&endpoint.level);
+                capture.make_ready(&[player]);
+                capture.route(Some(&route(None)));
+                mix.plans(&plan(capture), false);
+                let ready = plan(capture).contains(&CallMix::PLAYER);
+                if ready {
+                    mix.opens(CallMix::PLAYER, 0.5);
+                }
+                let (loudest, below) = mix.mixes(40);
+                assert!(no_call(&loudest) && below == 0, "the music once");
+
+                mix.share.app_left_out.store(true, Ordering::Relaxed);
+                capture.route(Some(&route(Some(vec![player]))));
+                mix.plans(&plan(capture), true);
+                let (mut loudest, mut below) = mix.mixes(2);
+                endpoint.set(0.75);
+                loudest.extend(mix.mixes(3).0);
+                if !ready {
+                    mix.opens(CallMix::PLAYER, 0.5);
+                }
+                let (later, dip) = mix.mixes(40);
+                loudest.extend(later);
+                below += dip;
+                assert!(no_call(&loudest), "{loudest:?}");
+                assert!(below <= 3 * WAKE_FRAMES / 2, "{below}");
+            },
+        );
+    }
+
+    /// It has listened for over a minute and plays nothing, and an app starts
+    /// on another output.
+    // covers: S480, S485
+    #[test]
+    fn streams_kept_ready_beside_an_app_left_out_keep_no_music_out() {
+        const OTHER: u32 = 303;
+        let mut mix = CallMix::new(true);
+        let endpoint = mix.lanes.find(|key| key == CallMix::OLD).unwrap().1;
+        endpoint.level.set(0.5);
+        let keys = [CallMix::OWN, CallMix::OLD, CallMix::PLAYER, OTHER];
+        mix.plans(&keys, false);
+        mix.opens(OTHER, 0.25);
+        mix.mixes(40);
+        let (loudest, _) = mix.mixes(10);
+        let both = loudest.iter().all(|&sample| (sample - 0.75).abs() < 1e-3);
+        assert!(both, "{loudest:?}");
+        assert_eq!(mix.lanes.heard(ENDPOINT_KEY), Some(CallMix::OLD));
+        assert!(mix.lanes.holds(CallMix::PLAYER));
     }
 
     // covers: S480, S485
@@ -3459,6 +3556,7 @@ mod tests {
             watch_refused: None,
             mix: None,
             mix_pids: Vec::new(),
+            ready: Vec::new(),
             setup: CAPTURE_ATTEMPTS[0],
             call: "process loopback capture",
             input: false,
@@ -3515,6 +3613,7 @@ mod tests {
             watch_refused: None,
             mix: None,
             mix_pids: Vec::new(),
+            ready: Vec::new(),
             setup: CAPTURE_ATTEMPTS[0],
             call: "process loopback capture",
             input: false,

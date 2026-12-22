@@ -11,6 +11,7 @@ use std::time::Instant;
 use audiosync_core::policy::system_volume::{LATE_WRITE, Level, position_db};
 
 use crate::audio::backend::{BackendError, OutputKind};
+use crate::audio::controller::LISTENS_ONLY_AFTER;
 use crate::audio::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, ListingNote, form_factor,
 };
@@ -738,6 +739,32 @@ impl Graph {
         changed
     }
 
+    /// The processes of `left_out` whose call may sound any moment, given
+    /// when each app was first left out, by executable, `None` once it
+    /// played (S487).
+    pub fn awaited_calls(
+        &self,
+        left_out: &[u32],
+        listened_since: &mut BTreeMap<String, Option<Instant>>,
+        now: Instant,
+        processes: &ProcessTable,
+    ) -> Vec<u32> {
+        let mut awaited = left_out.to_vec();
+        awaited.retain(|&pid| {
+            processes.get(pid).is_some_and(|app| {
+                let since = listened_since.entry(app.executable.clone());
+                let since = since.or_insert(Some(now));
+                if !self.plays_nowhere(pid, processes) {
+                    *since = None;
+                }
+                since.is_none_or(|since| {
+                    now.duration_since(since).as_secs_f64() < LISTENS_ONLY_AFTER
+                })
+            })
+        });
+        awaited
+    }
+
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
     /// of them is in the default output or names no other, or an app of
@@ -1021,6 +1048,8 @@ pub fn heard_level(level: f32, loudest: f32) -> Level {
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
     use crate::audio::outputs::{MicKind, reference_output};
     use crate::audio::process::ProcessEntry;
@@ -1650,6 +1679,26 @@ mod tests {
         let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
         let links = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
         assert!(links.iter().all(|link| link.output_node == 1));
+    }
+
+    /// The next call of the same app, minutes after its first one.
+    // covers: S487, S514
+    #[test]
+    fn an_app_that_played_in_a_call_is_awaited_at_each_later_one() {
+        let (playing, processes) = monitored_graph();
+        let mut silent = playing.clone();
+        silent.remove(22);
+        silent.remove(23);
+        let first = Instant::now();
+        let mut since = BTreeMap::new();
+        let mut awaited = |graph: &Graph, seconds| {
+            let now = first + Duration::from_secs(seconds);
+            graph.awaited_calls(&[60], &mut since, now, &processes)
+        };
+        assert_eq!(awaited(&silent, 0), [60]);
+        assert!(awaited(&silent, 61).is_empty(), "it only listened");
+        awaited(&playing, 62);
+        assert_eq!(awaited(&silent, 600), [60]);
     }
 
     // S473: the default stayed a real sink (the move to AudioSync's own sink

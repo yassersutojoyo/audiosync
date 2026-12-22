@@ -384,7 +384,7 @@ pub fn system_route(
 /// endpoints or more, at the whole mix of one where another tree sounds too
 /// while sounding on another, or silent on all. What they record is captured
 /// already (S480).
-fn relays(audio: &[EndpointAudio], processes: &ProcessTable) -> Vec<u32> {
+pub(super) fn relays(audio: &[EndpointAudio], processes: &ProcessTable) -> Vec<u32> {
     let mut pids: Vec<u32> = audio
         .iter()
         .flat_map(|endpoint| endpoint.active_pids.iter().copied())
