@@ -21,7 +21,7 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
 use super::outputs::OutputSettings;
 use super::routing::DirectPath;
-use super::system_master::{MasterView, RowFold, StoredMaster};
+use super::system_master::{MasterView, StoredMaster};
 
 /// The standby marks and the names of their receivers, by receiver ID (P263).
 pub type StoredStandby = (BTreeMap<String, StandbyMarks>, BTreeMap<String, String>);
@@ -407,6 +407,18 @@ impl AirPlayProblem {
         matches!(
             self,
             AirPlayProblem::TooManyAirPlay2Speakers | AirPlayProblem::PtpOtherNetwork
+        )
+    }
+
+    /// Whether AudioSync keeps trying by itself; otherwise the speaker is
+    /// turned off.
+    pub fn retried(self) -> bool {
+        matches!(
+            self,
+            AirPlayProblem::NotResponding
+                | AirPlayProblem::ConnectionLost
+                | AirPlayProblem::Busy
+                | AirPlayProblem::Refused
         )
     }
 }
@@ -861,9 +873,8 @@ pub enum BackendError {
     /// Windows audio didn't answer in time: opening a device hung (after a
     /// wake, say). Worth another try a little later.
     NotResponding,
-    /// The system's audio service (PipeWire on Linux) isn't running. A
-    /// start fails with it; a session it ends mid-stream is retried, since a
-    /// restart brings it back within seconds (S329, S331).
+    /// The system's audio service (PipeWire on Linux) isn't running, so
+    /// nothing can be captured until the user starts it: not retried.
     #[cfg_attr(
         all(windows, not(test)),
         expect(dead_code, reason = "only the Linux backend reports it")
@@ -1077,10 +1088,6 @@ pub trait AudioBackend {
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
     fn set_stored_master(&mut self, stored: Option<StoredMaster>);
-
-    /// The folds since the last call, for the presets' rows of their outputs
-    /// (S516).
-    fn take_row_folds(&mut self) -> Vec<RowFold>;
 
     /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
     /// that reads only once the app runs: the system's volume never moves.
@@ -1374,12 +1381,6 @@ pub trait AudioBackend {
         None
     }
 
-    /// Whether the default output's and the apps' restore records are still
-    /// unread, so the adapter's saves keep what the file holds (S469, S471).
-    fn records_unread(&self) -> (bool, bool) {
-        (false, false)
-    }
-
     /// The local outputs' remembered and found Windows levels (S472), which
     /// the adapter's own saves keep.
     fn local_volumes(&self) -> super::local_volume::LocalVolumes {
@@ -1389,22 +1390,10 @@ pub trait AudioBackend {
     /// The stored levels of [`AudioBackend::local_volumes`], at launch.
     fn set_local_volumes(&mut self, _stored: super::local_volume::LocalVolumes) {}
 
-    /// The keys of the speakers that aren't new (S503): those met, and those
-    /// with settings of their own. `None` on an install updated from before
-    /// they were kept, where none counts as new (S515).
-    fn met_speakers(&self) -> Option<BTreeSet<String>>;
-
-    /// The stored [`AudioBackend::met_speakers`].
-    fn restore_met_speakers(&mut self, stored: Option<BTreeSet<String>>);
-
     /// Puts Windows' default output back as Windows asks to end the
     /// session; a stream of the whole system runs on without the switch
     /// (S469, S470).
     fn restore_default_output(&mut self) {}
-
-    /// Puts back what a restore record says when the launch's restore
-    /// couldn't read the settings file and it reads now (S212, S469, S471).
-    fn restore_after_late_read(&mut self) {}
 
     /// What a microphone calibration depends on: the session, the outputs
     /// that play, the reference and their hold-backs.

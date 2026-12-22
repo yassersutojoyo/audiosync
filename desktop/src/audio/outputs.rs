@@ -552,7 +552,7 @@ impl OutputPolicy {
     /// What local outputs wait for: L while an AirPlay speaker is chosen,
     /// the Cast speaker's offset while one is on, the longer of the two
     /// when both are; the shorter one is then held back to it too.
-    pub fn network_latency_ms(&self) -> Option<f64> {
+    fn network_latency_ms(&self) -> Option<f64> {
         match (self.airplay_latency_ms(), self.cast_offset_ms()) {
             (Some(airplay), Some(cast)) => Some(airplay.max(cast)),
             (airplay, cast) => airplay.or(cast),

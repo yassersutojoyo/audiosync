@@ -501,6 +501,30 @@ fn steps_move_by_the_step_interval_from_the_reported_level() {
 
 // covers: C69
 #[test]
+fn a_step_interval_above_one_counts_as_missing_and_sends_nothing() {
+    // One arrow press on the Mac takes the sender's step; with a step of 1.5
+    // it sent level 1.0 from 0.4, full volume the user never chose. Windows
+    // reads such a step as missing (`volume_step`), so the sender must too.
+    let start = Instant::now();
+    for step in [1.5, 5.0] {
+        let reported = json!({"level": 0.4, "controlType": "attenuation", "stepInterval": step});
+        let mut channel = running(start, reported);
+        assert_eq!(
+            channel.step_volume(start, true),
+            Err(VolumeError::NoStep),
+            "step {step}"
+        );
+        assert!(
+            !sent(&mut channel)
+                .iter()
+                .any(|(_, _, payload)| payload["type"] == "SET_VOLUME"),
+            "step {step} sent a level"
+        );
+    }
+}
+
+// covers: C69
+#[test]
 fn a_step_before_any_reported_level_builds_only_on_a_level_sent() {
     let start = Instant::now();
     let no_level = json!({"controlType": "attenuation", "stepInterval": 0.05});

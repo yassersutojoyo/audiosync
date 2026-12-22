@@ -529,8 +529,8 @@ impl Speaker {
     /// Whether the speaker lists show it. A virtual output (a loopback
     /// driver, a voice changer, a meeting app's device) is listed only while
     /// Show Virtual Devices is on or while it is turned on. The main window
-    /// also lists one set to auto-connect, in a zone or in a preset, and keeps
-    /// one listed once it was shown (`ListedVirtual` in
+    /// also lists one set to auto-connect or in a zone, and keeps one listed
+    /// once it was shown (`ListedVirtual` in
     /// src/view.rs), so turning it off doesn't remove its row.
     pub fn is_listed(&self, show_virtual: bool) -> bool {
         show_virtual || self.enabled || self.kind != SpeakerKind::Virtual
@@ -1043,10 +1043,7 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            master: preset
-                .held_at()
-                .and(preset.master)
-                .map(|master| master.round() as i32),
+            master: preset.master.map(|master| master.round() as i32),
         })
         .collect();
 }

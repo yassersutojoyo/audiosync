@@ -650,6 +650,40 @@ fn a_level_sent_but_unanswered_goes_to_the_next_channel() {
     assert_eq!(channel.take_unanswered_volume(), Some((7, 0.5)));
 }
 
+// covers: C70, C81
+#[test]
+fn a_drag_back_to_the_reported_level_while_another_waits_goes_to_the_next_channel() {
+    // The device took 0.8 and the channel died before 0.25 reached it. C70
+    // keeps 0.25 awaited while 0.8 waits; dropping it leaves the speaker at
+    // the 0.8 the user dragged away from.
+    let start = Instant::now();
+    let mut channel = running(start);
+    channel.set_volume(start, 0.8).expect("sent");
+    channel
+        .ask_volume(start + VOLUME_INTERVAL, 7, 0.25)
+        .expect("sent");
+    let first = sent(&mut channel)
+        .iter()
+        .find(|(_, _, payload)| payload["volume"]["level"] == json!(0.8))
+        .and_then(|(_, _, payload)| payload["requestId"].as_u64())
+        .expect("0.8 went out");
+    channel.handle(
+        start + VOLUME_INTERVAL,
+        json_message(
+            PLATFORM,
+            SENDER,
+            NS_RECEIVER,
+            json!({"type": "RECEIVER_STATUS", "requestId": first, "status": {"volume": {"level": 0.8}}}),
+        ),
+    );
+    channel.end(EndReason::Silent);
+    let reported_unanswered = events(&mut channel)
+        .iter()
+        .any(|event| matches!(event, Event::VolumeUnanswered { ask: 7, .. }));
+    assert!(!reported_unanswered, "the host awaits ask 7");
+    assert_eq!(channel.take_unanswered_volume(), Some((7, 0.25)));
+}
+
 // covers: C69, C70
 #[test]
 fn the_answer_to_an_older_level_keeps_the_newer_one_unanswered() {

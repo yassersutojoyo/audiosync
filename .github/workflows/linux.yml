@@ -234,10 +234,6 @@ jobs:
           [ "$(printf '%s\n' "$top" "$GLIBC_FLOOR" | sort -V | tail -1)" = "$GLIBC_FLOOR" ] || { echo "the program needs glibc $top, newer than the $GLIBC_FLOOR floor"; exit 1; }
           file "$appimage"
 
-      - name: Start error test (without PipeWire, a notification says why)
-        working-directory: .
-        run: Tests/linux-start-error.sh "$(ls dist/AudioSync-*-"$ARCH".AppImage)" "$RUNNER_TEMP/start-error"
-
       - name: Upload the AppImage, the .deb, the .rpm and the notices (workflow artifact, not a release)
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:

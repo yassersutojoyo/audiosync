@@ -369,25 +369,15 @@ struct Written {
     generation: u64,
     /// The damaged file was kept aside, so later writes needn't again.
     kept_aside: bool,
-    closed: bool,
 }
 
 impl DeviceFile {
-    /// Waits for a write in progress and drops every later one, so a stopped
-    /// server never writes over what the next one saved.
-    pub fn close(&self) {
-        self.written
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .closed = true;
-    }
-
     pub fn save(&self, snapshot: Snapshot) -> io::Result<()> {
         let Some(path) = snapshot.path.as_deref() else {
             return Ok(());
         };
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-        if written.closed || snapshot.generation <= written.generation {
+        if snapshot.generation <= written.generation {
             return Ok(());
         }
         if let Some(bytes) = snapshot.keep_first.as_deref()
@@ -949,7 +939,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-pub(crate) mod tests {
+mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -1311,7 +1301,7 @@ pub(crate) mod tests {
         parent.join(pid)
     }
 
-    pub(crate) fn scratch(name: &str) -> PathBuf {
+    fn scratch(name: &str) -> PathBuf {
         let dir = process_folder(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("target")

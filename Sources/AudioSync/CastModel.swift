@@ -862,7 +862,6 @@ struct CastModel {
             listedUnder = listedUnder.filter { $0.value != id }
             devices.removeValue(forKey: id)
             offsets.removeValue(forKey: id)
-            if savedOn == id { savedOn = nil }
         }
         return address
     }
@@ -874,9 +873,6 @@ struct CastModel {
         for text in texts { foundIDs[text] = nil }
         return texts
     }
-
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -913,11 +909,9 @@ struct CastModel {
         return letGo
     }
 
-    /// The user turns `id` off, or lets go of it while it waits to come back
-    /// on (C112). Returns whether it was on.
+    /// The user turns `id` off. Returns whether it was on.
     @discardableResult
     mutating func turnOff(_ id: String) -> Bool {
-        if savedOn == id { savedOn = nil }
         guard enabled == id else { return false }
         enabled = nil
         return true

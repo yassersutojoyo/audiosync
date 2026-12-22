@@ -148,7 +148,7 @@ jobs:
             scripts/stranger/linux_receiver.sh start "$WORK" airplay/target/release/examples/stranger_rx --latency-not-added
           fi
 
-      - name: Install, launch, stream, and uninstall while it streams
+      - name: Install, launch, stream, quit and uninstall
         run: |
           stub=$PWD/desktop/target/release/examples/sni_watcher_stub
           if [ "$DISTRO" = ubuntu ]; then
