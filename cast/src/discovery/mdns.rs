@@ -63,6 +63,9 @@ pub struct MdnsBrowser {
     /// per `id`, the first as in C116; only their removals are held, so
     /// made-up instances can't crowd out a real one's (C134).
     resolved: Vec<(String, DeviceId)>,
+    /// The latest record of another instance naming an `id` above, one per
+    /// `id`: it takes the place of the first one once that goes (C116).
+    others: Vec<(ServiceRecord, DeviceId)>,
     /// Removed instances, the [`HOLD_LIMIT`] of each and when its removal is
     /// due: `None` until the fresh query for it goes out.
     leaving: Vec<(String, Instant, Option<Instant>)>,
@@ -96,6 +99,7 @@ impl MdnsBrowser {
                 daemon: Some(daemon),
                 dead: false,
                 resolved: Vec::new(),
+                others: Vec::new(),
                 leaving: Vec::new(),
                 queried: None,
                 query_due: false,
@@ -116,6 +120,7 @@ impl MdnsBrowser {
             daemon: None,
             dead: false,
             resolved: Vec::new(),
+            others: Vec::new(),
             leaving: Vec::new(),
             queried: None,
             query_due: false,
@@ -148,17 +153,28 @@ impl MdnsBrowser {
                 Some(BrowseEvent::Resolved(record)) => {
                     self.leaving
                         .retain(|(name, ..)| !name.eq_ignore_ascii_case(&record.fullname));
-                    if let Ok(device) = CastDevice::from_record(&record)
-                        && self.resolved.len() < MAX_DEVICES
-                        && !(self.resolved.iter()).any(|(name, id)| {
+                    self.forget_other(&record.fullname);
+                    if let Ok(device) = CastDevice::from_record(&record) {
+                        let known = (self.resolved.iter()).find(|(name, id)| {
                             *id == device.id || name.eq_ignore_ascii_case(&record.fullname)
-                        })
-                    {
-                        self.resolved.push((record.fullname.clone(), device.id));
+                        });
+                        match known {
+                            None if self.resolved.len() < MAX_DEVICES => {
+                                self.resolved.push((record.fullname.clone(), device.id));
+                            }
+                            Some((name, id))
+                                if *id == device.id
+                                    && !name.eq_ignore_ascii_case(&record.fullname) =>
+                            {
+                                self.others.retain(|(_, id)| *id != device.id);
+                                self.others.push((record.clone(), device.id));
+                            }
+                            _ => {}
+                        }
                     }
                     return Some(BrowseEvent::Resolved(record));
                 }
-                None => {}
+                Some(BrowseEvent::Renamed { .. }) | None => {}
             }
         }
         if std::mem::take(&mut self.query_due) {
@@ -181,9 +197,26 @@ impl MdnsBrowser {
 
     fn report(&mut self, index: usize) -> BrowseEvent {
         let (fullname, ..) = self.leaving.remove(index);
+        for (name, id) in &mut self.resolved {
+            if name.eq_ignore_ascii_case(&fullname)
+                && let Some(other) = self.others.iter().position(|(_, other)| other == id)
+            {
+                let (record, _) = self.others.remove(other);
+                name.clone_from(&record.fullname);
+                return BrowseEvent::Renamed {
+                    from: fullname,
+                    record,
+                };
+            }
+        }
         self.resolved
             .retain(|(name, _)| !name.eq_ignore_ascii_case(&fullname));
         BrowseEvent::Removed { fullname }
+    }
+
+    fn forget_other(&mut self, fullname: &str) {
+        self.others
+            .retain(|(other, _)| !other.fullname.eq_ignore_ascii_case(fullname));
     }
 
     fn next_event(&mut self) -> Option<ServiceEvent> {
@@ -220,6 +253,7 @@ impl MdnsBrowser {
     /// One for an instance not resolved, or already held, is dropped. Within
     /// [`QUERY_GAP`] of a query the daemon's repeats of it cover the wait.
     fn leave(&mut self, fullname: String, now: Instant) {
+        self.forget_other(&fullname);
         if !self.is_resolved(&fullname)
             || (self.leaving.iter()).any(|(name, ..)| name.eq_ignore_ascii_case(&fullname))
         {

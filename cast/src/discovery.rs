@@ -34,6 +34,12 @@ pub struct ServiceRecord {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BrowseEvent {
     Resolved(ServiceRecord),
+    /// The instance's records went away, and the device is announced under
+    /// another instance name, as after a rename (C116).
+    Renamed {
+        from: String,
+        record: ServiceRecord,
+    },
     /// The instance's records expired or a goodbye arrived (C17).
     Removed {
         fullname: String,
@@ -603,6 +609,15 @@ impl DeviceList {
                 Ok(device) => self.resolved(device),
                 Err(skipped) => ListEvent::Skipped(skipped),
             },
+            BrowseEvent::Renamed { from, record } => {
+                if let Some(known) = (self.entries.iter_mut())
+                    .filter_map(|entry| entry.device.as_mut())
+                    .find(|known| known.instance.eq_ignore_ascii_case(&from))
+                {
+                    known.instance.clone_from(&record.fullname);
+                }
+                self.apply(BrowseEvent::Resolved(record))
+            }
             BrowseEvent::Removed { fullname } => self.removed(&fullname),
         }
     }
@@ -612,7 +627,10 @@ impl DeviceList {
         let key = DeviceKey::Id(id);
         let fresh = device.socket_addresses();
         let listed = self.entries.iter().position(|entry| entry.key == key);
-        if (listed.and_then(|index| self.entries[index].device.as_ref()))
+        // One whose records went away takes any instance of its `id`.
+        if (listed.map(|index| &self.entries[index]))
+            .filter(|entry| entry.online)
+            .and_then(|entry| entry.device.as_ref())
             .is_some_and(|known| !known.instance.eq_ignore_ascii_case(&device.instance))
         {
             return ListEvent::Skipped(Skipped::OtherInstance);

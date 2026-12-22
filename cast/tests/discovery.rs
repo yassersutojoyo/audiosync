@@ -1138,30 +1138,75 @@ fn a_record_from_another_instance_never_moves_a_listed_device() {
     );
 }
 
-// covers: C116
+// covers: C18, C116
 #[test]
-fn a_record_naming_a_manual_address_adds_none_of_its_other_addresses() {
+fn a_device_added_by_address_is_where_its_records_say_then_where_it_worked_then_where_typed() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let moved = |addresses: Vec<IpAddr>| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses,
+            ..record(
+                "A._googlecast._tcp.local.",
+                8009,
+                &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+            )
+        })
+    };
+    let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
     let mut list = DeviceList::new();
-    let typed = SocketAddr::new(v4(10), 8009);
-    list.add_manual(typed);
-    let posing = ServiceRecord {
-        addresses: vec![v4(10), v4(66)],
-        ..record(
-            "A._googlecast._tcp.local.",
-            8009,
-            &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
-        )
-    };
-    list.apply(BrowseEvent::Resolved(posing.clone()));
+    list.add_manual(at(10));
+    list.apply(moved(vec![v4(9), v4(10)]));
+    assert_eq!(list.entries()[0].addresses, [at(10), at(9)]);
+    list.apply(moved(vec![v4(11)]));
+    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
+    list.remember_address(key, at(11));
+    list.apply(moved(vec![v4(12)]));
+    list.remember_address(key, at(11));
+    assert_eq!(list.entries()[0].addresses, [at(12), at(11), at(10)]);
+
+    assert_eq!(
+        list.add_manual(at(10)),
+        ListEvent::Updated(key),
+        "the typed address still names it"
+    );
     assert_eq!(list.entries().len(), 1);
-    assert_eq!(list.entries()[0].addresses, [typed]);
-    let moved = ServiceRecord {
-        addresses: vec![v4(66)],
-        ..posing
+
+    list.set_in_session(key, true);
+    list.apply(BrowseEvent::Removed {
+        fullname: "A._googlecast._tcp.local.".to_owned(),
+    });
+    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
+}
+
+// Both typed addresses are old by the time the speaker moves once more.
+// covers: C16, C18
+#[test]
+fn a_device_typed_at_two_addresses_stays_one_row_when_it_moves_again() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let moved = |last: u8| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses: vec![v4(last)],
+            ..record(
+                "A._googlecast._tcp.local.",
+                8009,
+                &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+            )
+        })
     };
-    list.apply(BrowseEvent::Resolved(moved));
-    assert_eq!(list.entries().len(), 1);
-    assert_eq!(list.entries()[0].addresses, [typed], "nor a later record");
+    let mut list = DeviceList::new();
+    list.add_manual(at(10));
+    list.apply(moved(10));
+    list.add_manual(at(11));
+    for last in [11, 12] {
+        list.apply(moved(last));
+        list.add_manual(at(10));
+        list.add_manual(at(11));
+        assert_eq!(list.entries().len(), 1, "at {last}");
+        assert_eq!(list.entries()[0].addresses[0], at(last));
+    }
+    list.remove_manual(at(10));
+    list.remove_manual(at(11));
+    assert_eq!(list.entries()[0].addresses, [at(12)]);
 }
 
 // The user takes back the address of a speaker that has moved to another

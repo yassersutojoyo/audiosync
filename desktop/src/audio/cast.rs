@@ -5345,6 +5345,43 @@ pub mod tests {
         }
     }
 
+    // covers: C18, S341
+    #[test]
+    fn a_speaker_added_by_address_keeps_its_one_row_and_plays_where_it_moved_to() {
+        let typed = Ipv4Addr::new(192, 0, 2, 20);
+        let moved = Ipv4Addr::new(192, 0, 2, 21);
+        for listed_first in [false, true] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            if listed_first {
+                fake.announce_at(KITCHEN, "Kitchen", DEVICE_PORT, typed);
+                cast.poll();
+            }
+            cast.add_address(address("192.0.2.20"));
+            fake.announce_at(KITCHEN, "Kitchen", DEVICE_PORT, typed);
+            fake.announce_at(KITCHEN, "Kitchen", DEVICE_PORT, moved);
+            cast.poll();
+            let one_row = |cast: &CastSpeakers, when: &str| {
+                let rows = cast.speakers();
+                assert_eq!(rows.len(), 1, "{when}: {rows:?}");
+                assert_eq!(rows[0].id, KITCHEN, "{when}");
+                assert_eq!(rows[0].address.as_deref(), Some("192.0.2.20"), "{when}");
+            };
+            one_row(&cast, "moved");
+
+            cast.set_streaming(true);
+            assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
+            let at = |ip: Ipv4Addr| SocketAddr::from((ip, DEVICE_PORT));
+            assert_eq!(fake.state().targets, [vec![at(moved), at(typed)]]);
+
+            assert_eq!(cast.set_enabled(KITCHEN, false), Ok(()));
+            fake.withdraw(KITCHEN, "Kitchen");
+            cast.poll();
+            one_row(&cast, "out of the browse");
+        }
+    }
+
     // covers: C18, C90, S341
     #[test]
     fn a_session_at_a_typed_address_follows_the_records_that_come_back_and_frees_its_row() {
