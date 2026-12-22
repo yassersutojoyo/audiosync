@@ -216,6 +216,20 @@ pub struct Arrival {
     /// The output's own row, 0 to 100, when it was ever heard through it;
     /// none for one met for the first time or that only played direct.
     pub row: Option<f64>,
+    /// [`turned_down`] while the fold waited: the others come in that much
+    /// lower.
+    pub fell_db: f64,
+}
+
+/// How far the user turned the output down, in dB at or below 0, from
+/// `began`, its level as the fold began to wait (S502). Turning it up is the
+/// computer's own, and at position 0 the others are silent anyway.
+pub fn turned_down(began: Level, now: Level) -> f64 {
+    if began.is_zero() || now.is_zero() {
+        0.0
+    } else {
+        (now.db - began.db).min(0.0)
+    }
 }
 
 /// A volume for the host to write.
@@ -322,7 +336,7 @@ impl Arrival {
     /// level above position 0 isn't a finite dB: no offset fits one.
     pub fn settle(&self, read_back: Option<Level>) -> Option<Settled> {
         let level = read_back.unwrap_or(self.found);
-        let gain = self.gain_db();
+        let gain = self.gain_db().map(|gain| gain + self.fell_db);
         let at = |gain: f64, db: f64| Offset {
             k_db: gain - db,
             anchor_db: db,
@@ -368,7 +382,7 @@ impl Arrival {
             gain_db: match self.before {
                 Before::FreshInstall => f64::NEG_INFINITY,
                 Before::Update { .. } => gain.unwrap_or(f64::NEG_INFINITY),
-                Before::Same(saved) | Before::Changed(saved) => saved.gain_db,
+                Before::Same(saved) | Before::Changed(saved) => saved.gain_db + self.fell_db,
             },
             ..SavedMaster::default()
         };
@@ -388,22 +402,6 @@ impl Arrival {
                 Notice::None
             },
         })
-    }
-
-    /// The output's row once its volume reads `now`, with the row at `row` and
-    /// the volume at `last` until then (S502). One the user set since goes on
-    /// from there by what the volume moved, and nobody hears a difference.
-    pub fn moved_row(&self, row: f64, last: Level, now: Level) -> f64 {
-        let given = |level| self.settle(Some(level)).and_then(|settled| settled.row);
-        if given(last) == Some(row) {
-            return given(now).unwrap_or(row);
-        }
-        let fell_db = last.db - now.db;
-        if last.is_zero() || now.is_zero() || fell_db == 0.0 || !fell_db.is_finite() {
-            row
-        } else {
-            master_for_gain(position_db(row) + fell_db)
-        }
     }
 
     /// The row a preset keeps for this output, `row` before (S516): above it

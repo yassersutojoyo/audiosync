@@ -1396,6 +1396,7 @@ typedef struct AscMasterArrival {
     bool folded;           /* the output was settled before */
     bool has_row;          /* it was ever heard through its own row; false when first met or only played direct */
     double row;            /* that row, 0 to 100 */
+    double fell_db;        /* from asc_master_turned_down while the fold waited, else 0: the others come in that much lower */
 } AscMasterArrival;
 
 /* A volume for the host to write, when `writes`. */
@@ -1431,6 +1432,10 @@ double asc_master_position_db(double position);
 /* The master position, 0 to 100, that gives min(0, gain_db), for a change away from SYSTEM_VOLUME. */
 double asc_master_for_gain(double gain_db);
 
+/* How far the user turned the output down, in dB at or below 0, from `began`, its level as a fold began to
+   wait for the first speaker; 0 at position 0 and for a raise. */
+double asc_master_turned_down(AscMasterLevel began, AscMasterLevel now);
+
 /* What to lower the arriving output to before asc_master_settle. Never raises it. */
 AscMasterWrite asc_master_lower(AscMasterArrival from);
 
@@ -1439,10 +1444,6 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
-
-/* The output's row once its volume reads `now`, with the row at `row` and the volume at `last` until then (S502): one
-   the user set since moves by what the volume moved, so the output stays as loud. */
-double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
 
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
    output's volume as read back, and `row` itself at volume 0. */
@@ -2623,7 +2624,7 @@ typedef struct AscCastDevice {
  * it or its destroy.
  */
 typedef struct AscCastMember {
-    const char *id;   /* the listed device it is, as AscCastDevice.id; "" when none matches: show the name alone */
+    const char *id;   /* its device id, written as AscCastDevice.id, listed or not; "" when it has none that reads */
     const char *name; /* the name the group gives it, "" when none */
 } AscCastMember;
 

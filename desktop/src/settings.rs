@@ -2157,7 +2157,6 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         settings = settings
             .with_zones_migrated()
             .with_presets_migrated()
-            .with_left_zones_read()
             .with_presets_folded();
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
@@ -4469,69 +4468,6 @@ mod tests {
         assert!(DefaultRecordFile(None).save(None).is_err());
     }
 
-    /// The fold of speakers at row 80 at the first start after the update from
-    /// master 50.
-    fn speakers_fold() -> RowFold {
-        let arrival = Arrival {
-            before: Before::Update { master: 50.0 },
-            found: Level {
-                position: 0.7,
-                db: 0.0,
-            },
-            muted: false,
-            lowest_db: -65.0,
-            folded: false,
-            row: Some(80.0),
-        };
-        let Some(Lower::To(db)) = arrival.lower() else {
-            panic!("it is lowered");
-        };
-        RowFold {
-            output: "speakers".to_owned(),
-            arrival,
-            read_back: Some(Level { position: 0.4, db }),
-        }
-    }
-
-    // covers: S502, S516, S521
-    #[test]
-    fn a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left() {
-        let path = test_dir("settings-fold-zone").join(FILE_NAME);
-        let file = SettingsFile::at(path.clone());
-        let settings = Settings {
-            master_volume: 50.0,
-            system_master: None,
-            speaker_zones_migrated: true,
-            speaker_zones: vec![SavedZone {
-                id: "zone:1".to_owned(),
-                name: "Downstairs".to_owned(),
-                volume: 50.0,
-                ..SavedZone::default()
-            }],
-            speaker_presets_migrated: true,
-            speaker_presets: vec![SavedPreset {
-                master_volume: Some(25.0),
-                zones: vec![SavedPresetZone {
-                    id: "zone:1".to_owned(),
-                    volume: 50.0,
-                }],
-                members: vec![SavedPresetMember {
-                    key: "lc:desk".to_owned(),
-                    volume: Some(150.0),
-                }],
-                ..every_field().speaker_presets[0].clone()
-            }],
-            ..Settings::default()
-        };
-        file.save(&settings).expect("saved");
-        let master = StoredMaster::default();
-        fold_saver(Some(path))(&master, 100.0, &speakers_fold()).expect("written");
-        let row = file.load().0.speaker_presets[0].members[0].volume;
-        let row = row.expect("it has one");
-        // 150 in the zone at 50 is 75, and half the old master is left of it.
-        assert!((row - 37.5).abs() < 1e-9, "{row}");
-    }
-
     // covers: S502, S516
     #[test]
     fn a_fold_is_saved_into_the_settings_file_with_the_row() {
@@ -4557,7 +4493,24 @@ mod tests {
             in_app: Some(45.0),
             ..StoredMaster::default()
         };
-        let fold = speakers_fold();
+        let level = |position, db| Level { position, db };
+        let arrival = Arrival {
+            before: Before::Update { master: 50.0 },
+            found: level(0.7, 0.0),
+            muted: false,
+            lowest_db: -65.0,
+            folded: false,
+            row: Some(80.0),
+            fell_db: 0.0,
+        };
+        let Some(Lower::To(target)) = arrival.lower() else {
+            panic!("it is lowered");
+        };
+        let fold = RowFold {
+            output: "speakers".to_owned(),
+            arrival,
+            read_back: Some(level(0.4, target)),
+        };
         fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
         assert_eq!(read.system_master.as_ref(), Some(&master));
@@ -4572,10 +4525,7 @@ mod tests {
         // Lowered to 0, no offset carries the old master.
         file.save(&settings).expect("saved");
         let silent = RowFold {
-            read_back: Some(Level {
-                position: 0.0,
-                db: -65.0,
-            }),
+            read_back: Some(level(0.0, -65.0)),
             ..fold.clone()
         };
         fold_saver(Some(path))(&StoredMaster::default(), 100.0, &silent).expect("written");

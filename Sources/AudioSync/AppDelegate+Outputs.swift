@@ -132,6 +132,7 @@ extension AppDelegate {
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
         ownOutput.update(present: speakerCanBeHeard, heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
+        systemMaster.joins(speakerCanBeHeard)
         if !ownOutput.silent { systemMaster.silences(false) }
         guard let due = ownOutput.dueAt, due != dueBefore else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }
@@ -192,10 +193,9 @@ extension AppDelegate {
         var host = SystemMaster.Host()
         host.row = { [weak self] uid in self?.heardRow(uid) }
         host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
-        host.foldPresets = { [weak self] uid, fold, moved in
+        host.foldPresets = { [weak self] uid, fold in
             guard let self else { return }
-            let key = SpeakerKey.make(id: uid, airplay: false)
-            self.presets = self.presetFolds.folded(self.presets, key, own: self.localVolume[uid], fold, moved)
+            self.presets = self.presetFolds.folded(self.presets, SpeakerKey.make(id: uid, airplay: false), fold)
         }
         host.foldPresetsWhole = { [weak self] in
             guard let self else { return }

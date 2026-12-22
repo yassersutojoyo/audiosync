@@ -8,10 +8,10 @@ AudioSync is meant to behave the same on macOS, Windows and Linux. This page lis
 - **Windows:** Windows can't mute an app without also silencing the capture. So while AudioSync streams the whole system, it makes a virtual output (a virtual cable, for example) Windows' default and puts your default back when it stops. With one app as the source, it moves only that app. Windows remembers that move and only takes it back while the app is open, so if you close the app before AudioSync, a small AudioSync process with no window or tray icon stays after you quit, also after a restart, until the app is open again and back on its own output. The Mac and Linux need nothing like it, since they never move the source app's output. With no virtual output on the PC, your default output simply gets no copy from AudioSync, since it already plays the original. Windows has no way for an app to create an output without installing a driver, so the x64 installer adds VB-CABLE by VB-Audio as that output, and Fix It on the double-audio notice adds it on a PC the installer didn't reach. The Mac and Linux need no driver for this. If the PC loses power mid-stream, Windows keeps the virtual output as the default, so while AudioSync has moved something it also adds a startup entry that puts your output back at your next sign-in and then removes itself.
 - **Linux:** AudioSync adds its own silent output to PipeWire while it runs and makes it the default while the whole system streams, so no virtual output is needed. That output goes away with AudioSync, so after a power cut PipeWire plays on a real output again without any startup entry.
 
-With every speaker off, all three let the computer play on by itself while AudioSync streams. It does the same as soon as none of the speakers that are on can be heard, because you unplugged the only one, another app holds it or its connection is gone, until one plays again. When its own output goes silent for the first speaker differs:
+With every speaker off, all three let the computer play on by itself while AudioSync streams, until the first speaker you turn on is heard. For an AirPlay speaker that is when its delayed sound arrives. The computer does the same as soon as none of the speakers that are on can be heard, because you unplugged the only one, another app holds it or its connection is gone, until one is heard again. How it goes silent then differs:
 
-- **Mac:** it plays on until the first speaker you turn on is heard, which for an AirPlay speaker is when its delayed sound arrives.
-- **Windows and Linux:** it goes silent the moment you turn the first speaker on, so you hear nothing until that speaker plays or AudioSync says it can't.
+- **Mac:** AudioSync has macOS mute what it captures, so nothing moves.
+- **Windows and Linux:** AudioSync moves the default output, and the apps that play follow it with a gap of about a tenth of a second. An AirPlay speaker plays that gap too, once its delayed sound gets there, so you can hear one short skip shortly after it starts. A call makes the same move and comes straight back, so the caller can have a gap as short as that. AudioSync looks twice a second, so the computer can play on beside a network speaker for up to a second.
 
 ## Switching the output while music plays
 
@@ -43,6 +43,13 @@ An app can take an output for itself alone. AudioSync keeps that speaker switche
 - **Windows:** a notice says the output is in use by another app, also when it's taken while AudioSync already plays to it.
 - **Mac:** the notice shows only when the output is taken before AudioSync starts playing to it. Taken in the middle of a stream, it counts as a speaker that stopped playing: it stays on and is tried again every 10 seconds, with no notice.
 - **Linux:** PipeWire shares an output between apps and never tells AudioSync that one holds it, so this notice doesn't come up. An output PipeWire can't open is tried again and gets the disconnected notice after 30 seconds.
+
+## A speaker that can't start with a preset
+
+When you choose a preset and a speaker it switches on turns out not to work, you get a notice on all three. Where it says so differs.
+
+- **Windows and Linux:** for the first 30 seconds the speaker is added to the preset's own notice, as its name followed by "(Couldn't start)". These still get a notice of their own: an AirPlay speaker that needs a password, a PIN, a code again or AirPlay 2, that didn't accept its pairing or that can't get its timing, and a Google Cast speaker another app took over or that didn't prove it's genuine.
+- **Mac:** every speaker that can't start gets a notice of its own. The preset's notice only names speakers that were left off from the start, such as one that isn't found.
 
 ## Now Playing
 

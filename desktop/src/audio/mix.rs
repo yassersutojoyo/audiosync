@@ -30,9 +30,13 @@ pub const MAX_LAG_FRAMES: usize = SESSION_RATE as usize * 60 / 1000;
 /// What a lead past [`MAX_LAG_FRAMES`] is cut back to.
 const TARGET_LAG_FRAMES: usize = MAX_LAG_FRAMES / 2;
 
-/// How much more data than it plays a lane drops before it is let back in, 100 ms:
-/// the whole buffer of a loopback, all that one wake can bring late (S386).
+/// How much data a lane drops before it is let back in, 100 ms: the whole
+/// buffer of a loopback, all that one wake can bring late (S386).
 const LET_BACK_FRAMES: usize = SESSION_RATE as usize / 10;
+
+/// How many frames a lane plays to make up for one it dropped: at the lag
+/// bound it plays whole packets between one late packet and the next (S386).
+const KEPT_PER_MISSED: usize = 50;
 
 /// How long before the last read a stream that joins may start, 50 ms in 100 ns
 /// units: the lag bound less the packet that follows its first fill whole (S386).
@@ -70,7 +74,8 @@ struct Lane {
     /// was behind: as many of its next frames are dropped, so a late stream
     /// keeps its place in time instead of adding delay.
     owed: usize,
-    /// Frames of data dropped for what it owed, less those kept since.
+    /// Frames of data dropped for what it owed, times [`KEPT_PER_MISSED`],
+    /// less those kept since.
     missed: usize,
     /// Whether its stream is in the mix. A closed lane still hands on what
     /// it holds, but no longer sets the pace.
@@ -128,7 +133,8 @@ impl Lane {
         let frames = stereo.as_chunks::<2>().0;
         let paid = self.pay(frames.len());
         if !filled {
-            self.missed = (self.missed + paid).saturating_sub(frames.len() - paid);
+            self.missed =
+                (self.missed + paid * KEPT_PER_MISSED).saturating_sub(frames.len() - paid);
         }
         for frame in &frames[paid..] {
             let at = (self.start + self.len) % LANE_FRAMES;
@@ -295,7 +301,7 @@ impl StreamMixer {
             self.emit(lead - TARGET_LAG_FRAMES, sink);
             // A lane this keeps silent gives up its place in time to be heard again.
             for lane in self.lanes.iter_mut() {
-                if lane.missed >= LET_BACK_FRAMES {
+                if lane.missed >= LET_BACK_FRAMES * KEPT_PER_MISSED {
                     lane.owed = 0;
                     lane.missed = 0;
                 }
@@ -2014,6 +2020,29 @@ mod tests {
             }
             let whole = mixed.iter().filter(|&&v| v == 0.75).count();
             assert_eq!(whole, mixed.len(), "led by {lead} frames");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet() {
+        // Each cut leaves the lane where the next late packet is cut again.
+        for late_every in [10, 20, 25, 50] {
+            let mut mixer = StreamMixer::new(2);
+            run(&mut mixer, &[(0, 0.25, 1_920)]);
+            let mut mixed = Vec::new();
+            let mut held = 0;
+            for round in 1..=600 {
+                held += 480;
+                let comes = if round % late_every == 0 { 0 } else { held };
+                held -= comes;
+                let more = run(&mut mixer, &[(0, 0.25, 480), (1, 0.5, comes)]);
+                if round > 400 {
+                    mixed.extend(more);
+                }
+            }
+            let whole = mixed.iter().filter(|&&v| v == 0.75).count();
+            assert_eq!(whole, mixed.len(), "a late packet every {late_every}0 ms");
         }
     }
 

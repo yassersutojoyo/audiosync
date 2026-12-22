@@ -1079,12 +1079,8 @@ pub trait AudioBackend {
     /// readable volume uses (S505), to save it.
     fn in_app_master(&self) -> f64;
 
-    /// What to save of the master as the system volume (S506), with a fold
-    /// still on its way counted as through (S502).
+    /// What to save of the master as the system volume (S506).
     fn stored_master(&self) -> Option<StoredMaster>;
-
-    /// That fold, for the rows to save with it.
-    fn fold_on_its_way(&self) -> Option<RowFold>;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.

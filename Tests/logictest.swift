@@ -15487,7 +15487,7 @@ do {
     m.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: 120))
     m.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     m.apply(.appeared(CastDevice(id: home, name: "Home", group: true), offsetMs: 400))
-    let name: (CastMember) -> String = { $0.id == kitchen ? "Kitchen speaker" : $0.name }
+    let name: (String) -> String = { $0 == kitchen ? "Kitchen speaker" : $0 }
     // covers: C89, C101
     check(m.rows == [den, home, kitchen] && m.groupMembers(of: home, name: name) == .notReported
             && m.groupMembers(of: kitchen, name: name) == nil && m.offset(of: home) == 400,
@@ -15510,6 +15510,12 @@ do {
     _ = silent.apply(.members(attempt: 5, []))
     // covers: C94
     check(silent.groupMembers(of: home, name: name) == .unknown, "cast group: an empty member list stays unknown")
+    _ = silent.apply(.paused(attempt: 5))
+    let pausedMembers = silent.groupMembers(of: home, name: name)
+    _ = silent.apply(.recovering(attempt: 5))
+    // covers: C94, C95
+    check(pausedMembers == .unknown && silent.groupMembers(of: home, name: name) == .unknown,
+          "cast group: paused or reconnecting without a member list says the members are unknown")
 
     let list = [CastMember(id: kitchen, name: "Kitchen"), CastMember(id: "", name: "Garage")]
     // covers: C94
@@ -15521,6 +15527,14 @@ do {
     // covers: C95
     check(m.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
           "cast group: members by their row's name, an unlisted one by the group's name for it")
+    var late = m
+    late.apply(.gone(id: kitchen))
+    let unlistedMembers = late.groupMembers(of: home, name: name)
+    late.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: nil))
+    // covers: C95
+    check(unlistedMembers == .known(["Kitchen", "Garage"])
+            && late.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
+          "cast group: a member a browse lists after the member list came takes its row's name")
     // covers: C96
     check(m.apply(.groupLog("Cast group message PLAYBACK_SESSION_UPDATED")) == nil,
           "cast group: a group log line changes nothing shown")
@@ -16158,6 +16172,16 @@ do {
     check(olderRead.members == [.init(key: "ap:kitchen", volume: 50)] && olderRead.zones.map(\.id) == ["z2"],
           "presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone",
           "\(olderRead)")
+    // The desk is in no zone either, so nothing says which of the two was in z1.
+    let readKitchens = [(150.0, 50.0), (500.0, 0.0)].map { own, goneVolume -> Double? in
+        SpeakerPreset(id: "p3", name: "Older", members: [.init(key: "ap:kitchen", volume: own), .init(key: "lc:desk", volume: 50)],
+                      zones: [.init(id: "z1", volume: goneVolume), .init(id: "z2", volume: 10)], master: nil, gains: noGains)
+            .readingLeftZones([upstairs]).members[0].volume
+    }
+    // covers: S251, S521
+    check(readKitchens == [15, 50],
+          "presets: an own volume above 100 is read at the lowest zone that played, neither louder than heard nor silent",
+          "\(readKitchens)")
 
     let tv = "tv1"
     func listed(zone: Double) -> CastModel {
@@ -16249,6 +16273,20 @@ do {
     _ = top.apply(.volume(attempt: 1, CastVolume(level: 0.98, muted: false, fixed: false)))
     // covers: C67, C69
     check(top.stepVolume(tv, up: true) == .level(1), "cast step: the fallback step stops at full volume")
+
+    // From 0.4, a step of 1.5 would be full volume for one key press.
+    for oddStep in [1.5, -0.05, Double.nan] {
+        var odd = CastModel()
+        odd.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
+        _ = odd.turnOn(tv)
+        odd.startSent(tv)
+        _ = odd.started(tv, attempt: 1, refusal: ASC_CAST_REFUSED_NONE)
+        _ = odd.apply(.volume(attempt: 1, CastVolume(level: 0.4, muted: false, fixed: false, step: oddStep)))
+        // covers: C69
+        check(odd.stepVolume(tv, up: true) == .level(0.4 + CastModel.fallbackVolumeStep)
+                && approx(odd.volume(of: tv), 45, 1e-9),
+              "cast step: a device whose step is not between 0 and 1 moves by the fallback step")
+    }
 
     var dropped = CastModel()
     dropped.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
@@ -17634,6 +17672,82 @@ do {
           "cast model: a playing speaker added by address that a browse finds stays on and playing under its id, "
             + "and Off still stops it")
 
+    var foundPlaying = CastModel()
+    foundPlaying.addedManually(manualID, address: lounge)
+    foundPlaying.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundPlaying.turnOn(manualID)
+    foundPlaying.startSent(manualID)
+    _ = foundPlaying.started(manualID, attempt: 7, refusal: 0)
+    _ = foundPlaying.apply(.started(attempt: 7, format: ASC_CAST_FORMAT_WAV))
+    _ = foundPlaying.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    _ = foundPlaying.setMuted(manualID, true)
+    foundPlaying.apply(.gone(id: manualID))
+    if let browsed { foundPlaying.apply(browsed) }
+    let formatMoved = foundPlaying.playingFormat
+    let muteUndone = foundPlaying.apply(.commandFailed(attempt: 7, error: .volume))
+    // covers: S341, C77a
+    check(formatMoved == ASC_CAST_FORMAT_WAV,
+          "cast model: a playing speaker added by address that a browse finds keeps the format Calibrate All waits by",
+          "\(formatMoved)")
+    // covers: S341, C70
+    check(muteUndone == .changed && foundPlaying.volumes[realID]?.muted == false,
+          "cast model: a mute refused after a browse found the speaker added by address is undone",
+          "\(String(describing: muteUndone))")
+
+    var foundHeld = CastModel()
+    foundHeld.addedManually(manualID, address: lounge)
+    foundHeld.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundHeld.setZones([manualID: 0])
+    _ = foundHeld.turnOn(manualID)
+    foundHeld.startSent(manualID)
+    _ = foundHeld.started(manualID, attempt: 7, refusal: 0)
+    _ = foundHeld.apply(.playing(attempt: 7))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    let rowHeld = foundHeld.rowVolume(of: manualID)
+    foundHeld.apply(.gone(id: manualID))
+    if let browsed { foundHeld.apply(browsed) }
+    let rowMoved = foundHeld.rowVolume(of: realID)
+    // covers: S341, S415
+    check(rowHeld == 40 && rowMoved == 40,
+          "cast model: a level set on a speaker whose zone is 0 stays on its row when a browse finds the speaker",
+          "\(rowHeld) \(rowMoved)")
+
+    var foundZoned = CastModel()
+    foundZoned.addedManually(manualID, address: lounge)
+    foundZoned.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundZoned.setZones([manualID: 0, realID: 50])
+    _ = foundZoned.turnOn(manualID)
+    foundZoned.startSent(manualID)
+    _ = foundZoned.started(manualID, attempt: 7, refusal: 0)
+    _ = foundZoned.apply(.playing(attempt: 7))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    foundZoned.apply(.gone(id: manualID))
+    if let browsed { foundZoned.apply(browsed) }
+    let zonedRow = foundZoned.rowVolume(of: realID), zonedOwn = foundZoned.volume(of: realID)
+    // covers: S341, S415
+    check(zonedRow == 40 && abs(zonedOwn - 80) < 1e-9 && foundZoned.takeLevelDue() == nil,
+          "cast model: a level set on a speaker whose zone is 0 is the loudness it keeps in its id's own zone",
+          "\(zonedRow) \(zonedOwn)")
+
+    var foundOutrun = CastModel()
+    foundOutrun.addedManually(manualID, address: lounge)
+    foundOutrun.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundOutrun.turnOn(manualID)
+    foundOutrun.startSent(manualID)
+    _ = foundOutrun.started(manualID, attempt: 7, refusal: 0)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.5, muted: false, fixed: false)))
+    _ = foundOutrun.setVolume(manualID, position: 80)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.3, muted: false, fixed: false)))
+    foundOutrun.apply(.gone(id: manualID))
+    if let browsed { foundOutrun.apply(browsed) }
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.8, muted: false, fixed: false)))
+    // covers: S341, C70
+    check(foundOutrun.rowVolume(of: realID) == 80,
+          "cast model: the late answer to a level sent before a browse found the speaker still moves its row",
+          "\(foundOutrun.rowVolume(of: realID))")
+
     var lost = CastModel()
     lost.addedManually(manualID, address: lounge)
     lost.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
@@ -17891,7 +18005,7 @@ do {
     if let browsed { zonedPlaying.apply(browsed) }
     check(zonedPlaying.zoneLevels == [realID: 0.5],
           "cast model: a speaker added by address that a browse finds keeps its zone volume under its id")
-    func rekeyedModel(zones: [String: Double], playing: Bool = true) -> CastModel {
+    func rekeyedModel(zones: [String: Double], playing: Bool = true, reports: [Double] = [0.4]) -> CastModel {
         var m = CastModel()
         m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
         _ = m.setZones(zones)
@@ -17900,7 +18014,9 @@ do {
             m.startSent(manualID)
             _ = m.started(manualID, attempt: 7, refusal: 0)
             _ = m.apply(.playing(attempt: 7))
-            _ = m.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+            for level in reports {
+                _ = m.apply(.volume(attempt: 7, CastVolume(level: level, muted: false, fixed: false)))
+            }
         }
         m.apply(.gone(id: manualID))
         if let browsed { m.apply(browsed) }
@@ -17924,9 +18040,31 @@ do {
     // covers: S341
     check(silent == 0 && silentZone.takeLevelDue() == nil,
           "cast model: a playing speaker added by address whose id's zone is at 0 gets level 0 sent once")
+    // Played at 0.4: own 0.8 in the 50 zone, then own 1 in the 0 zone, where its own buttons set the 0.4.
+    var fullZone = rekeyedModel(zones: [manualID: 50, realID: 100])
+    var heldInFull = rekeyedModel(zones: [manualID: 0, realID: 100], reports: [1, 0, 0.4])
+    // covers: S341
+    check(fullZone.takeLevelDue() == nil && fullZone.setZones([realID: 100]) == nil
+            && abs(fullZone.volume(of: realID) - 40) < 1e-9
+            && heldInFull.takeLevelDue() == nil && heldInFull.setZones([realID: 100]) == nil
+            && abs(heldInFull.volume(of: realID) - 40) < 1e-9,
+          "cast model: a playing speaker added by address that a browse finds in a zone at 100 plays as loud as before")
     var idle = rekeyedModel(zones: [manualID: 50, realID: 80], playing: false)
     check(idle.takeLevelDue() == nil && idle.zoneLevels == [realID: 0.8],
           "cast model: a speaker added by address that a browse finds with no session gets no level sent")
+    var idleOwn = CastModel()
+    idleOwn.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = idleOwn.setVolume(manualID, position: 80)
+    var idleBoth = idleOwn
+    _ = idleBoth.setVolume(realID, position: 30)
+    if let browsed {
+        idleOwn.apply(browsed)
+        idleBoth.apply(browsed)
+    }
+    // covers: S341
+    check(abs(idleOwn.volume(of: realID) - 80) < 1e-9 && abs(idleBoth.volume(of: realID) - 30) < 1e-9,
+          "cast model: a speaker added by address that a browse finds with no session brings its own level only to an "
+            + "id without one")
     // covers: S341
     var ownReport = CastModel()
     ownReport.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
@@ -22145,8 +22283,8 @@ do {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
-            host.foldPresets = { [unowned self] uid, fold, moved in
-                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
+            host.foldPresets = { [unowned self] uid, fold in
+                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
             }
             host.foldPresetsWhole = { [unowned self] in
                 self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
@@ -22391,6 +22529,35 @@ do {
         next.master.start(speakers, silenced: false)
         next.master.silences(true)
         check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
+    }
+    // covers: S502 (the user turns the Mac down while the first speaker connects)
+    for (steps, ends, others): ([Double], Double, Double) in [([0.5], 0.5, position(db(80) - 64.5 * 0.4)),
+                                                              ([0.5, 0.9], 0.9, 80), ([1], 1, 80)] {
+        let mac = macWith(0.6)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 80)
+        app.master.start(speakers, silenced: false)
+        mac.change(41) { $0.position = 0.9 }
+        app.master.joins(true)
+        for step in steps { mac.change(41) { $0.position = step } }
+        app.master.joins(true)
+        check(mac.volumeWrites == 0 && near(app.others, others),
+              "system master: at \(ends) a speaker that connects goes down with the Mac and never up", "\(app.others) \(others)")
+        app.master.silences(true)
+        let target = -64.5 * (1 - ends) + db(80) + db(60)
+        check(near(app.others, others) && near(-64.5 * (1 - (mac.outputs[41]?.position ?? 0)), target),
+              "system master: at \(ends) it stays there as the Mac's own volume folds from where it stands",
+              "\(app.others) \(String(describing: mac.outputs[41]?.position))")
+    }
+    do {
+        let app = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 80)
+        app.master.start(speakers, silenced: false)
+        app.master.joins(true)
+        _ = app.master.set(60, by: .slider)
+        app.master.follow(headphones)
+        let kept = app.others
+        app.master.silences(true)
+        check(near(kept, position(db(80) - 64.5 * 0.3)) && near(app.others, kept),
+              "system master: a new default output meanwhile brings no speaker back up", "\(kept) \(app.others)")
     }
     // covers: S502 (volume 0, where the fold would write nothing)
     for row in [60.0, nil] {
@@ -23086,66 +23253,6 @@ do {
         let now = mac.outputs[41]?.position ?? 0
         mac.change(41) { $0.position = now + 10 / 64.5 }
         check(near(app.others, position(db(27) + 10)), "system master: the next move is the user's", "\(app.others)")
-    }
-    // covers: S502, S516 (what the user sets before the output shows the fold)
-    for (name, row, act) in [
-        ("nothing", 100, { _ in }),
-        ("the row down", 20, { $0.rows["built-in"] = 20 }),
-        ("the row down and up", 40, { app in
-            app.rows["built-in"] = 5
-            app.rows["built-in"] = 40
-        }),
-        ("the row down, then a stop and a start", 20, { app in
-            app.rows["built-in"] = 20
-            app.master.stop()
-            app.master.start(speakers)
-        }),
-    ] as [(String, Double, (FakeApp) -> Void)] {
-        for shows in [true, false] {
-            let mac = macWith(0.9)
-            mac.late = true
-            let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
-            let preset = { (id: String, volume: Double?) in
-                SpeakerPreset(id: id, name: "", members: [.init(key: "lc:built-in", volume: volume)], zones: [], master: nil, gains: [])
-            }
-            let heard = {
-                (mac.db(at: mac.outputs[41]?.position ?? 0, 41, kAudioObjectPropertyElementMain) ?? 0)
-                    + db(app.loudness(of: "built-in"))
-            }
-            app.presets = [preset("before", 60)]
-            app.master.start(speakers)
-            let before = heard()
-            act(app)
-            app.presets.append(preset("meanwhile", app.rows["built-in"]))
-            check(near(heard(), before + db(row)), "system master: \(name) before the lower volume shows is heard at once",
-                  "\(heard()) \(before)")
-            if shows { mac.deliver() } else { mac.lose() }
-            app.timeOut()
-            check(near(heard(), before + db(row)) && near(app.others, 50),
-                  "system master: and stays as loud when \(shows ? "it shows" : "it never does")",
-                  "\(name): \(heard()) \(before) \(app.rows) \(app.others)")
-            let rowsNow = app.presets.map { $0.members[0].volume ?? -1 }
-            check(rowsNow[1] == app.rows["built-in"] && near(rowsNow[0], shows ? 100 : 30),
-                  "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
-        }
-    }
-    do {
-        let mac = macWith(0.9)
-        mac.late = true
-        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
-        app.master.start(speakers)
-        app.rows["built-in"] = 0
-        mac.deliver()
-        check(app.rows["built-in"] == 0, "system master: a row at 0 stays there when the lower volume shows", "\(app.rows)")
-        let left = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 50)
-        left.mac.late = true
-        left.master.start(speakers)
-        left.rows["built-in"] = 20
-        left.master.follow(headphones)
-        left.mac.deliver()
-        left.timeOut()
-        check(near(left.rows["built-in"] ?? 0, 20), "system master: a lower row stays when the default output changes before that",
-              "\(left.rows)")
     }
     do {
         let mac = macWith(14.0 / 16)
