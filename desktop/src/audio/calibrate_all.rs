@@ -21,7 +21,7 @@ use audiosync_core::calibrate_all::{
     Class, EndReason, PlanError, RowState, Run, Sheet, Speaker, Step as RunStep, Take, ZoneSpeaker,
     airplay_wait_ms, cast_wait_ms, zone_plan,
 };
-use audiosync_core::policy::delay::{MAX_HOLD_BACK_MS, native_airplay_latency_ms};
+use audiosync_core::policy::delay::native_airplay_latency_ms;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::speakers::{SpeakerKey, compare_names};
 
@@ -128,6 +128,8 @@ pub struct Lineup {
     pub reference_off: bool,
     /// Every speaker whose switch is off, by class and ID, for the same text.
     pub switched_off: Vec<(Class, String)>,
+    /// Every listed speaker whose switch is on, whether it plays yet or not.
+    pub switched_on: Vec<(Class, String)>,
 }
 
 /// A playing local output's device, as the plan reads it.
@@ -373,25 +375,30 @@ pub fn lineup<A: AudioBackend + ?Sized>(audio: &A) -> Lineup {
     let reference_off = outputs
         .iter()
         .any(|output| output.is_reference && !output.enabled);
-    let switched_off = outputs
+    let switches = outputs
         .iter()
-        .filter(|output| !output.enabled)
-        .map(|output| (Class::Local, output.id.clone()))
+        .map(|output| (output.enabled, (Class::Local, output.id.clone())))
         .chain(
             audio
                 .airplay_speakers()
                 .into_iter()
-                .filter(|speaker| !speaker.enabled)
-                .map(|speaker| (Class::AirPlay, speaker.id)),
+                .map(|speaker| (speaker.enabled, (Class::AirPlay, speaker.id))),
         )
         .chain(
             audio
                 .cast_speakers()
                 .into_iter()
-                .filter(|cast| !cast.enabled)
-                .map(|cast| (Class::Cast, cast.id)),
-        )
-        .collect();
+                .map(|cast| (cast.enabled, (Class::Cast, cast.id))),
+        );
+    let (mut switched_on, mut switched_off) = (Vec::new(), Vec::new());
+    for (enabled, speaker) in switches {
+        let list = if enabled {
+            &mut switched_on
+        } else {
+            &mut switched_off
+        };
+        list.push(speaker);
+    }
     Lineup {
         session: engine.session,
         switching: engine.session.is_none() && audio.running_source().is_some(),
@@ -407,6 +414,7 @@ pub fn lineup<A: AudioBackend + ?Sized>(audio: &A) -> Lineup {
         devices,
         reference_off,
         switched_off,
+        switched_on,
     }
 }
 
@@ -816,8 +824,7 @@ impl AllRun {
             .members
             .iter()
             .map(|m| m.latency_ms)
-            .fold(LATENCY_ALLOWANCE_S * 1000.0, f64::max)
-            .min(MAX_HOLD_BACK_MS);
+            .fold(LATENCY_ALLOWANCE_S * 1000.0, f64::max);
         tap.set_route(Route::Ring);
         tap.engage();
         AllRun {
@@ -1253,8 +1260,7 @@ impl AllRun {
             .chain(&self.silenced)
             .filter(|member| member.route() == route)
             .map(|member| member.latency_ms)
-            .fold(0.0, f64::max)
-            .min(MAX_HOLD_BACK_MS);
+            .fold(0.0, f64::max);
         ns(latency_ms / 1000.0 + SIGNAL_SECONDS)
     }
 
@@ -1519,6 +1525,7 @@ pub(crate) mod tests {
                     devices: BTreeMap::new(),
                     reference_off: false,
                     switched_off: Vec::new(),
+                    switched_on: Vec::new(),
                 },
                 tap: Arc::new(CalibrationTap::new()),
                 solo: None,
@@ -2118,6 +2125,24 @@ pub(crate) mod tests {
         );
     }
 
+    // covers: S240
+    #[test]
+    fn a_speaker_switched_on_ends_the_run_while_it_still_connects() {
+        let porch = (Class::AirPlay, "porch".to_owned());
+        let mut rig = FakeRig::new();
+        rig.lineup.switched_off = vec![porch.clone()];
+        let mut run = start(&mut rig);
+        let finished = run_to_end(&mut rig, &mut run, |rig, run| {
+            if let Progress::Measuring { row: 1, .. } = run.progress() {
+                rig.lineup.switched_off.clear();
+                rig.lineup.switched_on = vec![porch.clone()];
+            }
+        });
+        let sheet = finished.sheet.expect("a sheet");
+        assert_eq!(sheet.ended(), Some(EndReason::SpeakersChanged));
+        given_back(&rig);
+    }
+
     /// Two AirPlay speakers on the one AirPlay feed, the patio's 2 s later
     /// than the kitchen's.
     fn two_airplay_rig() -> FakeRig {
@@ -2621,6 +2646,11 @@ pub(crate) mod tests {
         backend.set_cast_offset(ATTIC, 2400.0);
         backend.set_cast_enabled(ATTIC, true).unwrap();
         assert_eq!(casts(&backend), [], "Attic still connects");
+        let on = lineup(&backend).switched_on;
+        assert!(
+            on.contains(&(Class::Cast, ATTIC.to_owned())),
+            "its switch is on already"
+        );
         cast.report(HostEvent::Session {
             attempt: AttemptId(1),
             device: DeviceId::parse(ATTIC).unwrap(),
