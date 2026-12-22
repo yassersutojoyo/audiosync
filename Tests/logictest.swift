@@ -22799,6 +22799,16 @@ do {
     check(smSet == 0.8 && smBack == nil && smAgain == nil,
           "macOS volume: an output that became the default gets no level put back, and none set when it plays as another again",
           "\(String(describing: smBack)) \(String(describing: smAgain))")
+
+    // covers: S503, S505 (no first row under the in-app master: a new speaker keeps the default row 60)
+    for firstRowInApp in [50.0, 0] {
+        let firstRowApp = FakeApp(macWith(0.5), inApp: firstRowInApp, kept: MasterMemory(fresh: true))
+        firstRowApp.master.start(hdmi)
+        check(firstRowApp.master.firstRow(of: "usb") == nil && firstRowApp.master.firstRow(of: nil) == nil
+                && firstRowApp.rows["hdmi"] == nil && AppSettings.defaultVolume == 60,
+              "system master: under the in-app master at \(Int(firstRowInApp)) a new speaker and a fresh install's default output keep row 60",
+              "\(firstRowApp.rows)")
+    }
 }
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")
