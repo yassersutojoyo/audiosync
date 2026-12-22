@@ -2169,6 +2169,10 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
+        if !self.default_switch.switched() {
+            // Nothing is pinned now, so no refusal keeps a call in the stream.
+            self.calls_refused.clear();
+        }
         // Before the pins below, so no moved stream is captured on its way.
         self.leave_out_of_capture(&self.left_out_pids(&table));
         if let Some((endpoints, store)) = self.app_output.as_mut() {
@@ -5542,6 +5546,9 @@ impl<D: Driver> Controller<D> {
         if !self.driver.new_audio_sessions() {
             return false;
         }
+        // A call leaves the stream first: the other apps are heard from their
+        // own streams then, which follow the default however late this pass is.
+        self.sync_call_listeners();
         // A call's microphone on a cable's recording side ends the cable's
         // use as the silent endpoint (S469). Checked before the routing, so
         // the capture moves once for the call, not again at the next poll.
