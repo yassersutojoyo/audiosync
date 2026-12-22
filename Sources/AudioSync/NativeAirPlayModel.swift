@@ -285,16 +285,6 @@ enum NativeSpeakerEvent: Equatable {
         /// A pairing's receiver won't show a code to this sender (P58).
         case codeRefused = "code refused"
 
-        /// The sender tries again by itself, so the speaker stays on; any
-        /// other problem turns it off, except a speaker that waits, which
-        /// stays on (`NativeAirPlayModel.apply`).
-        var retried: Bool {
-            switch self {
-            case .notResponding, .connectionLost, .busy, .refused, .incompatible: return true
-            default: return false
-            }
-        }
-
         /// The sender keeps the speaker and starts it once it lets it (S285).
         var waits: Bool { self == .tooManyAirPlay2 || self == .ptpOtherNetwork }
 
@@ -942,6 +932,9 @@ struct NativeAirPlayModel {
     /// The target each member's password prompt is for (P176): the prompt
     /// names the member, and its answer restarts the target.
     private(set) var promptTargets: [String: String] = [:]
+    /// The receivers whose pairing asked for a password: the answer goes to
+    /// a new pairing, also when discovery lists the receiver no more.
+    private var pairingAsks: Set<String> = []
     /// Prompts waiting to be shown, oldest first (receiver IDs).
     private(set) var queuedPrompts: [String] = []
     /// The prompt that is open, until it is answered or taken back; the
@@ -1016,9 +1009,12 @@ struct NativeAirPlayModel {
         stages[id] = nil
         attempts.remove(id)
         pairedInAttempt.remove(id)
+        for member in members(of: id) { pairedInAttempt.remove(member) }
+        pairingAsks.remove(id)
         queuedPrompts.removeAll { $0 == id }
         for (member, target) in promptTargets where target == id {
             promptTargets[member] = nil
+            pairingAsks.remove(member)
             stages[member] = nil
             queuedPrompts.removeAll { $0 == member }
         }
@@ -1081,11 +1077,12 @@ struct NativeAirPlayModel {
         guard let code, !code.isEmpty else { return .turnOff(.cancelled) }
         if prompt.password {
             passwords.insert(id)
+            let pairingAsked = pairingAsks.remove(id) != nil
             if promptTargets.removeValue(forKey: id) != nil {
                 stages[id] = nil
                 return .sendPassword(pair: false)
             }
-            if receivers[id]?.availability == .needsPin {
+            if receivers[id]?.availability == .needsPin || pairingAsked && receivers[id] == nil {
                 stages[id] = .pairing(afterWrongPin: false)
                 return .sendPassword(pair: true)
             }
@@ -1183,6 +1180,7 @@ struct NativeAirPlayModel {
         case .passwordNeeded(let id, let wrong):
             guard stages[id]?.pairingRuns == true else { return nil }
             passwords.remove(id)
+            pairingAsks.insert(id)
             return ask(id, .askingPassword(wrong: wrong))
         case .pairingFailed(let id, let wrongPin, let problem, _):
             guard stages[id]?.pairingRuns == true else { return nil }
@@ -1366,8 +1364,9 @@ struct NativeAirPlayModel {
                     ? .waiting(NativeAirPlayID.app(id), problem) : nil
             }
             waiting.removeValue(forKey: id)
-            if retryMs != nil && problem.retried {
-                // A retrying state event follows.
+            // The core sends a retry time only while the retry can play
+            // without the user (S222); a retrying state event follows.
+            if retryMs != nil {
                 guard !asleep else { return nil }
                 retriedErrors[id, default: 0] += 1
                 return retriedErrors[id] == 3 ? .reconnecting(NativeAirPlayID.app(id), problem) : nil

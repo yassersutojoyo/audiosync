@@ -236,7 +236,7 @@ extension AppDelegate {
         case .paired(let id):
             everyTimeGuard.paired(id)
             clearNotices([SpeakerKey.make(id: id, airplay: true)])
-            syncNativeSpeakers()   // it joins with its new credentials
+            joinAfterPrompt()   // with its new credentials
             pushModel()
         case .waiting(let id, let reason):
             if let reason {
@@ -387,6 +387,16 @@ extension AppDelegate {
         closeCodePrompt()
     }
 
+    /// The speaker a typed PIN or password was for joins; streaming that
+    /// stopped while its prompt was open starts again (S223).
+    private func joinAfterPrompt() {
+        if StreamingPolicy.startsStreaming(turnedOn: true, streaming: engine.isRunning) {
+            startEngine(origin: .user)
+        } else {
+            syncNativeSpeakers()
+        }
+    }
+
     /// Hands the user's answer to `prompt` (nil: Cancel) to the sender.
     private func nativeAnswered(_ native: NativeAirPlay, _ prompt: NativePrompt, code: String?) {
         let receiver = prompt.id
@@ -409,7 +419,7 @@ extension AppDelegate {
                 // A session it turned down starts again, now with the password.
                 let restarts = target ?? receiver
                 if native.model.states[restarts] != nil { native.remove(restarts) }
-                syncNativeSpeakers()
+                joinAfterPrompt()
             }
         case .askAgain:
             break   // queued again: the next prompt is this one

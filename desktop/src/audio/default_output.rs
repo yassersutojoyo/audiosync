@@ -138,8 +138,6 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
-    /// The launch couldn't read the store, so a record may wait in it.
-    unread: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -222,11 +220,6 @@ impl DefaultSwitch {
         self.on_disk.as_ref()
     }
 
-    /// Whether the launch's restore couldn't read the store (S212).
-    pub fn unread(&self) -> bool {
-        self.unread
-    }
-
     /// Whether the default output gets no copy now (S470).
     pub fn holds_out_default(&self) -> bool {
         matches!(self.state, State::Fallback | State::AwaitsSilent(_))
@@ -298,34 +291,17 @@ impl DefaultSwitch {
         Ok(())
     }
 
-    /// At launch, or once a store the launch couldn't read reads (S212):
-    /// restores what a record on disk says. A stream may run by then.
+    /// At launch, before streaming: restores what a record on disk says.
     pub fn restore_at_launch(
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
     ) -> Vec<String> {
-        // The record there is this stream's own.
-        if self.switched() {
-            return Vec::new();
-        }
-        let loaded = store.load();
-        self.unread = loaded.is_err();
-        match loaded {
+        match store.load() {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());
                 let mut lines = vec!["default output: a restore record is on disk".to_owned()];
-                // The stream found the default already moved, so the recorded
-                // output plays its copy: put back when the stream ends.
-                if self.state == State::NotNeeded
-                    && endpoints
-                        .default_id(Role::Console)
-                        .is_ok_and(|id| id.as_ref() == Some(&record.silent))
-                {
-                    self.state = State::Switched(record);
-                    return lines;
-                }
                 lines.extend(self.put_back(endpoints, store, &record, false));
                 lines
             }
@@ -715,8 +691,6 @@ pub(crate) mod tests {
         calls: Calls,
         pub(crate) record: Option<Record>,
         fails: bool,
-        /// Another program holds the file, so it can't be read.
-        pub(crate) held: bool,
     }
 
     impl Store {
@@ -725,16 +699,12 @@ pub(crate) mod tests {
                 calls: Arc::clone(calls),
                 record: None,
                 fails: false,
-                held: false,
             }
         }
     }
 
     impl RecordStore for Store {
         fn load(&mut self) -> Result<Option<Record>, String> {
-            if self.held {
-                return Err("another program holds it".to_owned());
-            }
             Ok(self.record.clone())
         }
 

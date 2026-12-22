@@ -196,19 +196,12 @@ pub trait AppRecordStore: Send {
 #[derive(Debug, Default)]
 pub struct AppRedirect {
     record: Option<AppRecord>,
-    /// The launch couldn't read the store, so a record may wait in it.
-    unread: bool,
 }
 
 impl AppRedirect {
     /// The record the settings file holds.
     pub fn record(&self) -> Option<&AppRecord> {
         self.record.as_ref()
-    }
-
-    /// Whether the launch's restore couldn't read the store (S212).
-    pub fn unread(&self) -> bool {
-        self.unread
     }
 
     /// Moves every app in `processes` not moved yet to `silent_endpoint`,
@@ -488,9 +481,7 @@ impl AppRedirect {
         store: &mut dyn AppRecordStore,
         running: &[Process],
     ) -> Vec<String> {
-        let loaded = store.load();
-        self.unread = loaded.is_err();
-        match loaded {
+        match store.load() {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.record = Some(record);
@@ -655,15 +646,11 @@ pub(crate) mod tests {
     pub(crate) struct Store {
         pub(crate) calls: Calls,
         pub(crate) record: Option<AppRecord>,
-        /// The file can be neither read nor written.
         pub(crate) failing: bool,
     }
 
     impl AppRecordStore for Store {
         fn load(&mut self) -> Result<Option<AppRecord>, String> {
-            if self.failing {
-                return Err("another program holds it".into());
-            }
             Ok(self.record.clone())
         }
 
@@ -876,29 +863,6 @@ pub(crate) mod tests {
         relaunched.restore_at_launch(&mut fake, &mut store, &spotify());
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Console), "");
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Multimedia), "");
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S212, S471
-    #[test]
-    fn a_move_before_the_late_read_keeps_the_record_a_crash_left() {
-        let app = "C:/Apps/Spotify.exe";
-        let (_, mut fake, mut store) = world(&spotify());
-        fake.put(app, Role::Console, "headset");
-        AppRedirect::default().redirect(&mut fake, &mut store, SILENT, &spotify());
-        let left = store.record.clone();
-        store.failing = true;
-        let mut relaunched = AppRedirect::default();
-        relaunched.restore_at_launch(&mut fake, &mut store, &spotify());
-        relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-        assert!(relaunched.unread(), "the late read is still to come");
-        store.failing = false;
-        relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-        assert_eq!(store.record, left);
-        assert_eq!(fake.output(app, Role::Console), silent());
-        relaunched.restore(&mut fake, &mut store, &spotify());
-        assert_eq!(fake.output(app, Role::Console), "headset");
-        assert_eq!(fake.output(app, Role::Multimedia), "");
         assert_eq!(store.record, None);
     }
 

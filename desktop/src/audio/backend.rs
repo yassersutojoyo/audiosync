@@ -409,18 +409,6 @@ impl AirPlayProblem {
             AirPlayProblem::TooManyAirPlay2Speakers | AirPlayProblem::PtpOtherNetwork
         )
     }
-
-    /// Whether AudioSync keeps trying by itself; otherwise the speaker is
-    /// turned off.
-    pub fn retried(self) -> bool {
-        matches!(
-            self,
-            AirPlayProblem::NotResponding
-                | AirPlayProblem::ConnectionLost
-                | AirPlayProblem::Busy
-                | AirPlayProblem::Refused
-        )
-    }
 }
 
 impl AirPlayAvailability {
@@ -1394,10 +1382,6 @@ pub trait AudioBackend {
     /// session; a stream of the whole system runs on without the switch
     /// (S469, S470).
     fn restore_default_output(&mut self) {}
-
-    /// Puts back what a restore record says when the launch's restore
-    /// couldn't read the settings file and it reads now (S212, S469, S471).
-    fn restore_after_late_read(&mut self) {}
 
     /// What a microphone calibration depends on: the session, the outputs
     /// that play, the reference and their hold-backs.

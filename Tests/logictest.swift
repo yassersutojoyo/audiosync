@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,6 +4118,9 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
+    // covers: S222
+    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
+          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -4763,6 +4766,22 @@ do {
         check(user.apply(.error(id: "S2", .pairingRequired, retryMs: nil, detail: "")) == .startPairing("S2")
                 && user.stages["S2"] == .pairing(afterWrongPin: false),
               "native pairing: within the user's attempt, the same refusal from a receiver that asks for nothing pairs with a PIN")
+    }
+    do {
+        // Its pairing asks for the password and the TV leaves the network with the prompt open.
+        var awayTV = NativeAirPlayModel()
+        awayTV.apply(.appeared(receiver("T9", "Den TV", .needsPin)))
+        _ = awayTV.turnedOnByUser("T9")
+        _ = awayTV.apply(.passwordNeeded(id: "T9", wrong: false))
+        let awayPrompt = awayTV.nextPrompt()
+        awayTV.apply(.gone(id: "T9", name: "Den TV"))
+        let awayAnswer = awayTV.answered(awayPrompt!, code: "secret")
+        // covers: S223
+        check(awayAnswer == .turnOff(.unreachable)
+                || awayAnswer == .sendPassword(pair: true)
+                    && awayTV.pairingNotStarted("T9") == .turnOff("native:T9", .unreachable),
+              "native pairing: a password typed for a pairing whose TV left the network turns it off with a notice",
+              "\(awayAnswer)")
     }
     do {
         // Auto-connect and restored switches never pair or prompt.
@@ -6307,6 +6326,20 @@ do {
     check(pwKept.apply(.paired(id: right, storeNote: "")) == .paired(app(right))
             && pwKept.promptTargets[right] == nil,
           "P235 native airplay: once the member paired, nothing holds its pair back from joining")
+    // The pair plays, goes off, and Right's owner resets it once more this run.
+    var pwReset = pwKept
+    pwReset.added(pair)
+    _ = pwReset.apply(.state(id: pair, .playing, retryMs: nil))
+    _ = pwReset.turnedOff(pair)
+    pwReset.removed(pair)
+    let resetAsked = pwReset.turnedOnByUser(pair)
+    pwReset.added(pair)
+    _ = pwReset.apply(.error(id: pair, .pairingRequired, retryMs: nil, detail: ""))
+    let resetAnswer = pwReset.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
+    // covers: P235, S223
+    check(resetAsked == nil && resetAnswer == .startPairing(right) && pwReset.holdsPassword(right),
+          "P235 native airplay: in a later attempt a member reset again pairs with the password it holds, never asked as turned down",
+          "\(String(describing: resetAnswer))")
     // covers: P176
     check(pwAuto.apply(.error(id: pair, .pairingRequired, retryMs: nil, detail: "")) == nil
             && pwAuto.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
@@ -7953,6 +7986,16 @@ do {
     check(finishedGuard.contains("!Self.exiting.load(ordering: .relaxed)"),
           "native start: a start that finishes during a quit changes nothing",
           "first line of nativeStartFinished: \(finishedFirst ?? "not found")")
+    let promptJoin = body(native, after: "private func joinAfterPrompt() {")
+    let passwordTyped = body(body(native, after: "private func nativeAnswered("), after: "case .sendPassword(let pair):",
+                             until: "case .askAgain:")
+    let speakerPaired = body(native, after: "case .paired(let id):", until: "case .waiting(")
+    // covers: S223
+    check(count(promptJoin, "StreamingPolicy.startsStreaming(turnedOn: true, streaming: engine.isRunning)") == 1
+            && count(promptJoin, "startEngine(origin: .user)") == 1
+            && count(passwordTyped, "joinAfterPrompt()") == 1 && count(speakerPaired, "joinAfterPrompt()") == 1,
+          "native pairing: a password or PIN typed after streaming stopped starts streaming again",
+          "password: \(passwordTyped.isEmpty ? "not found" : passwordTyped)")
     check(!app.isEmpty && count(app, "extension AppDelegate: TrackInfoHost") == 1
             && count(app, "func nowPlayingChanged(") == 0 && count(app, "func resendTrackInfo(") == 0
             && count(app, "func sendTrackInfo(") == 0 && count(app, "func trackInfoModelUpdated(") == 0

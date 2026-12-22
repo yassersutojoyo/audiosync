@@ -783,7 +783,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// variable that asked for it, no speaker is switched on by itself in
     /// this run and nothing is saved.
     pub fn launched(
-        mut audio: A,
+        audio: A,
         clock: fn() -> String,
         log: DebugLog,
         read: (Settings, settings::Loaded),
@@ -791,8 +791,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         skip_auto_connect: Option<&'static str>,
     ) -> AudioAdapter<A> {
         let (saved, loaded) = read;
-        // A file freed since the restore read it gets no later read (S212).
-        audio.restore_after_late_read();
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -1376,8 +1374,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
-        self.audio.restore_after_late_read();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -6918,7 +6914,7 @@ mod tests {
     use crate::audio::airplay::StartedSender;
     use crate::audio::airplay::tests::{
         APPLE_TV_TXT, Call, FakeAirPlay, OPEN_TXT, airplay2_device, airplay2_every_time_tv,
-        airplay2_tv, device, dual_device, id_of,
+        airplay2_flagged, airplay2_tv, device, dual_device, id_of,
     };
     use crate::audio::capture::{CaptureTarget, LoopbackMode};
     use crate::audio::cast::tests::{
@@ -12396,6 +12392,50 @@ mod tests {
         }
     }
 
+    // covers: S223
+    #[test]
+    fn a_password_speaker_reset_while_it_plays_stays_off_until_turned_on_at_the_pc() {
+        use crate::audio::pairings::tests::homekit;
+
+        let study = airplay2_flagged(2, "Study", 0x80);
+        let id = ap(&study);
+        let mut audio = MockBackend::empty();
+        audio.connect_output(SPEAKERS, "Speakers");
+        let fake = with_stored_credentials(&mut audio, &study);
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.poll();
+        adapter.set_speaker_enabled(&id, true);
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        adapter.submit_password(&id, "hunter2");
+        fake.pairing(&study, PairingEvent::HomeKitPaired(homekit(0x44)));
+        fake.state(&study, AirPlayState::Playing);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &id).enabled);
+
+        // Its owner resets it.
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &id).refused_for_code);
+        fake.take_calls();
+        adapter.set_speaker_enabled_from_phone(&id, true);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &id).enabled);
+        assert!(
+            !fake
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, Call::Add { .. })),
+            "no session starts"
+        );
+
+        adapter.set_speaker_enabled(&id, true);
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        assert_eq!(adapter.snapshot().password_prompt, None, "typed once");
+        assert!(starts_a_pairing(&fake.take_calls()));
+    }
+
     /// Study switched on by the user, with its password prompt open.
     fn study_asks(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, study: &Device) {
         adapter.set_speaker_enabled(&ap(study), true);
@@ -12743,7 +12783,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
         assert!(!adapter.snapshot().speaker(&ap(&kitchen)).unwrap().enabled);
@@ -14046,7 +14086,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
     }
@@ -17629,79 +17669,6 @@ mod tests {
         );
         assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
         assert!(crate::data_folder::copies_kept_aside(&dir, "settings.ignored").is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // A crash left Windows' default on the silent endpoint and its record
-    // in a settings file another program held at the next launch. The
-    // launch's restore failed on the held file and is never tried again,
-    // and the late read applies everything but the record, so the default
-    // stays on the silent endpoint and the next save drops the record.
-    // Fails today: both roles still name the cable.
-    // covers: S212, S469
-    #[test]
-    fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
-        let (mut adapter, dir, path) = launch_with_settings_held("adapter-settings-held-record");
-        let held = dir.join("held");
-        let mut users = SettingsFile::at(held.clone()).load().0;
-        users.default_output = Some(switch_fakes::the_record());
-        std::fs::write(&held, users.to_json()).expect("written");
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
-        let store = settings::DefaultRecordFile(Some(path.clone()));
-        adapter
-            .audio_mut()
-            .set_default_switch(Box::new(fake.clone()), Box::new(store));
-        std::fs::remove_dir(&path).expect("the folder is removed");
-        std::fs::rename(&held, &path).expect("moved back");
-        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
-            adapter.poll();
-        }
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let back = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(fake.0.borrow().console, back);
-        assert_eq!(fake.0.borrow().multimedia, back);
-        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // covers: S212, S469
-    #[test]
-    fn a_restore_record_held_only_at_the_launchs_first_read_puts_the_default_back() {
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        let dir = test_dir("adapter-settings-held-first-read");
-        let path = dir.join(settings::FILE_NAME);
-        std::fs::create_dir(&path).expect("the folder is made");
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
-        let mut audio = launch_audio();
-        let store = settings::DefaultRecordFile(Some(path.clone()));
-        audio.set_default_switch(Box::new(fake.clone()), Box::new(store));
-        // The other program lets go before the settings are read.
-        std::fs::remove_dir(&path).expect("the folder is removed");
-        let users = Settings {
-            default_output: Some(switch_fakes::the_record()),
-            ..Settings::default()
-        };
-        std::fs::write(&path, users.to_json()).expect("written");
-        let mut adapter = launch(audio, &path);
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let back = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(fake.0.borrow().console, back);
-        assert_eq!(fake.0.borrow().multimedia, back);
-        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 
