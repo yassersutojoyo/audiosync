@@ -18127,6 +18127,71 @@ do {
           "permissions: every explanation has its own title and reason, without em dashes")
 }
 
+// MARK: The Mac's own output while streaming (OwnOutput, SpeakerState.swift)
+do {
+    /// What is heard each 1/128 s: the Mac's own output, and a speaker that is on, starts playing at
+    /// `joinsS`, is heard `latencyS` later and is off the device list during `goneS`.
+    func ownOutputRun(hasSpeaker: Bool, endS: Double, joinsS: Double? = nil, latencyS: Double = 0,
+                      goneS: Range<Double>? = nil) -> (own: [Bool], speaker: [Bool]) {
+        var output = OwnOutput()
+        output.started(hasSpeaker: hasSpeaker)
+        var own: [Bool] = [], speaker: [Bool] = []
+        for step in 0..<Int(endS * 128) {
+            let now = Double(step) / 128
+            let back = goneS.flatMap { now >= $0.upperBound ? $0.upperBound : nil }
+            let startedS = back ?? joinsS
+            let plays = startedS.map { now >= $0 } == true && goneS?.contains(now) != true
+            output.update(present: plays, heardAfterS: plays ? latencyS : nil, now: 1000 + now)
+            own.append(!output.silent)
+            speaker.append(plays && now >= (startedS ?? 0) + latencyS)
+        }
+        return (own, speaker)
+    }
+
+    // covers: S162
+    let ownAllOff = ownOutputRun(hasSpeaker: false, endS: 30)
+    check(ownAllOff.own.allSatisfy { $0 },
+          "own output: a start with every speaker off leaves the Mac's own output playing")
+    // covers: S162
+    for (kind, latencyS) in [("a local speaker", 0.0), ("an AirPlay speaker, heard 2 s after it starts", 2.0)] {
+        let ownTaken = ownOutputRun(hasSpeaker: false, endS: 8, joinsS: 1, latencyS: latencyS)
+        check(ownTaken.speaker.contains(true) && zip(ownTaken.own, ownTaken.speaker).allSatisfy { $0 != $1 },
+              "own output: the first speaker switched on, \(kind), takes it over: never both, never neither")
+    }
+    // covers: S162
+    var ownRefused = OwnOutput()
+    ownRefused.started(hasSpeaker: false)
+    for second in 0..<60 { ownRefused.update(present: true, heardAfterS: nil, now: Double(second)) }
+    check(!ownRefused.silent, "own output: a first speaker that never plays, such as one asking for a code, leaves it playing")
+    // covers: S162
+    var ownNetwork = OwnOutput()
+    ownNetwork.started(hasSpeaker: true)
+    let ownFromStart = ownNetwork.silent
+    for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
+    check(ownFromStart && ownNetwork.silent,
+          "own output: silent from the start with a speaker on, and while an AirPlay speaker that is on reconnects")
+
+    // covers: S328
+    let ownBlink = ownOutputRun(hasSpeaker: true, endS: 20, joinsS: 0, goneS: 3..<(3 + LocalBriefLoss.holdSeconds - 1))
+    check(ownBlink.own.allSatisfy { !$0 },
+          "own output: the only speaker off the device list for less than 10 s, as on a wake, never brings it back")
+    // covers: S328
+    let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
+    let ownBackAt = ownGone.own.firstIndex(of: true).map { Double($0) / 128 }
+    check(ownBackAt == 3 + LocalBriefLoss.holdSeconds,
+          "own output: the only speaker unplugged for longer brings it back after those 10 s", "\(String(describing: ownBackAt))")
+    check(zip(ownGone.own, ownGone.speaker).dropFirst(Int((3 + LocalBriefLoss.holdSeconds) * 128)).allSatisfy { $0 != $1 },
+          "own output: the speaker plugged in again takes it over: never both, never neither")
+
+    // covers: S13
+    let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
+    SourceCapture.configureTap(ownTap, silent: false)
+    let ownTapAudible = ownTap.muteBehavior == .unmuted && ownTap.isPrivate
+    SourceCapture.configureTap(ownTap, silent: true)
+    check(ownTapAudible && ownTap.muteBehavior == .muted,
+          "own output: the tap lets through what it captures while the own output plays, and mutes it while it is silent")
+}
+
 // MARK: Streaming with no speaker on, This Mac on at first install
 do {
     // covers: S162

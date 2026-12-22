@@ -709,6 +709,7 @@ extension AppDelegate {
                 goneNotices.started(uid)
                 clearNotices([SpeakerKey.make(id: uid, airplay: false)])
             }
+            goneNotices.deviceGone(uid)   // for the notice, should its device leave the list
             DebugTrace.log("[AudioSync] output \(number) refused by its device (\(refusal)); "
                 + "trying again every \(Int(OutputRefusalRetry.retryEveryS)) s")
         case .lost?:
