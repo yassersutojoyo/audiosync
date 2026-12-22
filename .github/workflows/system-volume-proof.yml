@@ -17,15 +17,16 @@ name: System volume proof
 # 12-call-back-new-default) and what the computer's own output, switched on
 # beside the receiver, costs its music (row 12-own-output), two of them with
 # VB-CABLE's second output as C:
-# with a second test card most runners are lost. Rows 12k and 12- need
-# real_apps. Leave new_rules off: the count job is the verdict (call_count.py).
+# with a second test card most runners are lost. Rows 12k, 12j and 12- turn
+# real_apps on by themselves, and the count job is their verdict (call_count.py):
+# neither flag is needed.
 # With rows too, one runner measures those instead, and the verdict is on them alone, for
 # a row that came out short: rows=12-call-own-speakers, or several with commas. 12k1,12j1
 # or 12-each is one round of each, too few for the count to pass. Of the counted rows,
-# 12-own-output alone runs on Linux: with rows=12-own-output, new_rules and a Stranger run
-# as package_run, Linux measures that run's package beside the count.
+# 12-own-output alone runs on Linux: with rows=12-own-output and a Stranger run as
+# package_run, Linux measures that run's package beside the count.
 #
-#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch>
 #
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
@@ -53,7 +54,7 @@ on:
         description: Ref whose build the calls are counted on (main, v0.9.4); empty for the rows above
         default: ''
       real_apps:
-        description: The music in mpv and the call in Chrome, in place of the stand-ins
+        description: The music in mpv and the call in Chrome, in place of the stand-ins; the counted rows always
         type: boolean
         default: false
 
@@ -278,7 +279,9 @@ jobs:
           cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
 
       - name: mpv, and the Chrome the image has
-        if: inputs.real_apps
+        if: >-
+          inputs.real_apps || inputs.hole_count && !inputs.rows || contains(inputs.rows, '12-')
+          || contains(inputs.rows, '12k') || contains(inputs.rows, '12j')
         shell: bash
         run: |
           tmp=$(cygpath -u "$RUNNER_TEMP")

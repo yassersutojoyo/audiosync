@@ -184,7 +184,7 @@ def music_order(blocks, before):
 
 def needs_real_apps(rows):
     """The rows that measure nothing with this script's own player and call app."""
-    return []
+    return [row for row in rows if row.startswith(("12-", "12k", "12j"))]
 
 
 def self_test():
@@ -1749,15 +1749,15 @@ class Proof:
         self.out.write(text + "\n")
         self.out.flush()
 
-    def row(self, row, checks, **numbers):
-        """`checks` are the new rules as (what, holds)."""
-        broken = [what for what, holds in checks if not holds]
-        verdict = "REPORT" if not self.new_rules else "FAIL" if broken else "PASS"
+    def row(self, row, checks, judged=False, **numbers):
+        """`checks` are the new rules as (what, holds); a `judged` row passes or fails without --new-rules too."""
+        broken, judged = [what for what, holds in checks if not holds], judged or self.new_rules
+        verdict = "REPORT" if not judged else "FAIL" if broken else "PASS"
         self.failed |= verdict == "FAIL"
         told = " ".join(f"{k}={f'{v:.2f}' if isinstance(v, float) else v}" for k, v in numbers.items())
         self.louder(row)
         self.line(f"ROW row={row} system={'windows' if WINDOWS else 'linux'} "
-                  f"rules={'new' if self.new_rules else 'none'} verdict={verdict} {told} "
+                  f"rules={'new' if judged else 'none'} verdict={verdict} {told} "
                   f"against_new_rules={'+'.join(broken) or 'none'}")
 
     def levels(self, tag):
@@ -2659,7 +2659,7 @@ class Proof:
             "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
         time.sleep(3)
         steps |= self.between_calls("R", hung_up, now() - 0.5, steady)
-        self.row(row, [("r_call_not_heard", not heard), *checks], **steps)
+        self.row(row, [("r_call_not_heard", not heard), *checks], judged=bool(checks), **steps)
         self.tell_routes(said)
 
     def first_sound(self, kind, silent_for):
@@ -2789,8 +2789,6 @@ class Proof:
         """The computer's own output switched on and off again, the receiver having played for 5 s: without a call, then in
         one. On Windows a copy starts there only while the default is off it, which a call on this runner undoes."""
         host, receiver = self.host, self.host.recordings["R"]
-        if WINDOWS and not REAL_APPS:
-            raise RuntimeError("the stand-in's music doesn't tell which part of it is played: REAL_APPS=true")
         steady = self.start_for_a_call((lambda: host.stop_recorders("C")) if WINDOWS else lambda: None, own=False)["R"]
 
         def copies():
@@ -3586,6 +3584,9 @@ def main():
     # Linux: the outputs' monitors carry the sound before the volume, as a real card's do.
     parser.add_argument("--monitor-before-volume", action="store_true")
     options = parser.parse_args()
+    if WINDOWS and not REAL_APPS and (short := needs_real_apps(options.rows.split(","))):
+        print(f"rows {', '.join(short)} need mpv and Chrome: REAL_APPS=true", file=sys.stderr)
+        return 2
     host = (make_windows()[0] if WINDOWS else Linux)(options)
     return Proof(host, options).run(options.rows.split(","))
 
