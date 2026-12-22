@@ -898,7 +898,16 @@ pub struct LaneInput {
     /// The speaker mask of a lane folded here instead of read by its first
     /// two channels (S492).
     fold: Option<u32>,
+    /// The frames left of [`LaneInput::ease_in`].
+    easing: u32,
 }
+
+/// How quiet Windows gives a stream opened for a stereo output that has more
+/// channels since: 13.5 dB down (S492).
+const STALE_GAIN: f32 = 0.211;
+
+/// How long a stream that takes that one's place late comes up from there.
+const EASE_IN_S: u32 = 3;
 
 impl LaneInput {
     /// A converter for packets in `format`.
@@ -924,7 +933,18 @@ impl LaneInput {
             stereo: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             resampled: vec![0.0; resampled_frames * 2].into_boxed_slice(),
             fold: None,
+            easing: 0,
         })
+    }
+
+    /// Has the stream start as quiet as the one it takes over from, opened
+    /// for fewer channels, and come up to its own level over [`EASE_IN_S`].
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only the WASAPI loopback opens one again")
+    )]
+    pub fn ease_in(&mut self) {
+        self.easing = EASE_IN_S * self.format.rate;
     }
 
     /// The converter folding every channel, placed by speaker mask `mask`,
@@ -972,6 +992,14 @@ impl LaneInput {
                     }
                     None => input_to_stereo(decoded, channels, &mut self.stereo[..n * 2]),
                 };
+            }
+            if self.easing > 0 {
+                let whole = (EASE_IN_S * self.format.rate) as f32;
+                for frame in self.stereo[..n * 2].as_chunks_mut::<2>().0 {
+                    let gain = 1.0 - (1.0 - STALE_GAIN) * self.easing as f32 / whole;
+                    *frame = frame.map(|sample| sample * gain);
+                    self.easing = self.easing.saturating_sub(1);
+                }
             }
             match self.resampler.as_mut() {
                 None => out(&self.stereo[..n * 2], silent),
@@ -1955,51 +1983,6 @@ mod tests {
             .filter(|&&v| (v - 0.125).abs() > 1e-6)
             .count();
         assert_eq!(missing, 0, "frames of the player's last second");
-    }
-
-    /// Its clock runs ahead of the others', and it is to be heard later.
-    // covers: S386, S480
-    #[test]
-    fn a_stream_open_unheard_never_cuts_the_ones_heard() {
-        const PLAYER: u32 = 1 << 30;
-        const CALL: u64 = 1500;
-        let script = || Rc::new(RefCell::new(Script::default()));
-        let (own, endpoint, player) = (script(), script(), script());
-        let mut lanes = MixLanes::new(0);
-        lanes.select(1, false, ENDPOINT, PLAYER);
-        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
-        assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), 0).is_ok());
-        assert!(lanes.adopt(opened(PLAYER | 3, &player), 0).is_ok());
-        let mut mixed: Vec<f32> = Vec::new();
-        let mut before = 0;
-        for tick in 1..=CALL + 300 {
-            if tick == CALL {
-                before = mixed.len();
-                lanes.select(1, false, 0, ENDPOINT);
-                lanes.switch_at_once();
-            }
-            let start = (tick - 1) * 100_000;
-            own.borrow_mut().packets.push((start, 470, 0.5));
-            endpoint.borrow_mut().packets.push((start, 470, 0.25));
-            player.borrow_mut().packets.push((start, 480, 0.125));
-            lanes
-                .read(
-                    tick * 100_000,
-                    &mut |out: &[f32], n: usize, _: &[bool]| {
-                        mixed.extend(out[..n * 2].iter().step_by(2));
-                    },
-                    &mut |_| {},
-                )
-                .unwrap();
-        }
-        // Past the fade in, and past the fades to the player's own.
-        let missing = |heard: &[f32], level: f32| {
-            let other = heard.iter().filter(|&&v| (v - level).abs() > 1e-6);
-            other.count()
-        };
-        assert_eq!(missing(&mixed[960..before], 0.25), 0, "the music");
-        assert_eq!(missing(&mixed[before + 960..], 0.125), 0, "the player's");
-        assert!(mixed.len() - before <= 300 * 480, "nothing played twice");
     }
 
     // covers: S386

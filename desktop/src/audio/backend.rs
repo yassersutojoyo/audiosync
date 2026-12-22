@@ -629,8 +629,8 @@ pub enum BackendEvent {
         /// The endpoint ID.
         id: String,
     },
-    /// An output whose device Windows still lists has refused to open for
-    /// about thirty seconds (S331). The output stays on and is tried again
+    /// An output whose device Windows still lists has refused to open, or
+    /// hasn't answered, for about thirty seconds (S331). The output stays on and is tried again
     /// every few seconds; [`BackendEvent::OutputPlaysAgain`] tells once it
     /// plays.
     OutputRefused {

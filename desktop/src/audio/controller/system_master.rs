@@ -13,7 +13,7 @@ use audiosync_core::policy::system_volume::{
 use super::device_volume::{device_volume, outcome};
 use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
-use crate::audio::default_output::{DefaultSwitch, MirrorStart, Record, Role, StandInVolume};
+use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
 use crate::audio::system_master::{
     FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
 };
@@ -155,6 +155,8 @@ pub(super) struct SystemMaster {
     /// a start.
     renews: bool,
     notice: Option<MasterNotice>,
+    /// What the master read before the output heard came, for the notice (S507).
+    old_number: f64,
     /// What the windows were last told: the position and the rest.
     told: Option<(f64, MasterView)>,
     /// What unmuting at 0 brings back.
@@ -189,6 +191,7 @@ impl Default for SystemMaster {
             checked: None,
             renews: false,
             notice: None,
+            old_number: 0.0,
             told: None,
             unmute: UnmuteLevels::default(),
             written_to: None,
@@ -419,14 +422,6 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
                 level: f64::from(volume.level),
                 muted: volume.muted,
             })
-    }
-
-    /// Sends each call to the output it plays on: one that followed the
-    /// default onto the silent endpoint would be captured there (S486).
-    fn before_move(&mut self, record: &Record) {
-        self.0.default_switch = DefaultSwitch::moved_by(record);
-        self.0.sync_call_listeners();
-        self.0.default_switch = DefaultSwitch::default();
     }
 
     fn after_move(&mut self, record: &Record) {
@@ -829,11 +824,14 @@ impl<D: Driver> Controller<D> {
             return Ok(live);
         }
         let before = self.came_from(output);
-        let folded = self
-            .system_master
-            .stored
-            .as_ref()
-            .is_some_and(|stored| stored.folded.contains(output));
+        let state = &mut self.system_master;
+        let stored = state.stored.as_ref();
+        state.old_number = if stored.is_some_and(|stored| stored.system_volume) {
+            found.level.position * 100.0
+        } else {
+            state.in_app
+        };
+        let folded = stored.is_some_and(|stored| stored.folded.contains(output));
         let arrival = Arrival {
             before,
             found: found.level,
@@ -858,6 +856,10 @@ impl<D: Driver> Controller<D> {
             });
             written.ok()
         });
+        // The fold takes the place of a move right before it (S502).
+        if let (Some(lowered), Some(asked)) = (lowered, &mut self.system_master.asked) {
+            asked.position = lowered.position;
+        }
         let master = self
             .settle_on(output, arrival, lowered, None)
             .ok_or(BackendError::UnsupportedFormat)?;
@@ -1043,10 +1045,6 @@ impl<D: Driver> Controller<D> {
         lowered: Option<Level>,
         last: Option<Level>,
     ) -> Option<Master> {
-        let old_number = match arrival.before {
-            Before::Update { master } => master,
-            _ => arrival.found.position * 100.0,
-        };
         // One the system wouldn't give up was never heard at 100 (S470), but a
         // fold written before that goes on.
         let refused = last.is_none()
@@ -1080,12 +1078,13 @@ impl<D: Driver> Controller<D> {
             stored.gain_db = last;
         }
         if !stored.notice_shown {
+            let before = self.system_master.old_number;
+            let now = level.position * 100.0;
             let shown = match notice {
-                Notice::None => None,
-                Notice::LowerNumber => Some(MasterNotice::LowerNumber {
-                    before: old_number,
-                    now: level.position * 100.0,
-                }),
+                Notice::LowerNumber if now.round() != before.round() => {
+                    Some(MasterNotice::LowerNumber { before, now })
+                }
+                Notice::None | Notice::LowerNumber => None,
                 Notice::Silent if arrival.muted => Some(MasterNotice::Muted),
                 Notice::Silent => Some(MasterNotice::Zero),
             };
@@ -1428,6 +1427,7 @@ impl<D: Driver> Controller<D> {
             return false;
         };
         let mirrored = live.heard.stand_in.is_some();
+        let shown = reading_at(reading.level.position, reading.muted);
         if let Some(fold) = self.system_master.fold {
             if reading.level == fold.arrival.found {
                 let muted = std::mem::replace(&mut live.still_muted, reading.muted);
@@ -1438,6 +1438,7 @@ impl<D: Driver> Controller<D> {
                 return true;
             }
             let shows = fold.shows(reading.level);
+            let own = own || self.system_master.echo.echoes(shown, now);
             if own && !fold.closed && !shows {
                 // An older write; the fold's is still to come.
                 live.still_muted = reading.muted;
@@ -1448,7 +1449,6 @@ impl<D: Driver> Controller<D> {
                 return self.fold_shows(live, fold, reading);
             }
         }
-        let shown = reading_at(reading.level.position, reading.muted);
         let own = own || self.system_master.echo.echoes(shown, now);
         let leveled = live.master.level.db != reading.level.db;
         let muted = live.still_muted != reading.muted;

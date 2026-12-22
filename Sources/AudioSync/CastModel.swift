@@ -1530,6 +1530,15 @@ struct CastMemoryStore {
         case unreadable(Error)
     }
 
+    /// Why a save failed, for the debug log, by domain and code: a file error's
+    /// own text gives the path, and the home folder in it names the account.
+    static func whyUnsaved(_ error: Error) -> String {
+        if case Problem.unreadable(let cause) = error { return "it can't be read, " + whyUnsaved(cause) }
+        let failure = error as NSError
+        let cause = failure.userInfo[NSUnderlyingErrorKey] as? NSError
+        return "\(failure.domain) \(failure.code)" + (cause.map { " (\($0.domain) \($0.code))" } ?? "")
+    }
+
     let url: URL
     /// The text for the core; nil when there is no file or it isn't text.
     let json: String?

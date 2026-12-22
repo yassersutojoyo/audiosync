@@ -2216,6 +2216,27 @@ do {
               "device volume: after Core Audio's service restart a followed output with the same ID is listened to again",
               "listens \(host.access.listens), held \(host.access.listeners.count)")
     }
+
+    // covers: S197 (the System slider on a muted output never plays the old level on the way)
+    do {
+        let sliderHost = Host()
+        sliderHost.access.set(7, .volume, 0.8)
+        sliderHost.access.set(7, .mute, 1)
+        let sliderTaken = sliderHost.volumes.setLevelUnmuting(7, 0.1)
+        let sliderParts = sliderHost.access.writes.map(\.control.part)
+        check(sliderTaken && sliderParts == [.volume, .mute] && !sliderHost.volumes.muted(7),
+              "device volume: the System slider on a muted output writes the level before the unmute",
+              "taken \(sliderTaken), writes \(sliderParts)")
+        let sliderRefused = Host()
+        sliderRefused.access.set(7, .volume, 0.8)
+        sliderRefused.access.set(7, .mute, 1)
+        sliderRefused.access.writeMode = .refuse
+        let refusedTaken = sliderRefused.volumes.setLevelUnmuting(7, 0.1)
+        let refusedParts = sliderRefused.access.writes.map(\.control.part)
+        check(!refusedTaken && refusedParts == [.volume],
+              "device volume: a System slider level the muted output refuses leaves it muted",
+              "taken \(refusedTaken), writes \(refusedParts)")
+    }
 }
 
 // MARK: This Mac's own AirPlay Receiver — never listed (S222)
@@ -9342,6 +9363,11 @@ do {
             && PresetNotice.title(nothingChanged: false, text: presetText) == "Some speakers stayed off",
           "presets: a recall that changed nothing shows only the Nothing changed headline",
           "\(String(describing: PresetNotice.title(nothingChanged: true, text: presetText)))")
+    // covers: S153
+    check(PresetNotice.shortName(nothingChanged: true, text: presetText) == "nothing changed"
+            && PresetNotice.shortName(nothingChanged: false, text: presetText) == "some speakers stayed off",
+          "presets: the notice's close button names what the notice says",
+          PresetNotice.shortName(nothingChanged: true, text: presetText))
 
     let cause = PresetNotice.Cause(presetID: "p1", leftOff: [
         PresetNotice.LeftOff(name: "Kitchen", reason: .notFound, key: "lc:kitchen"),
@@ -10405,6 +10431,18 @@ do {
     check(LocalDelay.reference(in: [usbDevice, btDevice]) == nil && LocalDelay.reference(in: []) == nil
             && holds([usb, bt], reference: nil) == [usb: 400, bt: 0],
           "local delay: no built-in output, no reference")
+    /// The reference on a Mac Studio, which lists its own speaker, its headphone jack and a display, in either order.
+    func studioReferences(speaker own: UInt32?, jack plugged: UInt32?) -> [String?] {
+        let outputs = [device(r, builtIn, terminal: own), device(headphones.uid, builtIn, terminal: plugged),
+                       device(tv, kAudioDeviceTransportTypeHDMI)]
+        return [outputs, Array(outputs.reversed())].map { LocalDelay.reference(in: $0) }
+    }
+    let studioRead = studioReferences(speaker: speakerTerminal, jack: headphoneTerminal)
+        + studioReferences(speaker: speakerTerminal, jack: nil)
+    check(studioRead.allSatisfy { $0 == r }
+            && [headphones.uid, tv].allSatisfy { LocalDelay.shownOffset($0, reference: r, offsets: [:]) == 0 },
+          "local delay: a Mac Studio's own speaker is the reference, and its headphone jack and display have a delay",
+          "\(studioRead)")
     // Switched off, R isn't among those taking part; the choice ignores the switches.
     check(LocalDelay.reference(in: [speakers, usbDevice, btDevice]) == r
             && holds([usb, bt]) == [usb: 400, bt: 0]
@@ -12640,12 +12678,14 @@ do {
     hogNotices.refusedLost("usb")
     hogNotices.refusedLost("bt")
     let hogUnlisted = hogRefusals.settle(enabled: ["usb", "bt"], listed: [])
-    hogUnlisted.forEach { hogNotices.started($0) }
+    hogUnlisted.forEach { hogNotices.busyLeft($0) }
+    let hogLeft = hogNotices.settle(enabled: ["usb", "bt"], listed: [])
     let hogSwitchedOff = hogNotices.settle(enabled: [], listed: [])
-    // covers: S331
-    check(hogUnlisted == ["usb"] && hogSwitchedOff.clear == ["bt"] && hogRefusals.held(nowS: 131).isEmpty,
-          "S331 refused start: a busy device that leaves the list ends its busy notice; a refused one that isn't busy keeps its own",
-          "\(hogUnlisted) \(hogSwitchedOff)")
+    // covers: S68, S331
+    check(hogUnlisted == ["usb"] && hogLeft.post == ["usb"] && hogLeft.clear.isEmpty
+            && hogSwitchedOff.clear == ["usb", "bt"] && hogRefusals.held(nowS: 131).isEmpty,
+          "S331 refused start: a busy device that leaves the list ends its busy notice and gets the disconnected one; a refused one that isn't busy keeps its own",
+          "\(hogUnlisted) \(hogLeft) \(hogSwitchedOff)")
     var freedRefusals = OutputRefusalRetry()
     _ = freedRefusals.refused("usb", nowS: 100, busy: true)
     let freedStillRefused = freedRefusals.refused("usb", nowS: 103)
@@ -14128,6 +14168,11 @@ do {
     check(CalibrateAllFlow.end(start: connecting, now: connecting, taking: taking) == nil
             && CalibrateAllFlow.end(start: connecting, now: connected, taking: taking) == .speakersChanged,
           "calibrate all: a speaker still connecting at the start that begins playing stops the run, unmuted (S240)")
+    // covers: S235
+    check(CalibrateAllFlow.silentAirPlay(connecting, measured: "native:a") == ["native:b"]
+            && CalibrateAllFlow.silentAirPlay(connecting, measured: "native:b") == ["native:a"]
+            && CalibrateAllFlow.silentAirPlay(started, measured: "native:a").isEmpty,
+          "calibrate all: an AirPlay speaker still connecting is kept silent too while another one is swept (S235)")
     var referenced = started
     referenced.reference = "mac"
     var otherReference = referenced
@@ -16672,6 +16717,25 @@ do {
         check(blocked.json == nil && refused && copies().count == count && (try? Data(contentsOf: url)) == damaged,
               "cast memory: a file that can't be read at all is not replaced")
     }
+}
+
+// MARK: Google Cast device memory: the log says why a save failed without the file's path
+// covers: S170 (no line holds a path under the home folder)
+do {
+    let refusedDir = FileManager.default.temporaryDirectory.appendingPathComponent("audiosync-cast-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: refusedDir) }
+    let refusedURL = CastMemoryFile.file(in: refusedDir)
+    // A file in its folder's place refuses the save, whoever runs the test.
+    try? FileManager.default.createDirectory(at: refusedDir, withIntermediateDirectories: true)
+    try? Data().write(to: refusedURL.deletingLastPathComponent())
+    var refusedStore = CastMemoryStore(url: refusedURL)
+    var refusedWhy = ""
+    do { _ = try refusedStore.save("{}") } catch { refusedWhy = CastMemoryStore.whyUnsaved(error) }
+    let unreadCause = CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: refusedURL.path])
+    let unreadWhy = CastMemoryStore.whyUnsaved(CastMemoryStore.Problem.unreadable(unreadCause))
+    check([refusedWhy, unreadWhy].allSatisfy { $0.contains("NSCocoaErrorDomain") && !$0.contains(refusedDir.lastPathComponent) },
+          "cast memory: the log says why a save failed by domain and code, never with the file's path",
+          "\(refusedWhy); \(unreadWhy)")
 }
 
 // MARK: Google Cast device memory: a file unread at launch is merged into the memory before the first save
@@ -19924,9 +19988,13 @@ do {
             && words.speakerLostNoticeName("Den") == "Den disconnected"
             && words.cantPlayNoticeName("Den") == "Den can't play"
             && words.sourceStoppedNoticeName(.inputDisconnected, input: "Mic") == "Mic was disconnected, streaming stopped"
-            && words.streamingStartNoticeName(for: SourceCapture.CaptureError.inputHandsFree("buds:input"),
-                                              input: "Buds") == nil,
+            && words.streamingStartNoticeName(for: StreamEngine.StartError.coreUnavailable, input: "Buds") == nil,
           "notices: each short name is Windows' title for the same notice, none where Windows has no such notice")
+    // covers: S153
+    let handsFree = SourceCapture.CaptureError.inputHandsFree("buds:input")
+    check(words.streamingStartNoticeName(for: handsFree, input: "Buds") == "hands-free microphone"
+            && words.sourceStoppedNoticeName(handsFree, input: "Buds") == "hands-free microphone",
+          "notices: a hands-free microphone's notice has Windows' title as its short name")
     var named = NoticeList()
     named.post("Den was disconnected.", subject: "den", shortName: "Den disconnected")
     // covers: S153
@@ -21465,7 +21533,7 @@ do {
         source.components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
     }
     let haltBody = unitPart(unitSource, "private func halt(inline: Bool) {")
-    let handOff = haltBody.components(separatedBy: "Self.onUnitQueue {").dropFirst().first ?? ""
+    let handOff = haltBody.components(separatedBy: "Self.onUnitQueue(of: startedDevice) {").dropFirst().first ?? ""
     // covers: S134
     check(haltBody.contains("guard !inline") && handOff.contains("Self.tearDown(live, started: true, initialized: true)")
             && handOff.contains("withExtendedLifetime((self, rendering))"),
@@ -21473,7 +21541,7 @@ do {
     check(unitPart(unitSource, "    deinit {").contains("halt(inline: true)"),
           "output stop: an output let go while running stops its unit before its memory goes")
     let startBody = unitPart(unitSource, "func start(on device: AudioObjectID, captureRate: Double, delayMs: Double) throws {")
-    let startHandOff = startBody.components(separatedBy: "Self.onUnitQueue {").dropFirst().first ?? ""
+    let startHandOff = startBody.components(separatedBy: "Self.onUnitQueue(of: device) {").dropFirst().first ?? ""
     // covers: S458
     check(startHandOff.contains("AudioOutputUnitStart(fresh)")
             && startBody.components(separatedBy: "AudioOutputUnitStart(").count == 2,
@@ -21518,13 +21586,13 @@ do {
     final class FakeUnits { var playing: Set<Int> = []; var most = 0 }
     let fakeUnits = FakeUnits()
     func fakeOn(_ unit: Int) {
-        OutputRenderer.onUnitQueue {
+        OutputRenderer.onUnitQueue(of: 70) {
             Thread.sleep(forTimeInterval: 0.2)
             fakeUnits.playing.insert(unit)
             fakeUnits.most = max(fakeUnits.most, fakeUnits.playing.count)
         }
     }
-    func fakeOff(_ unit: Int) { OutputRenderer.onUnitQueue { _ = fakeUnits.playing.remove(unit) } }
+    func fakeOff(_ unit: Int) { OutputRenderer.onUnitQueue(of: 70) { _ = fakeUnits.playing.remove(unit) } }
     let fakeBegan = DispatchTime.now().uptimeNanoseconds
     fakeOn(1)
     let fakeHeldMs = Double(DispatchTime.now().uptimeNanoseconds - fakeBegan) / 1_000_000
@@ -21542,6 +21610,97 @@ do {
     check(fakeUnits.playing == [3] && fakeUnits.most == 1,
           "output start off main: a quick on, off and on leaves exactly one unit playing, never two at once",
           "\(fakeUnits.playing), at most \(fakeUnits.most)")
+}
+
+// MARK: A device start that never returns (OutputStall.swift, OutputRenderer.swift)
+do {
+    var unansweredWait = OutputStartWait()
+    unansweredWait.attached("bt", nowS: 100)
+    unansweredWait.attached("usb", nowS: 100)
+    let unansweredEarly = unansweredWait.due(waiting: ["bt"], nowS: 129.9)
+    let unansweredDue = unansweredWait.due(waiting: ["bt"], nowS: 130)
+    let unansweredLater = unansweredWait.due(waiting: ["bt"], nowS: 300)
+    let unansweredBack = unansweredWait.started(["bt", "usb"])
+    let unansweredBackAgain = unansweredWait.started(["bt", "usb"])
+    // covers: S331
+    check(unansweredEarly.isEmpty && unansweredDue == ["bt"] && unansweredLater.isEmpty
+            && unansweredBack == ["bt"] && unansweredBackAgain.isEmpty,
+          "S331 no answer: a speaker whose start hasn't returned for 30 s gets the disconnected notice, once, until it plays; one that started gets none",
+          "\(unansweredEarly) \(unansweredDue) \(unansweredLater) \(unansweredBack) \(unansweredBackAgain)")
+    unansweredWait.attached("tv", nowS: 400)
+    let unansweredOff = unansweredWait.due(waiting: [], nowS: 431)
+    unansweredWait.attached("tv", nowS: 440)
+    let unansweredOnEarly = unansweredWait.due(waiting: ["tv"], nowS: 469.9)
+    let unansweredOn = unansweredWait.due(waiting: ["tv"], nowS: 470)
+    var unansweredNotices = OutputGoneNotices()
+    unansweredOn.forEach { unansweredNotices.refusedLost($0) }
+    let unansweredCleared = unansweredNotices.settle(enabled: [], listed: ["tv"]).clear
+    // covers: S68, S331
+    check(unansweredOff.isEmpty && unansweredOnEarly.isEmpty && unansweredOn == ["tv"] && unansweredCleared == ["tv"],
+          "S331 no answer: a speaker switched off gets no notice and starts its 30 s over once on again; switching it off ends the notice",
+          "\(unansweredOff) \(unansweredOnEarly) \(unansweredOn) \(unansweredCleared)")
+
+    // A start that never returns, on the real queues; it gives up after 4 s so a failure can't hang the suite.
+    final class UnansweredUnits { var playing: Set<Int> = [] }
+    let unansweredUnits = UnansweredUnits()
+    let unansweredRelease = DispatchSemaphore(value: 0)
+    let unansweredOther = DispatchSemaphore(value: 0)
+    let unansweredBegan = DispatchTime.now().uptimeNanoseconds
+    func unansweredS() -> Double { Double(DispatchTime.now().uptimeNanoseconds - unansweredBegan) / 1_000_000_000 }
+    OutputRenderer.onUnitQueue(of: 71) {
+        _ = unansweredRelease.wait(timeout: .now() + 4)
+        unansweredUnits.playing.insert(1)
+    }
+    OutputRenderer.onUnitQueue(of: 72) { unansweredOther.signal() }
+    let unansweredOtherRan = unansweredOther.wait(timeout: .now() + 1) == .success
+    // covers: S331, S458
+    check(unansweredOtherRan, "S331 no answer: a start that never returns holds up no other speaker's start or stop")
+    OutputRenderer.finishTeardowns()
+    let unansweredWaitedS = unansweredS()
+    let unansweredStuck = OutputRenderer.isStuck(on: 71) && !OutputRenderer.isStuck(on: 72)
+    // covers: S331, S458
+    check(unansweredWaitedS < 3 && unansweredStuck,
+          "S331 no answer: quitting or starting again waits about a second for a start that never returns, not for ever",
+          String(format: "%.1f s", unansweredWaitedS))
+    OutputRenderer.onUnitQueue(of: 71) { _ = unansweredUnits.playing.remove(1) }
+    unansweredRelease.signal()
+    while OutputRenderer.isStuck(on: 71), unansweredS() < 10 { usleep(1000) }
+    OutputRenderer.finishTeardowns()
+    // covers: S331, S458
+    check(unansweredUnits.playing.isEmpty,
+          "S331 no answer: a start that returns after its speaker was switched off is stopped at once, never left playing",
+          "\(unansweredUnits.playing)")
+
+    func unansweredPart(_ file: String, _ head: String) -> String {
+        ((try? String(contentsOfFile: "Sources/AudioSync/" + file, encoding: .utf8)) ?? "")
+            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let unansweredStart = unansweredPart("OutputRenderer.swift", "func start(on device: AudioObjectID, captureRate: Double, delayMs: Double) throws {")
+    let unansweredGuard = unansweredStart.range(of: "guard !Self.isStuck(on: device) else { throw StartFailure.deviceNotAnswering }")
+    let unansweredRead = unansweredStart.range(of: "Self.hogOwner(device)")
+    typealias UnansweredFailure = OutputRenderer.StartFailure
+    // covers: S331
+    check(unansweredGuard != nil && unansweredRead != nil && unansweredGuard!.lowerBound < unansweredRead!.lowerBound
+            && UnansweredFailure.deviceNotAnswering.isRefusal && !UnansweredFailure.deviceNotAnswering.isBusy,
+          "S331 no answer: switched on again while its earlier start still waits, a speaker is tried every 3 s without a call that could hold the main thread")
+    // covers: S331, S185
+    check(unansweredPart("OutputRenderer.swift", "private func halt(inline: Bool) {")
+            .contains("if !startFinished { target?.renderer.requestFadeOut() }"),
+          "S331 no answer: a start stopped before it returned plays nothing until its stop runs")
+    let unansweredSync = unansweredPart("AppDelegate+Outputs.swift", "func syncLocalOutputs(")
+    let unansweredCheck = unansweredPart("AppDelegate+Outputs.swift", "private func checkStartWaits() {")
+    // covers: S331
+    check(unansweredSync.contains("startWait.attached(uid, nowS: now)") && unansweredSync.contains("self?.checkStartWaits()")
+            && unansweredCheck.contains("subtracting(engine.startedOutputUIDs)")
+            && unansweredCheck.contains("text.outputLost(") && unansweredCheck.contains("goneNotices.refusedLost(uid)")
+            && !unansweredCheck.contains("enabledLocal =") && !unansweredCheck.contains("engine.detach")
+            && !unansweredCheck.contains("setGain"),
+          "S331 no answer: the host looks 30 s after each start and only posts the notice; the speaker stays on and its start goes on waiting")
+    // covers: S331
+    check(unansweredPart("AppDelegate.swift", "private func handleEngineEvents() {")
+            .contains("engine.onOutputStarted = { [weak self] in self?.outputsStarted() }")
+            && unansweredPart("AppDelegate+Outputs.swift", "func outputsStarted() {").contains("clearNotices("),
+          "S331 no answer: a start that returns after all ends the notice")
 }
 
 // MARK: Capture start off the main thread (CaptureSupport.swift, ProcessTapCapture.swift)
@@ -22392,6 +22551,20 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S507 (a lower volume that reads the same number, on the Mac)
+    do {
+        let mac = macWith(1)
+        // The Mac's volume shows 11 at the dB an old master of 11 has.
+        let app = FakeApp(mac, rows: ["built-in": 100], inApp: 11)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && app.master.shown.rounded() == 11,
+              "system master: a Mac at 100 goes down to an old master of 11", "\(app.master.shown)")
+        check(!app.notices.contains {
+                  if case .lower(let now, let before) = $0 { return now.rounded() == before.rounded() }
+                  return false
+              }, "system master: no notice says a number instead of the same number", "\(app.notices)")
     }
 
     // covers: S516 (the presets from before the update, on the Mac)
@@ -23308,6 +23481,20 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (the master moved right before the first start)
+    do {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.steps = 16
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(70, by: .slider)
+        app.master.start(speakers)
+        let shown = app.master.shown
+        check(near(shown, (mac.outputs[41]?.position ?? 0) * 100),
+              "system master: a start right after a move shows the lower volume, not the number moved to", "\(shown)")
+        _ = app.master.set(shown - 6.25, by: .slider)
+        check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
+    }
     do {
         let mac = macWith(0.9)
         mac.late = true
@@ -24089,6 +24276,25 @@ do {
                 == "Master is the macOS volume of MacBook Pro Speakers, so the volume keys change it without Accessibility access."
                 && words.volumeKeysWithoutVolume == "On an output without its own volume, such as HDMI, this switch lets AudioSync take the keys.",
               "volume keys: Settings says why the switch has nothing to do on an output with its own volume")
+    }
+
+    // covers: S493 (a muted output moved down in AudioSync never plays its old level on the way)
+    do {
+        let mutedMac = macWith(0.8, muted: true)
+        let mutedApp = FakeApp(mutedMac, rows: ["built-in": 100])
+        mutedApp.master.follow(speakers)
+        mutedMac.late = true
+        _ = mutedApp.master.set(10, by: .slider)
+        mutedMac.deliver(1)
+        let firstWrite = mutedMac.outputs[41]!
+        check(firstWrite.muted || firstWrite.position < 0.11,
+              "system master: a move of a muted output writes the level before the unmute, so the old level never plays",
+              "first write left it at \(firstWrite.position), muted \(firstWrite.muted)")
+        mutedMac.deliver()
+        let afterMove = mutedMac.outputs[41]!
+        check(!afterMove.muted && abs(afterMove.position - 0.1) < 0.011,
+              "system master: a move of a muted output ends unmuted at the new level",
+              "left at \(afterMove.position), muted \(afterMove.muted)")
     }
 
     // covers: S494 (S456's remembered level leaves the default output alone)

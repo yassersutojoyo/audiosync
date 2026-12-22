@@ -5,7 +5,7 @@
 
 pub use super::engine::Media;
 pub use super::other::computer_name;
-pub use super::status_notifier::create_tray;
+pub use super::status_notifier::{create_tray, main_window_used};
 pub use super::xdg::{Instance, claim_instance, data_base, sealer};
 
 use super::Started;

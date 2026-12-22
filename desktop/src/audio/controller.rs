@@ -91,8 +91,8 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::capture::{
     Activation, AppNames, CaptureAttempt, CaptureGlitches, CaptureTarget, Feeds, LoopbackMode,
     NameReader, SampleType, SystemRoute, decide_apps_capture, decide_capture,
-    decide_except_capture, describe_pair, input_sources, name_apps, playing_endpoints, relays,
-    running_app, source_list, system_route,
+    decide_except_capture, describe_pair, input_sources, name_apps, playing_endpoints, running_app,
+    source_list, system_route,
 };
 use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
@@ -102,7 +102,7 @@ use super::default_output::{
 };
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
-    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
+    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
 #[cfg(test)]
 use super::outputs::OutputParams;
@@ -161,10 +161,6 @@ const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
 /// Seconds after which an app that listens to a microphone and never played
 /// is a recorder to the capture, not a call about to sound (S480).
 pub(super) const LISTENS_ONLY_AFTER: f64 = 60.0;
-
-/// Seconds a call left out has to be gone from the endpoint captured before
-/// that is heard again: longer than its old stream sounds on (S480).
-const CALL_GONE_AFTER: f64 = 0.25;
 
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
@@ -313,11 +309,6 @@ pub trait CaptureHandle {
     /// that links each stream itself (S487), and tells one by endpoint
     /// loopback that an app is left out (S480). Does nothing for any other.
     fn leave_out(&mut self, _pids: &[u32]) {}
-
-    /// Has a whole-system capture by endpoint loopback open the own streams
-    /// of `players` at the next [`Self::route`], unheard (S480). Does nothing
-    /// for any other.
-    fn make_ready(&mut self, _players: &[u32]) {}
 
     /// Windows says an output's format changed: a whole-system capture
     /// converted for the old one is opened again (S480). Does nothing for
@@ -855,8 +846,8 @@ fn runaways(percents: &BTreeMap<String, u32>) -> Vec<String> {
         .collect()
 }
 
-/// An output whose listed device refuses to open as if it were gone
-/// (S331).
+/// An output whose listed device refuses to open as if it were gone, or
+/// doesn't answer (S331).
 struct Refusal {
     /// Polls left of its first [`REFUSED_NOTICE_POLLS`], or once told,
     /// before its next try.
@@ -1136,7 +1127,7 @@ pub struct Controller<D: Driver> {
     /// start last in a pass, so the others aren't kept waiting behind them.
     hung: BTreeSet<String>,
     /// The outputs whose listed devices refuse to open as if they were
-    /// gone (S331).
+    /// gone, or don't answer (S331).
     refused: BTreeMap<String, Refusal>,
     /// The outputs whose stream stalled and hasn't played five seconds
     /// since (S326).
@@ -1196,10 +1187,6 @@ pub struct Controller<D: Driver> {
     /// When each app left out was first found listening, by executable, on
     /// the clock `calls_clock` starts; infinite once it played (S480).
     listened_since: BTreeMap<String, f64>,
-    /// The endpoint captured that each app left out last played on, and when
-    /// it was first found gone from there, on the same clock; infinite while
-    /// it is there (S480).
-    calls_there: BTreeMap<String, (String, f64)>,
     /// The endpoints as listed for a running call, until the outputs change
     /// (S509).
     call_outputs: Option<Vec<Candidate>>,
@@ -1470,7 +1457,6 @@ impl<D: Driver> Controller<D> {
             calls_sent: false,
             calls_default: None,
             listened_since: BTreeMap::new(),
-            calls_there: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
             app_said: Vec::new(),
@@ -2364,11 +2350,6 @@ impl<D: Driver> Controller<D> {
         }
         for exe in acted {
             self.call_listeners.acted(&exe, now);
-            // It may be gone from there at the first look (S480).
-            if let Some(silent) = silent.as_ref().filter(|_| on_silent.contains(&exe)) {
-                let there = (silent.clone(), f64::INFINITY);
-                self.calls_there.insert(exe, there);
-            }
         }
         for (exe, said, why) in refused {
             if !self.calls_refused.contains(&exe) {
@@ -3022,14 +3003,16 @@ impl<D: Driver> Controller<D> {
             self.recover_local_volumes();
         }
         self.listing_ok = true;
-        // A busy output whose device is gone no longer waits for it: it
-        // stays on and is tried again once it is listed (S68).
+        // A busy output whose device is gone no longer waits for it: it is
+        // lost, stays on and is tried again once it is listed (S68).
         let present = &self.present;
         let pending = &mut self.pending;
+        let unplayable = &mut self.unplayable;
         self.busy.retain(|id, _| {
             let listed = present.iter().any(|endpoint| endpoint.id == *id);
             if !listed {
                 pending.push(BackendEvent::OutputFree { id: id.clone() });
+                unplayable.insert(id.clone());
             }
             listed
         });
@@ -3514,8 +3497,9 @@ impl<D: Driver> Controller<D> {
                 // plays once it can (S68), and is lost once the listing drops
                 // it. Told once; the next tries, at every poll, are quiet.
                 // Still listed and refused about thirty seconds on, it gets
-                // the notice and a try every few seconds (S331).
-                Err(BackendError::DeviceGone) => {
+                // the notice and a try every few seconds (S331). So does one
+                // that never answers, tried less often.
+                Err(error @ (BackendError::DeviceGone | BackendError::NotResponding)) => {
                     let refusal =
                         self.refused
                             .entry(endpoint.id.clone())
@@ -3532,9 +3516,9 @@ impl<D: Driver> Controller<D> {
                     if tell {
                         self.log.log(|| {
                             format!(
-                                "output {} is still listed, but its device has refused to open \
-                                 for about thirty seconds; it stays on and is tried again every \
-                                 few seconds",
+                                "output {} is still listed, but its device hasn't opened for \
+                                 about thirty seconds; it stays on and is tried again every few \
+                                 seconds",
                                 label(&self.names, &endpoint.id)
                             )
                         });
@@ -3542,7 +3526,22 @@ impl<D: Driver> Controller<D> {
                             id: endpoint.id.clone(),
                         });
                     }
-                    if self.unplayable.insert(endpoint.id.clone()) {
+                    let first = self.unplayable.insert(endpoint.id.clone());
+                    // Windows audio didn't answer in time (after a wake, say):
+                    // it is tried again a few seconds later, since each try
+                    // may hold the UI thread that long.
+                    if error == BackendError::NotResponding {
+                        held = true;
+                        self.stalled.insert(endpoint.id.clone(), STALL_RETRY_POLLS);
+                        self.hung.insert(endpoint.id.clone());
+                        self.log.log(|| {
+                            format!(
+                                "output {} didn't answer in time while starting; it stays on and \
+                                 is tried again in about ten seconds",
+                                label(&self.names, &endpoint.id)
+                            )
+                        });
+                    } else if first {
                         self.log.log(|| {
                             format!(
                                 "output {} went away while starting; it stays on",
@@ -3550,23 +3549,6 @@ impl<D: Driver> Controller<D> {
                             )
                         });
                     }
-                    None
-                }
-                // Windows audio didn't answer in time (after a wake, say): it
-                // stays on, and is tried again a few seconds later, since
-                // each try may hold the UI thread that long.
-                Err(BackendError::NotResponding) => {
-                    held = true;
-                    self.unplayable.insert(endpoint.id.clone());
-                    self.stalled.insert(endpoint.id.clone(), STALL_RETRY_POLLS);
-                    self.hung.insert(endpoint.id.clone());
-                    self.log.log(|| {
-                        format!(
-                            "output {} didn't answer in time while starting; it stays on and is \
-                             tried again in about ten seconds",
-                            label(&self.names, &endpoint.id)
-                        )
-                    });
                     None
                 }
                 // Another app holds the device in exclusive mode: it stays
@@ -4701,8 +4683,10 @@ impl<D: Driver> Controller<D> {
         let reading = self.track_info.latest().and_then(|(session, _)| session);
         match wake_resume::noted(true, streaming, reading) {
             Some(noted) => {
-                self.log
-                    .log(|| format!("resume after sleep: noted {} playing", noted.app_id));
+                self.log.log(|| {
+                    let player = app_label(&noted.app_id);
+                    format!("resume after sleep: noted {player} playing")
+                });
                 self.wake_resume = Some(Pending {
                     noted,
                     woke_at: None,
@@ -4787,7 +4771,7 @@ impl<D: Driver> Controller<D> {
         if verdict == Verdict::Wait {
             return;
         }
-        let player = pending.noted.app_id.clone();
+        let player = app_label(&pending.noted.app_id).to_owned();
         self.wake_resume = None;
         match verdict {
             Verdict::Resume => {
@@ -5899,18 +5883,6 @@ impl<D: Driver> Controller<D> {
                 || route.as_ref().is_some_and(|route| route.apps.is_empty())
                 || players(&route) != players(&self.routing.route)
             {
-                let ready = if left_out.is_empty() && route.is_some() {
-                    self.players_beside_callers(&counted, activation.target_pid, &processes)
-                } else {
-                    Vec::new()
-                };
-                if let Some(capture) = self
-                    .session
-                    .as_mut()
-                    .and_then(|session| session.capture.as_mut())
-                {
-                    capture.make_ready(&ready);
-                }
                 self.route_system(route);
             }
         }
@@ -5956,30 +5928,10 @@ impl<D: Driver> Controller<D> {
         self.hold_at_start_briefly();
     }
 
-    /// The processes heard from their own streams in the next call of an app
-    /// that called before and plays on the endpoint captured. A stream takes
-    /// tens of ms to open, and such a call can sound before that (S480).
-    fn players_beside_callers(
-        &self,
-        audio: &[EndpointAudio],
-        own_pid: u32,
-        processes: &ProcessTable,
-    ) -> Vec<u32> {
-        let named = self.system_endpoint.as_deref();
-        let mut ready = BTreeSet::new();
-        for exe in self.listened_since.keys() {
-            let caller: Vec<u32> = processes.running(exe).collect();
-            let route = system_route(audio, own_pid, processes, &[], named, &caller);
-            ready.extend(route.and_then(|route| route.players).into_iter().flatten());
-        }
-        ready.into_iter().collect()
-    }
-
     /// `endpoints`, with an app left out that plays nowhere, or that was sent
     /// to an output and may follow the default again (S486), counted on the
     /// one captured, since its call may sound there any moment; one that only
-    /// ever listened counts for [`LISTENS_ONLY_AFTER`], and one that played
-    /// there for [`CALL_GONE_AFTER`] more (S480).
+    /// ever listened counts for [`LISTENS_ONLY_AFTER`] (S480).
     fn with_awaited_calls(
         &mut self,
         endpoints: &[EndpointAudio],
@@ -5999,27 +5951,6 @@ impl<D: Driver> Controller<D> {
                 *since = f64::INFINITY;
             }
         }
-        let named = self.system_endpoint.as_deref();
-        let captured = endpoints
-            .iter()
-            .find(|endpoint| endpoint.is_captured(named));
-        if let Some(captured) = captured {
-            let relays = relays(endpoints, processes);
-            let there = |pid: u32| captured.active_pids.contains(&pid) && !relays.contains(&pid);
-            for exe in self.call_listeners.left_out() {
-                if processes.running(exe).any(there) {
-                    let since = (captured.id.clone(), f64::INFINITY);
-                    self.calls_there.insert(exe.to_owned(), since);
-                } else if plays(exe)
-                    && let Some((_, gone)) = self.calls_there.get_mut(exe)
-                {
-                    *gone = gone.min(now);
-                }
-            }
-            let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
-            self.calls_there
-                .retain(|exe, (id, _)| *id == captured.id && left_out(exe));
-        }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
         awaited.retain(|pid| {
@@ -6027,9 +5958,7 @@ impl<D: Driver> Controller<D> {
                 let exe = &entry.executable;
                 let since = self.listened_since.get(exe);
                 let new = since.is_some_and(|since| now - since < LISTENS_ONLY_AFTER);
-                let there = self.calls_there.get(exe);
-                let sounds = there.is_some_and(|(_, gone)| now - gone < CALL_GONE_AFTER);
-                sent || sounds || !plays(exe) && new
+                sent || !plays(exe) && new
             })
         });
         let mut counted = endpoints.to_vec();
@@ -6037,6 +5966,7 @@ impl<D: Driver> Controller<D> {
         for endpoint in &mut counted {
             endpoint.active_pids.retain(|pid| !awaited.contains(pid));
         }
+        let named = self.system_endpoint.as_deref();
         let mut captured = counted.iter_mut();
         if let Some(endpoint) = captured.find(|endpoint| endpoint.is_captured(named)) {
             endpoint.active_pids.extend(awaited);
@@ -8141,7 +8071,7 @@ fn describe_event(event: &BackendEvent, names: &BTreeMap<String, String>) -> Str
         }
         BackendEvent::OutputRefused { id } => {
             format!(
-                "output {} refused to open for about thirty seconds",
+                "output {} didn't open for about thirty seconds",
                 label(names, id)
             )
         }
@@ -9425,75 +9355,6 @@ mod tests {
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
     }
 
-    /// Its old stream sounds on for a moment as the one on the other output
-    /// starts, and the endpoint's loopback brings what was mixed before.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn the_endpoint_a_call_left_is_heard_again_only_after_a_moment() {
-        let mut backend = in_a_call_on_the_default();
-        backend.set_default_output(TV);
-        backend.move_session(PLAYER_PID, SPEAKERS, TV);
-        backend.move_session(CALL_PID, SPEAKERS, TV);
-        backend.check_routing_now();
-        backend.move_session(CALL_PID, TV, HEADPHONES);
-        for _ in 0..2 {
-            backend.check_routing_now();
-            assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
-        }
-        backend.calls_clock -= Duration::from_millis(250);
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_players(), None);
-        // It never played on the output captured from now on.
-        backend.set_default_output(SPEAKERS);
-        backend.move_session(PLAYER_PID, TV, SPEAKERS);
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_players(), None);
-    }
-
-    // covers: S480, S486
-    #[cfg(windows)]
-    #[test]
-    fn the_silent_endpoint_is_heard_again_only_a_moment_after_a_call_was_sent_away() {
-        let mut backend = backend();
-        let _fakes = with_a_routed_call_app(&mut backend);
-        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        backend.sync_call_listeners();
-        // It is gone before the first look at where apps play.
-        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
-        for _ in 0..2 {
-            backend.check_routing_now();
-            assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
-        }
-        backend.calls_clock -= Duration::from_millis(250);
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_players(), None);
-        backend.stop();
-    }
-
-    /// The streams of both outputs are open and silent yet, as a relay's are.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn a_call_on_its_way_between_two_outputs_is_no_relay() {
-        let mut backend = in_a_call_on_the_default();
-        let processes = backend.driver_mut().processes().unwrap();
-        let mut endpoints = backend.driver_mut().endpoint_audio().unwrap();
-        for endpoint in &mut endpoints {
-            endpoint.active_pids.retain(|&pid| pid != CALL_PID);
-            if [SPEAKERS, TV].contains(&endpoint.id.as_str()) {
-                endpoint.active_pids.push(CALL_PID);
-                endpoint.silent_pids = vec![CALL_PID];
-            }
-        }
-        let counted = backend.with_awaited_calls(&endpoints, &processes);
-        let own = backend.driver().own_pid();
-        let route = system_route(&counted, own, &processes, &[], None, &[CALL_PID]);
-        assert_eq!(route.unwrap().players, Some(vec![PLAYER_PID]));
-    }
-
     /// Music plays on the speakers, the default output, beside an app that
     /// can call and does nothing yet.
     #[cfg(windows)]
@@ -9522,8 +9383,6 @@ mod tests {
         call_was_never_captured(&backend, before);
         // On another output the music needs no streams of its own.
         backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
-        backend.check_routing_now();
-        backend.calls_clock -= Duration::from_millis(250);
         backend.check_routing_now();
         assert_eq!(backend.driver().capture_players(), None);
     }
@@ -9560,72 +9419,6 @@ mod tests {
         backend.pause_on(CALL_PID, SPEAKERS);
         backend.poll();
         assert!(on_their_own(&mut backend));
-    }
-
-    /// The call can sound before a stream opened for it would be open.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn the_music_has_its_own_stream_open_before_an_app_that_called_calls_again() {
-        let mut backend = beside_a_silent_call_app();
-        backend.play_on(CALL_PID, SPEAKERS);
-        backend.check_routing_now();
-        assert!(backend.driver().capture_ready().is_empty(), "never called");
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
-        backend.listen(CALL_PID, false);
-        backend.poll();
-        backend.calls_clock -= Duration::from_secs_f64(HOLD);
-        backend.poll();
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_players(), None);
-        assert_eq!(backend.driver().capture_ready(), [PLAYER_PID]);
-        backend.pause_on(CALL_PID, SPEAKERS);
-        backend.check_routing_now();
-        assert!(backend.driver().capture_ready().is_empty(), "plays nothing");
-    }
-
-    /// Its microphone is open for over a minute before the call sounds.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn the_music_has_its_own_stream_open_while_an_app_only_listens() {
-        let mut backend = beside_a_silent_call_app();
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert!(backend.driver().capture_ready().is_empty(), "heard on it");
-        backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
-        backend.poll();
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        assert_eq!(backend.driver().capture_players(), None);
-        assert_eq!(backend.driver().capture_ready(), [PLAYER_PID]);
-    }
-
-    /// A browser with a dictation page: what it plays afterwards is no call.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn an_app_that_plays_only_after_it_listened_is_not_awaited_as_it_listens_again() {
-        let mut backend = beside_a_silent_call_app();
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
-        backend.listen(CALL_PID, false);
-        backend.poll();
-        backend.calls_clock -= Duration::from_secs_f64(HOLD);
-        backend.poll();
-        assert!(backend.driver().capture_left_out().is_empty());
-        backend.open_session(CALL_PID, SPEAKERS);
-        backend.follow_new_sessions();
-        backend.check_routing_now();
-        backend.pause_on(CALL_PID, SPEAKERS);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        assert_eq!(backend.driver().capture_players(), None);
     }
 
     /// The capture hears the old default output until the new one's loopback
@@ -10287,31 +10080,6 @@ mod tests {
             .route
             .as_ref()
             .map(|route| route.apps.clone())
-    }
-
-    /// It was left out as the default moved, before there was a capture.
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn a_switch_to_the_whole_system_in_a_call_is_routed_before_an_output_opens() {
-        let mut backend = backend();
-        let _fakes = with_a_routed_call_app(&mut backend);
-        backend
-            .start(&SourceId::App {
-                root_pid: PLAYER_PID,
-            })
-            .unwrap();
-        backend.poll();
-        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        let log = switch_fakes::Calls::default();
-        backend.log_captures_to(&log);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        let route = format!("route {:?}", Some(switch_fakes::CABLE));
-        assert_in_order(&log.borrow(), &["capture", &route, "output "]);
     }
 
     // covers: S480, S486
@@ -13088,6 +12856,35 @@ mod tests {
 
     // covers: S331
     #[test]
+    fn an_output_that_never_answers_gets_its_notice_after_30_s_until_it_plays() {
+        let mut backend = backend();
+        backend.fail_output(SPEAKERS, Some(BackendError::NotResponding));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        poll_quietly(&mut backend, REFUSED_NOTICE_POLLS - 1);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputRefused {
+                id: SPEAKERS.to_owned(),
+            }]
+        );
+        assert!(backend.policy().settings(SPEAKERS).enabled, "it stays on");
+        // Told once, and still tried only every ten seconds.
+        let tries = backend.driver().renderer_attempts(SPEAKERS);
+        poll_quietly(&mut backend, 2 * STALL_RETRY_POLLS);
+        assert_eq!(backend.driver().renderer_attempts(SPEAKERS), tries + 2);
+        backend.fail_output(SPEAKERS, None);
+        poll_quietly(&mut backend, STALL_RETRY_POLLS - 1);
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputPlaysAgain {
+                id: SPEAKERS.to_owned(),
+            }]
+        );
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
+    // covers: S331
+    #[test]
     fn once_a_start_doesnt_answer_the_other_starts_of_that_pass_wait_their_turn() {
         let mut backend = backend();
         backend.connect_output(USB_OUTPUT, "USB DAC");
@@ -13148,7 +12945,15 @@ mod tests {
         poll_quietly(&mut backend, STALL_RETRY_POLLS);
         // Windows answers for the speakers again; the headphones still hang.
         backend.fail_output(SPEAKERS, None);
-        poll_quietly(&mut backend, 3 * STALL_RETRY_POLLS);
+        poll_quietly(&mut backend, 2 * STALL_RETRY_POLLS - 1);
+        // The headphones haven't answered for 30 s now (S331).
+        assert_eq!(
+            backend.poll(),
+            [BackendEvent::OutputRefused {
+                id: HEADPHONES.to_owned(),
+            }]
+        );
+        poll_quietly(&mut backend, STALL_RETRY_POLLS);
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
@@ -13389,6 +13194,36 @@ mod tests {
             }),
             "{events:?}"
         );
+    }
+
+    // covers: S68, S331
+    #[test]
+    fn a_busy_output_that_is_unplugged_is_lost_until_it_plays() {
+        let mut backend = backend();
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.disconnect_output(HEADPHONES);
+        let events = backend.poll();
+        let lost = BackendEvent::OutputLost {
+            id: HEADPHONES.to_owned(),
+        };
+        assert_eq!(
+            events.iter().filter(|event| **event == lost).count(),
+            1,
+            "{events:?}"
+        );
+        poll_quietly(&mut backend, 2 * BUSY_RETRY_POLLS);
+        backend.fail_output(HEADPHONES, None);
+        backend.connect_output(HEADPHONES, "Headphones");
+        let events = backend.poll();
+        assert!(
+            events.contains(&BackendEvent::OutputPlaysAgain {
+                id: HEADPHONES.to_owned(),
+            }),
+            "{events:?}"
+        );
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
     // covers: S69
@@ -14313,6 +14148,37 @@ mod tests {
                 "resume after sleep: noted Spotify.exe playing",
                 "resume after sleep: play sent to Spotify.exe",
             ],
+        );
+    }
+
+    // covers: S170 (no line holds a path under the user's profile)
+    #[test]
+    fn the_log_names_the_player_of_a_wake_whose_id_is_a_path_by_its_file() {
+        const PLAYER: &str = r"D:\Profiles\me\player.exe";
+        let (mut backend, reader, log, dir) =
+            streaming_with_spotify("controller-wake-resume-path", true);
+        reader.read(Some(track(PLAYER, "Other Song", true, None)));
+        backend.poll();
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+        backend.notify_power(PowerNotice::Resume);
+        for _ in 0..2 {
+            reader.read(Some(track(PLAYER, "Other Song", false, None)));
+            backend.poll();
+        }
+        assert_eq!(reader.take_sent(), [Transport::Play]);
+        let said = logged(&log, &dir);
+        assert_in_order(
+            &said,
+            &[
+                "from the session of player.exe",
+                "resume after sleep: noted player.exe playing",
+                "resume after sleep: play sent to player.exe",
+            ],
+        );
+        assert!(
+            !said.iter().any(|line| line.contains("Profiles")),
+            "{said:#?}"
         );
     }
 

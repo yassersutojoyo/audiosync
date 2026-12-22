@@ -24,7 +24,7 @@ use audiosync_cast::session::{
     CastSession, Fingerprints, START_UP_BUFFERING, SessionConfig, SessionEnd, SessionError,
     SessionEvent,
 };
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, json_message};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, json_message};
 use serde_json::{Value, json};
 
 const A: DeviceId = DeviceId([0xA1; 16]);
@@ -499,6 +499,7 @@ fn the_format_that_worked_is_tried_first_next_time() {
     // FLAC refused now: the attempt ends, and the next one starts with WAV.
     let refuses_flac = FakeDevice::start(Behavior {
         on_load_of: Some(("audio/flac", OnLoad::Error("LOAD_FAILED", json!({})))),
+        on_media_status: OnMediaStatus::IdleUntilLoaded,
         ..Behavior::default()
     });
     let (_feed, reader) = ring();
@@ -655,6 +656,26 @@ fn ends(events: &[HostEvent]) -> Vec<AttemptId> {
             _ => None,
         })
         .collect()
+}
+
+// covers: C43
+#[test]
+fn a_start_that_another_senders_load_ends_was_taken_over() {
+    let device = FakeDevice::start(Behavior {
+        on_load: OnLoad::LoadedOver("INTERRUPTED", Some("http://192.0.2.9/elsewhere")),
+        ..Behavior::default()
+    });
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    host.start(target(A, &device), 48_000, Metadata::default(), reader)
+        .expect("starts");
+    let events = wait_for(&host, Duration::from_secs(15), ended(A));
+    let Some(HostEvent::Ended { end, .. }) = events.last() else {
+        panic!("{events:?}");
+    };
+    assert!(matches!(end, SessionEnd::TakenOver), "{end:?}");
+    assert!(host.shutdown());
+    device.join();
 }
 
 #[test]

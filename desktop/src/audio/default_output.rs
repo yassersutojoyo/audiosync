@@ -60,8 +60,6 @@ pub struct StandInVolume {
 pub trait MirrorStart {
     /// The volume the silent endpoint `silent` has now, for the record.
     fn found(&mut self, silent: &str) -> Option<StandInVolume>;
-    /// Runs once `record` is written, right before the first role moves.
-    fn before_move(&mut self, record: &Record);
     /// Runs right after both roles have moved, so a refused move leaves every
     /// volume alone (S469).
     fn after_move(&mut self, record: &Record);
@@ -251,15 +249,6 @@ fn cleared(endpoints: &mut dyn DefaultEndpoints, silent: &str, role: Role) -> Re
 }
 
 impl DefaultSwitch {
-    /// The switch as it is once the default moved as `record` says.
-    pub fn moved_by(record: &Record) -> DefaultSwitch {
-        DefaultSwitch {
-            state: State::Switched(record.clone()),
-            on_disk: Some(record.clone()),
-            ..DefaultSwitch::default()
-        }
-    }
-
     /// The record the settings file holds, for the adapter's own saves.
     pub fn record(&self) -> Option<&Record> {
         self.on_disk.as_ref()
@@ -466,7 +455,6 @@ impl DefaultSwitch {
         self.save(store, Some(&record)).map_err(|error| {
             not_moved(format!("the restore record couldn't be written: {error}"))
         })?;
-        mirror.before_move(&record);
         if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
             self.owe(&record);
@@ -844,8 +832,6 @@ pub(crate) mod tests {
         fn found(&mut self, _silent: &str) -> Option<StandInVolume> {
             None
         }
-
-        fn before_move(&mut self, _record: &Record) {}
 
         fn after_move(&mut self, _record: &Record) {}
     }
