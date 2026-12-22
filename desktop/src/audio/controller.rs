@@ -5723,6 +5723,19 @@ impl<D: Driver> Controller<D> {
                 self.system_endpoint.as_deref(),
                 &self.left_out_pids(&processes),
             );
+            // A loopback of AudioSync's own copy would come back as an echo, so
+            // the endpoint captured so far stays (S480).
+            let taken = self.routing.route.as_ref().map(|route| &route.endpoint);
+            let taken = taken
+                .or(self.routing.leaving.as_ref())
+                .filter(|id| !rendered.contains(id));
+            let route = route.and_then(|route| {
+                if !local.contains(&route.endpoint) {
+                    return Some(route);
+                }
+                let endpoint = taken.cloned()?;
+                Some(SystemRoute { endpoint, ..route })
+            });
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
                     .map(|endpoint| format!("{} {:?}", endpoint.name, endpoint.active_pids))
@@ -9495,6 +9508,71 @@ mod tests {
         let moved = backend.driver().capture_routes();
         backend.poll();
         assert_eq!(backend.driver().capture_routes(), moved);
+        backend.stop();
+    }
+
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn the_music_is_on_its_own_stream_before_a_call_gives_the_default_back() {
+        let (mut backend, log, dir) = logged_backend("controller-call-before-default");
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(CALL_PID, "call.exe")];
+        let apps = app_fakes::Fake::new(&calls, &known);
+        let store = app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        };
+        backend.set_app_output(
+            Box::new(app_fakes::Shared(Arc::new(SyncRefCell::new(apps)))),
+            Box::new(app_fakes::Shared(Arc::new(SyncRefCell::new(store)))),
+        );
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
+        backend.poll();
+        // The call records the cable, so the default goes back (S469) and
+        // takes the music's stream along.
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.listen(CALL_PID, true);
+        backend.open_session(CALL_PID, switch_fakes::CABLE);
+        backend.follow_new_sessions();
+        assert_in_order(
+            &logged(&log, &dir),
+            &[
+                "whole system: a call plays on endpoint",
+                "default output: Console restored",
+            ],
+        );
+        backend.stop();
+    }
+
+    // covers: S486, S510
+    #[test]
+    fn a_call_whose_pin_was_refused_is_left_out_once_the_default_is_back() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        // Its fake knows no call, so it refuses the pin.
+        with_app_outputs(&mut backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        // The call records the cable, so the default goes back (S469) and
+        // nothing needs a pin (S470).
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         backend.stop();
     }
 
