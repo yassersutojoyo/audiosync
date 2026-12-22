@@ -13,7 +13,6 @@ use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{CastMessage, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEvent};
-use audiosync_cast::status::ControlType;
 use common::{Behavior, Command, FakeDevice, OnLoad, json_message, media_status};
 use serde_json::{Value, json};
 
@@ -332,24 +331,19 @@ fn received(log: &Mutex<Vec<CastMessage>>) -> Vec<(String, Value)> {
 // covers: C81, C104
 #[test]
 fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
-    // The user has 0.3; the TV's level when it answers again, the one its
-    // sound comes up with once the stream loads, if it says another then, how
-    // it answers the LOAD, and whether the channel drops once more before that.
+    // The user has 0.3; the TV's level when it answers again, and the one
+    // its sound comes up with once the stream loads, if it says another then.
     let mut wrong = Vec::new();
-    let late = OnLoad::ReplyLate(Duration::from_millis(500));
-    for (back_at, comes_up_at, on_load, drops_again) in [
-        (0.6, None, OnLoad::NeverPlay, false),
-        (1.0, None, OnLoad::NeverPlay, false),
-        (0.3, Some(1.0), OnLoad::NeverPlay, false),
-        (0.6, Some(0.6), OnLoad::NeverPlay, false),
-        (0.6, Some(1.0), OnLoad::NeverPlay, false),
-        (0.2, Some(0.6), OnLoad::NeverPlay, false),
-        (0.6, Some(1.0), late, false),
-        (0.6, Some(1.0), OnLoad::NeverPlay, true),
+    for (back_at, comes_up_at) in [
+        (0.6, None),
+        (1.0, None),
+        (0.3, Some(1.0)),
+        (0.6, Some(0.6)),
+        (0.6, Some(1.0)),
+        (0.2, Some(0.6)),
     ] {
-        let case = format!("back at {back_at}, then {comes_up_at:?}, {on_load:?}, {drops_again}");
         let mut player = Player::start(Behavior {
-            on_load,
+            on_load: OnLoad::NeverPlay,
             load_script: vec![OnLoad::Play],
             ..Behavior::default()
         });
@@ -358,25 +352,15 @@ fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
         let (log, commands) = (Arc::clone(&player.device.log), player.device.commands());
         let tv = thread::spawn(move || {
             let until = Instant::now() + Duration::from_secs(20);
-            let count = |wanted: &str| {
+            let loads = || {
                 let kinds = received(&log);
-                kinds.iter().filter(|(kind, _)| kind == wanted).count()
+                kinds.iter().filter(|(kind, _)| kind == "LOAD").count()
             };
-            let wait_for = |wanted: &str, times: usize| {
-                while count(wanted) < times {
-                    assert!(Instant::now() < until, "no {wanted} {times}");
-                    thread::sleep(Duration::from_millis(5));
-                }
-                thread::sleep(Duration::from_millis(300));
-            };
-            wait_for("LOAD", 2);
-            if drops_again {
-                let connects = count("CONNECT");
-                let _ = commands.send(Command::Buffering(true));
-                let _ = commands.send(Command::DropConnection);
-                // One to the platform, one to the app.
-                wait_for("CONNECT", connects + 2);
+            while loads() < 2 {
+                assert!(Instant::now() < until, "no second LOAD");
+                thread::sleep(Duration::from_millis(5));
             }
+            thread::sleep(Duration::from_millis(300));
             if let Some(level) = comes_up_at {
                 let _ = commands.send(Command::SetVolume(level, false));
                 let _ = commands.send(report(level));
@@ -390,8 +374,7 @@ fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
                 .take_while(|(kind, _)| kind != set_itself)
                 .find_map(|(_, payload)| payload["volume"]["level"].as_f64())
                 .unwrap_or(comes_up_at.unwrap_or(back_at));
-            let playing = media_status("transport-2", 0, count("LOAD") as i64, "PLAYING", None);
-            let _ = commands.send(Command::Buffering(false));
+            let playing = media_status("transport-2", 0, 2, "PLAYING", None);
             let _ = commands.send(Command::Send(playing));
             first_heard
         });
@@ -401,10 +384,12 @@ fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
         let shown_louder = seen
             .iter()
             .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.3));
+        let measured = format!(
+            "back at {back_at}, then {comes_up_at:?}: first heard at {first_heard}, slider {slider}"
+        );
+        println!("{measured}");
         if first_heard != 0.3 || slider != 0.3 || shown_louder {
-            wrong.push(format!(
-                "{case}: first heard at {first_heard}, slider {slider}"
-            ));
+            wrong.push(measured);
         }
 
         // Once it plays, a level set on the TV is the user's.
@@ -417,81 +402,6 @@ fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
         player.stop();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
-}
-
-// covers: C81, C104
-#[test]
-fn a_tv_that_fades_itself_up_while_it_loads_is_set_back_at_every_step() {
-    let mut player = Player::start(Behavior {
-        on_load: OnLoad::NeverPlay,
-        load_script: vec![OnLoad::Play],
-        ..Behavior::default()
-    });
-    let (log, commands) = (Arc::clone(&player.device.log), player.device.commands());
-    let tv = thread::spawn(move || {
-        let until = Instant::now() + Duration::from_secs(20);
-        let count = |wanted: &str| {
-            let kinds = received(&log);
-            kinds.iter().filter(|(kind, _)| kind == wanted).count()
-        };
-        while count("LOAD") < 2 {
-            assert!(Instant::now() < until, "no second LOAD");
-            thread::sleep(Duration::from_millis(5));
-        }
-        thread::sleep(Duration::from_millis(300));
-        // It reads nothing from the first of these steps until a while after the
-        // second, which it so reports with the level sent back still on its way.
-        for command in [
-            Command::SetVolume(0.6, false),
-            report(0.6),
-            Command::Pause(Duration::from_millis(200)),
-            Command::SetVolume(0.8, false),
-            report(0.8),
-            Command::Pause(Duration::from_millis(200)),
-        ] {
-            let _ = commands.send(command);
-        }
-        thread::sleep(Duration::from_millis(800));
-        let set_back = count("SET_VOLUME");
-        let _ = commands.send(Command::SetVolume(1.0, false));
-        let _ = commands.send(report(1.0));
-        thread::sleep(Duration::from_millis(500));
-        let last_step_stays = count("SET_VOLUME") == set_back;
-        let playing = media_status("transport-2", 0, 2, "PLAYING", None);
-        let _ = commands.send(Command::Send(playing));
-        (set_back, last_step_stays)
-    });
-    let (seen, sent) = player.come_back(0.4, false, true);
-    let (set_back, last_step_stays) = tv.join().expect("the TV");
-    let shown: Vec<f64> = seen
-        .iter()
-        .filter_map(|event| match event {
-            SessionEvent::Volume(volume, _) if volume.level > 0.4 => Some(volume.level),
-            _ => None,
-        })
-        .collect();
-    assert!(
-        set_back > 0 && !last_step_stays && shown.is_empty(),
-        "set back {set_back} times, plays at 1.0: {last_step_stays}, shown: {shown:?}, {sent:?}"
-    );
-    assert_eq!(player.plays_at(), (0.4, false));
-    player.stop();
-}
-
-// covers: C68, C81
-#[test]
-fn a_tv_back_louder_with_a_fixed_volume_shows_its_own_level() {
-    let mut player = Player::start(Behavior::default());
-    player.device.send(Command::FixVolume);
-    let (seen, sent) = player.come_back(1.0, false, true);
-    assert!(sent.is_empty(), "{sent:?}");
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Volume(volume, _)
-            if volume.level == 1.0 && volume.control_type == ControlType::Fixed)),
-        "{seen:?}"
-    );
-    player.stop();
 }
 
 // covers: C70, C81

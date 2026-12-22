@@ -432,6 +432,16 @@ impl HostLink {
         };
         Ok((HostLink { host, browser }, error))
     }
+
+    /// The sender alone, for a test that adds its device by address.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn without_discovery() -> io::Result<HostLink> {
+        let host = CastHost::new(DeviceMemory::default())?;
+        Ok(HostLink {
+            host,
+            browser: None,
+        })
+    }
 }
 
 impl CastLink for HostLink {
