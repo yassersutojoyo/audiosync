@@ -9213,6 +9213,29 @@ mod tests {
         assert!(!routes[before..].contains(&None), "{routes:?}");
     }
 
+    // covers: S485
+    #[test]
+    fn a_stream_that_starts_during_a_call_leaves_it_out_before_the_first_poll() {
+        let mut backend = backend();
+        backend.add_app(CALL_PID, "call");
+        backend.play_on(CALL_PID, SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+    }
+
+    // covers: S329, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_capture_lost_during_a_call_opens_again_without_the_call() {
+        let mut backend = in_a_call_on_the_default();
+        backend.fail_capture(BackendError::DeviceGone);
+        poll_quietly(&mut backend, RESTART_DELAY_POLLS + 1);
+        assert_eq!(backend.driver().captures_started().len(), 2);
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
     // covers: S480, S485
     #[cfg(windows)]
     #[test]

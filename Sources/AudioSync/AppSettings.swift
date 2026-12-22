@@ -1,4 +1,3 @@
-import CAudioSyncCore
 import Foundation
 
 /// What AudioSync remembers between launches: the source, the speakers that
