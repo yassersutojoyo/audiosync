@@ -13,7 +13,7 @@ use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_RECEIVER};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEnd, SessionEvent};
-use common::{Behavior, Command, FakeDevice, OnLaunch, app};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, app};
 
 struct Feed {
     stop: Arc<AtomicBool>,
@@ -138,6 +138,37 @@ fn a_relaunch_cut_off_before_its_answer_is_not_a_takeover() {
             .iter()
             .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
         "the app our own LAUNCH started is not another sender's: {seen:?}"
+    );
+    assert!(!session.is_ended(), "{seen:?}");
+    session.stop();
+    device.join();
+}
+
+// covers: C81, C83
+#[test]
+fn a_resync_load_cut_off_before_its_answer_is_not_a_takeover() {
+    let device = FakeDevice::start(Behavior {
+        load_script: vec![OnLoad::Play, OnLoad::DropAfterStart],
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    session.run_for(Duration::from_secs(1));
+    // The device plays the media session our Resync LOAD started; only its
+    // answer was lost with the channel.
+    let _ = session.resync();
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut seen = Vec::new();
+    while Instant::now() < until && !session.is_ended() {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            seen.push(event);
+        }
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
+        "the media session our own LOAD started is not another sender's: {seen:?}"
     );
     assert!(!session.is_ended(), "{seen:?}");
     session.stop();
