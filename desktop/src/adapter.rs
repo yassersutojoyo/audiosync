@@ -5800,6 +5800,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         });
     }
 
+    fn master_epoch(&self) -> u32 {
+        self.audio.master_view().epoch
+    }
+
     fn mute_master(&mut self, muted: bool) {
         self.log.log(|| {
             format!(

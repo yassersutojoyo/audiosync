@@ -139,7 +139,7 @@ final class SystemMaster {
     private struct Fold {
         let id: Int
         let output: Output
-        let arrival: AscMasterArrival
+        var arrival: AscMasterArrival
         let asked: AscMasterWrite
         /// What was written to each volume control.
         let wanted: [Double]
@@ -150,12 +150,13 @@ final class SystemMaster {
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
 
-        /// Every channel is where it was written to, or at the nearest step of an output with whole steps.
-        func isShown(_ now: Reading) -> Bool {
-            if asked.to_zero { return now.position <= 1e-4 }
+        /// Every channel is where it was written to, or at the nearest step of an output with whole steps;
+        /// `orFound`: or still where it was.
+        func isShown(_ now: Reading, orFound: Bool = false) -> Bool {
+            let slack = asked.to_zero ? 1e-4 : SystemMaster.halfStep
             return now.levels.count == wanted.count && zip(now.levels, zip(wanted, found.levels)).allSatisfy {
                 let off = abs($0 - $1.0)
-                return off < SystemMaster.halfStep && (off < abs($0 - $1.1) || $1.1 <= 0)
+                return (orFound && $0 == $1.1) || (off < slack && (off < abs($0 - $1.1) || $1.1 <= 0))
             }
         }
 
@@ -192,11 +193,17 @@ final class SystemMaster {
     /// nil while the default output has no volume to be the master.
     private(set) var reading: Reading? {
         didSet {
-            // A drag down to 0 passes every level, so only 5 or above counts (S429).
-            if let reading, asc_master_unmute_keeps(reading.position * 100, false) { heard(reading.position * 100) }
+            // A drag down to 0 passes every level, so only 5 or above counts (S429), and nobody hears the level
+            // a fold to 0 leaves.
+            if let reading, fold?.asked.to_zero != true, asc_master_unmute_keeps(reading.position * 100, false) {
+                heard(reading.position * 100)
+            }
             if let reading, let from = turnedFrom, from.position <= 0 { turnedFrom = reading.level }
         }
     }
+    /// Another one each time AudioSync itself puts the master on another number: a slider held since then says
+    /// nothing about the new one (S502).
+    private(set) var epoch = 0
     /// A session plays.
     private(set) var streaming = false
     /// The session silences the default output's own sound; until it does, no fold is written (S502).
@@ -249,6 +256,8 @@ final class SystemMaster {
     private static let settleTime = 0.5
     /// How long a write may take to show; one that shows later counts as the user's.
     private static let lateTime = 3.0
+    /// How long a fold may take to show, as on Windows and Linux (S502).
+    private static let lateFold = 5.0
     /// Half of a sixteenth, the coarsest step an output rounds to.
     private static let halfStep = 0.032
     private var controls = DeviceVolumeControls()
@@ -258,8 +267,6 @@ final class SystemMaster {
     private var fold: Fold?
     /// Those left waiting by a change of the default output, by output.
     private var leftFolds: [String: Fold] = [:]
-    /// The user's last move during a fold.
-    private var queued: (setsLevel: Bool, run: () -> Void)?
     /// The position the user set, 0 to 1, until the output shows it.
     private var asked: Double? { didSet { askedShown = false } }
     /// The output has been at `asked`, give or take its steps.
@@ -385,7 +392,6 @@ final class SystemMaster {
         let isReplugged = sameOutput && next?.device != output?.device
         if !sameOutput, !isJack { recent = [:] }
         if !sameOutput {
-            queued = nil
             closeFold()
             asked = nil
             afterSwap = nil
@@ -461,8 +467,10 @@ final class SystemMaster {
     /// The user moved the master or unmuted.
     private func endHold() {
         held = false
-        guard !streaming || waiting != nil, let reading, !reading.isSilent, memory.last?.silent == true,
-              memory.last?.gainDb != nil else { return }
+        fold?.arrival.saved.silent = false
+        // During a fold `last` is what a crash goes on from.
+        guard streaming && fold != nil || (!streaming || waiting != nil) && reading?.isSilent == false,
+              memory.last?.silent == true, memory.last?.gainDb != nil else { return }
         memory.last?.silent = false
         host.save(memory)
     }
@@ -524,12 +532,9 @@ final class SystemMaster {
     func stop() {
         if let waiting = fold {
             // It keeps waiting, but a quit from here on must not fold again.
-            let move = queued
-            queued = nil
             settle(waiting, waiting.target)
             markUnread()
             fold = waiting
-            queued = move
             reading = read() ?? reading
         }
         streaming = false
@@ -578,8 +583,14 @@ final class SystemMaster {
                 beforeSwap = swap(from: before, now)
                 beforeSwap?.inFold = true
             }
-            if fold.isShown(now) { settle(fold, now) } else { reading = now }
-            return host.changed()
+            // Another level is the user's move in macOS, or a headphone jack's, which says so within `settleTime`.
+            let isMove = now.levels != before.levels && !fold.isShown(now, orFound: true)
+            guard isMove, output?.source == nil else {
+                if fold.isShown(now) { settle(fold, now) } else { reading = now }
+                if isMove { after(Self.settleTime) { [weak self] in self?.giveWay(fold.id, to: now.levels) } }
+                return host.changed()
+            }
+            settle(fold, fold.asked.to_zero ? fold.target : before)
         }
         if var swap = afterSwap, now.levels != before.levels {
             afterSwap = nil
@@ -616,6 +627,15 @@ final class SystemMaster {
             beforeSwap = swap
         }
         host.changed()
+    }
+
+    /// No other source came with `levels`, so the user moved the volume before the fold showed.
+    private func giveWay(_ id: Int, to levels: [Double]) {
+        guard let fold, fold.id == id, let now = reading, now.levels == levels else { return }
+        settle(fold, fold.asked.to_zero ? fold.target : fold.found)
+        reading?.muted = now.muted
+        take(now)
+        beforeSwap = nil
     }
 
     /// The last change was the jack's, so what was learned from it goes back.
@@ -659,12 +679,6 @@ final class SystemMaster {
     func set(_ level: Double, by source: MasterSource) -> Bool {
         guard let device = output?.device, let now = reading else { return false }
         let level = MasterMute.snapped(level)
-        guard fold == nil else {
-            let setsLevel = level > 0 || source != .mute
-            queued = (setsLevel, { [weak self] in _ = self?.set(level, by: source) })
-            if setsLevel { asked = level / 100 }
-            return true
-        }
         afterSwap = nil
         var wrote = false
         if source == .mute, level == 0, !controls.mute.isEmpty {
@@ -675,6 +689,9 @@ final class SystemMaster {
             asked = levels.reduce(0, +) / Double(max(1, levels.count))
             // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
             if write(levels, device) { wrote = true } else { asked = nil }
+            // A fold not shown yet gives way: the slider moved from the level it shows, so every speaker does (S502).
+            // After an old master of 0 it stays, and keeps the level found silent until the output leaves it.
+            if wrote, let fold, !fold.asked.to_zero { settle(fold, now) }
             if wrote, now.muted, level > 0 { _ = write(mute: false, device) }
         }
         // A press of mute is no move that ends the held silence.
@@ -731,11 +748,6 @@ final class SystemMaster {
     /// without a mute it goes to a level the master really had here.
     func unmute() {
         guard let output, let now = reading else { return }
-        guard fold == nil else {
-            asked = nil
-            queued = (false, { [weak self] in self?.unmute() })
-            return
-        }
         let device = output.device
         guard now.muted else {
             if MasterMute.isMuted(shown) {
@@ -753,7 +765,8 @@ final class SystemMaster {
     }
 
     private func wroteByUser(_ before: Reading, endsHold: Bool) {
-        reading = read(mutedBefore: before.muted) ?? before
+        let now = read(mutedBefore: before.muted) ?? before
+        if fold == nil { reading = now } else { take(now) }
         if endsHold {
             endHold()
             afterSwap?.last?.silent = false
@@ -824,7 +837,7 @@ final class SystemMaster {
         let waits = !silencing && left == nil && before > 0 && !arrival.folded
             && (update || arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_CHANGED))
         guard asked.writes || waits else { return settle(arriving, nil) }
-        held = last?.silent ?? false
+        held = arrival.saved.silent
         guard silencing || left != nil else {
             waiting = arriving
             return
@@ -838,9 +851,10 @@ final class SystemMaster {
         let wrote = left != nil || write(wanted, output.device)
         guard fold != nil else { return }   // a listener showed it already
         let now = read()
-        if !wrote || now.map(arriving.isShown) == true { return settle(arriving, now) }
+        if !wrote || now.map({ arriving.isShown($0) }) == true { return settle(arriving, now) }
+        reading = now ?? found   // one channel may show it before the other
         keepAsThrough(arriving)
-        after(Self.lateTime) { [weak self] in self?.giveUp(arriving.id) }
+        after(Self.lateFold) { [weak self] in self?.giveUp(arriving.id) }
     }
 
     /// The write is on its way, so AudioSync killed from here on must not fold again.
@@ -894,7 +908,7 @@ final class SystemMaster {
         guard let fold else { return }
         let now = read()
         if let now, fold.isShown(now) { return settle(fold, now) }
-        (queued, asked) = (nil, nil)   // it goes, and a move of the user's with it
+        asked = nil
         settle(fold, fold.target)
         markUnread()
         leftFolds[fold.output.key] = fold
@@ -904,14 +918,9 @@ final class SystemMaster {
     /// shows after its write, nil without one.
     private func settle(_ fold: Fold, _ readBack: Reading?) {
         self.fold = nil
-        let move = queued
-        queued = nil
-        defer { move?.run() }
         let (output, arrival, asked, found, last) = (fold.output, fold.arrival, fold.asked, fold.found, fold.last)
         let level = readBack ?? found
-        // A level the user asked for meanwhile counts from the one the slider showed.
-        let from = move?.setsLevel == true && !asked.to_zero ? found.level : level.level
-        let settled = asc_master_settle(arrival, readBack != nil, from)
+        let settled = asc_master_settle(arrival, readBack != nil, level.level)
         guard settled.settled else {
             reading = nil
             return arriveInApp()
@@ -924,8 +933,8 @@ final class SystemMaster {
         let notice = memory.noticeShown ? nil : self.notice(settled.notice, level, before: found, last)
         if notice != nil { memory.noticeShown = true }
         keep(settled.saved, output)
-        giveRow(fold, settled, from)
-        foldPresets(fold, readBack != nil, from)
+        giveRow(fold, settled, level.level)
+        foldPresets(fold, readBack != nil, level.level)
         log {
             let db = { (value: Double) in String(format: "%.2f dB", value) }
             var parts = ["found \(db(found.db)) at \(String(format: "%.3f", found.position))"]
