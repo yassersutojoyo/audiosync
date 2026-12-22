@@ -152,6 +152,19 @@ impl LocalVolumeMemory {
         }
     }
 
+    /// The user set `level` on the output's System slider: remembered
+    /// whether or not it plays. Off, the level the endpoint `reads` then
+    /// counts as the one AudioSync left, so a later change in Windows wins.
+    pub fn chosen(&mut self, id: &str, level: f64, reads: Option<f64>) {
+        self.stored.remembered.insert(id.to_owned(), level);
+        if !self.playing.contains(id) {
+            match reads {
+                Some(reads) => self.stored.left.insert(id.to_owned(), reads),
+                None => self.stored.left.remove(id),
+            };
+        }
+    }
+
     /// Output `id` stopped playing: returns the level to put back, `None`
     /// to leave it.
     pub fn switched_off(&mut self, id: &str) -> Option<f64> {

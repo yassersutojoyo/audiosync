@@ -33,7 +33,10 @@ use crate::discovery::{
     Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features, ProtocolPath,
     ScopedAddr, Verdict,
 };
-use crate::error::{ErrorKind, SessionError, UnsupportedReason, UserReason, Warning};
+use crate::encrypted::{Encryption, ReceiverKey};
+use crate::error::{
+    ErrorKind, SessionError, UnreachableCause, UnsupportedReason, UserReason, Warning,
+};
 use crate::homekit::{HomeKitCredentials, SrpDone, SrpWork};
 use crate::ids::{Entropy, OsEntropy, SessionIds};
 use crate::latency::ReportedLatency;
@@ -90,6 +93,7 @@ pub(crate) enum Command {
         counters: Arc<SpeakerCounters>,
     },
     RemoveSpeaker(DeviceKey),
+    RetryClosed(DeviceKey),
     SetDelay(DeviceKey, Duration),
     SetVolume(DeviceKey, Volume),
     KeepVolume(DeviceKey, Volume),
@@ -454,6 +458,9 @@ pub(crate) struct Driver {
     /// Speakers removed after the receiver closed them, so a Busy answer
     /// once the host takes them back is still Taken (P249).
     closed_removed: BTreeSet<DeviceKey>,
+    /// Speakers last reported Taken: no target takes them up until the host
+    /// starts them (P181).
+    taken: BTreeSet<DeviceKey>,
     /// The `GET /info` probes waiting for an answer (P249 (b)).
     info_probes: HashMap<SessionKey, DeviceKey>,
     /// How often an AirPlay 2 session posts its feedback (P132).
@@ -540,6 +547,8 @@ pub(crate) struct Driver {
     /// The bad-network switch of a test launch, keyed by speaker and
     /// destination so each path keeps its order (P253).
     bad_network: Option<Shaper<(stream::SpeakerId, std::net::SocketAddr), Transmit>>,
+    /// The public key of the encrypted AirPlay 1 form (P59).
+    receiver_key: Option<ReceiverKey>,
 }
 
 impl Driver {
@@ -572,6 +581,7 @@ impl Driver {
             evidence_window: Some(crate::takeover::EVIDENCE_WINDOW),
             own_groups: BTreeSet::new(),
             closed_removed: BTreeSet::new(),
+            taken: BTreeSet::new(),
             info_probes: HashMap::new(),
             feedback_interval: crate::ap2::session::FEEDBACK_INTERVAL,
             ap2_sessions: super::AIRPLAY2_SESSIONS,
@@ -612,6 +622,7 @@ impl Driver {
             queued_pairings: BTreeMap::new(),
             turn_inputs: 0,
             bad_network: None,
+            receiver_key: None,
         }
     }
 
@@ -652,6 +663,11 @@ impl Driver {
 
     pub(crate) fn with_evidence_window(mut self, window: Option<Duration>) -> Driver {
         self.evidence_window = window;
+        self
+    }
+
+    pub(crate) fn with_receiver_key(mut self, key: Option<ReceiverKey>) -> Driver {
+        self.receiver_key = key;
         self
     }
 
@@ -1466,6 +1482,10 @@ impl Driver {
         match std::mem::replace(&mut speaker.phase, phase) {
             Phase::Active(active) => {
                 self.sessions.remove(&active.key);
+                if let Some(end) = active.session.announce_end() {
+                    let encrypted = active.session.encryption().is_some();
+                    self.directory.note_announce(key, encrypted, end);
+                }
             }
             Phase::Ap2(active) => {
                 self.sessions.remove(&active.key);
@@ -1493,6 +1513,7 @@ impl Driver {
             SessionEvent::Warning(warning) => {
                 self.emit_speaker(key, SpeakerEvent::Warning(warning))
             }
+            SessionEvent::Trace(line) => self.emit_speaker(key, SpeakerEvent::Trace(line)),
             SessionEvent::Flushed { .. } => self.flush_answered(key, now),
             SessionEvent::Recording {
                 first_seq,
@@ -1540,6 +1561,10 @@ impl Driver {
             software_mute: active.software_mute,
             muted: speaker.options.volume == Volume::Muted,
             reported_latency: ReportedLatency::from_audio_latency(audio_latency),
+            encryption: active
+                .session
+                .encryption()
+                .map(|encryption| encryption.audio_key().clone()),
             airplay2: None,
         };
         let id = self
@@ -1572,11 +1597,15 @@ impl Driver {
         };
         let closing = speaker.removing || self.stopping.is_some();
         let alac_retry = error.fallback == Some(Codec::Alac) && !closing;
+        // A refusal after an encrypted ANNOUNCE doesn't choose the path (P59).
+        let key_sent = matches!(&speaker.phase, Phase::Active(active)
+            if active.session.encryption().is_some() && active.session.announce_end().is_some());
         // An AirPlay 1 attempt that ended in Unsupported or Refused moves
         // the speaker to the AirPlay 2 path at once, when it is on (P2).
         let path_switch = self.airplay2
             && !closing
             && !alac_retry
+            && !key_sent
             && !speaker.airplay1_fallback
             && matches!(speaker.phase, Phase::Active(_))
             && matches!(error.kind, ErrorKind::Unsupported(_) | ErrorKind::Refused)
@@ -1624,7 +1653,15 @@ impl Driver {
             Some(speaker.backoff.on_receiver_state(wait, now))
         } else if error.own_network() {
             Some(speaker.backoff.on_own_network(now))
+        } else if !was_ap2
+            && error.unreachable == Some(UnreachableCause::Refused)
+            && let Some(at) = speaker.backoff.on_refused_connect(now)
+        {
+            Some(at)
         } else {
+            if !was_ap2 && !played && error.closed_by_receiver() {
+                speaker.backoff.on_closed_in_setup(now);
+            }
             speaker.backoff.on_failure(error.kind, now)
         };
         speaker.ap2_retry = was_ap2 && retry_at.is_some() && !fallback;
@@ -1659,7 +1696,7 @@ impl Driver {
             );
         }
         if closing {
-            self.stopped(key);
+            self.stopped(key, now);
         } else if alac_retry {
             self.directory.remember_pcm_refused(key);
             self.start_session(key, StartKind::Host, now);
@@ -1698,8 +1735,14 @@ impl Driver {
             }
             TakeoverReport::ClosedByReceiver
         } else {
-            TakeoverReport::Taken { group: None }
+            return self.report_taken(key, None);
         };
+        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+    }
+
+    fn report_taken(&mut self, key: &DeviceKey, group: Option<String>) {
+        self.taken.insert(key.clone());
+        let report = TakeoverReport::Taken { group };
         self.emit_speaker(key, SpeakerEvent::Takeover(report));
     }
 
@@ -1718,6 +1761,20 @@ impl Driver {
         }
         for key in ended {
             self.emit_speaker(&key, SpeakerEvent::Takeover(TakeoverReport::NoEvidence));
+        }
+    }
+
+    /// Starts a speaker again after its window ended with no evidence, its
+    /// target's other members left alone (P181, S482).
+    fn retry_closed(&mut self, key: &DeviceKey, now: Instant) {
+        let waits = self.speakers.get(key).is_some_and(|speaker| {
+            speaker.after_close
+                && speaker.evidence.is_none()
+                && !speaker.removing
+                && matches!(speaker.phase, Phase::Failed)
+        });
+        if waits && self.stopping.is_none() {
+            self.start_session(key, StartKind::Retry, now);
         }
     }
 
@@ -1780,8 +1837,7 @@ impl Driver {
         speaker.phase = Phase::Failed;
         speaker.after_loss = None;
         let place = std::mem::take(&mut speaker.ap2_retry);
-        let report = TakeoverReport::Taken { group: Some(group) };
-        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+        self.report_taken(key, Some(group));
         if place {
             self.wake_ap2_waiter(now);
         }
@@ -1792,18 +1848,21 @@ impl Driver {
         let (Some(key), Some(body)) = (self.info_probes.remove(&probe), body) else {
             return;
         };
-        let after_loss = (self.speakers.get(&key))
-            .filter(|speaker| speaker.evidence.is_none())
-            .and_then(|speaker| speaker.after_loss.clone());
+        let Some(speaker) = self.speakers.get(&key) else {
+            return;
+        };
+        let keys = speaker.device.group_keys().clone();
+        let after_loss = (speaker.after_loss.clone()).filter(|_| speaker.evidence.is_none());
         if let Some(gid) = after_loss {
-            let found = crate::takeover::info_evidence(&body, gid.as_deref(), &self.own_groups);
+            let own = &self.own_groups;
+            let found = crate::takeover::info_evidence(&body, &keys, gid.as_deref(), own);
             if let Some(group) = found {
                 self.taken_after_loss(&key, group, now);
             }
             return;
         }
         self.evidence_found(&key, |gid, own| {
-            crate::takeover::info_evidence(&body, gid, own)
+            crate::takeover::info_evidence(&body, &keys, gid, own)
         });
     }
 
@@ -1824,8 +1883,7 @@ impl Driver {
             return;
         };
         speaker.evidence = None;
-        let report = TakeoverReport::Taken { group: Some(group) };
-        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+        self.report_taken(key, Some(group));
     }
 
     /// A teardown finished.
@@ -1839,7 +1897,7 @@ impl Driver {
             return;
         };
         if speaker.removing || self.stopping.is_some() {
-            self.stopped(key);
+            self.stopped(key, now);
             if was_ap2 {
                 self.wake_ap2_waiter(now);
             }
@@ -1887,8 +1945,9 @@ impl Driver {
         }
     }
 
-    /// Reports a speaker stopped, and forgets it if the host removed it.
-    fn stopped(&mut self, key: &DeviceKey) {
+    /// Reports a speaker stopped, and forgets it if the host removed it: a
+    /// target that has it as a member and waited for it takes it now (P181).
+    fn stopped(&mut self, key: &DeviceKey, now: Instant) {
         if self
             .speakers
             .get(key)
@@ -1901,6 +1960,7 @@ impl Driver {
             self.closed_removed.insert(key.clone());
         }
         self.emit_speaker(key, SpeakerEvent::State(SpeakerState::Stopped));
+        self.rejoin_member(key, now);
     }
 
     fn traced(&self, key: &DeviceKey) -> bool {
@@ -2174,8 +2234,12 @@ impl Driver {
                 attempt,
                 cause,
                 own_network,
+                why,
                 ..
             } => {
+                if attempt == active.attempt {
+                    active.session.trace_connect_failed(&why, now);
+                }
                 if attempt == active.attempt && own_network {
                     active.session.handle_own_network_error(now, cause);
                 } else if attempt == active.attempt {
@@ -2196,7 +2260,7 @@ impl Driver {
                 if attempt == active.attempt && by_peer {
                     active.session.handle_connection_closed(now);
                 } else if attempt == active.attempt {
-                    active.session.handle_connection_failed();
+                    active.session.handle_connection_failed(now);
                 }
             }
             IoEvent::Control { bytes, .. } => {
@@ -2227,6 +2291,7 @@ impl Driver {
                     self.remove_speaker(&key, now);
                 }
             }
+            Command::RetryClosed(key) => self.retry_closed(&key, now),
             Command::SetDelay(key, delay) => {
                 let Some(speaker) = self.speakers.get_mut(&key) else {
                     return;
@@ -2323,6 +2388,7 @@ impl Driver {
             return;
         }
         let key = device.key.clone();
+        self.taken.remove(&key);
         let Some(speaker) = self.speakers.get_mut(&key) else {
             let take_back = options.take_back;
             let mut speaker = Speaker::new(device, options, counters, None, self.retry_unit);
@@ -2398,7 +2464,7 @@ impl Driver {
             | Phase::Idle => {
                 // A start still waiting for its turn opens no connection (P224).
                 self.connects.remove(&Turn::Session(key.clone()));
-                self.stopped(key);
+                self.stopped(key, now);
                 if held {
                     self.wake_ap2_waiter(now);
                 }
@@ -2729,6 +2795,14 @@ impl Driver {
         let Some(speaker) = self.speakers.get_mut(key) else {
             return;
         };
+        let receiver_key = self
+            .receiver_key
+            .filter(|_| self.directory.encrypted_form(&speaker.device));
+        let Ok(encryption) = receiver_key.map(|key| Encryption::new(&key)).transpose() else {
+            let mut error = SessionError::new(ErrorKind::Unreachable);
+            error.detail = Some("the random number source is unavailable");
+            return self.refuse(key, error, now);
+        };
         let device = &speaker.device;
         let options = &speaker.options;
         let raop = device.raop_txt.as_ref();
@@ -2746,6 +2820,11 @@ impl Driver {
         config.software_volume = software_volume;
         config.software_mute = software_mute;
         config.metadata = device.metadata_support();
+        config.encryption = encryption;
+        config.trace = options.trace;
+        let record = raop
+            .filter(|_| options.trace)
+            .map(|txt| format!("record [{}]", txt.traced));
         if device.needs_auth_setup() {
             // A fresh X25519 public key whose secret is thrown away; the
             // answer is discarded either way (P60).
@@ -2768,6 +2847,9 @@ impl Driver {
         self.sessions.insert(session_key, key.clone());
         self.remote_open(key, remote, now);
         self.emit_speaker(key, SpeakerEvent::Path(ProtocolPath::AirPlay1));
+        if let Some(line) = record {
+            self.emit_speaker(key, SpeakerEvent::Trace(line));
+        }
         self.report_connecting(key);
     }
 
@@ -3091,7 +3173,7 @@ impl Driver {
                 Phase::Ap2(active) => active.session.teardown(now),
                 _ => {
                     speaker.phase = Phase::Idle;
-                    self.stopped(&key);
+                    self.stopped(&key, now);
                 }
             }
         }
@@ -4598,6 +4680,44 @@ mod tests {
         assert_eq!(relist_kitchen(&mut driver, &key, 5001, before), None);
         driver.run_timers(retry_at);
         assert_eq!(driver.next_output(&key), Some(connect_kitchen(5001)));
+    }
+
+    // Windows takes about 2 s to report a refused connect, the Mac and
+    // Linux none.
+    // covers: P268
+    #[test]
+    fn a_speaker_that_closed_in_setup_and_starts_again_is_tried_within_5_s_of_being_back() {
+        let mut closed = SessionError::new(ErrorKind::Lost);
+        closed.detail = Some("connection closed");
+        let mut refused = SessionError::new(ErrorKind::Unreachable);
+        refused.unreachable = Some(UnreachableCause::Refused);
+        for refusal in [Duration::ZERO, Duration::from_secs(2)] {
+            for away in [21, 30, 38].map(Duration::from_secs) {
+                let now = Instant::now();
+                let (mut driver, key) = kitchen_driver(now);
+                let mut fail = |error: &SessionError, at: Instant| {
+                    driver.on_failed(&key, error.clone(), at);
+                    let Phase::Waiting(retry_at) = driver.speakers[&key].phase else {
+                        panic!("not retried");
+                    };
+                    driver.run_timers(retry_at);
+                    assert_eq!(driver.next_output(&key), Some(connect_kitchen(5000)));
+                    retry_at
+                };
+                let second = fail(&closed, now);
+                assert_eq!(second - now, Duration::from_secs(1));
+                let back = second + away;
+                let mut tried = fail(&closed, second);
+                while tried < back {
+                    tried = fail(&refused, tried + refusal);
+                }
+                assert!(
+                    tried - back <= Duration::from_secs(5) + refusal,
+                    "away {away:?}, refused after {refusal:?}: tried {:?} after it was back",
+                    tried - back
+                );
+            }
+        }
     }
 
     // A host that stops polling: what waits stays within the bound, and

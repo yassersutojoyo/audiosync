@@ -250,7 +250,7 @@ struct AppSettings: Equatable {
             return presets.map { $0.foldingMaster(at: master, zones: zones) }
         }
         let last = memory.last.flatMap { $0.systemVolume ? $0 : nil }
-        let others = last.map { asc_master_others_position(SystemMaster.saved($0)) } ?? master
+        let others = last.map { asc_master_others_position(masterLeft ?? .nan, SystemMaster.saved($0)) } ?? master
         let output = last?.output.map { SpeakerKey.make(id: $0, kind: .local) }
         return presets.map { $0.isFolded ? $0 : $0.foldingMaster(at: others, output: output, zones: zones) }
     }
@@ -485,12 +485,23 @@ struct SettingsStore {
     }
 
     /// Brings older forms up to date (`migrate`, `migrateZones`,
-    /// `migratePresets`), then reads every setting.
+    /// `migratePresets`, `readLeftZones`), then reads every setting.
     func load() -> AppSettings {
         migrate()
         migrateZones()
         migratePresets()
+        readLeftZones()
         return AppSettings.load(read)
+    }
+
+    /// Takes the zones deleted before S518 out of the presets
+    /// (`readingLeftZones`), saved at once: the zones are stored apart, so a
+    /// speaker's next zone could hide at the next launch that it left one.
+    private func readLeftZones() {
+        let stored = AppSettings.decodePresets(read(Keys.presets) as? Data)
+        let zones = AppSettings.decodeZones(read(Keys.zones) as? Data)
+        let kept = stored.map { $0.readingLeftZones(zones) }
+        if kept != stored { save(presets: kept) }
     }
 
     /// The one-time move of the groups that lost a member to the zones to

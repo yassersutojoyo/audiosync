@@ -38,6 +38,10 @@ impl Driver {
         if self.stopping.is_some() {
             return;
         }
+        // A member out of view too, which joins later (P181).
+        for (key, ..) in &members {
+            self.taken.remove(key);
+        }
         let id = target.id.clone();
         if let Some(run) = self.driven.get_mut(&id) {
             for (key, options, counters) in &members {
@@ -141,10 +145,11 @@ impl Driver {
             speaker.airplay1_fallback = false;
             return true;
         }
-        self.speakers.insert(
-            key,
-            Speaker::new(device, options, counters, Some(id.clone()), self.retry_unit),
-        );
+        let take_back = options.take_back;
+        let target = Some(id.clone());
+        let mut speaker = Speaker::new(device, options, counters, target, self.retry_unit);
+        speaker.after_close = self.closed_removed.remove(&key) && take_back;
+        self.speakers.insert(key, speaker);
         true
     }
 
@@ -333,18 +338,21 @@ impl Driver {
             .collect()
     }
 
-    /// A member of a target the host plays came into view: it joins (P181).
+    /// A member of a target the host plays came into view, or was let go by
+    /// what held it: it joins, unless another sender took it (P181).
     pub(super) fn rejoin_member(&mut self, key: &DeviceKey, now: Instant) {
-        if self.speakers.contains_key(key) || self.stopping.is_some() {
+        if self.speakers.contains_key(key) || self.taken.contains(key) || self.stopping.is_some() {
             return;
         }
-        let Some((id, (options, counters))) = self.driven.iter().find_map(|(id, run)| {
+        let Some((id, (options, counters), given)) = self.driven.iter().find_map(|(id, run)| {
             let member = run.members.get(key).filter(|_| !run.refused)?;
-            Some((id.clone(), member.clone()))
+            let given = run.target.members.iter().find(|given| given.key == *key);
+            Some((id.clone(), member.clone(), given?.device.clone()))
         }) else {
             return;
         };
-        let Some(device) = self.directory.device(key).cloned() else {
+        let device = self.directory.device(key).cloned();
+        let Some(device) = device.or_else(|| given.map(|device| *device)) else {
             return;
         };
         self.insert_member(&id, device, options, counters, StartKind::Retry, now);

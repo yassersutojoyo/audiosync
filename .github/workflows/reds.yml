@@ -1,0 +1,183 @@
+# Only on batch/reds3-1223, which never reaches main: shows each fix's red
+# tests failing on the code from before that fix (Tests/reds/run.py). The
+# other workflows are off on this branch, so a push starts nothing else.
+name: Reds
+
+on:
+  push:
+    branches: ['batch/reds3-1223']
+
+concurrency:
+  group: reds.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: never
+  CARGO_INCREMENTAL: '1'
+  # Panics name their file and line without it, and the builds stay small.
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  skia:
+    name: Skia
+    # Builds and caches Skia only when the cache misses.
+    uses: ./.github/workflows/skia.yml
+
+  rust:
+    name: Rust ${{ matrix.set }} ${{ matrix.shard }} (${{ matrix.os }})
+    needs: skia
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      # Leaves runners to the trains.
+      max-parallel: 10
+      matrix:
+        include:
+          - { os: ubuntu-24.04, set: crates, shard: 1/1 }
+          - { os: ubuntu-24.04, set: desktop, shard: 1/5 }
+          - { os: ubuntu-24.04, set: desktop, shard: 2/5 }
+          - { os: ubuntu-24.04, set: desktop, shard: 3/5 }
+          - { os: ubuntu-24.04, set: desktop, shard: 4/5 }
+          - { os: ubuntu-24.04, set: desktop, shard: 5/5 }
+          - { os: windows-latest, set: crates, shard: 1/1 }
+          - { os: windows-latest, set: desktop, shard: 1/4 }
+          - { os: windows-latest, set: desktop, shard: 2/4 }
+          - { os: windows-latest, set: desktop, shard: 3/4 }
+          - { os: windows-latest, set: desktop, shard: 4/4 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version
+
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev pipewire pipewire-bin wireplumber pipewire-pulse
+          pulseaudio-utils dbus dbus-user-session avahi-daemon avahi-utils iproute2
+
+      - name: Skia cache key (Windows)
+        id: skia
+        if: runner.os == 'Windows' && matrix.set == 'desktop'
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        if: runner.os == 'Windows' && matrix.set == 'desktop'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Red tests on the code before their fixes
+        run: |
+          export CARGO_TARGET_DIR="$RUNNER_TEMP/target"
+          case "$RUNNER_OS" in
+            Linux) python=(dbus-run-session -- python3) ;;
+            *) python=(python) ;;
+          esac
+          "${python[@]}" -I Tests/reds/run.py rust --set ${{ matrix.set }} \
+            --shard ${{ matrix.shard }} --work "$GITHUB_WORKSPACE/../red" --out "$RUNNER_TEMP/reds.json"
+
+      - name: Upload the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: reds-rust-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/reds.json
+
+  swift:
+    name: Swift
+    # Alone, with a summary of its own: a Mac that never comes hides nothing else.
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Red checks of the logic suite on the code before their fixes
+        run: >-
+          python3 -I Tests/reds/run.py swift
+          --work "$GITHUB_WORKSPACE/../red" --out "$RUNNER_TEMP/reds.json"
+
+      - name: Upload the results
+        if: ${{ always() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: reds-swift-0
+          path: ${{ runner.temp }}/reds.json
+
+  summary:
+    name: Summary (Rust)
+    needs: rust
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          path: results
+          pattern: reds-rust-*
+
+      - name: Every owed red, once, with what each system showed
+        run: |
+          mkdir flat
+          find results -name reds.json | while read -r file; do
+            cp "$file" "flat/$(($(ls flat | wc -l) + 1)).json"
+          done
+          python3 -I Tests/reds/run.py summary flat --of rust
+
+  swift-summary:
+    name: Summary (Swift)
+    needs: swift
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          path: results
+          pattern: reds-swift-*
+
+      - name: Every owed red, once, with what each system showed
+        run: |
+          mkdir flat
+          find results -name reds.json | while read -r file; do
+            cp "$file" "flat/$(($(ls flat | wc -l) + 1)).json"
+          done
+          python3 -I Tests/reds/run.py summary flat --of swift

@@ -1,0 +1,1357 @@
+{
+ "rust": [
+  {
+   "tree": "499ca28bb43048dd8356dcff5c83b239a18eb1f0",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "ece75dde8",
+   "tests": [
+    {
+     "name": "a_relaunch_cut_off_before_its_answer_is_not_a_takeover",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "a_resync_load_cut_off_before_its_answer_is_not_a_takeover",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    }
+   ],
+   "subject": "Test that a Cast Resync LOAD cut off before its answer is picked up after the reconnect, not read as a takeover",
+   "red": "2e35f7f11",
+   "repair": "session.rs reports a clone of the reason it goes on to use, as 5718f1995 does"
+  },
+  {
+   "tree": "ba7fc5c65f12353ef7c7b97ccf3f79116649fe73",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "07db6e1fa",
+   "tests": [
+    {
+     "name": "errors_close_together_after_a_minute_of_healthy_play_keep_recovering",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Test that ERRORs close together keep recovering once a Cast session has had a minute of healthy play",
+   "red": "e5ff658bf",
+   "repair": "session.rs reports a clone of the reason it goes on to use, as 5718f1995 does"
+  },
+  {
+   "tree": "8fcbbc858c3dff0d2a81a8ede01b1c5a9a87229d",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "8e7b6d1e2",
+   "tests": [
+    {
+     "name": "a_relaunch_louder_than_before_the_outage_is_set_back_and_our_mute_sent_again",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "a_relaunch_quieter_than_before_the_outage_is_followed",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Test that a Cast relaunch in a recovery louder than before the outage is set back, with our mute sent again, and a quieter one followed",
+   "red": "b74bb9eac",
+   "repair": "session.rs reports a clone of the reason it goes on to use, as 5718f1995 does"
+  },
+  {
+   "tree": "d287077462d8104d61d21d782f8ab645a628b46f",
+   "branch": "fix/joined-levels-1222",
+   "fix": "9ad4e5475",
+   "tests": [
+    {
+     "name": "a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left",
+     "file": "desktop/src/settings.rs"
+    },
+    {
+     "name": "a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_row_set_before_the_fold_shows_stays_as_loud_as_the_user_has_it",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "audiosync_gone_before_the_fold_shows_starts_again_as_loud",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "what_the_user_sets_before_the_fold_shows_stays_as_loud",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Test on the Mac that a row set before the output shows its lower volume is heard at once and stays as loud",
+   "red": "eef475431",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; AppSettings.swift imports the core it calls, as in f22be51df; core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "159792ac34abe7b6d1eaaf23b3c864d6bd7df7a7",
+   "branch": "fix/joined-levels-1222",
+   "fix": "87338cf77",
+   "tests": [
+    {
+     "name": "a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a master moved before a slow output shows its lower volume moves every speaker by as much",
+   "red": "33452fcbd",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; the settings tests' own fold gets the row it lacks, as in 8390e2747"
+  },
+  {
+   "tree": "0987f1171ccf16fc250625dd3bcb1d96a1b902b0",
+   "branch": "fix/call-routes-1222",
+   "fix": "d87a30ab5",
+   "tests": [
+    {
+     "name": "a_call_on_the_new_default_output_stays_out_while_the_players_own_streams_open",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_stays_out_while_the_loopback_of_a_new_default_output_opens",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_stays_out_while_windows_lists_no_default_output",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_that_begins_while_a_loopback_opens_fades_out_at_once",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    },
+    {
+     "name": "a_copy_waits_in_a_call_until_the_capture_has_left_the_old_default_output",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_output_that_fails_before_the_new_one_is_open_leaves_silence_and_no_call",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call stays out while no default output is listed, and that a copy waits for the capture to leave its output",
+   "red": "08b9618d9",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "385cb5a69e2e5089809d6435fc023c3edb9a3f1b",
+   "branch": "fix/call-routes-1222",
+   "fix": "d6b2602db",
+   "tests": [
+    {
+     "name": "a_call_is_never_captured_as_the_computers_own_speakers_are_switched_on",
+     "file": "desktop/src/audio/controller/own_output_tests.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_stays_out_as_the_default_and_a_copy_trade_outputs",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call stays out as a copy starts on the output captured",
+   "red": "f5c6740f4",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "7efb5603d8d827b53b6b666ef88614be3439a0cf",
+   "branch": "fix/call-routes-1222",
+   "fix": "70a875213",
+   "tests": [
+    {
+     "name": "a_call_app_that_takes_its_microphone_first_is_out_before_its_first_sound",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_app_that_only_listens_takes_the_music_off_its_route_once",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "the_music_is_on_its_own_stream_before_a_call_gives_the_default_back",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "the_music_is_on_its_own_stream_before_a_call_without_a_sound_gives_the_default_back",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call app that takes its microphone before its output is out of the stream before its first sound",
+   "red": "2133e663f",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "d3af8b4e6de52834e5004acbc91c6795797385ef",
+   "branch": "fix/call-routes-1222",
+   "fix": "ec4c8537d",
+   "tests": [
+    {
+     "name": "a_call_on_its_way_to_the_output_the_user_picks_is_never_captured",
+     "file": "desktop/src/audio/controller/own_output_tests.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_pointed_at_the_old_output_follows_the_one_the_user_picks",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Test that a call sent to the old output follows the output the user picks",
+   "red": "4f971a1bb",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "4beb99cbd3e67cd5b19154fb2df06966484519e9",
+   "branch": "fix/call-routes-1222",
+   "fix": "684332767",
+   "tests": [
+    {
+     "name": "a_call_app_that_plays_nowhere_yet_takes_the_capture_off_the_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs",
+     "linux": true
+    },
+    {
+     "name": "a_call_that_names_no_output_is_never_captured_from_a_new_defaults_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that no output's monitor carries a call on Linux",
+   "red": "a81731a12",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "5d358f342c8ff09815c8b1b34cde384f057e0d46",
+   "branch": "fix/call-routes-1222",
+   "fix": "fd389efcf",
+   "tests": [
+    {
+     "name": "a_target_in_the_metadata_counts_until_it_is_cleared_or_its_stream_goes",
+     "file": "desktop/src/audio/pipewire/graph.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a Mac capture which starts during a call leaves it out at once",
+   "red": "c3f99868c",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; AppSettings.swift imports the core it calls, as in f22be51df; core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "6432b5563c0054f2c2a11e0eb60941991406f4fc",
+   "branch": "fix/call-routes-1222",
+   "fix": "a351ae961",
+   "tests": [
+    {
+     "name": "a_capture_lost_during_a_call_opens_again_without_the_call",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_stream_that_starts_during_a_call_leaves_it_out_before_the_first_poll",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Test that a capture which starts or opens again during a call leaves it out",
+   "red": "7d47e4159",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "8693ceb58eb6db3967d92b375dbe0485b6e71f4c",
+   "branch": "fix/call-routes-1222",
+   "fix": "5e35fc92c",
+   "tests": [
+    {
+     "name": "stalls_of_the_capture_thread_cut_no_stream_and_add_no_delay",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "Test that a capture thread that stalls again and again cuts no stream",
+   "red": "dc814f47c",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "7c9091136f7a15f4857539375280417b4e8b0a04",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "5b48bb703",
+   "tests": [
+    {
+     "name": "a_preset_from_master_0_leaves_a_cast_speaker_without_a_volume_off",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_preset_saved_in_an_older_version_after_the_update_is_folded_too",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "after_an_update_at_volume_0_a_preset_gives_up_the_whole_of_its_master",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_in_app_master_an_older_version_changed_starts_the_update_again",
+     "file": "desktop/src/settings.rs"
+    },
+    {
+     "name": "an_in_app_master_changed_in_an_older_version_never_makes_a_speaker_louder",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Test that a fold saved at volume 0 takes the whole of each preset's master",
+   "red": "1c6124bf0",
+   "repair": "settings.rs hands the core no default output, which folds as before 6c04a6690; the test helper's volume gets the type its output takes, as in d72101edf"
+  },
+  {
+   "tree": "657873207136a8bead13ccbcc91a5c006c9b34ca",
+   "branch": "fix/headset-r4-1222",
+   "fix": "75226eb58",
+   "tests": [
+    {
+     "name": "unmuting_after_a_call_never_brings_back_the_calls_level",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "unmuting_in_a_session_started_in_a_call_brings_back_its_own_level",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that unmuting after a call on a Linux headset never brings back the call's volume",
+   "red": "d35dfcc44",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "75b1cadb246d53351128dfc1ca63b6c3692fa4f2",
+   "branch": "fix/headset-r4-1222",
+   "fix": "58f297eaa",
+   "tests": [
+    {
+     "name": "an_output_first_met_in_a_call_gets_its_row_from_the_others_last_gain",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a speaker switched on for the first time during a call gets its level from the other speakers",
+   "red": "062ac6cef",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "f0954883e68d5dad285b07017170e41fd2414f45",
+   "branch": "fix/headset-r4-1222",
+   "fix": "9e7713b15",
+   "tests": [
+    {
+     "name": "a_mute_in_a_call_leaves_the_calls_level_as_it_is",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_mute_right_before_a_call_ends_leaves_no_level_of_the_call_to_unmute_to",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that muting during a call on a Linux headset leaves the call's volume as it is",
+   "red": "3d33f9b1c",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "e900df1b23df7ee9d39410900fe99b84d32cbeae",
+   "branch": "fix/call-leftover-1222",
+   "fix": "38d27d204",
+   "tests": [
+    {
+     "name": "a_call_that_begins_while_the_last_one_is_let_back_in_stays_left_out",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Test that a call that begins while the last one is let back in stays off the network speakers",
+   "red": "381034cd6",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "0a5bdcea237c5bba45d5d0032215ff88ea02ea6e",
+   "branch": "fix/call-leftover-1222",
+   "fix": "634379ac0",
+   "tests": [
+    {
+     "name": "a_call_beside_audiosyncs_copy_on_the_endpoint_has_every_app_heard_on_its_own",
+     "file": "desktop/src/audio/capture.rs"
+    },
+    {
+     "name": "a_call_is_never_captured_while_the_copy_on_its_output_still_plays",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call is not captured while AudioSync's copy on its output still plays",
+   "red": "07fa83bce",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "c62fe166aa4300fe9fe792c7da1c87b2932b4dea",
+   "branch": "fix/call-leftover-1222",
+   "fix": "586edca43",
+   "tests": [
+    {
+     "name": "a_call_whose_pin_was_refused_is_left_out_once_the_default_is_back",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Test that the music has its own stream before a call gives the default output back",
+   "red": "fab94a449",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "28f3a85a45b6351185209e785b9a1d912501267f",
+   "branch": "fix/call-leftover-1222",
+   "fix": "553fb450b",
+   "tests": [
+    {
+     "name": "a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "Test that a stream at the lag bound is not cut at every late packet",
+   "red": "904aa7dd8",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "92315b0ba6d9226ae0ee20675a52a504545cfd3f",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "7f00ede20",
+   "tests": [
+    {
+     "name": "the_endpoint_a_call_left_is_heard_again_only_after_a_moment",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_on_its_way_between_two_outputs_is_no_relay",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_is_sent_to_its_output_before_the_default_moves_for_the_first_speaker",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_is_pointed_at_its_output_before_the_default_moves",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "the_silent_endpoint_is_heard_again_only_a_moment_after_a_call_was_sent_away",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_that_runs_as_the_stream_starts_is_sent_to_its_output_before_the_default_moves",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Test that a stream started during a call sends it away before the default moves, and that a call just sent away keeps the silent endpoint unheard",
+   "red": "1cf815aa6"
+  },
+  {
+   "tree": "484af9a0a6be05bbaaa6951222aa2aa4c25d2248",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "971833903",
+   "tests": [
+    {
+     "name": "an_app_that_played_in_a_call_is_awaited_at_each_later_one",
+     "file": "desktop/src/audio/pipewire/graph.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that an app that played in a call is awaited at each later one on Linux",
+   "red": "1b0d1d061"
+  },
+  {
+   "tree": "69346bf56c7d775333ed40258f2b7322d44d7172",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "bc7d507b7",
+   "tests": [
+    {
+     "name": "the_music_has_its_own_stream_open_before_an_app_that_called_calls_again",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_that_sounds_as_soon_as_its_app_is_left_out_stays_out",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call that sounds as soon as its app is left out stays out, with the other apps' own streams open before it",
+   "red": "55de818e7"
+  },
+  {
+   "tree": "11502a6f9ee396ea428564af0b926032fdbe61c2",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "a54c4a6e5",
+   "tests": [
+    {
+     "name": "a_switch_to_the_whole_system_in_a_call_is_routed_before_an_output_opens",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call is routed before an output opens in a switch to the whole system, that a stream open unheard neither cuts nor holds back the music, that the music's own streams stay open while an app only listens, and that only an app that plays as it listens is awaited again",
+   "red": "1a580505b"
+  },
+  {
+   "tree": "11502a6f9ee396ea428564af0b926032fdbe61c2",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "4a68c4437",
+   "tests": [
+    {
+     "name": "the_music_has_its_own_stream_open_while_an_app_only_listens",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_app_that_plays_only_after_it_listened_is_not_awaited_as_it_listens_again",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_stream_open_unheard_never_cuts_the_ones_heard",
+     "file": "desktop/src/audio/mix.rs"
+    },
+    {
+     "name": "streams_kept_ready_beside_an_app_left_out_keep_no_music_out",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that a call is routed before an output opens in a switch to the whole system, that a stream open unheard neither cuts nor holds back the music, that the music's own streams stay open while an app only listens, and that only an app that plays as it listens is awaited again",
+   "red": "1a580505b"
+  },
+  {
+   "tree": "1fe45f10cfc709caaac1936609be79fe81a38292",
+   "branch": "fix/call-linux-default-1223",
+   "fix": "f0e359f7b",
+   "tests": [
+    {
+     "name": "a_pinned_call_follows_the_output_the_user_picks_instead_of_the_silent_one",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_follows_the_output_the_user_picks_instead_of_the_silent_one",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Test that a call follows the output the user picks while the computer plays into the silent one",
+   "red": "5b1ce5d11"
+  },
+  {
+   "tree": "9e94c081bd6f51aa287d775e73b6d9880584c4f1",
+   "branch": "fix/call-linux-default-1223",
+   "fix": "its fix, still being written",
+   "tests": [
+    {
+     "name": "a_pinned_call_stays_on_its_output_when_one_listing_misses_it",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_stays_on_its_output_as_the_system_takes_a_new_one",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Test that a call stays on its output when the system, not the user, takes another default",
+   "red": "a5c411f85"
+  },
+  {
+   "tree": "16ff582738d8dbbeb972680c4bb8a55ced0d392b",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "28797d9c3",
+   "tests": [
+    {
+     "name": "a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_master_move_from_before_the_first_start_that_shows_after_the_next_one_raises_no_other_speaker",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a Master move from before the first start counts for nothing once the default output is lowered, however late it shows",
+   "red": "5060ca19e"
+  },
+  {
+   "tree": "044f746b3a15d26e4a8a1f91233d9da2a2e600c2",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "bd302cbcb",
+   "tests": [
+    {
+     "name": "only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go",
+     "file": "desktop/src/view.rs"
+    },
+    {
+     "name": "a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing",
+     "file": "desktop/src/view.rs"
+    },
+    {
+     "name": "a_master_the_phone_took_before_the_app_put_it_on_another_number_moves_nothing",
+     "file": "desktop/src/view/remote_window.rs"
+    }
+   ],
+   "subject": "Test that a master slider held while AudioSync puts it on another number moves nothing until it is let go",
+   "red": "5e55c39b9"
+  },
+  {
+   "tree": "d209727abdf64eedf2ebdf23f8f629420708c497",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "78cd26a8c",
+   "tests": [
+    {
+     "name": "a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a Master move from before the first start counts for nothing on Linux too when it shows later than half a second",
+   "red": "3da6be03f"
+  },
+  {
+   "tree": "bd6da477846c1b01819c7e6efe916e10e97e8c90",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "c380f4f75",
+   "tests": [
+    {
+     "name": "a_start_that_another_senders_load_ends_was_taken_over",
+     "file": "cast/tests/host.rs"
+    },
+    {
+     "name": "another_senders_load_during_ours_is_neither_stopped_nor_loaded_over",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Test every way another sender's LOAD ends ours, and that the start then ends as taken over, while a LOAD of our own that fails or that the user cuts short still stops our app",
+   "red": "c2289c900"
+  },
+  {
+   "tree": "895073bfb5f1597e780abe9ccb5173b96bafaf6f",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "c5d058681",
+   "tests": [
+    {
+     "name": "a_device_that_refuses_wav_before_playing_gets_flac_once",
+     "file": "cast/tests/formats.rs"
+    },
+    {
+     "name": "the_format_that_worked_is_tried_first_next_time",
+     "file": "cast/tests/host.rs"
+    },
+    {
+     "name": "the_end_of_the_stream_a_load_replaces_never_fails_that_load",
+     "file": "cast/tests/media.rs"
+    }
+   ],
+   "subject": "Test that a refused Cast format still gets the other one when the app lists an idle entry without content, and that the end of the stream a reload replaces never fails the new LOAD",
+   "red": "c8b1ce64f"
+  },
+  {
+   "tree": "c3d67d635dece3519092415824ecfb7f1b1f048d",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "f9b3b22c1",
+   "tests": [
+    {
+     "name": "a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Test that a TV that comes up louder while it starts again is set back before it plays, and that outages that end the device's fetch never end a Cast session",
+   "red": "b6d23f2bb"
+  },
+  {
+   "tree": "c3d67d635dece3519092415824ecfb7f1b1f048d",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "ec39f80e7",
+   "tests": [
+    {
+     "name": "outages_that_end_the_devices_fetch_never_end_a_session_only_a_refused_stream_does",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Test that a TV that comes up louder while it starts again is set back before it plays, and that outages that end the device's fetch never end a Cast session",
+   "red": "b6d23f2bb"
+  },
+  {
+   "tree": "5a78311b246d00f3d401885a53c86a48c3341666",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "e96837d6e",
+   "tests": [
+    {
+     "name": "a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_tv_back_louder_with_a_fixed_volume_shows_its_own_level",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Test that a relaunched TV stays at the user's level when it comes up louder before it answers the LOAD or after a second drop, and that one back with a fixed volume shows its own level",
+   "red": "83b0cdd35"
+  },
+  {
+   "tree": "2b84d54e26c424f63d95764728a24f15d65cb0e6",
+   "branch": "fix/cast-relaunch-1223",
+   "fix": "b3fde431c",
+   "tests": [
+    {
+     "name": "a_tv_that_fades_itself_up_while_it_loads_is_set_back_at_every_step",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Test that a relaunched TV that fades itself up while it loads is set back at every step, also at one it reports while the user's level is on its way",
+   "red": "6e224d0ab"
+  },
+  {
+   "tree": "18a055f2a7613900f8c8598866f56e204a4d7052",
+   "branch": "fix/cast-start-louder-1223",
+   "fix": "8d6d7e36b",
+   "tests": [
+    {
+     "name": "a_tv_that_wakes_at_another_level_is_first_heard_at_the_users",
+     "file": "cast/tests/start_volume.rs"
+    },
+    {
+     "name": "a_level_the_user_sets_while_the_tv_starts_is_the_one_first_heard",
+     "file": "cast/tests/start_volume.rs"
+    },
+    {
+     "name": "a_tv_with_a_fixed_volume_that_wakes_louder_shows_the_level_it_plays",
+     "file": "cast/tests/start_volume.rs"
+    },
+    {
+     "name": "a_tv_that_wakes_louder_is_first_heard_at_the_level_its_slider_shows",
+     "file": "desktop/src/audio/pipewire/live_tests/receivers.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a TV the start of a Cast session wakes louder is first heard at the user's level, also when it rises late or twice, before it answers the LOAD, or with a fixed volume",
+   "red": "39fe9ed7e"
+  },
+  {
+   "tree": "d1763a6ebc1488f1f64318036b28251db593e4ee",
+   "branch": "fix/network-r2-1223",
+   "fix": "d490f5900",
+   "tests": [
+    {
+     "name": "a_device_whose_typed_address_was_taken_back_follows_its_records",
+     "file": "cast/tests/discovery.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker found under a new instance name stays in the list when its old name goes",
+   "red": "7552c5f13"
+  },
+  {
+   "tree": "d1763a6ebc1488f1f64318036b28251db593e4ee",
+   "branch": "fix/network-r2-1223",
+   "fix": "d1fcda665",
+   "tests": [
+    {
+     "name": "a_listed_device_added_again_at_its_new_address_stays_one_row",
+     "file": "cast/tests/discovery.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker found under a new instance name stays in the list when its old name goes",
+   "red": "7552c5f13"
+  },
+  {
+   "tree": "83a541979713532ceaeb023f02deaa6be2a6d962",
+   "branch": "fix/network-r2-1223",
+   "fix": "0ea13df70",
+   "tests": [
+    {
+     "name": "a_device_under_a_new_instance_name_stays_when_the_old_name_goes",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_playing_device_back_under_a_new_instance_name_is_online_again",
+     "file": "cast/tests/discovery.rs"
+    }
+   ],
+   "subject": "Test that a playing Cast speaker back under a new instance name is online again",
+   "red": "4d2428d83"
+  },
+  {
+   "tree": "f9a4496beeca025bd5256efe317a5475c6140dfa",
+   "branch": "fix/network-r2-1223",
+   "fix": "a35f2d099",
+   "tests": [
+    {
+     "name": "a_device_added_by_address_is_where_its_records_say_then_where_it_worked_then_where_typed",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_device_typed_at_two_addresses_stays_one_row_when_it_moves_again",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_speaker_added_by_address_keeps_its_one_row_and_plays_where_it_moved_to",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker added by address keeps its one row and plays at the address it moved to",
+   "red": "8db93c39e",
+   "repair": "mdns.rs has an arm for the rename event, as in 3e42e1a79"
+  },
+  {
+   "tree": "8e35ab1b4ccf4361fc1bc7ecbde5534ef7d0f702",
+   "branch": "fix/network-r2-1223",
+   "fix": "94a39ac76",
+   "tests": [
+    {
+     "name": "a_receiver_that_does_not_answer_a_fresh_browse_leaves_after_ten_seconds_unless_it_is_on",
+     "file": "airplay/src/sender/driver.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker that doesn't answer Refresh Devices is reported gone after ten seconds",
+   "red": "d2b9fad51",
+   "repair": "mdns.rs has an arm for the rename event, as in 3e42e1a79; the AirPlay test has the records b063aabd5 corrected in it"
+  },
+  {
+   "tree": "8e35ab1b4ccf4361fc1bc7ecbde5534ef7d0f702",
+   "branch": "fix/network-r2-1223",
+   "fix": "ecb296754",
+   "tests": [
+    {
+     "name": "a_device_that_does_not_answer_a_fresh_browse_is_reported_gone_after_ten_seconds",
+     "file": "cast/tests/discovery.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker that doesn't answer Refresh Devices is reported gone after ten seconds",
+   "red": "d2b9fad51",
+   "repair": "mdns.rs has an arm for the rename event, as in 3e42e1a79; the AirPlay test has the records b063aabd5 corrected in it"
+  },
+  {
+   "tree": "5626831a30c2860b78cd974f16af87f227827977",
+   "branch": "fix/network-r2-1223",
+   "fix": "cea5faea4",
+   "tests": [
+    {
+     "name": "one_id_on_several_interfaces_is_one_device_with_ipv4_first",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_device_that_moves_during_recovery_is_reconnected_at_its_new_address",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Test that a single Cast speaker's session says where it connected, and that an address its records no longer name isn't tried again",
+   "red": "c1dcb3cb7",
+   "repair": "mdns.rs has an arm for the rename event, as in 3e42e1a79"
+  },
+  {
+   "tree": "82e4e749e4799ea57da58c9c3b3c034448f22338",
+   "branch": "fix/network-r2-1223",
+   "fix": "610802262",
+   "tests": [
+    {
+     "name": "a_host_name_plays_where_it_is_now_not_where_it_was_first_found",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker added as a host name plays where the name is now",
+   "red": "8a32ed285",
+   "repair": "mdns.rs has an arm for the rename event, as in 3e42e1a79"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "88f2789bf",
+   "tests": [
+    {
+     "name": "another_device_at_a_speakers_old_address_is_let_go_after_the_challenge",
+     "file": "cast/tests/auth.rs"
+    },
+    {
+     "name": "a_speaker_is_never_tried_where_another_ones_records_say_it_is",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_typed_address_stays_its_speakers_when_another_one_gets_it",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_device_added_by_address_is_where_its_records_say_then_where_it_worked_then_where_typed",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "another_device_at_a_saved_address_is_not_taken_for_the_saved_one",
+     "file": "core/src/ffi/cast.rs"
+    },
+    {
+     "name": "another_speaker_at_a_saved_address_never_gets_that_speakers_music",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "red": "734c1077a"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "15025fbfd",
+   "tests": [
+    {
+     "name": "a_host_name_that_moves_before_a_browse_finds_the_speaker_can_still_be_removed",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "red": "734c1077a"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "af7d3bb79",
+   "tests": [
+    {
+     "name": "a_removed_address_of_a_found_device_is_not_tried_again",
+     "file": "core/src/ffi/cast.rs"
+    }
+   ],
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "red": "734c1077a"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "bca6b5bc6",
+   "tests": [
+    {
+     "name": "a_device_that_is_on_stays_after_a_fresh_browse_it_does_not_answer",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "the_browser_hears_which_speaker_is_on",
+     "file": "core/src/ffi/cast.rs"
+    },
+    {
+     "name": "the_browser_hears_which_speaker_is_on",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "red": "734c1077a"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "1be2de0a1",
+   "tests": [
+    {
+     "name": "another_receiver_that_answers_at_a_speakers_address_is_let_go_after_info",
+     "file": "airplay/tests/ap2_driver.rs"
+    },
+    {
+     "name": "a_receiver_is_not_tried_where_another_ones_later_records_say_it_is",
+     "file": "airplay/tests/discovery.rs"
+    }
+   ],
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "red": "734c1077a"
+  },
+  {
+   "tree": "f1a37606ffd928765baee7eeec77bb349b9e3db6",
+   "branch": "fix/network-r2-1223",
+   "fix": "ad4ff5054",
+   "tests": [
+    {
+     "name": "another_device_at_a_speakers_old_address_is_let_go_after_the_challenge",
+     "file": "cast/tests/auth.rs"
+    },
+    {
+     "name": "a_new_key_is_another_devices_until_the_records_vouch_for_it",
+     "file": "cast/tests/device_keys.rs"
+    },
+    {
+     "name": "a_connect_failure_with_no_address_has_its_own_code",
+     "file": "core/src/ffi/cast.rs"
+    },
+    {
+     "name": "a_speaker_whose_key_nothing_vouches_for_goes_off_with_what_to_do",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Test that a Cast speaker whose new key nothing vouches for goes off with what to do",
+   "red": "ed2f364a8"
+  },
+  {
+   "tree": "c0a2e34963588117298ea6507fdce297656bee01",
+   "branch": "hunt/keys-access-1222",
+   "fix": "a1548d95b",
+   "tests": [
+    {
+     "name": "narrator_opens_move_to_zone_in_a_speakers_menu",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that Narrator opens Move to Zone in a speaker's menu",
+   "red": "82517c834"
+  },
+  {
+   "tree": "6ca94384eca755cac3ae63ed04aeea44aad6fef9",
+   "branch": "hunt/keys-access-1222",
+   "fix": "74a2d106e",
+   "tests": [
+    {
+     "name": "a_presets_name_field_says_what_enter_and_escape_do",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a preset's name field says what Enter and Escape do",
+   "red": "3344edbca"
+  },
+  {
+   "tree": "f84ec57e2da0d0da51756fa66030cbe0072f0a46",
+   "branch": "hunt/keys-access-1222",
+   "fix": "a6fd1530a",
+   "tests": [
+    {
+     "name": "escape_closes_the_equalizer_once_its_name_field_went",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that Escape closes the equalizer once a curve is named",
+   "red": "3125cb850"
+  },
+  {
+   "tree": "adab041727ae4e8b2c634bd30359930ef6b08a90",
+   "branch": "hunt/keys-access-1222",
+   "fix": "6cad10b91",
+   "tests": [
+    {
+     "name": "escape_closes_the_flyout_once_its_airplay_retry_went",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that Escape closes the tray panel once its AirPlay Retry went",
+   "red": "bbf9ba336"
+  },
+  {
+   "tree": "e48af07062fd2093def22f655b5a597741f76a75",
+   "branch": "hunt/keys-access-1222",
+   "fix": "9bfc0b08d",
+   "tests": [
+    {
+     "name": "narrator_folds_an_open_move_to_zone_again",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that Narrator folds Move to Zone again",
+   "red": "e861110d1"
+  },
+  {
+   "tree": "86769afffc55425aee87e69e191a5db135c625b3",
+   "branch": "hunt/keys-access-1222",
+   "fix": "e54686ac8",
+   "tests": [
+    {
+     "name": "a_renamed_presets_row_keeps_the_focus",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a renamed preset's row keeps the focus",
+   "red": "645abd5f9"
+  },
+  {
+   "tree": "4226fa8c82ad090b58d8cf11f13db2810b2c8766",
+   "branch": "hunt/keys-access-1222",
+   "fix": "d47cf1688",
+   "tests": [
+    {
+     "name": "a_row_keeps_the_focus_when_its_status_clears_under_it",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a speaker's row keeps the focus when its status clears",
+   "red": "c64a0fc1e"
+  },
+  {
+   "tree": "e83e4248c74b543c77e4d38e1e1dbafe92acd32f",
+   "branch": "hunt/keys-access-1222",
+   "fix": "f111a6578",
+   "tests": [
+    {
+     "name": "a_row_keeps_the_focus_when_its_system_slider_folds_away",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a speaker's row keeps the focus when its System slider folds away",
+   "red": "eb2f592df"
+  },
+  {
+   "tree": "7794e28c42bfdc0995dd34cf74c6166bdb10ecb2",
+   "branch": "hunt/keys-access-1222",
+   "fix": "7519277c1",
+   "tests": [
+    {
+     "name": "a_zone_header_keeps_the_focus_when_its_volume_hides",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a zone's header keeps the focus when its volume hides",
+   "red": "e34d7e208"
+  },
+  {
+   "tree": "a97d5fa5a1d20d06e425a19d45cc5c41316843ae",
+   "branch": "hunt/keys-access-1222",
+   "fix": "dc65fdef5",
+   "tests": [
+    {
+     "name": "a_menu_says_the_row_the_arrow_keys_pick",
+     "file": "desktop/src/view.rs",
+     "linux": true
+    }
+   ],
+   "subject": "Test that a menu says the row the arrow keys pick",
+   "red": "541be8d32"
+  },
+  {
+   "tree": "d42209df75a96e66c07521ee3559d4df6fc3454b",
+   "branch": "fix/call-first-speaker-1223",
+   "fix": "its fix, still being written",
+   "tests": [
+    {
+     "name": "the_music_goes_on_in_a_call_while_its_app_moves_to_a_new_default_output",
+     "file": "desktop/src/audio/wasapi/loopback.rs",
+     "windows": true
+    },
+    {
+     "name": "an_app_that_plays_nowhere_in_a_call_keeps_its_own_stream_for_a_moment",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that the music's own stream stays open in a call while Windows moves its app to a new default output, which leaves a hole on the network speakers today",
+   "red": "6b33fd50f"
+  },
+  {
+   "tree": "ba6d07793ff0016492f983411e9e780cbb6469f2",
+   "branch": "no red commit",
+   "fix": "f42cddc2d",
+   "tests": [
+    {
+     "name": "a_rest_in_a_call_raises_no_master_for_older_versions",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a call's level at rest raises no Master for older versions",
+   "red": "60841daf0 + tests of the fix"
+  },
+  {
+   "tree": "8c39ad6d34bb801533deb76b0672a44087d80480",
+   "branch": "no red commit",
+   "fix": "b27244d0d",
+   "tests": [
+    {
+     "name": "an_own_volume_above_100_is_read_at_the_lowest_zone_that_played",
+     "file": "core/tests/policy_presets.rs"
+    }
+   ],
+   "subject": "Test that an older preset's own volume above 100 is read at the lowest zone that played",
+   "red": "f22be51df + tests of the fix",
+   "repair": "core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "e9d511ad4d1b12f068d484d2a892935edeb53d3e",
+   "branch": "no red commit",
+   "fix": "617761b44",
+   "tests": [
+    {
+     "name": "an_error_event_gives_a_retry_time_only_when_the_retry_can_play_without_the_user",
+     "file": "core/src/ffi/airplay.rs"
+    },
+    {
+     "name": "each_sender_error_kind_stays_on_only_while_its_retry_can_play_without_the_user",
+     "file": "core/src/policy/airplay_reconnect.rs"
+    }
+   ],
+   "subject": "Test that a sender error gives a retry time only when the retry can play without the user",
+   "red": "b942a0102 + tests of the fix",
+   "repair": "the empty shape of what the tests call: stays_on_after answers as the code did, that every retry keeps the speaker on; nothing calls it but its test"
+  },
+  {
+   "tree": "4c8f8eb90c96188f2a9e4ae6755ab5cad60d5141",
+   "branch": "no red commit",
+   "fix": "73660f532",
+   "tests": [
+    {
+     "name": "a_pair_member_is_started_again_alone_when_its_own_window_ends",
+     "file": "core/src/policy/on_demand.rs"
+    },
+    {
+     "name": "a_pair_member_is_proven_after_a_wake_only_by_its_own_answer",
+     "file": "core/src/policy/on_demand.rs"
+    },
+    {
+     "name": "a_pair_whose_members_both_close_after_a_noticed_wake_is_retried",
+     "file": "core/tests/policy_on_demand_sleep.rs"
+    },
+    {
+     "name": "a_closed_pair_member_is_retried_alone",
+     "file": "airplay/tests/takeover.rs"
+    },
+    {
+     "name": "a_closed_pair_member_waits_out_its_own_window",
+     "file": "airplay/tests/takeover.rs"
+    }
+   ],
+   "subject": "Test that a pair member that closed is started again alone, once its own window ended",
+   "red": "218195f77 + tests of the fix",
+   "repair": "the empty shape of what the tests call: Action::Retry is never made, no_evidence takes the member's name and ignores it, and Sender::retry_closed does nothing"
+  }
+ ],
+ "swift": [
+  {
+   "tree": "2a040c533ad83e79a417620393dd83a8934827e7",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "108db328a",
+   "subject": "Test that a Master move, a mute or a volume key counts at once on the Mac while the output is slow to show the first lower volume",
+   "checks": [
+    "system master: a move to 60 before the lower volume shows is written at once",
+    "system master: a move in AudioSync before that moves every speaker by as much, for good",
+    "system master: a move in macOS before that moves every speaker by as much, for good",
+    "system master: a move in macOS next to a headphone jack before that moves every speaker by as much, for good",
+    "system master: a mute before the lower volume shows is written at once",
+    "system master: an unmute before the lower volume shows is written at once",
+    "system master: after an old master of 0 a move is written at once too, and nothing plays at the level found"
+   ],
+   "red": "b9ba0ca04"
+  },
+  {
+   "tree": "6ec07701c07e7d812b829d0eb6b367601a3be21a",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "b2c26ec59",
+   "subject": "Test that a Master move from before the first start raises no speaker on the Mac however late it shows, nor a slider held through it",
+   "checks": [
+    "system master: the move from before the start shows after it, then nothing: it raises no speaker and no slider",
+    "system master: the move from before the start shows after it, then a move: it raises no speaker and no slider",
+    "system master: a volume key from there moves every speaker by as much as the volume moved",
+    "system master: and the slider shows it after 5 s, with every speaker where it was",
+    "system master: a slider held through the fold counts until its number changes, at once",
+    "system master: then the held slider moves nothing until it is let go",
+    "system master: another default output's volume does"
+   ],
+   "red": "6dc61af34"
+  },
+  {
+   "tree": "922bf9004040fec2f3caa6f52caeffc7f58b0f2d",
+   "branch": "fix/network-r2-1223",
+   "fix": "af7d3bb79",
+   "subject": "Test that another speaker at a saved Cast address is not taken for the saved one after a relaunch",
+   "checks": [
+    "cast: an offset for a speaker listed under a saved id goes to the sender's own id too, and Remove takes back the sender's manual entry behind the row, and the address of a speaker a browse found",
+    "cast: a browse that lists the saved id at another address ends the listing under it: the old address's changes are left out, the sender is told the selection again, and Remove still takes the entry back",
+    "cast: a saved address added after a browse listed its saved id at another address leaves the browsed row alone, and Remove still takes the address's entry back",
+    "cast: two saved addresses a browse found for one device list it after a relaunch through the later one; the earlier stays saved but stranded, and Remove takes both back"
+   ],
+   "red": "734c1077a"
+  },
+  {
+   "tree": "8c39ad6d34bb801533deb76b0672a44087d80480",
+   "branch": "no red commit",
+   "fix": "b27244d0d",
+   "subject": "Test that an older preset's own volume above 100 is read at the lowest zone that played",
+   "checks": [
+    "presets: an own volume above 100 is read at the lowest zone that played, neither louder than heard nor silent"
+   ],
+   "red": "f22be51df + tests of the fix",
+   "repair": "core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "f1a37606ffd928765baee7eeec77bb349b9e3db6",
+   "branch": "fix/network-r2-1223",
+   "fix": "ad4ff5054",
+   "subject": "Test that a Cast speaker whose new key nothing vouches for goes off with what to do",
+   "checks": [
+    "cast: a speaker whose new key nothing vouches for goes off with what to do (C80, C129)"
+   ],
+   "red": "ed2f364a8"
+  },
+  {
+   "tree": "7447c4f5dd32938d7759efdcacfce3f78351e959",
+   "branch": "fix/calibrate-1222",
+   "fix": "8189093f9",
+   "subject": "Test the wait Calibrate All on the Mac works out from the hold-backs, instead of reading its source",
+   "checks": [
+    "calibrate all: the next sweep and the outputs' return wait until every local output played the last sweep out (S235)"
+   ],
+   "red": "e42b88ae4"
+  },
+  {
+   "tree": "5d358f342c8ff09815c8b1b34cde384f057e0d46",
+   "branch": "fix/call-routes-1222",
+   "fix": "fd389efcf",
+   "subject": "Test that a Mac capture which starts during a call leaves it out at once",
+   "checks": [
+    "calls: a call that began while the tap was being made leaves as soon as it is read",
+    "calls: a tap that starts during a call leaves it out from its first frame"
+   ],
+   "red": "c3f99868c",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; AppSettings.swift imports the core it calls, as in f22be51df; core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "b31224a2773d8e14334772d3bcde9b68e66126e9",
+   "branch": "fix/cast-joint-1222",
+   "fix": "b8168bc78",
+   "subject": "Test that a Cast speaker added by address and found with no session leaves the level its ID already has on the Mac",
+   "checks": [
+    "cast model: a speaker added by address that a browse finds with no session brings its own level only to an id without one"
+   ],
+   "red": "a0d6da005"
+  },
+  {
+   "tree": "d287077462d8104d61d21d782f8ab645a628b46f",
+   "branch": "fix/joined-levels-1222",
+   "fix": "041665e04",
+   "subject": "Test on the Mac that a row set before the output shows its lower volume is heard at once and stays as loud",
+   "checks": [
+    "system master: a lower row stays when the default output changes before that",
+    "system master: a row at 0 stays there when the lower volume shows",
+    "system master: and so does a preset, saved meanwhile or before"
+   ],
+   "red": "eef475431",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; AppSettings.swift imports the core it calls, as in f22be51df; core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "08021fd23f77d1d6276309911ec0d692e9bd97a7",
+   "branch": "fix/joined-levels-1222",
+   "fix": "0a60fd4e3",
+   "subject": "Test on the Mac that a master moved before the output shows its lower volume moves every speaker by as much",
+   "checks": [
+    "system master: also with a row set lower before",
+    "system master: and then moves every speaker by as much as the slider moved"
+   ],
+   "red": "56527c03e",
+   "repair": "AppSettings.swift imports the core it calls, as in f22be51df; core/Cargo.lock is the one of 27b196a42, written for the same crates, which build_core.sh asks for"
+  },
+  {
+   "tree": "904904298411d8d422a51de6ee325ad38b3cc566",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "b1a653cb0",
+   "subject": "Test that a preset saved in an older version is folded for where this one left the other speakers",
+   "checks": [
+    "old presets: one saved in an older version is folded for where the settings had the others"
+   ],
+   "red": "e0bdb3d27",
+   "repair": "AppSettings.swift imports the core it calls, as in f22be51df"
+  }
+ ]
+}

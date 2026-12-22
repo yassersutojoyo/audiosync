@@ -641,8 +641,11 @@ fn a_channel_takes_any_device_message_in_any_phase() {
                 9 => channel.request_members(),
                 10 => {
                     if let Some(app) = channel.app().cloned() {
-                        let session = (!rng.one_in(3)).then_some(rng.next() as i64);
-                        channel.resume(now, &app, session, &load.url, rng.one_in(2));
+                        channel.resume(&app);
+                        if !rng.one_in(3) {
+                            let session = rng.next() as i64;
+                            channel.carry_on(session, &load.url, rng.one_in(2), Vec::new());
+                        }
                     }
                 }
                 11..=16 => {

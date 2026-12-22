@@ -36,7 +36,7 @@ pub fn backend<D: Driver + 'static>(
     #[cfg(windows)]
     std::thread::spawn({
         let log = log.clone();
-        move || audio::wasapi::restore_kept(&log)
+        move || audio::wasapi::restore_kept(true, &log)
     });
     #[cfg(windows)]
     audio.set_restore_guard(crate::restore_guard::keeper());
@@ -115,9 +115,23 @@ pub fn restore_records<D: Driver>(
                         path,
                     )),
                 ),
-                Err(error) => log.log(|| {
-                    format!("app output: apps aren't moved, the per-app interface failed: {error}")
-                }),
+                Err(error) => {
+                    log.log(|| {
+                        format!(
+                            "app output: apps aren't moved, the per-app interface failed: {error}"
+                        )
+                    });
+                    let path = path.map(std::path::Path::to_path_buf);
+                    audio.set_app_output_retry(Box::new(move || {
+                        let outputs = audio::wasapi::WasapiAppOutputs(variant);
+                        outputs.probe().ok()?;
+                        let store = crate::restore_guard::WithSignIn::in_settings(
+                            settings::AppRecordFile(path.clone()),
+                            path.as_deref(),
+                        );
+                        Some((Box::new(outputs), Box::new(store)))
+                    }));
+                }
             }
         }
         None => log.log(|| "app output: apps aren't moved on this Windows build".to_owned()),

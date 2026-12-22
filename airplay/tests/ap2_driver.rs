@@ -278,6 +278,50 @@ fn airplay1_refusal_moves_to_airplay2() {
     sender.shutdown();
 }
 
+// The error the host hears carries a retry time, and the retry plays
+// with nothing asked of the user.
+// covers: P2, P142
+#[test]
+fn an_airplay1_attempt_the_receiver_cannot_take_reports_a_retry_and_plays_over_airplay2() {
+    let _serial = serial();
+    let airplay1 = NetReceiver::start(Behavior {
+        public: Some("OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET".to_owned()),
+        ..Behavior::default()
+    });
+    let server = Ap2Server::start(FakeAp2::new());
+    let (sender, _host) = start();
+    let mut events = Events::default();
+
+    let device_id = DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, 46]);
+    let raop = airplay1.record(46, PCM_TXT);
+    let airplay = airplay_record(server.address.port(), 46);
+    let device = Device::from_records(DeviceKey::Id(device_id), Some(&raop), Some(&airplay))
+        .expect("device");
+    let key = device.key.clone();
+    sender.add_speaker(device, options());
+    assert!(
+        events
+            .wait_state(&sender, &key, 1, LONG, |s| *s == SpeakerState::Playing)
+            .is_some(),
+        "{:?} {:?}",
+        events.of(&key),
+        server.fake().keys()
+    );
+    let reported: Vec<_> = events
+        .of(&key)
+        .into_iter()
+        .filter_map(|event| match event {
+            SpeakerEvent::Error(error) => Some((error.error.kind, error.retry_at.is_some())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        reported,
+        [(ErrorKind::Unsupported(UnsupportedReason::Methods), true)]
+    );
+    sender.shutdown();
+}
+
 // covers: P2, P61
 #[test]
 fn an_airplay1_refusal_moves_an_every_time_receiver_to_airplay2_without_pairing() {
