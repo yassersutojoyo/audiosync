@@ -8672,6 +8672,25 @@ mod tests {
         backend.stop();
     }
 
+    // Under S470 nothing is pinned, so leaving the call out of the capture
+    // needs no per-app interface (a failed probe, S486).
+    // covers: S485, S486
+    #[test]
+    fn a_call_is_left_out_without_the_switch_when_the_per_app_interface_is_missing() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
     // covers: S480, S485
     #[cfg(windows)]
     #[test]
