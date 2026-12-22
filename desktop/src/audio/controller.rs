@@ -1543,19 +1543,28 @@ impl<D: Driver> Controller<D> {
     /// what a record an earlier run left says (S469).
     pub fn set_default_switch(
         &mut self,
-        mut endpoints: Box<dyn DefaultEndpoints>,
-        mut store: Box<dyn RecordStore>,
+        endpoints: Box<dyn DefaultEndpoints>,
+        store: Box<dyn RecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
+        self.default_output = Some((endpoints, store));
+        self.restore_default_at_launch();
+    }
+
+    /// What a record an earlier run left says, put back before streaming (S469).
+    fn restore_default_at_launch(&mut self) {
+        let Some((endpoints, store)) = self.default_output.as_mut() else {
+            return;
+        };
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
+        self.system_master.check_soon();
         for line in lines {
             self.log.log(|| line);
         }
-        self.default_output = Some((endpoints, store));
         self.put_back_stand_in();
     }
 
@@ -1595,12 +1604,21 @@ impl<D: Driver> Controller<D> {
     /// record an earlier run left says (S471).
     pub fn set_app_output(
         &mut self,
-        mut endpoints: Box<dyn AppEndpoints>,
-        mut store: Box<dyn AppRecordStore>,
+        endpoints: Box<dyn AppEndpoints>,
+        store: Box<dyn AppRecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
+        self.app_output = Some((endpoints, store));
+        self.restore_apps_at_launch();
+    }
+
+    /// What a record an earlier run left says, put back before streaming (S471).
+    fn restore_apps_at_launch(&mut self) {
+        let Some((mut endpoints, mut store)) = self.app_output.take() else {
+            return;
+        };
         let running = match store.load() {
             Ok(Some(record)) => self.recorded_running(&record),
             _ => Vec::new(),
@@ -5797,6 +5815,24 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.local_volumes.replace(stored);
     }
 
+    fn restore_after_late_read(&mut self) {
+        if self.default_switch.unread() {
+            self.restore_default_at_launch();
+        }
+        if self.app_redirect.unread() {
+            let app_streams = matches!(self.running_source(), Some(SourceId::App { .. }));
+            // Put back, the app would be heard twice until the next check.
+            let adopted = app_streams
+                && self
+                    .app_output
+                    .as_mut()
+                    .is_some_and(|(_, store)| self.app_redirect.adopt(store.as_mut()).is_ok());
+            if !adopted {
+                self.restore_apps_at_launch();
+            }
+        }
+    }
+
     fn restore_default_output(&mut self) {
         let streaming = moves_default(self.running_source().as_ref());
         let Some((endpoints, store)) = self.default_output.as_mut() else {
@@ -7643,6 +7679,43 @@ mod tests {
         assert_eq!(backend.default_output_record(), None);
     }
 
+    // covers: S212, S469
+    #[test]
+    fn a_record_read_while_the_whole_system_streams_never_plays_it_twice() {
+        // The default a crash left on the cable, and one back on the
+        // speakers, which the stream moves itself.
+        for left_on in [switch_fakes::CABLE, switch_fakes::SPEAKERS] {
+            let mut backend = backend();
+            let calls = switch_fakes::Calls::default();
+            let mut fake = switch_fakes::Fake::new(&calls);
+            fake.console = Some(left_on.to_owned());
+            fake.multimedia = Some(left_on.to_owned());
+            let fake = switch_fakes::Shared(Arc::new(SyncRefCell::new(fake)));
+            let mut store = switch_fakes::Store::new(&calls);
+            store.record = Some(switch_fakes::the_record());
+            store.held = true;
+            let store = switch_fakes::Shared(Arc::new(SyncRefCell::new(store)));
+            backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
+            store.0.borrow_mut().held = false;
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.restore_after_late_read();
+            assert_eq!(
+                console(&fake).as_deref(),
+                Some(switch_fakes::CABLE),
+                "the speakers play it and the copy, left on {left_on}"
+            );
+            backend.default_checked = None;
+            backend.poll();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+            assert!(backend.default_switch.switched());
+            let record = Some(switch_fakes::the_record());
+            assert_eq!(backend.default_output_record(), record);
+            backend.stop();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+            assert_eq!(store.0.borrow().record, None);
+        }
+    }
+
     /// The switch fake, noting the output-level writes made before each default move.
     struct LevelsSeen {
         fake: switch_fakes::Shared<switch_fakes::Fake>,
@@ -9134,6 +9207,48 @@ mod tests {
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
         assert_eq!(player_output(&fake), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S212, S471
+    #[test]
+    fn a_record_read_while_its_app_streams_never_plays_the_app_twice() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (apps, store) = with_app_outputs(&mut backend, None);
+        let silent = render_interface(switch_fakes::CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &silent);
+        }
+        let left = Some(AppRecord {
+            silent: silent.clone(),
+            apps: vec![Previous {
+                recorded: 1,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: silent.clone(),
+            }],
+            ..AppRecord::default()
+        });
+        store.0.borrow_mut().record = left.clone();
+        store.0.borrow_mut().failing = true;
+        backend.restore_apps_at_launch();
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        store.0.borrow_mut().failing = false;
+        backend.restore_after_late_read();
+        assert_eq!(player_output(&apps), silent, "heard on the PC and its copy");
+        backend.app_checked = None;
+        backend.poll();
+        assert_eq!(player_output(&apps), silent);
+        assert_eq!(backend.app_output_record(), left);
+        backend.stop();
+        assert_eq!(player_output(&apps), "");
         assert_eq!(store.0.borrow().record, None);
     }
 
