@@ -20983,9 +20983,28 @@ do {
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
     // covers: S514
-    let callInputs = CallListenerWatch.inputsToWatch(listed: [12, 7, 12, 30], own: 7)
-    check(callInputs == [12, 30],
+    var callInputFlags: [(object: AudioObjectID, selector: AudioObjectPropertySelector, changed: () -> Void)] = []
+    var callWakes = 0
+    CallListenerWatch.wakeOnInputs(listed: [12, 7, 12, 30], own: 7,
+                                   listen: { callInputFlags.append((object: $0, selector: $1, changed: $2)) },
+                                   wake: { callWakes += 1 })
+    let callInputs = callInputFlags.map { $0.object }
+    check(callInputs == [12, 30] && !callInputFlags.contains { $0.selector != kAudioProcessPropertyIsRunningInput },
           "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
+    callInputFlags.last?.changed()
+    // covers: S514
+    check(callWakes == 1, "calls: a process's running-input flag that changes wakes the check at once", "\(callWakes)")
+    // A capture needs a tap, which this suite can't open, so its source is read for the listeners it adds.
+    let callCapture = (try? String(contentsOfFile: "Sources/AudioSync/ProcessTapCapture.swift", encoding: .utf8)) ?? ""
+    let callWatching = callCapture.components(separatedBy: "private func watchCalls() {").last?
+        .components(separatedBy: "private func pollCalls() {").first ?? ""
+    // covers: S514
+    check(callWatching.components(separatedBy: " watchCallInputs(mark)").count == 2
+            && callWatching.contains("self.watchCallInputs(mark)\n            self.pollCalls()")
+            && callWatching.contains("CallListenerWatch.wakeOnInputs(")
+            && callWatching.contains("listen: { callInputListeners.add($0, $1, $2) }")
+            && callWatching.components(separatedBy: "self.pollCalls()").count == 4,
+          "calls: the capture polls at once when a running-input flag or the list of audio processes changes")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []
