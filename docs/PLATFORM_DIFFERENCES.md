@@ -99,6 +99,10 @@ A speaker that drops out while the computer sleeps is tried again by itself afte
 - **Mac and Windows:** Install Update replaces the app. On Windows, an install for everyone on the PC asks for an administrator once per update, as Windows requires for files in Program Files.
 - **Linux:** the AppImage updates itself. The `.deb` and `.rpm` belong to your package manager, so you update them by installing the new package.
 
+## Removing AudioSync
+
+Only the Windows uninstaller takes AudioSync's Launch at Sign-In entry along; on the Mac you delete the app yourself and a Linux package leaves your home folder alone, so turn off Launch at Login (Mac) or Launch at Sign-In (Linux) before you remove the app, though a Linux entry left behind starts nothing once the program is gone.
+
 ## A speaker's status popover
 
 Every speaker row shows a short status, and the (i) next to it opens the rest. The words, spacing and keys are the same everywhere; only the popover's frame differs.
