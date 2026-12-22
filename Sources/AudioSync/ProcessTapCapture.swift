@@ -126,6 +126,8 @@ final class SourceCapture {
     /// process any more, with the processes it had: some apps quit without
     /// macOS's terminate notice (S227).
     var onAppQuit: ((String, [pid_t]) -> Void)?
+    /// Called on the main queue once `silencesSource`, switched on mid-session, is in effect.
+    var onSourceSilenced: (() -> Void)?
 
     /// The session's capture rate (Rc, S16): `CaptureRate.fallback` until a
     /// tap or input format has been read.
@@ -171,13 +173,15 @@ final class SourceCapture {
     /// Whether the tap mutes what it captures on the Mac's own output (`OwnOutput`).
     var silencesSource = true {
         didSet {
-            guard silencesSource != oldValue, tap != nil else { return }
+            guard silencesSource != oldValue, source != nil else { return }
             DebugTrace.log("[AudioSync] capture: the Mac's own output " + (silencesSource ? "goes silent" : "plays again"))
             let mark = sessionMark
             // A tap that can't be built ends the capture, so not inside the caller's work.
             Self.nextTurn { [weak self] in
-                guard let self, self.isCurrent(mark), self.tap != nil else { return }
-                self.retap("the source", to: self.tapped, inPlace: false)
+                guard let self, self.isCurrent(mark) else { return }
+                guard self.tap == nil || self.retap("the source", to: self.tapped, inPlace: false),
+                      self.silencesSource else { return }
+                self.onSourceSilenced?()
             }
         }
     }
@@ -735,8 +739,10 @@ final class SourceCapture {
 
     /// Moves the app tap to `processes` (S11) while the old tap keeps the app
     /// muted until the new one exists (S13, `AppRetap`). Not `inPlace` to change
-    /// whether it mutes: macOS may take that change and ignore it.
-    private func retap(_ bundleID: String, to processes: [AudioObjectID], inPlace: Bool = true) {
+    /// whether it mutes: macOS may take that change and ignore it. False once
+    /// the session is on its way out instead.
+    @discardableResult
+    private func retap(_ bundleID: String, to processes: [AudioObjectID], inPlace: Bool = true) -> Bool {
         let outcome: AppRetap.Outcome
         do {
             outcome = try AppRetap.run(
@@ -748,15 +754,17 @@ final class SourceCapture {
                 discard: { retire($0) },
                 closeOld: { closeCapture() },
                 startReading: { try startReading($0) })
-        } catch { retapFailed(bundleID, error); return }
+        } catch { retapFailed(bundleID, error); return false }
         switch outcome {
         case .updated, .rebuilt:
             tapped = processes
             DebugTrace.log("[AudioSync] capture: \(bundleID) now has \(processes.count) audio processes; "
                     + (outcome == .updated ? "tap changed in place" : "tap built again"))
+            return true
         case .rateChanged:
             DebugTrace.log("[AudioSync] capture rate changed: \(bundleID)'s new tap runs at another rate than \(sampleRate) Hz")
             interrupt(.formatChanged)
+            return false
         }
     }
 

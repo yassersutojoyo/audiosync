@@ -203,32 +203,42 @@ fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() 
 
 // covers: S469, S497
 #[test]
-fn the_last_output_on_going_off_gives_the_speaker_back_at_the_level_in_force() {
-    let (mut backend, fake, store) = started();
-    backend.set_output_enabled(SPEAKERS, false).unwrap();
-    backend.fail_output(DESK, Some(BackendError::DeviceBusy));
-    backend.end_renderer(DESK);
-    backend.poll();
-    backend.set_output_level(CABLE, 0.45);
-    backend.follow_volumes();
-    for _ in 0..60 {
-        backend.poll();
+fn the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_force() {
+    for busy in [true, false] {
+        let (mut backend, fake, store) = started();
+        backend.set_output_enabled(SPEAKERS, false).unwrap();
+        backend.set_output_level(CABLE, 0.45);
+        backend.follow_volumes();
+        let heard = gain_db(&backend, DESK);
+        let before = backend.volume_record().writes().len();
+        if busy {
+            backend.fail_output(DESK, Some(BackendError::DeviceBusy));
+            backend.end_renderer(DESK);
+        } else {
+            backend.set_output_enabled(DESK, false).unwrap();
+        }
+        for _ in 0..10 {
+            backend.poll();
+        }
+        assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
+        assert_eq!(store.0.borrow().record, None);
+        near(level(&mut backend, SPEAKERS), 0.45);
+        near(level(&mut backend, CABLE), 0.33);
+        let writes = backend.volume_record().writes().split_off(before);
+        assert!(
+            writes.iter().all(|write| !matches!(write,
+                VolumeWrite::Level { id, level } if id == SPEAKERS && *level > 0.451)),
+            "{writes:?}"
+        );
+        if busy {
+            backend.fail_output(DESK, None);
+            for _ in 0..10 {
+                backend.poll();
+            }
+            assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
+            near(gain_db(&backend, DESK), heard);
+        }
     }
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
-    near(level(&mut backend, SPEAKERS), 0.45);
-    let before = backend.volume_record().writes().len();
-    backend.set_output_enabled(DESK, false).unwrap();
-    backend.poll();
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
-    assert_eq!(store.0.borrow().record, None);
-    near(level(&mut backend, SPEAKERS), 0.45);
-    near(level(&mut backend, CABLE), 0.33);
-    let writes = backend.volume_record().writes().split_off(before);
-    assert!(
-        writes.iter().all(|write| !matches!(write,
-            VolumeWrite::Level { id, level } if id == SPEAKERS && *level > 0.451)),
-        "{writes:?}"
-    );
 }
 
 // covers: S497
@@ -340,6 +350,28 @@ fn a_start_with_every_speaker_off_folds_nothing_until_the_first_one_is_switched_
         near(level(&mut backend, SPEAKERS), folded);
     }
     near(gain_db(&backend, DESK), row_db(60.0, position_db(27.0)));
+}
+
+// covers: S469, S502
+#[test]
+fn a_default_that_cant_move_plays_on_at_its_own_volume() {
+    for record_fails in [true, false] {
+        for on_at_start in [true, false] {
+            let mut backend = updated(27.0);
+            let (fake, store) = with_stand_in(&mut backend);
+            store.0.borrow_mut().fails = record_fails;
+            fake.0.borrow_mut().broken = !record_fails;
+            backend.set_output_enabled(SPEAKERS, false).unwrap();
+            backend.set_output_enabled(DESK, on_at_start).unwrap();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            backend.set_output_enabled(DESK, true).unwrap();
+            follow_default(&mut backend);
+            assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
+            near(level(&mut backend, SPEAKERS), 0.7);
+            near(gain_db(&backend, DESK), row_db(60.0, position_db(27.0)));
+        }
+    }
 }
 
 // covers: S507, S500

@@ -21603,6 +21603,19 @@ do {
         next.master.silences(true)
         check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
     }
+    // covers: S502 (volume 0, where the fold would write nothing)
+    for row in [60.0, nil] {
+        let mac = macWith(0)
+        let app = FakeApp(mac, rows: row.map { ["built-in": $0] } ?? [:], inApp: 27)
+        app.master.start(speakers, silenced: false)
+        check(mac.volumeWrites == 0 && app.rows["built-in"] == row && app.notices.isEmpty,
+              "system master: a start with every speaker off at volume 0 leaves the row alone too", "\(app.rows)")
+        mac.change(41) { $0.position = 0.8 }
+        app.master.silences(true)
+        check(near(app.others, 27) && app.rows["built-in"] == 100,
+              "system master: with the volume up again, the first speaker joins at the gain it had before the update",
+              "\(app.others) \(app.rows)")
+    }
     // covers: S502, S506 (another default output while the Mac's own sound plays again)
     do {
         let mac = macWith(0.9)

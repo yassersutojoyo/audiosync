@@ -345,7 +345,7 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
 
 impl<D: Driver> Controller<D> {
     /// The default output the user hears, and the stand-in in its place.
-    fn heard_output(&mut self) -> Option<(String, Option<String>)> {
+    pub(super) fn heard_output(&mut self) -> Option<(String, Option<String>)> {
         if let Some((speaker, silent)) = self.default_switch.pair() {
             return Some((speaker.to_owned(), Some(silent.to_owned())));
         }
@@ -614,9 +614,11 @@ impl<D: Driver> Controller<D> {
 
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        // At rest no speaker was on, so none was held out of the stream.
+        // At rest no speaker was on, so the stream held none out, but a
+        // default that couldn't move just now still plays the original.
         let streams = self.system_master.streams();
         if !self.policy.has_settings(id)
+            || self.default_switch.holds_out_default()
             || (streams && self.held_out().iter().any(|held| held == id))
         {
             return None;

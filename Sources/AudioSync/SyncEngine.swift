@@ -47,6 +47,15 @@ final class StreamEngine {
         set { capture.onAppQuit = newValue }
     }
 
+    /// The Mac's own output went silent mid-session (`SourceCapture.onSourceSilenced`).
+    var onSourceSilenced: (() -> Void)? {
+        get { capture.onSourceSilenced }
+        set { capture.onSourceSilenced = newValue }
+    }
+
+    /// A local output's device started, so it is in `startedOutputUIDs` now.
+    var onOutputStarted: (() -> Void)?
+
     /// A local output's device went away (S68) or its render callback stopped
     /// (S334), with the output's UID and which. Its renderer is already
     /// halted and detached; the speaker stays on.
@@ -168,6 +177,9 @@ final class StreamEngine {
     /// The UIDs of the outputs that have a renderer, sorted; outputs fading
     /// out on their way out aren't among them.
     var activeOutputUIDs: [String] { renderers.keys.sorted() }
+
+    /// Those of them whose device has started.
+    var startedOutputUIDs: [String] { renderers.filter { $0.value.startFinished }.keys.sorted() }
 
     /// The speakers whose start leads are held (S328), with the uptime each
     /// was lost at.
@@ -727,6 +739,7 @@ final class StreamEngine {
             guard let self, let renderer else { return }
             self.handleOutputLost(uid, renderer, .formatChanged(old: old, new: new))
         }
+        renderer.onStarted = { [weak self] in self?.onOutputStarted?() }
         // A refusal that comes after the attach counts as a stall: the speaker stays on and reopens (S334, S458).
         renderer.onStartFailed = { [weak self, weak renderer] status in
             guard let self, let renderer else { return }

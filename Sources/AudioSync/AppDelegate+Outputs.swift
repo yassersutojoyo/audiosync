@@ -90,13 +90,15 @@ extension AppDelegate {
     func followOwnOutput() {
         guard engine.isRunning else { return }
         let present = !playableAirPlay.union(castSwitchedOn).isEmpty || !enabledLocal.isDisjoint(with: localListed)
-        let playing = calibratePlayingIDs()
+        // A local speaker is attached before its device starts, which that device may refuse.
+        let playing = calibratePlayingIDs().subtracting(engine.activeOutputUIDs).union(engine.startedOutputUIDs)
         var heardAfterS: Double? = playing.isEmpty ? nil : 0
         // An AirPlay speaker is heard only L after it starts playing.
         if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
         ownOutput.update(present: present, heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
+        if !ownOutput.silent { systemMaster.silences(false) }
         guard let due = ownOutput.dueAt, due != dueBefore else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }
     }

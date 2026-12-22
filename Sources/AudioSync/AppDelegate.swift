@@ -555,6 +555,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             self.checkBriefLosses()   // its start lead counts for 10 s at most (S328)
         }
+        engine.onOutputStarted = { [weak self] in self?.followOwnOutput() }
+        engine.onSourceSilenced = { [weak self] in self?.systemMaster.silences(true) }
         engine.onOutputRunaway = { [weak self] uid, percent in
             self?.outputRanAway(uid, percent: percent)
         }

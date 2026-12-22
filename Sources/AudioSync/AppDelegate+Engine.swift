@@ -144,7 +144,7 @@ extension AppDelegate {
         session += 1
         nativeCaptureStarted()   // a new capture is an underrun to AudioSync's own sender, never a FLUSH (P143)
         // before any speaker plays, and with the tap already muting the direct sound when one is on
-        MainBlock.timed("the master's start") { systemMaster.start(defaultOutput()) }
+        MainBlock.timed("the master's start") { systemMaster.start(defaultOutput(), silenced: ownOutput.silent) }
         // the sender's speakers join, each at its own volume
         MainBlock.timed("the AirPlay speakers' join") { applyAirPlaySelection() }
         MainBlock.timed("the Cast sync") { syncCast() }   // the Cast speaker that is on connects
