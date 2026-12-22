@@ -6473,6 +6473,23 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         let Some(zone) = self.zones.get(id).cloned() else {
             return;
         };
+        let measured = MeasuredZone {
+            id: zone.id.clone(),
+            members: zone.members.clone(),
+        };
+        // The first click lists the members that sit out, so one can be
+        // included anyway first (CalibrateAllFlow.previewsLeftOut).
+        let shown = self.calibrate_all.zone.as_ref().map(|zone| &zone.id);
+        if !self.calibrate_all.shown || shown != Some(&zone.id) {
+            self.close_calibrate_all();
+            self.calibrate_all.shown = true;
+            let state = self.calibrate_all_state();
+            let mut left_out = state.left_out.iter();
+            if left_out.any(|left| zone.members.contains(&speaker_key(&left.id))) {
+                self.calibrate_all.zone = Some(measured);
+                return;
+            }
+        }
         let scope = self.zone_scope(&zone);
         self.log.log(|| {
             format!(
@@ -6489,10 +6506,6 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             clock::now_ns(),
             self.log.clone(),
         );
-        let measured = MeasuredZone {
-            id: zone.id,
-            members: zone.members,
-        };
         self.calibrate_all_started(started, Some(measured));
     }
 
@@ -19581,6 +19594,43 @@ mod tests {
             adapter.snapshot().calibrate_all.zone.is_none(),
             "with the zone gone, a whole run"
         );
+    }
+
+    // covers: S235, S255
+    #[test]
+    fn a_zone_with_a_member_that_sits_out_opens_its_sheet_before_any_sweep() {
+        let headphones = || crate::audio::outputs::DeviceTraits {
+            form_factor: Some(3),
+            enumerator: Some("BTHENUM".to_owned()),
+            vb_cable: false,
+        };
+        let mut adapter = zone_adapter(&["bluetooth", "tv"]);
+        adapter.audio.set_output_traits("bluetooth", headphones());
+        for id in ["builtin", "bluetooth", "tv"] {
+            turn_on(&mut adapter, id);
+        }
+        let endings = adapter.snapshot().calibrate_all.endings;
+        adapter.start_calibrate_zone("zone:1");
+        let state = adapter.snapshot().calibrate_all;
+        assert_eq!(state.phase, AllPhase::Idle, "nothing was tried yet");
+        assert_eq!(state.endings, endings);
+        assert!(state.shown);
+        assert_eq!(state.zone.expect("the zone's sheet").name, "Downstairs");
+
+        adapter.start_calibrate_all();
+        let state = adapter.snapshot().calibrate_all;
+        assert_eq!(state.endings, endings + 1, "the sheet's button runs it");
+        assert_eq!(state.zone.expect("still the zone's").name, "Downstairs");
+
+        // Sitting out in another zone, it is no reason to wait.
+        let mut adapter = zone_adapter(&["tv"]);
+        adapter.audio.set_output_traits("bluetooth", headphones());
+        for id in ["builtin", "bluetooth", "tv"] {
+            turn_on(&mut adapter, id);
+        }
+        let endings = adapter.snapshot().calibrate_all.endings;
+        adapter.start_calibrate_zone("zone:1");
+        assert_eq!(adapter.snapshot().calibrate_all.endings, endings + 1);
     }
 
     // covers: S255
