@@ -968,10 +968,16 @@ impl CastSpeakers {
                 self.levels.entry(id).or_insert(own);
             }
             if self.enabled == Some(manual) {
-                if self.attempt.is_some() {
-                    // It played: the restarted session's first status gives the own level that keeps it as loud (S341).
-                    if self.attempt.is_some_and(|attempt| attempt.heard_volume) {
+                if let Some(attempt) = self.attempt {
+                    if attempt.heard_volume {
+                        // It played: the restarted session's first status gives the own level that keeps it as loud (S341).
                         self.levels.remove(&id);
+                    } else if let Some(own) = self.own_of(manual) {
+                        // It still connects: the level its row shows goes along (S341).
+                        let from = self.zone_of(manual);
+                        let to = self.zones.get(&id).copied().unwrap_or(from);
+                        let kept = own_level(device_level(from, own), to, own);
+                        self.levels.insert(id, if from == to { own } else { kept });
                     }
                     self.stop_session();
                 }
@@ -1605,7 +1611,6 @@ impl CastSpeakers {
             .into_iter()
             .filter(|(_, zone)| zone.is_finite())
             .filter_map(|(id, zone)| Some((DeviceId::parse(&id)?, (zone / 100.0).clamp(0.0, 1.0))))
-            .filter(|(_, zone)| *zone != NO_ZONE_LEVEL)
             .collect();
         let live = self.attempt.map(|attempt| attempt.device);
         let before = live.map(|device| self.zone_of(device));

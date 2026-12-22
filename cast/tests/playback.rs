@@ -2138,6 +2138,39 @@ fn a_channel_that_drops_again_after_an_address_change_still_brings_the_new_addre
     device.join();
 }
 
+#[test]
+#[ignore = "waits for its fix: we stop the app when another sender's LOAD interrupts ours"]
+fn another_senders_load_during_ours_is_neither_stopped_nor_loaded_over() {
+    for plays_first in [false, true] {
+        let mut load_script = vec![OnLoad::LoadedOver(ELSEWHERE)];
+        if plays_first {
+            load_script.insert(0, OnLoad::Play);
+        }
+        let loads = load_script.len();
+        let device = FakeDevice::start(Behavior {
+            load_script,
+            ..Behavior::default()
+        });
+        let (session, _feed) = try_start(&device);
+        if plays_first {
+            let mut session = session.expect("plays");
+            device.send(Command::AppMedia(None));
+            device.send(Command::DropConnection);
+            let seen = run_until(&mut session, Duration::from_secs(15), ended_or_recovered);
+            assert!(session.is_ended(), "{seen:?}");
+            session.stop();
+        } else {
+            assert!(session.is_err(), "it plays theirs");
+        }
+        assert!(device.wait_for_hangup(HANG_GUARD));
+        let sent = |namespace, kind| count(&device, namespace, kind);
+        assert_eq!(sent(NS_MEDIA, "LOAD"), loads, "plays first {plays_first}");
+        assert_eq!(sent(NS_MEDIA, "STOP"), 0, "plays first {plays_first}");
+        assert_eq!(sent(NS_RECEIVER, "STOP"), 0, "plays first {plays_first}");
+        device.join();
+    }
+}
+
 /// The header of a PNG of `width` by `height` pixels: all the stream server
 /// reads of it.
 fn png(width: u32, height: u32) -> Vec<u8> {

@@ -73,6 +73,9 @@ pub enum OnLoad {
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
+    /// The reply, then another sender's `LOAD` in the same app: `IDLE` with
+    /// `INTERRUPTED` before any `PLAYING`, and the app holds this content.
+    LoadedOver(&'static str),
 }
 
 /// How the fake device answers a media `GET_STATUS`.
@@ -925,6 +928,11 @@ impl Device {
         match on_load {
             OnLoad::IdleBeforePlaying(reason) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
+            }
+            OnLoad::LoadedOver(content) => {
+                let over = media_status(&transport, 0, session, "IDLE", Some("INTERRUPTED"));
+                replies.push(over);
+                self.app_media = Some(Some(content.to_owned()));
             }
             OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
                 if on_load == OnLoad::IdleThenPlay {
