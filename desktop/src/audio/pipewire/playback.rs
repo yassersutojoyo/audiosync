@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use audiosync_core::clock;
 use audiosync_core::reader::Reader;
@@ -24,12 +24,11 @@ use pw::spa::utils::{Direction, SpaTypes};
 use pw::stream::{StreamFlags, StreamRc, StreamState};
 
 use super::graph;
-use super::pull::{CHECK_INTERVAL, Fill, Period, PullWatch};
 use super::timing;
 use crate::audio::backend::BackendError;
 use crate::audio::controller::RendererHandle;
 use crate::audio::outputs::{RenderFormat, StreamSetup, default_channel_mask};
-use crate::audio::render::{RenderPipeline, Stall, StallSlot, report_latency};
+use crate::audio::render::{RenderPipeline, report_latency};
 
 const START_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -59,11 +58,6 @@ pub struct Target {
 struct Status {
     ended: AtomicBool,
     latency_ns: AtomicU64,
-    /// The frames handed to PipeWire so far, silence included (S512).
-    pulled: AtomicU64,
-    /// Whether the stream is in PipeWire's streaming state.
-    streaming: AtomicBool,
-    stall: StallSlot,
     /// The last stream timing's delay, rate denominator, frames filled and
     /// age in ns, for the live tests' failure messages.
     #[cfg(test)]
@@ -146,10 +140,6 @@ impl RendererHandle for Playback {
 
     fn setup(&self) -> Option<StreamSetup> {
         Some(self.setup)
-    }
-
-    fn stall(&self) -> Option<Stall> {
-        self.status.stall.get()
     }
 }
 
@@ -261,7 +251,7 @@ struct Render {
     scratch: Vec<f32>,
     channels: usize,
     rate: u32,
-    period: Period,
+    started: bool,
     reported_at_ns: Option<u64>,
     /// Whether the renderer has the stream's first nonzero latency (S478).
     heard_after_given: bool,
@@ -282,29 +272,19 @@ impl Render {
             return;
         };
         let stride = self.channels * std::mem::size_of::<f32>();
-        let room = {
+        let frames = {
             let Some(bytes) = data.data() else { return };
-            (bytes.len() / stride).min(MAX_FRAMES)
-        };
-        let fill = self.period.fill(requested, room, QUANTUM as usize);
-        self.status
-            .pulled
-            .fetch_add(fill.pulled() as u64, Ordering::Relaxed);
-        let frames = match fill {
-            Fill::Silence(frames) => {
-                if let Some(bytes) = data.data() {
-                    bytes[..frames * stride].fill(0);
-                }
-                Self::close(data, stride, frames);
-                return;
-            }
-            Fill::Render { frames, period } => {
-                if let Some(period) = period {
-                    self.pipeline.set_period_frames(period.max(1));
-                }
-                frames
+            let room = (bytes.len() / stride).min(MAX_FRAMES);
+            if requested > 0 {
+                requested.min(room)
+            } else {
+                room
             }
         };
+        if !self.started {
+            self.pipeline.set_period_frames(frames.max(1));
+            self.started = true;
+        }
         let now_ns = clock::now_ns();
         let latency = stream.time().ok().map(|time| {
             let monotonic_ns = timing::monotonic_hns().saturating_mul(100);
@@ -340,17 +320,12 @@ impl Render {
                 out.copy_from_slice(&sample.to_le_bytes());
             }
         }
-        Self::close(data, stride, frames);
-        #[cfg(test)]
-        self.note_anchor(stream, written_before, written_after);
-    }
-
-    /// Marks `frames` frames of `stride` bytes as the buffer's content.
-    fn close(data: &mut spa::buffer::Data, stride: usize, frames: usize) {
         let chunk = data.chunk_mut();
         *chunk.offset_mut() = 0;
         *chunk.stride_mut() = i32::try_from(stride).unwrap_or(0);
         *chunk.size_mut() = u32::try_from(frames * stride).unwrap_or(0);
+        #[cfg(test)]
+        self.note_anchor(stream, written_before, written_after);
     }
 
     /// Keeps the W around a callback in which the reader anchored, and the
@@ -405,7 +380,7 @@ pub fn start(
         scratch: vec![0.0; MAX_FRAMES * channels],
         channels,
         rate: target.rate,
-        period: Period::default(),
+        started: false,
         reported_at_ns: None,
         heard_after_given: false,
         #[cfg(test)]
@@ -510,8 +485,6 @@ fn serve(
             let ready = ready.clone();
             move |_stream, _, old, new| match new {
                 StreamState::Paused | StreamState::Streaming => {
-                    let streaming = matches!(new, StreamState::Streaming);
-                    status.streaming.store(streaming, Ordering::Relaxed);
                     let _ = ready.send(Ok(()));
                 }
                 StreamState::Error(_) => {
@@ -542,25 +515,6 @@ fn serve(
             &mut [format],
         )
         .map_err(|_| BackendError::DeviceGone)?;
-
-    let watch = std::cell::RefCell::new(PullWatch::default());
-    let stall_timer = main_loop.loop_().add_timer({
-        let main_loop = main_loop.clone();
-        let status = Arc::clone(status);
-        move |_| {
-            let pulled = status.pulled.load(Ordering::Relaxed);
-            let streaming = status.streaming.load(Ordering::Relaxed);
-            if let Some(stall) = watch
-                .borrow_mut()
-                .observe(Instant::now(), pulled, streaming)
-            {
-                status.stall.record(stall);
-                status.ended.store(true, Ordering::Release);
-                main_loop.quit();
-            }
-        }
-    });
-    let _ = stall_timer.update_timer(Some(CHECK_INTERVAL), Some(CHECK_INTERVAL));
 
     let _stop = stop.attach(main_loop.loop_(), {
         let main_loop = main_loop.clone();

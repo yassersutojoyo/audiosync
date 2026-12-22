@@ -15,7 +15,6 @@
 //! - [`format`]: the format asked for and the check of the one agreed.
 //! - [`graph`]: the outputs, inputs, app streams and links PipeWire has.
 //! - [`procfs`]: the running processes, from `/proc`.
-//! - [`pull`]: the frames each output buffer gets, and an output stall.
 //! - [`timing`]: where each captured buffer falls in time.
 
 pub mod format;
@@ -27,8 +26,6 @@ mod microphone;
 #[cfg(target_os = "linux")]
 mod playback;
 pub mod procfs;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub mod pull;
 #[cfg(target_os = "linux")]
 mod registry;
 #[cfg(all(test, target_os = "linux"))]

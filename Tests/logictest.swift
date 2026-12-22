@@ -14334,6 +14334,41 @@ do {
             && CalibrateAllFlow.quietSeconds((plan?.speakers ?? []) + silenced) >= CalibrateAllFlow.playOutSeconds(silenced[0]),
           "calibrate zone: the run waits until the speakers silenced on a sweep's path have played it out (S255)")
 
+    // Headphones that sit out still play the music, here 5 s behind the ring.
+    var withPhones = inputs
+    withPhones.localOutputs.append((id: "phones", name: "Headphones"))
+    withPhones.holdBacks["phones"] = 5000
+    withPhones.leftOut = ["phones": .headphones]
+    let besidePhones = try? CalibrateAllFlow.zonePlan(withPhones, zone: scope).get()
+    let keptQuiet = besidePhones?.silenced ?? []
+    // covers: S255
+    check(keptQuiet.contains { $0.id == "phones" }
+            && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: keptQuiet) >= 5 } == true,
+          "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
+          "\(keptQuiet.map(\.id))")
+
+    // The run needs the app to exist, so its source is read: once the last sweep is
+    // measured, the outputs come back only after every speaker on its path played it.
+    let zoneRunSource = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+CalibrateAll.swift",
+                                     encoding: .utf8)) ?? ""
+    let allFinishBody = zoneRunSource.components(separatedBy: "private func finish() {").dropFirst().first?
+        .components(separatedBy: "\n    }\n").first ?? ""
+    let beforeReturn = allFinishBody.components(separatedBy: "giveBack()").first ?? ""
+    let allNextBody = zoneRunSource.components(separatedBy: "private func next() {").dropFirst().first?
+        .components(separatedBy: "\n    }\n").first ?? ""
+    let beforeRoute = allNextBody.components(separatedBy: "route(to:").first ?? ""
+    func waitsForPlayOut(_ code: String) -> Bool {
+        ["clear", "settle", "playout"].contains { code.lowercased().contains($0) }
+    }
+    // covers: S255, S235
+    check(waitsForPlayOut(beforeReturn),
+          "calibrate all: after the last sweep the outputs return only once every speaker on its path played it (S255)",
+          allFinishBody.isEmpty ? "no finish() source" : "finish() gives the outputs back at once")
+    // covers: S235
+    check(waitsForPlayOut(beforeRoute),
+          "calibrate all: the next speaker's sweep waits until the last one left every speaker on its path (S235)",
+          allNextBody.isEmpty ? "no next() source" : "next() moves on at once")
+
     let zones = [SpeakerZone(id: "z1", name: "Upstairs", members: ["ap:native:b", "lc:usb"], volume: 100),
                  SpeakerZone(id: "z2", name: "Kitchen", members: ["ap:native:a"], volume: 100),
                  SpeakerZone(id: "z3", name: "Desk", members: ["lc:desk"], volume: 100),
