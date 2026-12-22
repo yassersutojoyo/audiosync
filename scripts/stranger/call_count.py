@@ -64,6 +64,9 @@ def main(folders):
         silent = sum(played < PLAYED for played in ms(ours, "a_call_ms") + ms(alone, "a_call_ms"))
         lost = {name: ms(ours, f"{name}_lost_ms") for name in "ar"}
         print(f"  heard on R {share(heard)}\n  not played whole on A {silent}/{len(ours) + len(alone)}")
+        for side in (ours, alone):
+            opened = [float(values.get("mic_ms", "nan")) for _, values in side]
+            print(f"  microphone open {'with' if side is ours else 'without'} AudioSync after {share(opened)}")
         for name, side in (("a", ours), ("r", ours), ("a", alone)):
             print(f"  music lost on {name.upper()} {'with' if side is ours else 'without'} AudioSync "
                   f"{share(ms(side, f'{name}_lost_ms'))}, {each(ms(side, f'{name}_lost_ms')):.1f} ms a call; "

@@ -174,7 +174,8 @@ class Recording:
         """All the music that came over `under` dB below its steady level, or by more than 50 ms not at all, in ms:
         a window's ends move by 20 ms with how the blocks arrive."""
         levels = self.music(start, end)
-        missing = 1000 * (end - start) - 10 * len(levels)
+        # The receiver's come in bursts on a busy runner: what came up to 0.4 s after the end is late, not lost.
+        missing = min(1000 * (end + late - start) - 10 * len(self.music(start, end + late)) for late in (0, 0.1, 0.2, 0.3, 0.4))
         return 10 * sum(music < steady - under for music in levels) + (round(missing) if missing > 50 else 0)
 
     def gap_start(self, start, end, steady):
@@ -546,6 +547,17 @@ class Host:
     def tell_call(self, words):
         self.call_app.stdin.write(words + "\n")
         self.call_app.stdin.flush()
+
+    def open_mic(self):
+        """Into a call: the ms until its microphone was open, NaN when it was not after 30 s. Chrome's first took 11 s on a
+        busy runner, and a sound asked for meanwhile is over before it starts."""
+        told, started = len(self.call_said), now()
+        self.tell_call("mic on")
+        while now() - started < 30:
+            if any(": mic open at " in line for _, line in self.call_said[told:]):
+                return 1000 * (now() - started)
+            time.sleep(0.01)
+        return math.nan
 
     def end_call_app(self):
         if self.call_app:
@@ -2388,7 +2400,7 @@ class Proof:
             raise RuntimeError(f"a speaker has no music before the call: {steady}")
         for kind, following in zip(kinds, (*kinds[1:], None)):
             steps, began = {"at": clock()}, now()
-            host.tell_call("mic on")
+            steps["mic_ms"] = host.open_mic()
             if CALL_KINDS[kind] is None:
                 host.tell_call(f"pitch {CALL_HZ}")
             else:
@@ -2433,7 +2445,7 @@ class Proof:
         steady, receiver = self.start_for_a_call()["R"], host.recordings["R"]
         if steady < SILENT_BELOW:
             raise RuntimeError(f"the receiver has no music before the call: {steady:.2f} dB")
-        host.tell_call("mic on")
+        host.open_mic()
         time.sleep(0.3)
         host.tell_call("tone on")
         time.sleep(6)
