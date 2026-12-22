@@ -1298,6 +1298,9 @@ mod tests {
     #[test]
     fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
         let (mut graph, processes) = monitored_graph();
+        graph.nodes.get_mut(&1).unwrap().props =
+            props(&[("media.class", SINK_CLASS), ("node.name", OWN_SINK)]);
+        graph.default_sink = Some(OWN_SINK.to_owned());
         let capture = |graph: &Graph| -> BTreeSet<u32> {
             graph
                 .capture_links_leaving_out(
@@ -1311,8 +1314,8 @@ mod tests {
                 .map(|link| link.output_node)
                 .collect()
         };
-        // Not moved yet: the default output's monitor would carry the call.
-        assert_eq!(capture(&graph), BTreeSet::from([23]));
+        // Not moved yet: the rest of the default output keeps its route.
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
         for link in graph.links.values_mut() {
             if link.output_node == 22 {
                 link.input_node = 2;
