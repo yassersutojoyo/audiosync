@@ -2991,12 +2991,9 @@ impl<D: Driver> Controller<D> {
                 continue;
             }
             // Its remembered level goes on before its first audio (S472).
-            // One that starts in a call waits for its stereo sink (S512).
-            let current = self.driver.endpoint_volume(&endpoint.id).ok();
-            let in_call = current.is_some_and(|volume| volume.hands_free);
-            let current = current.map(|volume| f64::from(volume.level));
-            if !in_call
-                && !self.leaves_system_outputs
+            let current = self.driver.endpoint_volume(&endpoint.id);
+            let current = current.ok().map(|volume| f64::from(volume.level));
+            if !self.leaves_system_outputs
                 && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {

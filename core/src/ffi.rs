@@ -613,6 +613,25 @@ pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f
     })
 }
 
+/// Control thread: whether the capture hands over sums of several streams,
+/// every frame of which the limiter then covers, from the next block (S492).
+///
+/// # Safety
+///
+/// `eq` is null or a live handle, called under the threading contract (a
+/// control call).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_eq_set_summed(eq: *mut AscEqualizer, summed: bool) {
+    guard((), || {
+        if eq.is_null() {
+            return;
+        }
+        // SAFETY: the handle is live; control calls run on one thread at a time and
+        // borrow only the `control` field, which the capture thread never touches.
+        unsafe { &mut (*eq).control }.set_summed(summed);
+    })
+}
+
 /// The make-up factor for a tap, given the channels of the default output's
 /// first output stream (0 when unreadable), whether it is a stacked
 /// multi-output device and macOS's major version (S490). `path` gets a static string naming the
@@ -2083,6 +2102,31 @@ mod tests {
         }
     }
 
+    // covers: S492, S26
+    #[test]
+    fn the_c_interface_marks_a_capture_of_sums_for_the_limiter() {
+        let run = |summed: bool, level: f32| {
+            let eq = asc_eq_create(48_000.0);
+            let mut block = vec![level; 2 * 1024];
+            // SAFETY: `eq` is live and the block holds 1024 stereo frames; it is
+            // destroyed once.
+            unsafe {
+                asc_eq_set_summed(eq, summed);
+                asc_eq_process(eq, block.as_mut_ptr(), 1024);
+                asc_eq_destroy(eq);
+            }
+            block
+        };
+        assert!(run(true, 2.0).iter().all(|x| x.abs() <= 1.0));
+        assert!(
+            run(false, 2.0).contains(&2.0),
+            "unmarked, the equalizer off"
+        );
+        assert_eq!(run(true, 0.75), run(false, 0.75));
+        // SAFETY: a null handle is allowed.
+        unsafe { asc_eq_set_summed(std::ptr::null_mut(), true) };
+    }
+
     // covers: S29, S131
     #[test]
     fn the_c_interface_reports_non_finite_resets() {
@@ -2097,7 +2141,19 @@ mod tests {
         unsafe { asc_eq_process(eq, block.as_mut_ptr(), 64) };
         assert!(block.iter().all(|x| x.is_finite()));
         // SAFETY: `eq` is live.
-        assert_eq!(unsafe { asc_eq_nan_resets(eq) }, 2);
+        assert_eq!(
+            unsafe { asc_eq_nan_resets(eq) },
+            0,
+            "broken input resets nothing"
+        );
+        // SAFETY: `eq` is live, nothing else uses it, and the block holds 64 stereo frames.
+        unsafe {
+            (&mut (*eq).processor).overflow(1);
+            asc_eq_process(eq, block.as_mut_ptr(), 64);
+        }
+        assert!(block.iter().all(|x| x.is_finite()));
+        // SAFETY: `eq` is live.
+        assert_eq!(unsafe { asc_eq_nan_resets(eq) }, 1);
         // SAFETY: `eq` is live; it is destroyed once.
         unsafe { asc_eq_destroy(eq) };
     }

@@ -556,6 +556,8 @@ struct Shared {
     reduction: AtomicU64,
     /// The make-up factor the host asked for, as f64 bits (S490).
     makeup: AtomicU64,
+    /// The host's capture hands over sums, set from the control side (S492).
+    summed: AtomicBool,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -572,6 +574,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         nan_resets: AtomicU64::new(0),
         reduction: AtomicU64::new(0),
         makeup: AtomicU64::new(1f64.to_bits()),
+        summed: AtomicBool::new(false),
     });
     let control = EqControl {
         shared: Arc::clone(&shared),
@@ -686,6 +689,12 @@ impl EqControl {
             .store(factor.to_bits(), Ordering::Relaxed);
     }
 
+    /// Whether the capture hands over sums of several streams, from the next
+    /// block, as [`EqProcessor::set_summed`] says from the capture side (S492).
+    pub fn set_summed(&mut self, summed: bool) {
+        self.shared.summed.store(summed, Ordering::Relaxed);
+    }
+
     /// The limiter's deepest gain reduction in dB since the last call, for
     /// the debug log (S26). 0 when it left every frame alone.
     pub fn take_gain_reduction_db(&self) -> f64 {
@@ -793,7 +802,8 @@ impl EqProcessor {
         let block = &mut interleaved[..samples];
         let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let touched = if made_up || self.summed {
+        let summed = self.summed || self.shared.summed.load(Ordering::Relaxed);
+        let touched = if made_up || summed {
             block.len() / 2
         } else {
             wet
@@ -835,6 +845,7 @@ impl EqProcessor {
         let rise = 10f64.powf(BACKOFF_RISE_DB_PER_RAMP / 20.0 / full as f64);
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let ceiling = ramped(from, to, done + index as u64 + 1, full);
+            silence_not_finite(frame);
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
             // Every frame the full ceiling would push over full scale restarts the hold.
             if peak * ceiling > 1.0 {
@@ -949,6 +960,12 @@ impl EqProcessor {
         to_airplay(block);
     }
 
+    /// Overflows `channel`'s first band, which no sample can: the C interface's test counts it too.
+    #[cfg(test)]
+    pub(crate) fn overflow(&mut self, channel: usize) {
+        self.state[channel][0].z1 = f64::INFINITY;
+    }
+
     /// Copies the active coefficient set if a new one was published (S31).
     fn pick_up(&mut self) {
         let shared = &*self.shared;
@@ -1050,6 +1067,9 @@ impl Limiter {
         let mut lowest = 1.0f64;
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let wet = index < touched;
+            if wet {
+                silence_not_finite(frame);
+            }
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
             let target = if wet && peak > 1.0 { 1.0 / peak } else { 1.0 };
             while self.queued > 0 && self.queue[(self.front + self.queued - 1) % size].1 >= target {
@@ -1075,7 +1095,7 @@ impl Limiter {
                 self.sum = span as f64;
                 1.0
             } else {
-                // Above 0 even after a run of infinite peaks: infinity × 0 is NaN.
+                // Above 0 even after a run of huge peaks: `process` takes its logarithm.
                 (self.sum / span as f64).max(f64::MIN_POSITIVE)
             };
             lowest = lowest.min(gain);
@@ -1093,6 +1113,16 @@ impl Limiter {
             }
         }
         lowest
+    }
+}
+
+/// Plays a sample that is NaN or infinite as silence, before a peak is taken:
+/// it would click at full scale and duck the music around it.
+fn silence_not_finite(frame: &mut [f32]) {
+    for sample in frame {
+        if !sample.is_finite() {
+            *sample = 0.0;
+        }
     }
 }
 
@@ -1235,6 +1265,35 @@ mod tests {
         processor.pick_up();
         assert!(processor.current.enabled);
         assert!((processor.current.preamp - 10f64.powf(-6.0 / 20.0)).abs() < 1e-15);
+    }
+
+    // covers: S29, S131
+    #[test]
+    fn a_filter_that_overflows_starts_its_channel_over_and_leaves_the_other_alone() {
+        let played = |overflow: bool| {
+            let (mut control, mut processor) = equalizer();
+            control.set_settings(EqSettings {
+                enabled: true,
+                preamp_db: 0.0,
+                gains_db: PRESETS[1].gains_db,
+            });
+            processor.process(&mut sine(4096, 300.0, 48_000.0, 0.1));
+            if overflow {
+                processor.overflow(0);
+            }
+            let mut block = vec![0.0f32; 2 * 512];
+            processor.process(&mut block);
+            (block, control.nan_resets())
+        };
+        let (clean, none) = played(false);
+        let (block, resets) = played(true);
+        assert_eq!((none, resets), (0, 1));
+        let past = 2 * lookahead_frames(48_000.0);
+        assert_eq!(block[..past], clean[..past], "what the limiter still held");
+        for (hit, still) in block[past..].chunks(2).zip(clean[past..].chunks(2)) {
+            assert_eq!(hit, [0.0, still[1]]);
+        }
+        assert!(clean[past..].iter().step_by(2).any(|&x| x != 0.0));
     }
 
     // covers: S127

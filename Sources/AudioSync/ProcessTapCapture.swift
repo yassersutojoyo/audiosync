@@ -19,6 +19,16 @@ struct CaptureMakeup {
     }
 }
 
+/// Whether a capture of a source hands over sums the limiter covers (S492):
+/// a tap mixes its processes in float and can pass full scale, one app being
+/// a mix of one; an input device hands over its own channels.
+enum CaptureSummed {
+    static func of(_ source: AudioSource) -> Bool {
+        if case .input = source { return false }
+        return true
+    }
+}
+
 /// The capture stage: reads the session's source and hands its audio to the
 /// session's engine parts as interleaved stereo float32 at the capture rate
 /// (S11–S21). Clause numbers (S…) refer to docs/ENGINE_SPEC.md.
@@ -230,6 +240,7 @@ final class SourceCapture {
         self.source = source
         self.inputPair = inputPair
         self.parts = parts
+        parts.equalizer.setSummed(CaptureSummed.of(source))
         _ = Self.runHeard   // the static's lazy init runs here, never on the IO thread
         sink = CaptureSink(parts: parts, provesPermission: CaptureCheck.provesPermission(source))
         sampleRate = CaptureRate.untilRead(reopening: reopening)

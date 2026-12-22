@@ -209,7 +209,6 @@ mod driver {
                 muted: volume.muted,
                 mute_known: true,
                 lowest_db: position_db(1.0),
-                hands_free: volume.hands_free,
             })
         }
 

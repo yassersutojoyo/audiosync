@@ -373,44 +373,80 @@ fn the_first_enabled_block_after_being_disabled_starts_from_zero_state() {
     );
 }
 
-// covers: S29, S123, S131
+// covers: S26, S29, S123
 #[test]
-fn a_non_finite_cascade_output_resets_that_channel_and_silence_stays_silent() {
+fn a_broken_sample_rings_out_like_a_zero_resets_nothing_and_leaves_silence_silent() {
     for poison in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
         let settings = enabled(PRESETS[5].gains_db, 3.0);
         let (control, mut processor) = configured(48_000.0, settings);
+        let mut quiet = vec![0.0f32; BLOCK * 2];
+        quiet[200] = poison;
+        processor.process(&mut quiet);
+        assert!(quiet.iter().all(|&x| x == 0.0), "{poison} in silence");
+
         let mut reference = Reference::new(&settings, 48_000.0);
-        let mut warm = sine(0, BLOCK, 300.0, 48_000.0, 0.3);
-        let mut warm_ref = warm.clone();
-        processor.process(&mut warm);
-        reference.process(&mut warm_ref);
-
-        // L: sine, then the poison at frame 100, then silence. R: the sine throughout.
-        let mut block = sine(BLOCK, BLOCK, 300.0, 48_000.0, 0.3);
-        block[200] = poison;
-        for frame in 101..BLOCK {
-            block[2 * frame] = 0.0;
+        for start in [0, BLOCK] {
+            // L: sine, then the poison at frame 100, then silence. R: the sine throughout.
+            let mut block = sine(start, BLOCK, 300.0, 48_000.0, 0.3);
+            if start == BLOCK {
+                for frame in 100..BLOCK {
+                    block[2 * frame] = 0.0;
+                }
+            }
+            let mut expected = block.clone();
+            reference.process(&mut expected);
+            if start == BLOCK {
+                block[200] = poison;
+            }
+            processor.process(&mut block);
+            assert!(block == expected, "{poison} in the block from {start}");
         }
-        let mut expected = block.clone();
-        processor.process(&mut block);
-        reference.process(&mut expected);
-        let at = 2 * (100 + lookahead(48_000.0));
-        assert_eq!(block[at], 0.0, "the non-finite output becomes 0");
-        assert!(
-            block[at + 2..].iter().step_by(2).all(|&l| l == 0.0),
-            "silence after it stays exactly 0"
-        );
-        let right: Vec<f32> = block.iter().skip(1).step_by(2).copied().collect();
-        let right_ref: Vec<f32> = expected.iter().skip(1).step_by(2).copied().collect();
-        assert_eq!(right, right_ref, "the other channel is unaffected");
-        assert_eq!(control.nan_resets(), 1);
+        assert_eq!(control.nan_resets(), 0);
+    }
+}
 
-        let mut more_silence = vec![0.0f32; BLOCK * 2];
-        for frame in 0..BLOCK {
-            more_silence[2 * frame + 1] = block[2 * BLOCK - 1];
+// covers: S26, S29
+#[test]
+fn a_broken_sample_under_a_boosted_curve_leaves_the_music_around_it_alone() {
+    const PERIOD: usize = 768;
+    let boosted = enabled(with_band(1, 12.0), 0.0);
+    // One 62.5 Hz period is 768 frames: its peak is at 192, its zero crossing at 384.
+    for at in [192, 384] {
+        for channels in [&[0usize][..], &[1], &[0, 1]] {
+            let played = |sample: Option<f32>| {
+                let (_control, mut processor) = configured(48_000.0, boosted);
+                let mut out = Vec::new();
+                for period in 0..10 {
+                    let mut block = sine(period * PERIOD, PERIOD, 62.5, 48_000.0, 0.2);
+                    if let (5, Some(sample)) = (period, sample) {
+                        for channel in channels {
+                            block[2 * at + channel] = sample;
+                        }
+                    }
+                    processor.process(&mut block);
+                    out.extend(block);
+                }
+                out
+            };
+            let (clean, zeroed) = (played(None), played(Some(0.0)));
+            let hit = 5 * PERIOD + at + lookahead(48_000.0);
+            for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+                let out = played(Some(bad));
+                let mut worst = 0.0f32;
+                for (index, (x, y)) in out.iter().zip(&clean).enumerate() {
+                    if !channels.contains(&(index % 2)) {
+                        assert_eq!(x, y, "the other channel, {bad} at {at}");
+                    } else if index / 2 != hit {
+                        worst = worst.max((x - y).abs());
+                    }
+                }
+                assert!(
+                    worst <= 0.002,
+                    "{bad} at {at} on {channels:?} moved the 0.8 tone by {worst}"
+                );
+                assert!(out == zeroed, "{bad} at {at} counts as 0");
+            }
         }
-        processor.process(&mut more_silence);
-        assert!(more_silence.iter().step_by(2).all(|&l| l == 0.0));
     }
 }
 
