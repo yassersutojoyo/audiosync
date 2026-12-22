@@ -1517,6 +1517,36 @@ impl Settings {
             .collect()
     }
 
+    /// The one-time fold of the masters the presets keep from before the
+    /// system volume was the master (spec S516), after
+    /// [`Settings::with_presets_migrated`]: the same save sets
+    /// `system_master`, which ends it.
+    pub fn with_presets_folded(mut self) -> Settings {
+        if self.system_master.is_some() {
+            return self;
+        }
+        let zones = self.stored_zones();
+        for saved in &mut self.speaker_presets {
+            let mut preset = saved.preset();
+            preset.fold_master(self.master_volume, &zones);
+            *saved = SavedPreset {
+                reference_member: saved.reference_member,
+                ..SavedPreset::from(preset)
+            };
+        }
+        self
+    }
+
+    fn stored_zones(&self) -> Zones {
+        Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
+            id: zone.id.clone(),
+            name: zone.name.clone(),
+            members: zone.members.clone(),
+            volume: zone.volume,
+            member_names: zone.member_names.clone(),
+        }))
+    }
+
     /// The one-time move of the groups to zones (spec S248): without the
     /// mark, the zones become the groups' ([`zones::zones_from_groups`]) and
     /// the mark is set; the groups stay. With it, nothing changes.
@@ -1558,13 +1588,7 @@ impl Settings {
                 members: &group.members,
             })
             .collect();
-        let current = Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
-            id: zone.id.clone(),
-            name: zone.name.clone(),
-            members: zone.members.clone(),
-            volume: zone.volume,
-            member_names: zone.member_names.clone(),
-        }));
+        let current = self.stored_zones();
         let volume = |key: &str| {
             match SpeakerKey::parse(key)? {
                 SpeakerKey::Local(endpoint_id) => self.outputs.get(&endpoint_id),
@@ -2071,11 +2095,11 @@ impl RecordStore for DefaultRecordFile {
     }
 }
 
-/// Writes a fold's master and row into the settings file at `path` (S502),
-/// as [`DefaultRecordFile`] does its record.
+/// Writes a fold's master and rows into the settings file at `path` (S502,
+/// S516), as [`DefaultRecordFile`] does its record.
 #[cfg(any(windows, target_os = "linux", test))]
 pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
-    Box::new(move |master, row| {
+    Box::new(move |master, row, fold| {
         let Some(path) = &path else {
             return Err("there is no settings file".to_owned());
         };
@@ -2084,8 +2108,19 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
             (_, Loaded::Ignored(reason)) => return Err(reason),
         };
+        settings = settings
+            .with_zones_migrated()
+            .with_presets_migrated()
+            .with_presets_folded();
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
+        }
+        let key = SpeakerKey::Local(fold.output.clone()).to_string();
+        let presets = settings.speaker_presets.iter_mut();
+        for member in presets.flat_map(|preset| &mut preset.members) {
+            if member.key == key {
+                member.volume = member.volume.map(|row| fold.row(row));
+            }
         }
         settings.system_master = Some(master.clone());
         file.save(&settings)
@@ -2142,8 +2177,10 @@ fn written_by_a_newer_build(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::audio::system_master::RowFold;
     use crate::data_folder::copies_kept_aside;
     use crate::debug_log::test_dir;
+    use audiosync_core::policy::system_volume::{Arrival, Before, Level, Lower};
 
     /// Settings with something in every field.
     pub fn sample() -> Settings {
@@ -4363,13 +4400,23 @@ mod tests {
         assert!(DefaultRecordFile(None).save(None).is_err());
     }
 
-    // covers: S502
+    // covers: S502, S516
     #[test]
     fn a_fold_is_saved_into_the_settings_file_with_the_row() {
         let path = test_dir("settings-fold").join(FILE_NAME);
         let file = SettingsFile::at(path.clone());
         let mut settings = every_field();
         settings.system_master = None;
+        settings.master_volume = 50.0;
+        settings.speaker_presets.truncate(1);
+        let preset = &mut settings.speaker_presets[0];
+        preset.master_volume = Some(25.0);
+        preset.members = ["speakers", "headphones"]
+            .map(|id| SavedPresetMember {
+                key: format!("lc:{id}"),
+                volume: Some(80.0),
+            })
+            .to_vec();
         file.save(&settings).expect("saved");
         let master = StoredMaster {
             output: Some("speakers".to_owned()),
@@ -4377,12 +4424,34 @@ mod tests {
             folded: ["speakers".to_owned()].into(),
             ..StoredMaster::default()
         };
-        fold_saver(Some(path))(&master, 100.0).expect("written");
+        let level = |position, db| Level { position, db };
+        let arrival = Arrival {
+            before: Before::Update { master: 50.0 },
+            found: level(0.7, 0.0),
+            muted: false,
+            lowest_db: -65.0,
+            folded: false,
+            row: Some(80.0),
+        };
+        let Some(Lower::To(target)) = arrival.lower() else {
+            panic!("it is lowered");
+        };
+        let fold = RowFold {
+            output: "speakers".to_owned(),
+            arrival,
+            read_back: Some(level(0.4, target)),
+        };
+        fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
-        assert_eq!(read.system_master, Some(master));
+        assert_eq!(read.system_master.as_ref(), Some(&master));
         assert_eq!(read.outputs["speakers"].volume, 100.0);
         assert_eq!(read.master_volume, settings.master_volume);
-        assert!(fold_saver(None)(&StoredMaster::default(), 100.0).is_err());
+        let preset = &read.speaker_presets[0];
+        assert_eq!(preset.master_volume, None);
+        let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
+        assert_eq!(rows, [Some(50.0), Some(40.0)]);
+        assert_eq!(read.clone().with_presets_folded(), read, "only once");
+        assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
     }
 
     /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.

@@ -21332,6 +21332,8 @@ do {
         var rows: [String: Double]
         var inApp: Double
         var kept: MasterMemory
+        var presets: [SpeakerPreset] = []
+        private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
         var unmuteTo: Double?
         /// What waits for time to pass.
@@ -21350,6 +21352,9 @@ do {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
+            host.foldPresets = { [unowned self] uid, fold in
+                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
+            }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
@@ -21373,7 +21378,9 @@ do {
         /// AudioSync again, with what its settings hold.
         func relaunched() -> FakeApp {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
-            return FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
+            let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
+            app.presets = presets
+            return app
         }
     }
 
@@ -21431,6 +21438,45 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S516 (the presets from before the update, on the Mac)
+    for (late, killed) in [(false, false), (true, false), (true, true)] {
+        let oldPresets = { (master: Double, savedAt: [Double]) -> AppSettings in
+            var old = AppSettings()
+            old.master = master
+            old.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
+            old.presets = savedAt.map {
+                SpeakerPreset(id: "at \($0)", name: "", members: [
+                    .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40),
+                    .init(key: "ap:kitchen", volume: 160), .init(key: "cc:den", volume: 30),
+                ], zones: [.init(id: "z1", volume: 50)], master: $0, gains: [])
+            }
+            return old
+        }
+        let presetRowsOf = { (presets: [SpeakerPreset]) -> [[Double]] in presets.map { $0.members.map { ($0.volume ?? -1).rounded() } } }
+        var old = oldPresets(50, [50, 25, 0, 100])
+        old.presets = old.foldedPresets
+        check(old.foldedPresets == old.presets && old.presets.allSatisfy { $0.master == nil },
+              "old presets: a second launch before the first start folds nothing again")
+        let mac = macWith(0.9)
+        mac.late = late
+        var app = FakeApp(mac, rows: ["built-in": 80], inApp: 50)
+        app.presets = old.presets
+        app.master.start(speakers)
+        if killed { app = app.relaunched() }
+        mac.deliver()
+        app.master.stop()
+        app.master.start(speakers)
+        let foldedRows: [[Double]] = [[100, 40, 160, 30], [50, 20, 40, 0], [0, 0, 0, 0], [100, 40, 160, 30]]
+        check(presetRowsOf(app.presets) == foldedRows && app.rows["built-in"] == 100,
+              "old presets: each gives up once what its master was below the last one, and none gets louder "
+                + "(shown late: \(late), killed: \(killed))", "\(presetRowsOf(app.presets)) \(app.rows)")
+        old.masterMemory = app.kept
+        old.presets[0].master = 10
+        check(old.foldedPresets == old.presets, "old presets: one saved since the update keeps its rows")
+        check(presetRowsOf(oldPresets(0, [50, 0]).foldedPresets) == [[40, 20, 40, 0], [0, 0, 0, 0]],
+              "old presets: after an old master of 0 each gives up the whole of its own")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)
@@ -22761,8 +22807,8 @@ do {
               "new speakers: after the update the speakers known or listed in the first launch keep their 60")
         var later = MetSpeakers(stored: updated.keys, fresh: false, known: [])
         later.listed(["airplay:c"])
-        check(!later.switchedOn("airplay:a", hasRow: false) && later.switchedOn("airplay:c", hasRow: false),
-              "new speakers: one first listed in a later launch is new")
+        check(!later.switchedOn("airplay:a", hasRow: false) && !later.switchedOn("airplay:c", hasRow: false),
+              "new speakers: on an updated install none is new, nor at a later launch")
         later.moved("airplay:c", to: "airplay:d")
         check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
         // covers: S515

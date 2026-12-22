@@ -202,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var presets: [SpeakerPreset] {
         didSet { if presets != oldValue { store.save(presets: presets) } }
     }
+    var presetFolds = PresetFolds()
     /// What the preset notice says, so it follows its preset and members (S262, S265).
     var presetNotice: PresetNotice.Cause?
     /// The preset last recalled or saved, until `PresetInUse` lets it go.
@@ -411,7 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         groups = saved.groups
         zones = saved.zones
         zonesNoticeDue = saved.zonesNoticeDue
-        presets = saved.presets
+        presets = saved.foldedPresets
         presetsListOpen = saved.presetsListOpen
         autoConnect = saved.autoConnect
         speakerNames = saved.speakerNames.castKeysMoved()
@@ -426,8 +427,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         releaseWhenQuiet = saved.releaseWhenQuiet
         releaseMinutes = saved.releaseMinutes
         super.init()
-        // didSet doesn't run in init, so the moved Cast names are saved here, once.
+        // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
+        if presets != saved.presets { store.save(presets: presets) }
         if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
         if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))

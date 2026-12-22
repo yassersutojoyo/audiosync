@@ -112,7 +112,7 @@ use super::render::{Stall, StallSign, WakeCounts};
 use super::routing::{
     self, Captured, DirectPath, DirectReason, EndpointAudio, EndpointVolume, PlayedOn,
 };
-use super::system_master::{FoldSaver, MasterView, StoredMaster};
+use super::system_master::{FoldSaver, MasterView, RowFold, StoredMaster};
 use crate::debug_log::DebugLog;
 use crate::now_playing_card::Transport;
 
@@ -6025,6 +6025,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn stored_master(&self) -> Option<StoredMaster> {
         self.system_master.stored()
+    }
+
+    fn take_row_folds(&mut self) -> Vec<RowFold> {
+        std::mem::take(&mut self.system_master.row_folds)
     }
 
     fn set_stored_master(&mut self, stored: Option<StoredMaster>) {

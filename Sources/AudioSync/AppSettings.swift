@@ -225,6 +225,13 @@ struct AppSettings: Equatable {
     /// The migration to offsets ran (S179).
     var localDelaysMigrated = false
 
+    /// The presets, folded once at the first start after the update (S516): their master goes in the
+    /// same write.
+    var foldedPresets: [SpeakerPreset] {
+        guard masterMemory == nil else { return presets }
+        return presets.map { $0.foldingMaster(at: master, zones: zones) }
+    }
+
     /// The keys of the speakers these settings name; `seenLocal`: the outputs listed before.
     func namedSpeakers(seenLocal: Set<String>) -> Set<String> {
         var named = autoConnect.union(speakerNames.custom.keys)

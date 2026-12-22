@@ -176,6 +176,8 @@ final class SystemMaster {
         /// An output's own row, 0 to 100; nil when it was never heard through one.
         var row: (String) -> Double? = { _ in nil }
         var setRow: (String, Double) -> Void = { _, _ in }
+        /// An output was folded: its row in each preset goes through this too (S516).
+        var foldPresets: (String, (Double) -> Double) -> Void = { _, _ in }
         /// AudioSync's own master, 0 to 100.
         var inAppMaster: () -> Double = { 100 }
         var setInAppMaster: (Double) -> Void = { _ in }
@@ -787,6 +789,12 @@ final class SystemMaster {
         keep(settled.saved, fold.output)
         markUnread()
         if settled.has_row { host.setRow(fold.output.uid, settled.row) }
+        foldPresets(fold, true, fold.target.level)
+    }
+
+    private func foldPresets(_ fold: Fold, _ wrote: Bool, _ level: AscMasterLevel) {
+        guard !fold.arrival.folded else { return }
+        host.foldPresets(fold.output.uid) { asc_master_preset_row(fold.arrival, wrote, level, $0) }
     }
 
     private func markUnread() {
@@ -838,6 +846,7 @@ final class SystemMaster {
         if notice != nil { memory.noticeShown = true }
         keep(settled.saved, output)
         if settled.has_row { host.setRow(output.uid, settled.row) }
+        foldPresets(fold, readBack != nil, level.level)
         log {
             let db = { (value: Double) in String(format: "%.2f dB", value) }
             var parts = ["found \(db(found.db)) at \(String(format: "%.3f", found.position))"]

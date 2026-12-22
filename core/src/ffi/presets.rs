@@ -236,6 +236,20 @@ pub extern "C" fn asc_preset_master(model: u32, master: f64) -> f64 {
     })
 }
 
+/// [`presets::folded_row`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_preset_folded_row(
+    network: bool,
+    row: f64,
+    zone: f64,
+    saved_at: f64,
+    old_master: f64,
+) -> f64 {
+    guard(0.0, || {
+        presets::folded_row(network, row, zone, saved_at, old_master)
+    })
+}
+
 /// The plan of a preset recall ([`presets::recall_plan`], S252): its
 /// `PRESET_RECALL_` code, with one `PRESET_STEP_` code and one set-volume
 /// flag per stored member, in preset order, and one switch-off flag per
@@ -423,6 +437,14 @@ mod tests {
             )
         };
         (action, steps, set, off)
+    }
+
+    // covers: S516
+    #[test]
+    fn an_old_presets_row_crosses_the_boundary() {
+        assert_eq!(asc_preset_folded_row(false, 40.0, 100.0, 25.0, 50.0), 20.0);
+        assert_eq!(asc_preset_folded_row(true, 40.0, 100.0, 0.0, 50.0), 0.0);
+        assert_eq!(asc_preset_folded_row(true, 40.0, 100.0, 50.0, 50.0), 40.0);
     }
 
     // covers: S252

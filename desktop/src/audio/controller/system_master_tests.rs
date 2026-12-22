@@ -877,7 +877,7 @@ type Disk = Arc<Mutex<Option<(StoredMaster, f64)>>>;
 fn save_folds_on(backend: &mut MockBackend) -> Disk {
     let disk = Disk::default();
     let saved = disk.clone();
-    backend.set_fold_saver(Box::new(move |master, row| {
+    backend.set_fold_saver(Box::new(move |master, row, _| {
         *saved.lock().unwrap() = Some((master.clone(), row));
         Ok(())
     }));
