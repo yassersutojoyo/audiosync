@@ -16,7 +16,7 @@ use audiosync_airplay::error::{ErrorKind, UnsupportedReason};
 use audiosync_airplay::metadata::MetadataSupport;
 use audiosync_airplay::sdp::Codec;
 use audiosync_airplay::sender::ReceiverInfo;
-use audiosync_airplay::session::State;
+use audiosync_airplay::session::{AnnounceEnd, State};
 use common::{FakeReceiver, Link, config};
 
 const RAOP_NAME: &str = "00005E005301@Living Room";
@@ -1232,6 +1232,40 @@ fn rsa_only_and_other_unsupported_receivers_are_reported_without_connecting() {
         "AirPlay 2 only"
     );
     assert!(ErrorKind::Unsupported(UnsupportedReason::Codec).needs_user());
+}
+
+// covers: P59
+#[test]
+fn the_encrypted_form_gets_one_try_and_only_after_an_unanswered_plain_announce() {
+    use AnnounceEnd::{Accepted, Closed, Refused};
+    let device = raop_device(&["et=0,1"]);
+    // Each ANNOUNCE so far, encrypted or not, with its end, and whether the
+    // next one is encrypted.
+    let runs: [(&[(bool, AnnounceEnd)], bool); 9] = [
+        (&[], false),
+        (&[(false, Refused)], false),
+        (&[(false, Closed)], true),
+        (&[(false, Accepted), (false, Closed)], false),
+        (&[(false, Closed), (true, Accepted)], true),
+        (&[(false, Closed), (true, Accepted), (true, Closed)], true),
+        (&[(false, Closed), (true, Closed)], false),
+        (&[(false, Closed), (true, Refused)], false),
+        (&[(false, Closed), (true, Closed), (false, Closed)], false),
+    ];
+    for (ends, encrypted) in runs {
+        let mut directory = Directory::new();
+        for &(form, end) in ends {
+            directory.note_announce(&device.key, form, end);
+        }
+        assert_eq!(directory.encrypted_form(&device), encrypted, "{ends:?}");
+        for without in ["et=0", "et=0,3,4", "cn=1"] {
+            assert!(!directory.encrypted_form(&raop_device(&[without])));
+        }
+    }
+
+    let mut directory = Directory::new();
+    directory.note_announce(&DeviceKey::Id(DeviceId([0; 6])), false, Closed);
+    assert!(!directory.encrypted_form(&device), "another speaker's");
 }
 
 // covers: P137

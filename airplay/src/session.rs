@@ -27,6 +27,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::time::{Duration, Instant};
 
 use crate::digest::{self, Challenge};
+use crate::encrypted::Encryption;
 use crate::error::{
     ConnectFailures, ErrorKind, OWN_NETWORK, SessionError, UnreachableCause, UnsupportedReason,
     Warning,
@@ -140,6 +141,8 @@ pub struct SessionConfig {
     pub software_mute: bool,
     /// The metadata types the receiver lists (P123).
     pub metadata: MetadataSupport,
+    /// `Some` for the encrypted form (P59): its ANNOUNCE carries the keys.
+    pub encryption: Option<Encryption>,
     /// The host keeps a debug log: the session reports
     /// [`SessionEvent::Trace`] lines (P267).
     pub trace: bool,
@@ -162,6 +165,7 @@ impl SessionConfig {
             software_volume: false,
             software_mute: false,
             metadata: MetadataSupport::default(),
+            encryption: None,
             trace: false,
         }
     }
@@ -186,9 +190,22 @@ impl fmt::Debug for SessionConfig {
             .field("software_volume", &self.software_volume)
             .field("software_mute", &self.software_mute)
             .field("metadata", &self.metadata)
+            .field("encryption", &self.encryption.is_some())
             .field("trace", &self.trace)
             .finish()
     }
+}
+
+/// How the receiver took the session's ANNOUNCE, for the choice between the
+/// plain and the encrypted form (P59).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnounceEnd {
+    /// It answered with 200.
+    Accepted,
+    /// It closed or reset the connection without an answer.
+    Closed,
+    /// It refused the request (P138), or never answered (P134).
+    Refused,
 }
 
 /// Where the session is.
@@ -433,6 +450,7 @@ pub struct Session {
     verified_unconfirmed: bool,
     /// That reconnect was used (P58).
     reverified: bool,
+    announce_end: Option<AnnounceEnd>,
     connect_failures: ConnectFailures,
 }
 
@@ -473,6 +491,7 @@ impl Session {
             methods: None,
             verified_unconfirmed: false,
             reverified: false,
+            announce_end: None,
             connect_failures: ConnectFailures::default(),
         };
         match session.config.addresses.first() {
@@ -493,6 +512,17 @@ impl Session {
 
     pub fn ids(&self) -> &SessionIds {
         &self.ids
+    }
+
+    /// The encrypted form's keys, `None` in the plain form (P59).
+    pub fn encryption(&self) -> Option<&Encryption> {
+        self.config.encryption.as_ref()
+    }
+
+    /// `None` while ANNOUNCE is unsent or unanswered, and after an end that
+    /// says nothing about its form (P59).
+    pub fn announce_end(&self) -> Option<AnnounceEnd> {
+        self.announce_end
     }
 
     /// The request URI, `rtsp://<sender address>/<session-id>` (P23), with
@@ -1046,6 +1076,16 @@ impl Session {
             State::Closed => {}
             State::TearingDown => self.finish(),
             _ => {
+                if error.method == Some(Method::Announce) {
+                    self.announce_end = match error.kind {
+                        ErrorKind::Lost if error.closed_by_receiver() => Some(AnnounceEnd::Closed),
+                        ErrorKind::Refused if error.fallback.is_none() => {
+                            Some(AnnounceEnd::Refused)
+                        }
+                        ErrorKind::Timeout => Some(AnnounceEnd::Refused),
+                        _ => None,
+                    };
+                }
                 self.close();
                 self.outputs
                     .push_back(Output::Event(SessionEvent::Failed(error)));
@@ -1161,9 +1201,13 @@ impl Session {
                     Some(c) => (c.connection.local, c.remote.ip()),
                     None => (Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::UNSPECIFIED.into()),
                 };
-                request.body =
-                    sdp::announce_body(self.ids.session_id, local, remote, self.config.codec)
-                        .into_bytes();
+                let mut body =
+                    sdp::announce_body(self.ids.session_id, local, remote, self.config.codec);
+                if let Some(encryption) = &self.config.encryption {
+                    headers.push("Apple-Challenge", encryption.challenge());
+                    body.push_str(&encryption.sdp_lines());
+                }
+                request.body = body.into_bytes();
             }
             Kind::Setup => headers.push(
                 "Transport",
@@ -1231,8 +1275,13 @@ impl Session {
         headers.push("DACP-ID", self.ids.client_instance_hex());
         headers.push("Active-Remote", self.ids.active_remote.to_string());
         if self.config.trace {
+            let form = match (&kind, &self.config.encryption) {
+                (Kind::Announce, Some(_)) => ", encrypted form",
+                (Kind::Announce, None) => ", plain form",
+                _ => "",
+            };
             let line = format!(
-                "{} request: CSeq {cseq} [{}]",
+                "{} request: CSeq {cseq} [{}]{form}",
                 kind.name(),
                 request.headers.names()
             );
@@ -1433,6 +1482,7 @@ impl Session {
             }
             Kind::Announce => {
                 if success {
+                    self.announce_end = Some(AnnounceEnd::Accepted);
                     self.send(Kind::Setup, now, false);
                 } else {
                     self.on_announce_refused(code);

@@ -69,6 +69,7 @@ use audiosync_airplay::bad_network::{self, BadNetwork};
 use audiosync_airplay::dacp::RemoteCommand;
 use audiosync_airplay::discovery::mdns::DiscoveryError;
 use audiosync_airplay::discovery::{Device, DeviceKey, ProtocolPath, ServiceKind};
+use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, UnsupportedReason, UserReason, Warning};
 use audiosync_airplay::homekit::HomeKitCredentials;
 use audiosync_airplay::input::InputWriter;
@@ -315,6 +316,7 @@ pub fn airplay2_config(switch_env: Option<&str>, auto: bool) -> SenderConfig {
         #[cfg(windows)]
         on_driver_thread: Some(super::wasapi::pro_audio_thread),
         host_answers_latency: true,
+        receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()
     }
     .with_airplay2_switch(auto, airplay2_on(switch_env))
@@ -9499,6 +9501,14 @@ pub mod tests {
         let (config, line) = bad_network_for(true, true, || Some("loss=3,loss=3".into()));
         assert_eq!(config, None);
         assert!(line.is_some_and(|line| line.starts_with("bad network: off, ")));
+    }
+
+    #[test]
+    fn the_app_hands_the_sender_the_key_of_the_encrypted_airplay_1_form() {
+        assert_eq!(
+            airplay2_config(None, true).receiver_key,
+            Some(ReceiverKey::SHARED)
+        );
     }
 
     // covers: S323

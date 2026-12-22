@@ -75,6 +75,7 @@ use crate::clock::SenderClock;
 use crate::dacp::{DacpAdvertiser, RemoteCommand};
 use crate::discovery::mdns::{DiscoveryError, MdnsBrowser};
 use crate::discovery::{Browser, Device, DeviceKey, ProtocolPath};
+use crate::encrypted::ReceiverKey;
 use crate::error::{ErrorKind, SessionError, UnsupportedReason, UserReason, Warning};
 use crate::homekit::HomeKitCredentials;
 use crate::input::InputWriter;
@@ -159,6 +160,9 @@ pub struct SenderConfig {
     /// The bad-network switch of a test launch (P253); `None`, the default,
     /// leaves every datagram untouched.
     pub bad_network: Option<BadNetwork>,
+    /// The public key of the encrypted AirPlay 1 form (P59); `None`, the
+    /// default, keeps every session plain.
+    pub receiver_key: Option<ReceiverKey>,
 }
 
 /// The most AirPlay 2 sessions a sender runs at once, each member of a
@@ -288,6 +292,7 @@ impl Default for SenderConfig {
             on_driver_thread: None,
             host_answers_latency: false,
             bad_network: None,
+            receiver_key: None,
         }
     }
 }
@@ -763,7 +768,8 @@ impl Sender {
         .with_feedback_interval(config.feedback_interval)
         .with_airplay2_sessions(config.airplay2_sessions)
         .with_sounding(sounding.clone())
-        .with_bad_network(config.bad_network);
+        .with_bad_network(config.bad_network)
+        .with_receiver_key(config.receiver_key);
         let dacp_counters = driver.dacp_counters();
         let setup = config.on_driver_thread;
         let handle = thread::Builder::new()

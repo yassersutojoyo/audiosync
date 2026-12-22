@@ -16,8 +16,8 @@ use audiosync_airplay::rtsp::{JackKind, JackStatus, Method};
 use audiosync_airplay::sdp::{self, Codec};
 use audiosync_airplay::secret::Secret;
 use audiosync_airplay::session::{
-    MediaDestinations, Output, RESPONSE_TIMEOUT, ReceiverPorts, SessionConfig, SessionEvent, State,
-    UdpSendResult, Verifier, VerifyFailure,
+    AnnounceEnd, MediaDestinations, Output, RESPONSE_TIMEOUT, ReceiverPorts, SessionConfig,
+    SessionEvent, State, UdpSendResult, Verifier, VerifyFailure,
 };
 use audiosync_airplay::volume::Volume;
 use common::{
@@ -711,6 +711,47 @@ fn announce_carries_the_sdp_for_the_chosen_codec() {
     let body = String::from_utf8(link.last("ANNOUNCE").body.clone()).expect("UTF-8");
     assert!(body.contains("\r\na=rtpmap:96 L16/44100/2\r\n"));
     assert!(!body.contains("fmtp"));
+}
+
+// covers: P59
+#[test]
+fn an_announce_ends_by_what_the_receiver_did_with_it() {
+    type Act = fn(&mut Link);
+    let closed: Act = |link| link.session.handle_connection_closed(link.now);
+    let ends: [(&str, Option<u16>, Act, Option<AnnounceEnd>); 7] = [
+        ("ANNOUNCE", None, closed, Some(AnnounceEnd::Closed)),
+        (
+            "ANNOUNCE",
+            None,
+            |link| link.advance(RESPONSE_TIMEOUT),
+            Some(AnnounceEnd::Refused),
+        ),
+        ("ANNOUNCE", Some(500), |_| (), Some(AnnounceEnd::Refused)),
+        // Another sender holds it (P137).
+        ("ANNOUNCE", Some(453), |_| (), None),
+        (
+            "ANNOUNCE",
+            None,
+            |link| link.session.handle_connection_failed(link.now),
+            None,
+        ),
+        ("OPTIONS", None, closed, None),
+        ("SETUP", None, closed, Some(AnnounceEnd::Accepted)),
+    ];
+    for (request, status, end, wanted) in ends {
+        let mut receiver = FakeReceiver::new();
+        match status {
+            Some(status) => {
+                receiver.status.insert(request.to_owned(), status);
+            }
+            None => receiver.silent = Some(request.to_owned()),
+        }
+        let mut link = Link::new(config(), receiver);
+        link.connect();
+        end(&mut link);
+        assert_eq!(link.session.state(), State::Closed);
+        assert_eq!(link.session.announce_end(), wanted, "{request} {status:?}");
+    }
 }
 
 // Part of P31 (sockets open and answering before SETUP need P82, transport stage).

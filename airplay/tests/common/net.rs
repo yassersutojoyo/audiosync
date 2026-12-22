@@ -105,6 +105,8 @@ pub enum DiesOn {
     PlainAnnounce,
     /// The same ANNOUNCE, answered with 200 first.
     PlainAnnounceAnswered,
+    /// Any ANNOUNCE; no answer.
+    Announce,
     /// An OPTIONS without an `Apple-Challenge`, answered first.
     UnchallengedOptions,
     /// An ANNOUNCE whose `User-Agent`, `o=` or `s=` names another sender
@@ -124,6 +126,7 @@ impl DiesOn {
             DiesOn::PlainAnnounce | DiesOn::PlainAnnounceAnswered => {
                 announce && !(body.contains("a=rsaaeskey:") && body.contains("a=aesiv:"))
             }
+            DiesOn::Announce => announce,
             DiesOn::UnchallengedOptions => {
                 request.method == Method::Options
                     && request.headers.get("Apple-Challenge").is_none()

@@ -67,6 +67,12 @@ license and notice texts to `licenses/rust/crates.txt`, from `core/Cargo.lock`
 (`scripts/core_notices.py`). This sender is how the app plays to AirPlay
 speakers.
 
+The public RSA key of the sender's encrypted AirPlay 1 form (P59 in
+`docs/AIRPLAY_SPEC.md`) is taken as data from PipeWire's AirPlay sender,
+[`src/modules/module-raop-sink.c`](https://github.com/PipeWire/pipewire/blob/745762467d4a13fdd643ba09d4e9a4207505a767/src/modules/module-raop-sink.c)
+at commit 745762467d4a (MIT, © 2021 Wim Taymans; license text
+[below](#pipewire)). Only the key is taken, none of that file's code.
+
 ### Sparkle
 
 Sparkle's `LICENSE` file at 2.10.0, in full:
@@ -241,6 +247,37 @@ SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
 CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
 OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+```
+
+### PipeWire
+
+The license lines of `src/modules/module-raop-sink.c` at commit 745762467d4a, and
+the license in PipeWire's `COPYING` file at the same commit:
+
+```text
+SPDX-FileCopyrightText: Copyright © 2021 Wim Taymans
+SPDX-License-Identifier: MIT
+
+Copyright © 2018 Wim Taymans
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
 ```
 
 ## Fonts

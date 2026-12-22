@@ -19,10 +19,15 @@ aes-gcm = { version = "0.11.1", default-features = false, features = ["aes", "ze
 # allocation helpers or an OS random source.
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 hkdf = { version = "0.13.0", default-features = false }
-crypto-bigint = { version = "0.7.5", default-features = false, features = ["zeroize"] }
+crypto-bigint = { version = "0.7.11", default-features = false, features = ["zeroize"] }
 ctr = { version = "0.10.1", features = ["zeroize"] }
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["zeroize"] }
-getrandom = "0.4.3"
+# The encrypted form of AirPlay 1 (P59): RSA-OAEP with the operating
+# system's random source, AES-CBC, and the base64 of the key lines.
+base64 = { version = "0.23.1", default-features = false, features = ["alloc"] }
+cbc = { version = "0.2.1", default-features = false, features = ["zeroize"] }
+rsa = { version = "0.10.0", default-features = false }
+getrandom = { version = "0.4.3", features = ["sys_rng"] }
 md-5 = { version = "0.11.0", default-features = false, features = ["zeroize"] }
 # Binary property lists, the bodies of the pairing requests (P47).
 plist = { version = "1.8.0", default-features = false }

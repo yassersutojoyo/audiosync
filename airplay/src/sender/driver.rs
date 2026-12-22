@@ -33,6 +33,7 @@ use crate::discovery::{
     Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features, ProtocolPath,
     ScopedAddr, Verdict,
 };
+use crate::encrypted::{Encryption, ReceiverKey};
 use crate::error::{
     ErrorKind, SessionError, UnreachableCause, UnsupportedReason, UserReason, Warning,
 };
@@ -543,6 +544,8 @@ pub(crate) struct Driver {
     /// The bad-network switch of a test launch, keyed by speaker and
     /// destination so each path keeps its order (P253).
     bad_network: Option<Shaper<(stream::SpeakerId, std::net::SocketAddr), Transmit>>,
+    /// The public key of the encrypted AirPlay 1 form (P59).
+    receiver_key: Option<ReceiverKey>,
 }
 
 impl Driver {
@@ -615,6 +618,7 @@ impl Driver {
             queued_pairings: BTreeMap::new(),
             turn_inputs: 0,
             bad_network: None,
+            receiver_key: None,
         }
     }
 
@@ -655,6 +659,11 @@ impl Driver {
 
     pub(crate) fn with_evidence_window(mut self, window: Option<Duration>) -> Driver {
         self.evidence_window = window;
+        self
+    }
+
+    pub(crate) fn with_receiver_key(mut self, key: Option<ReceiverKey>) -> Driver {
+        self.receiver_key = key;
         self
     }
 
@@ -1469,6 +1478,10 @@ impl Driver {
         match std::mem::replace(&mut speaker.phase, phase) {
             Phase::Active(active) => {
                 self.sessions.remove(&active.key);
+                if let Some(end) = active.session.announce_end() {
+                    let encrypted = active.session.encryption().is_some();
+                    self.directory.note_announce(key, encrypted, end);
+                }
             }
             Phase::Ap2(active) => {
                 self.sessions.remove(&active.key);
@@ -1544,6 +1557,10 @@ impl Driver {
             software_mute: active.software_mute,
             muted: speaker.options.volume == Volume::Muted,
             reported_latency: ReportedLatency::from_audio_latency(audio_latency),
+            encryption: active
+                .session
+                .encryption()
+                .map(|encryption| encryption.audio_key().clone()),
             airplay2: None,
         };
         let id = self
@@ -2765,6 +2782,14 @@ impl Driver {
         let Some(speaker) = self.speakers.get_mut(key) else {
             return;
         };
+        let receiver_key = self
+            .receiver_key
+            .filter(|_| self.directory.encrypted_form(&speaker.device));
+        let Ok(encryption) = receiver_key.map(|key| Encryption::new(&key)).transpose() else {
+            let mut error = SessionError::new(ErrorKind::Unreachable);
+            error.detail = Some("the random number source is unavailable");
+            return self.refuse(key, error, now);
+        };
         let device = &speaker.device;
         let options = &speaker.options;
         let raop = device.raop_txt.as_ref();
@@ -2782,6 +2807,7 @@ impl Driver {
         config.software_volume = software_volume;
         config.software_mute = software_mute;
         config.metadata = device.metadata_support();
+        config.encryption = encryption;
         config.trace = options.trace;
         let record = raop
             .filter(|_| options.trace)

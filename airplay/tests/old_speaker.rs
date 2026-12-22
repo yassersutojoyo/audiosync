@@ -2,20 +2,37 @@
 //! over loopback fake receivers: what the sender reports, and what its debug
 //! log says of each session (P267). Most fakes give the sequence of a user's
 //! log: a `Server` header, a close, another close at the retry, then a while
-//! in which the speaker refuses every connect.
+//! in which the speaker refuses every connect. The last tests give the sender
+//! the public half of a key pair of their own, so it tries the encrypted form
+//! (P59).
 
 mod common;
 
+use std::sync::OnceLock;
 use std::time::Duration;
 
+use aes::Aes128;
+use aes::cipher::{BlockModeDecrypt, KeyIvInit};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
+use getrandom::SysRng;
+use rsa::PrivateKey;
+use rsa::traits::PublicKeyParts;
+use sha1::Sha1;
+
+use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, SessionError, UnreachableCause};
-use audiosync_airplay::rtsp::Method;
+use audiosync_airplay::rtsp::{Method, Request};
+use audiosync_airplay::sdp::Codec;
 use audiosync_airplay::secret::Secret;
 use audiosync_airplay::sender::{Sender, SenderConfig, SpeakerEvent, SpeakerOptions, SpeakerState};
 use audiosync_airplay::volume::Volume;
 
 use common::PasswordGate;
-use common::net::{Behavior, DiesOn, Events, HostAudio, NetReceiver, wait_until};
+use common::net::{
+    Behavior, DiesOn, Events, HostAudio, NetReceiver, host_frame_of, host_samples, wait_until,
+};
+use common::rig::decode;
 
 const LONG: Duration = Duration::from_secs(20);
 /// One second of the retry schedule.
@@ -45,8 +62,13 @@ fn txt(cn: &'static str, et: &'static str) -> [&'static str; 11] {
 }
 
 fn start() -> (Sender, HostAudio) {
+    start_with(None)
+}
+
+fn start_with(receiver_key: Option<ReceiverKey>) -> (Sender, HostAudio) {
     let config = SenderConfig {
         retry_unit: UNIT,
+        receiver_key,
         ..SenderConfig::default()
     };
     let (sender, writer) = Sender::start(config).expect("the sender starts");
@@ -285,36 +307,205 @@ fn the_debug_log_shows_each_request_and_answer_and_no_password_or_address() {
     assert!(traces(&events.of(&keys[1])).is_empty(), "the switch is off");
 }
 
-/// Such a speaker plays once an ANNOUNCE carries a key and its IV. The
-/// sender can't write that form (P59), so both tests fail until it can.
-fn plays_with_a_key(dies_on: DiesOn, away_after: Option<(usize, Duration)>) {
+/// Made for these tests: the receivers' own private key is never in one (P59).
+fn key_pair() -> &'static PrivateKey {
+    static KEY: OnceLock<PrivateKey> = OnceLock::new();
+    KEY.get_or_init(|| PrivateKey::new(&mut SysRng, 2048).expect("a key pair"))
+}
+
+/// A sender that wraps its keys for [`key_pair`].
+fn start_with_a_key() -> (Sender, HostAudio) {
+    let modulus = key_pair().n_bytes();
+    let key = ReceiverKey(modulus[..].try_into().expect("256 bytes"));
+    start_with(Some(key))
+}
+
+fn announces(receiver: &NetReceiver) -> Vec<Request> {
+    receiver
+        .log()
+        .requests
+        .iter()
+        .map(|(_, request)| request)
+        .filter(|request| request.method == Method::Announce)
+        .cloned()
+        .collect()
+}
+
+fn has_key(announce: &Request) -> bool {
+    String::from_utf8_lossy(&announce.body).contains("a=rsaaeskey:")
+}
+
+fn unpadded(text: &str) -> Vec<u8> {
+    STANDARD_NO_PAD
+        .decode(text)
+        .expect("base64 without padding")
+}
+
+/// The last two lines of an ANNOUNCE's SDP: the wrapped key and the IV.
+fn key_lines(announce: &Request) -> (&str, &str) {
+    let body = std::str::from_utf8(&announce.body).expect("an SDP");
+    let mut lines = body.lines().rev();
+    let mut value = |name: &str| {
+        lines
+            .next()
+            .and_then(|line| line.strip_prefix(name))
+            .expect("a key line")
+    };
+    let iv = value("a=aesiv:");
+    (value("a=rsaaeskey:"), iv)
+}
+
+fn decrypted(key: [u8; 16], iv: [u8; 16], payload: &[u8]) -> Vec<u8> {
+    let mut payload = payload.to_vec();
+    let (blocks, _) = aes::Block::slice_as_chunks_mut(&mut payload);
+    cbc::Decryptor::<Aes128>::new(&key.into(), &iv.into()).decrypt_blocks(blocks);
+    payload
+}
+
+/// Whether an ALAC payload is a run of the host's own frames.
+fn is_host_audio(payload: &[u8]) -> bool {
+    let frames = decode(Codec::Alac, payload);
+    host_frame_of(frames[0]).is_some_and(|first| {
+        (first..)
+            .zip(&frames)
+            .all(|(f, frame)| *frame == host_samples(f))
+    })
+}
+
+/// Plays to a speaker that dies on an ANNOUNCE without a key until it heard
+/// the host's audio, and returns every ANNOUNCE it got.
+fn plays_with_a_key(behavior: Behavior, password: Option<&str>) -> Vec<Request> {
     let receiver = NetReceiver::start(Behavior {
-        dies_on: Some(dies_on),
-        away_after,
+        dies_on: Some(DiesOn::PlainAnnounce),
         server: Some(SERVER.to_owned()),
-        ..Behavior::default()
+        ..behavior
     });
-    let (sender, _host) = start();
+    let (sender, _host) = start_with_a_key();
+    let mut options = SpeakerOptions::new(Volume::Db(-20.0));
+    options.trace = true;
+    options.password = password.map(Secret::from);
     let device = receiver.device(1, &txt("cn=0,1", "et=0,1"));
     let key = device.key.clone();
-    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    sender.add_speaker(device, options);
     let mut events = Events::default();
     let playing = events.wait_state(&sender, &key, 1, LONG, |state| {
         *state == SpeakerState::Playing
     });
     assert!(playing.is_some(), "{:?}", events.of(&key));
-    assert!(
-        wait_until(LONG, || !receiver.log().audio.is_empty()),
-        "packets reach it"
+
+    let announces = announces(&receiver);
+    let last = announces.last().expect("an ANNOUNCE");
+    let (wrapped, iv) = key_lines(last);
+    let challenge = last.headers.get("Apple-Challenge").expect("a challenge");
+    assert_eq!((wrapped.len(), iv.len(), challenge.len()), (342, 22, 22));
+    assert_eq!(unpadded(challenge).len(), 16);
+    let aes_key: [u8; 16] = key_pair()
+        .oaep_decrypt::<Sha1>(&unpadded(wrapped))
+        .expect("wrapped for this key pair")
+        .try_into()
+        .expect("16 bytes");
+    let aes_iv: [u8; 16] = unpadded(iv).try_into().expect("16 bytes");
+    let heard = wait_until(LONG, || {
+        receiver
+            .log()
+            .audio
+            .iter()
+            .any(|packet| is_host_audio(&decrypted(aes_key, aes_iv, &packet.payload)))
+    });
+    assert!(heard, "the host's audio, once decrypted");
+
+    let seen = events.of(&key);
+    let lines = traces(&seen);
+    let traced: Vec<bool> = lines
+        .iter()
+        .filter(|line| line.starts_with("ANNOUNCE request: "))
+        .map(|line| {
+            assert!(
+                line.ends_with("], plain form") || line.ends_with("], encrypted form"),
+                "{line}"
+            );
+            line.ends_with("], encrypted form")
+        })
+        .collect();
+    let sent: Vec<bool> = announces.iter().map(has_key).collect();
+    assert_eq!(traced, sent, "{lines:#?}");
+    for hidden in [wrapped, iv, challenge] {
+        assert!(!lines.iter().any(|line| line.contains(hidden)));
+    }
+    announces
+}
+
+// The refused connects in between leave the next try to the encrypted form.
+// covers: P59
+#[test]
+fn a_speaker_that_dies_on_an_announce_without_a_key_plays_with_one() {
+    let announces = plays_with_a_key(
+        Behavior {
+            away_after: Some((1, AWAY)),
+            ..Behavior::default()
+        },
+        None,
+    );
+    let keys: Vec<bool> = announces.iter().map(has_key).collect();
+    assert_eq!(keys, [false, true]);
+}
+
+// covers: P59
+#[test]
+fn a_challenged_announce_with_a_key_goes_again_whole() {
+    let gate = PasswordGate {
+        from_request: 1,
+        ..PasswordGate::new("hunter2")
+    };
+    let announces = plays_with_a_key(
+        Behavior {
+            gate: Some(gate),
+            ..Behavior::default()
+        },
+        Some("hunter2"),
+    );
+    let [_, challenged, again] = &announces[..] else {
+        panic!("{} ANNOUNCEs", announces.len());
+    };
+    assert!(again.headers.get("Authorization").is_some());
+    assert_eq!(challenged.body, again.body);
+    assert_eq!(
+        challenged.headers.get("Apple-Challenge"),
+        again.headers.get("Apple-Challenge")
     );
 }
 
-#[test]
-fn a_speaker_that_dies_on_an_announce_without_a_key_plays_with_one() {
-    plays_with_a_key(DiesOn::PlainAnnounce, Some((2, AWAY)));
+/// Which of the first `count` ANNOUNCEs to a speaker that dies on `dies_on`
+/// carried a key.
+fn keys_sent(dies_on: DiesOn, count: usize) -> Vec<bool> {
+    let receiver = NetReceiver::start(Behavior {
+        dies_on: Some(dies_on),
+        ..Behavior::default()
+    });
+    let (sender, _host) = start_with_a_key();
+    sender.add_speaker(
+        receiver.device(1, &txt("cn=0,1", "et=0,1")),
+        SpeakerOptions::new(Volume::Db(-20.0)),
+    );
+    wait_until(LONG, || announces(&receiver).len() >= count);
+    announces(&receiver)
+        .iter()
+        .take(count)
+        .map(has_key)
+        .collect()
 }
 
+// covers: P59
 #[test]
-fn a_speaker_that_answers_an_announce_without_a_key_and_then_dies_plays_with_one() {
-    plays_with_a_key(DiesOn::PlainAnnounceAnswered, None);
+fn a_speaker_that_answers_an_announce_without_a_key_and_then_dies_never_gets_one() {
+    assert_eq!(keys_sent(DiesOn::PlainAnnounceAnswered, 4), [false; 4]);
+}
+
+// covers: P59
+#[test]
+fn a_speaker_that_dies_on_an_announce_with_a_key_too_goes_back_to_the_plain_form() {
+    assert_eq!(
+        keys_sent(DiesOn::Announce, 5),
+        [false, true, false, false, false]
+    );
 }
