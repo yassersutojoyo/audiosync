@@ -6,7 +6,8 @@ use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::master_mute::{system_unmute_keeps, system_unmute_to};
 use audiosync_core::policy::system_volume::{
     Arrival, Before, LATE_WRITE, Level, Lower, Master, MasterModel, Mirror, Notice, Offset,
-    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, model, position_db,
+    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, master_for_older,
+    model, position_db,
 };
 
 use super::device_volume::{device_volume, outcome};
@@ -14,7 +15,7 @@ use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
 use crate::audio::system_master::{
-    FoldSaver, MasterNotice, MasterSilence, MasterView, StoredMaster, UnmuteLevels,
+    FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
 };
 use std::time::{Duration, Instant};
 
@@ -152,6 +153,8 @@ pub(super) struct SystemMaster {
     /// Keeps a fold on disk at once, so an app killed before the next save
     /// doesn't fold again (S502).
     pub(super) fold_saver: Option<FoldSaver>,
+    /// The folds the presets haven't taken yet (S516).
+    pub(super) row_folds: Vec<RowFold>,
 }
 
 impl Default for SystemMaster {
@@ -173,6 +176,7 @@ impl Default for SystemMaster {
             before_swap: None,
             port_swapped: None,
             fold_saver: None,
+            row_folds: Vec::new(),
         }
     }
 }
@@ -645,9 +649,28 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// AudioSync's own master for the settings file (S516): where an older
+    /// version may play the other speakers, once a system volume is the
+    /// master.
+    pub(super) fn master_for_older(&self) -> f64 {
+        let state = &self.system_master;
+        let follows = |stored: &&StoredMaster| stored.system_volume && stored.output.is_some();
+        let Some(stored) = state.stored.as_ref().filter(follows) else {
+            return state.in_app;
+        };
+        let Some(live) = &state.live else {
+            return master_for_older(stored.saved(), in_app_master(state.in_app), false);
+        };
+        let here = matches!(self.came_from(&live.heard.output), Before::Same(_));
+        master_for_older(stored.saved(), live.master, here)
+    }
+
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        if !self.policy.has_settings(id) || self.held_out().iter().any(|held| held == id) {
+        // One that was off at row 60 at launch has no settings, but its level is remembered.
+        let played = self.local_volumes.stored.remembered.contains_key(id);
+        let heard = played || self.policy.has_settings(id);
+        if !heard || self.held_out().iter().any(|held| held == id) {
             return None;
         }
         let chosen = self.policy.enabled_ids();
@@ -708,7 +731,7 @@ impl<D: Driver> Controller<D> {
         self.local_volumes.master_takes(output);
         if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
             self.fold_written(output, arrival, lower, lowered);
-            self.save_fold(output, &arrival);
+            self.save_fold(output, &arrival, lowered);
         }
         Ok(Live {
             heard: heard.clone(),
@@ -762,7 +785,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The write is on its way, so what is saved counts it as through (S502).
-    fn save_fold(&mut self, output: &str, arrival: &Arrival) {
+    fn save_fold(&mut self, output: &str, arrival: &Arrival, lowered: Level) {
         let Some(mut stored) = self.system_master.stored() else {
             return;
         };
@@ -776,10 +799,23 @@ impl<D: Driver> Controller<D> {
             row = settled.row.unwrap_or(row);
         }
         stored.silent |= held;
+        let now = Master {
+            model: MasterModel::SystemVolume,
+            level: through.unwrap_or(lowered),
+            offset: Offset::default(),
+            muted: arrival.muted,
+            held: false,
+        };
+        stored.in_app = Some(master_for_older(stored.saved(), now, false));
         let Some(saver) = &mut self.system_master.fold_saver else {
             return;
         };
-        if let Err(error) = saver(&stored, row) {
+        let fold = RowFold {
+            output: output.to_owned(),
+            arrival: *arrival,
+            read_back: Some(through.unwrap_or(lowered)),
+        };
+        if let Err(error) = saver(&stored, row, &fold) {
             self.log
                 .log(|| format!("master: the fold couldn't be saved at once: {error}"));
         }
@@ -890,6 +926,13 @@ impl<D: Driver> Controller<D> {
             self.system_master.notice = shown;
         }
         self.system_master.stored = Some(stored);
+        if !arrival.folded && matches!(arrival.before, Before::Update { .. } | Before::Changed(_)) {
+            self.system_master.row_folds.push(RowFold {
+                output: output.to_owned(),
+                arrival,
+                read_back: lowered,
+            });
+        }
         if let Some(row) = row
             && self.policy.settings(output).volume != row
         {

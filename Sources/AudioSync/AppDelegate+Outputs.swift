@@ -143,18 +143,39 @@ extension AppDelegate {
         pushModel()
     }
 
+    /// AudioSync's own master in the settings follows where the other speakers are heard, so an older
+    /// version plays them no louder (S516).
+    func saveMasterForOlderVersions() {
+        let master = systemMaster.forOlderVersions
+        guard master != savedMaster else { return }
+        savedMaster = master
+        store.save(master: master)
+    }
+
     func makeSystemMaster() -> SystemMaster {
         var host = SystemMaster.Host()
         host.row = { [weak self] uid in self?.heardRow(uid) }
         host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
+        host.foldPresets = { [weak self] uid, fold in
+            guard let self else { return }
+            self.presets = self.presetFolds.folded(self.presets, SpeakerKey.make(id: uid, airplay: false), fold)
+        }
+        host.foldPresetsWhole = { [weak self] in
+            guard let self else { return }
+            self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
+        }
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
-        host.save = { [weak self] in self?.store.save(masterMemory: $0) }
+        host.save = { [weak self] in
+            self?.store.save(masterMemory: $0)
+            self?.saveMasterForOlderVersions()
+        }
         host.changed = { [weak self] in
             guard let self else { return }
             if self.systemMaster.silence != .muted { self.clearNotices([Notice.masterMuted]) }
             if self.systemMaster.silence != .atZero { self.clearNotices([Notice.masterAtZero]) }
+            self.saveMasterForOlderVersions()
             self.applyMaster()
         }
         host.notice = { [weak self] in self?.postMasterNotice($0) }
@@ -479,7 +500,6 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
-        metSpeakers.listed(localOrder.map { SpeakerKey.make(id: $0, airplay: false) })
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()
@@ -531,7 +551,7 @@ extension AppDelegate {
                                              enabledLocal: enabledLocal, localVolumes: localVolume,
                                              localOffsets: localOffsetMs)
         let moves = SpeakerIDMigration.movedOutputs(appeared: appeared, seen: localDevices, listed: listed,
-                                                    saved: saved)
+                                                    saved: saved, met: metSpeakers.keys ?? [])
         guard !moves.isEmpty else { return }
         for (new, old) in moves {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)

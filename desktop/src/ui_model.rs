@@ -1043,7 +1043,10 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            master: preset.master.map(|master| master.round() as i32),
+            master: preset
+                .held_at()
+                .and(preset.master)
+                .map(|master| master.round() as i32),
         })
         .collect();
 }

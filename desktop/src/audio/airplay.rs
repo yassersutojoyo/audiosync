@@ -1865,6 +1865,14 @@ impl AirPlaySpeakers {
         self.settings.contains_key(id)
     }
 
+    /// The own volume of every speaker [`AirPlaySpeakers::has_settings`] of.
+    pub fn own_volumes(&self) -> BTreeMap<String, f64> {
+        self.settings
+            .iter()
+            .map(|(id, settings)| (id.clone(), settings.volume))
+            .collect()
+    }
+
     fn entry(&mut self, id: &str) -> &mut Settings {
         self.settings.entry(id.to_owned()).or_default()
     }
@@ -2962,11 +2970,11 @@ impl AirPlaySpeakers {
             return;
         }
         let position = sanitize_own(position);
-        let settings = self.settings(id);
-        if settings.volume == position && settings.held_level.is_none() {
+        // Set to where it already is, the speaker still isn't new any more (S503).
+        let entry = self.entry(id);
+        if entry.volume == position && entry.held_level.is_none() {
             return;
         }
-        let entry = self.entry(id);
         entry.volume = position;
         entry.held_level = None;
         let volume = self.volume_of(id);

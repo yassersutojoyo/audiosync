@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use super::device_volume::DeviceVolume;
-use crate::volume::{DEFAULT_LOCAL_POSITION, clamp_position};
+use crate::volume::{DEFAULT_LOCAL_POSITION, MAX_POSITION, clamp_position};
 
 /// What the master is while a default output plays (S493, S505).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -389,6 +389,72 @@ impl Arrival {
             },
         })
     }
+
+    /// The row a preset keeps for this output, `row` before (S516): above it
+    /// by what the fold took out of the output's volume, as read back, and as
+    /// it was at volume 0 or one with no level.
+    pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
+        let level = read_back.unwrap_or(self.found);
+        let arrival = Arrival {
+            row: Some(row),
+            ..*self
+        };
+        match arrival.target_db() {
+            Some(target) if target.is_finite() && level.db.is_finite() && !level.is_zero() => {
+                // The output's own row goes on matching it (S253).
+                let own = (self.row == Some(row)).then(|| self.settle(read_back));
+                let own = own.flatten().and_then(|settled| settled.row);
+                own.unwrap_or_else(|| master_for_gain(target - level.db))
+            }
+            _ => row,
+        }
+    }
+
+    /// Whether the output at 0 leaves no offset to carry the old master in
+    /// (S502), so the presets give up the whole of their own (S516).
+    pub fn loses_the_old_master(&self, read_back: Option<Level>) -> bool {
+        matches!(self.before, Before::Update { .. }) && read_back.unwrap_or(self.found).is_zero()
+    }
+}
+
+/// The in-app master position this version left the other speakers at (S516):
+/// `left`, where it had AudioSync's own ([`master_for_older`]), or at 0 their
+/// last gain. 100 while they are silent, since they may come in at the
+/// system volume's own level then.
+pub fn others_position(left: f64, last: SavedMaster) -> f64 {
+    if last.silent || !last.gain_db.is_finite() {
+        MAX_POSITION
+    } else if left > 0.0 {
+        left
+    } else {
+        master_for_gain(last.gain_db)
+    }
+}
+
+/// AudioSync's own master as the settings keep it for older versions (S516):
+/// where the other speakers are heard under the master `now`, 0 while they
+/// are silent. `here` says `last` is of the same output; on another one they
+/// keep the gain they had, and with no volume to read never more than
+/// AudioSync's own master there.
+pub fn master_for_older(last: SavedMaster, now: Master, here: bool) -> f64 {
+    let gain_db = match now.model {
+        MasterModel::SystemVolume if here => last.offset.gain_db(now.level.db),
+        MasterModel::SystemVolume => last.gain_db,
+        MasterModel::StandInGain | MasterModel::InAppMaster => last.gain_db.min(now.gain_db()),
+    };
+    let held = if here { now.held } else { last.silent };
+    if held || now.muted || now.level.is_zero() {
+        0.0
+    } else {
+        master_for_gain(gain_db)
+    }
+}
+
+/// The old master for S502 to fold once more, after an older version ran
+/// (S516): it left the in-app master at `found` and not at `left`, where this
+/// one had. Never above where the others played in this one.
+pub fn master_after_older(left: f64, found: f64, last: SavedMaster) -> Option<f64> {
+    ((left - found).abs() > ROUND_SLACK).then(|| found.min(others_position(left, last)))
 }
 
 /// The second write when a driver rounded the fold up: one step under

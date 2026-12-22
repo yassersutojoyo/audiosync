@@ -444,6 +444,13 @@ extern "C" {
 #define ASC_PRESET_STEP_IGNORED 7        /* a Cast key after the first: left alone, not in the notice */
 #define ASC_PRESET_STEP_OFFLINE 8        /* left off: a Cast speaker not found on the network now */
 
+/* The ID of the entry in a preset's zones that marks it as folded (S516); its volume is the master the rows go with now. */
+#define ASC_PRESET_FOLDED_ZONE "folded"
+
+/* The ID of the one that marks a preset saved with the master as the system volume (S516): its master, there and
+   in the entry, is asc_master_for_older's and counts in older versions only. */
+#define ASC_PRESET_SYSTEM_VOLUME_ZONE "system-volume"
+
 /* The port the web remote listens on unless its configuration names another (unassigned at IANA). */
 #define ASC_REMOTE_DEFAULT_PORT 7655
 
@@ -1428,6 +1435,26 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
+/* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
+   output's volume as read back, and `row` itself at volume 0. */
+double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
+
+/* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
+bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
+
+/* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
+   as stored, or `last`'s where that is 0 or NaN; 100 while they are silent. */
+double asc_master_others_position(double left, AscSavedMaster last);
+
+/* The in-app master position to store for older versions (S516): where the other speakers are heard under the master
+   `now`, 0 while they are silent. `here`: `last` is of the same output. Under IN_APP, with no volume to read, never
+   above now.level. */
+double asc_master_for_older(AscSavedMaster last, AscMaster now, bool here);
+
+/* The old master to fold once more after an older version ran (S516), from the in-app master as this one `left` it and
+   as `found` now; never above asc_master_others_position. NaN when none did. */
+double asc_master_after_older(double left, double found, AscSavedMaster last);
+
 /* The row of a speaker added for the first time, network or local, under gain_db, the others' gain now. */
 double asc_master_first_row(bool network, double gain_db);
 
@@ -1620,6 +1647,25 @@ void asc_preset_levels(double *volumes, size_t count, double *zone_volumes, size
  * thread.
  */
 double asc_preset_master(uint32_t model, double master);
+
+/*
+ * Whether a recall under `model` leaves a member off (S516): the preset was
+ * saved at `master` 0, the recall sets another or none, and `has_row` says
+ * the member has no own volume to keep it silent. `held_at` is the volume of
+ * the ASC_PRESET_FOLDED_ZONE entry, else `master`; NaN stands for none, also
+ * with an ASC_PRESET_SYSTEM_VOLUME_ZONE entry. Pure function for the control
+ * thread.
+ */
+bool asc_preset_stays_off(uint32_t model, double master, double held_at, bool has_row);
+
+/*
+ * The own volume a preset keeps once its master `saved_at` is gone (S516):
+ * lowered by what `saved_at` was below `old_master`, the master at the
+ * update, never raised. `zone` is the zone's volume in the preset, 100
+ * without one; only a `network` (AirPlay or Cast) speaker uses it. Pure
+ * function for the control thread.
+ */
+double asc_preset_folded_row(bool network, double row, double zone, double saved_at, double old_master);
 
 /*
  * The plan of a preset recall (S252), a full scene: an ASC_PRESET_RECALL_
