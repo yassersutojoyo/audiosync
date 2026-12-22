@@ -6579,6 +6579,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
             self.default_checked = None;
         }
         self.sync_default_output(true);
+        // A call whose output left plays into the stream until it is moved (S487).
+        self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
