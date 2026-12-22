@@ -87,8 +87,7 @@ pub(super) struct RemoteHost {
     port_invalid: bool,
     /// Windows' DNS host name, as the page's footer shows it.
     computer_name: String,
-    /// The `.local` host the page is at: the name another program announces,
-    /// else `computer_name` when it is one.
+    /// The same name as a `.local` host, when it is one.
     host: Option<String>,
     lan_address: Option<Ipv4Addr>,
     /// The addresses the server listens on; the tests keep to loopback.
@@ -154,15 +153,10 @@ fn profile_source() -> Option<Arc<dyn ProfileSource>> {
     Some(Arc::new(crate::network_profile::NetworkList))
 }
 
-/// No Public warning: Linux has no Public network category, and
+/// No watch and no warning: Linux has no Public network category, and
 /// firewalld's default zone is named `public`, so mapping zones would warn
 /// on most PCs.
-#[cfg(all(target_os = "linux", not(test)))]
-fn profile_source() -> Option<Arc<dyn ProfileSource>> {
-    Some(Arc::new(crate::network_profile::HomeNetwork))
-}
-
-#[cfg(any(not(any(windows, target_os = "linux")), test))]
+#[cfg(any(not(windows), test))]
 fn profile_source() -> Option<Arc<dyn ProfileSource>> {
     None
 }
@@ -523,13 +517,6 @@ impl App {
             self.show_remote_state();
             return;
         };
-        let failed = matches!(self.remote.borrow().problem, Some(Problem::Port { .. }));
-        // Enter submits past the disabled Use Port button.
-        if !remote::use_port_enabled(text, self.ui.borrow().remote.port, failed) {
-            self.remote.borrow_mut().port_invalid = false;
-            self.show_remote_state();
-            return;
-        }
         self.ui.borrow_mut().remote = RemoteSettings { on: true, port };
         self.remote.borrow_mut().debug_port = None;
         self.remember_view();
@@ -618,44 +605,16 @@ impl App {
 
     /// What the poll timer does for the remote: takes commands, logs what
     /// the server reports, and keeps the open window current (a code expires,
-    /// a phone pairs, the computer gets a new name).
+    /// a phone pairs).
     pub(super) fn poll_remote(&self) {
         self.take_remote_commands();
         if let Some(server) = self.remote.borrow().server.as_ref() {
             self.log_remote_events(server);
         }
         self.read_network_profiles();
-        self.follow_computer_name();
         if self.remote_window.is_visible() {
             self.show_remote_state();
         }
-    }
-
-    /// Takes a new computer name while the remote listens, in place: a restart
-    /// would make a new code and end a lockout.
-    fn follow_computer_name(&self) {
-        let Some(name) = remote::computer_name() else {
-            return;
-        };
-        {
-            let mut host = self.remote.borrow_mut();
-            let announced = host.watch.as_ref().and_then(Watch::local_name);
-            let local = announced
-                .and_then(|name| remote::local_host(&name))
-                .or_else(|| remote::local_host(&name));
-            let Some(server) = host.server.as_ref() else {
-                return;
-            };
-            if name == host.computer_name && local == host.host {
-                return;
-            }
-            server.set_local_name(local.as_deref());
-            host.computer_name = name;
-            host.host = local;
-        }
-        self.log
-            .log(|| "web remote: follows the computer's new local name".to_owned());
-        self.publish_remote(&self.snapshot());
     }
 
     /// Takes the newest profile reading, and shows what it changed.
@@ -763,8 +722,8 @@ impl App {
             .as_deref()
             .map(|name| remote::local_url(name, port));
         window.set_local_address(local.clone().unwrap_or_default().into());
-        // The PC may have moved to another network since the remote started. Windows and Linux
-        // read their adapters on the profile thread; without that thread the route alone is cheap.
+        // The PC may have moved to another network since the remote started. Windows reads
+        // its adapters on the profile thread; without that thread the route alone is cheap.
         host.lan_address = match host.watch.as_ref() {
             Some(watch) => watch.lan_address(),
             None => remote::lan_address(),
@@ -1222,44 +1181,6 @@ mod tests {
             .as_ref()
             .and_then(audiosync_remote::RemoteServer::pairing_code)
             .expect("a code in force")
-    }
-
-    // covers: S373 (a computer renamed while the remote runs)
-    #[test]
-    fn a_new_computer_name_replaces_the_old_one_while_the_remote_runs() {
-        let app = over_loopback(MockBackend::new());
-        // The name read at launch; the computer has another one by now.
-        app.remote.borrow_mut().host = Some("den".to_owned());
-        let port = free_port();
-        app.ui.borrow_mut().remote.port = port;
-        app.remote_window().invoke_remote_toggled(true);
-        assert!(app.remote_listening());
-        app.poll();
-        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connected");
-        write!(
-            stream,
-            "GET /api/state HTTP/1.1\r\nHost: den.local:{port}\r\nConnection: close\r\n\r\n"
-        )
-        .expect("sent");
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).expect("read");
-        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
-    }
-
-    // Enter in the port field submits past the disabled Use Port button.
-    // covers: S379
-    #[test]
-    fn submitting_the_port_in_use_keeps_the_remote_and_its_code() {
-        let app = over_loopback(MockBackend::new());
-        let port = free_port();
-        app.ui.borrow_mut().remote.port = port;
-        app.remote_window().invoke_remote_toggled(true);
-        assert!(app.remote_listening());
-        let code = current_code(&app);
-        app.remote_window()
-            .invoke_port_submitted(port.to_string().into());
-        assert!(app.remote_listening());
-        assert_eq!(current_code(&app), code, "the remote started again");
     }
 
     // covers: S288
@@ -1857,29 +1778,6 @@ mod tests {
 
         fn lan_address(&self) -> Option<Ipv4Addr> {
             Some(Ipv4Addr::new(198, 51, 100, 9))
-        }
-
-        fn local_name(&self) -> Option<String> {
-            Some("Announced-2".to_owned())
-        }
-    }
-
-    // covers: S428
-    #[test]
-    fn the_window_shows_the_local_name_the_network_thread_read() {
-        let app = over_loopback(MockBackend::new());
-        app.remote.borrow_mut().profiles =
-            Some(Arc::new(FakeProfiles(std::sync::Mutex::new(Vec::new()))));
-        let port = free_port();
-        app.ui.borrow_mut().remote.port = port;
-        app.main.invoke_remote_requested();
-        app.remote_window().invoke_remote_toggled(true);
-        let wanted = crate::remote::local_url("announced-2", port);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while app.remote_window().get_local_address() != wanted.as_str() {
-            assert!(std::time::Instant::now() < deadline, "no reading");
-            std::thread::sleep(std::time::Duration::from_millis(5));
-            app.poll_remote();
         }
     }
 

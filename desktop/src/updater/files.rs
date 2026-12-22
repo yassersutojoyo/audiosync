@@ -31,10 +31,6 @@ pub trait Files: Send + Sync {
     fn open(&self, path: &Path) -> io::Result<File> {
         File::open(path)
     }
-    /// The files under [`Retrying`], for a step that can't wait for a lock.
-    fn at_once(&self) -> Option<&dyn Files> {
-        None
-    }
 }
 
 pub struct RealFiles;
@@ -70,7 +66,7 @@ impl Files for RealFiles {
 /// A rename, then the folder flushed so the rename is on disk.
 #[cfg(not(windows))]
 fn move_write_through(from: &Path, to: &Path, replace: bool) -> io::Result<()> {
-    if !replace && from != to && fs::symlink_metadata(to).is_ok() {
+    if !replace && fs::symlink_metadata(to).is_ok() {
         return Err(io::Error::from(io::ErrorKind::AlreadyExists));
     }
     fs::rename(from, to)?;
@@ -277,9 +273,6 @@ impl Files for Retrying<'_> {
     fn open(&self, path: &Path) -> io::Result<File> {
         self.retried("open", path, || self.inner.open(path))
     }
-    fn at_once(&self) -> Option<&dyn Files> {
-        Some(self.inner)
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -310,7 +303,6 @@ mod linux_tests {
             io::ErrorKind::AlreadyExists
         );
         assert_eq!(fs::read(&live).unwrap(), b"old");
-        RealFiles.rename(&new, &new).expect("the swap's own check");
         RealFiles.replace(&new, &live).unwrap();
         assert_eq!(fs::read(&live).unwrap(), b"new");
         assert!(!new.exists());

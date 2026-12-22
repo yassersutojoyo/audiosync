@@ -123,13 +123,10 @@ impl Reachability {
             let sender = self.results.0.clone();
             let failed = self.results.0.clone();
             let probe = self.probe;
-            let places = (list.get(DeviceKey::Manual(address)))
-                .map_or_else(Vec::new, |entry| entry.addresses.clone());
             let spawned = worker::spawn(
                 "cast-reach",
                 move || {
-                    let reached = places.into_iter().any(probe);
-                    let _ = sender.send((address, reached, session_changes));
+                    let _ = sender.send((address, probe(address), session_changes));
                 },
                 move || {
                     let _ = failed.send((address, false, session_changes));

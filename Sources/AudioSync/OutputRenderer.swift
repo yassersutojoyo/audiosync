@@ -141,8 +141,6 @@ final class OutputRenderer: FadingOutput {
     /// Called on the main queue with the device's status when the unit's
     /// start, which runs off the main thread, failed. The output keeps its unit until `halt`.
     var onStartFailed: ((OSStatus) -> Void)?
-    /// Called on the main queue once the device has started.
-    var onStarted: (() -> Void)?
 
     /// The session's delay ring, which every start reads.
     private let delayRing: CoreDelayRing
@@ -173,7 +171,7 @@ final class OutputRenderer: FadingOutput {
     private var formatCheckQueued = false
     private var formatChanged = false
     /// `finishStart` ran for the latest start: its latency and format baseline are read.
-    private(set) var startFinished = false
+    private var startFinished = false
     /// A fade-out was asked for since the latest start; `fadeEndNs` stays nil
     /// until its last frame renders, so a format check mid-fade can't use it.
     private var fadeOutRequested = false
@@ -395,7 +393,6 @@ final class OutputRenderer: FadingOutput {
                 + "\(started.rate) Hz from \(captureRate) Hz, delay \(delayMs) ms, "
                 + "output latency \(latencyNs / 1000) µs\(lead)"
                 + OutputObservation.rejectionText(rejectedNs: rejectedNs, usedNs: latencyNs))
-        onStarted?()
     }
 
     /// Stops the unit without a fade on a background queue, which keeps what
