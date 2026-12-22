@@ -30,6 +30,10 @@ pub const MAX_LAG_FRAMES: usize = SESSION_RATE as usize * 60 / 1000;
 /// What a lead past [`MAX_LAG_FRAMES`] is cut back to.
 const TARGET_LAG_FRAMES: usize = MAX_LAG_FRAMES / 2;
 
+/// How long before the last read a stream that joins may start, 50 ms in 100 ns
+/// units: the lag bound less the packet that follows its first fill whole (S386).
+const JOIN_LAG_HNS: u64 = 500_000;
+
 /// Room in a lane: the lag it may reach plus one piece of input.
 const LANE_FRAMES: usize = MAX_LAG_FRAMES + CONVERT_CHUNK;
 
@@ -408,6 +412,8 @@ pub struct MixLanes<S> {
     /// Lane 0 is the pace lane; slot `i` is lane `i + 1`.
     mixer: StreamMixer,
     pace: GapFill,
+    /// When the streams were last read, in 100 ns units.
+    read_at: u64,
     /// The stream heard alone, or the one left out, as [`MixLanes::select`]
     /// set; every stream is heard without one.
     selected: Option<(u32, bool)>,
@@ -438,6 +444,7 @@ impl<S: LaneStream> MixLanes<S> {
             slots: (0..MAX_MIX_APPS).map(|_| None).collect(),
             mixer,
             pace: GapFill::started(SESSION_RATE, now),
+            read_at: now,
             selected: None,
             needs: 0,
             unheard: 0,
@@ -567,8 +574,8 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// When the first frame of a stream that joins at `now` is due: where the lane
-    /// furthest behind, which it starts level with, has reached, to stay in step, but at
-    /// most [`MAX_LAG_FRAMES`] ago, or its first fill would silence that lane (S386).
+    /// furthest behind, which it starts level with, has reached, to stay in step, but at most
+    /// [`JOIN_LAG_HNS`] before the last read, or its first fill would silence that lane (S386).
     fn joins_at(&self, now: u64) -> u64 {
         self.slots
             .iter()
@@ -577,7 +584,7 @@ impl<S: LaneStream> MixLanes<S> {
             .min_by_key(|(lane, _)| lane.len)
             .map_or(now, |(lane, end)| {
                 let hns = |frames: usize| frames as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE);
-                (end + hns(lane.owed)).max(now.saturating_sub(hns(MAX_LAG_FRAMES)))
+                (end + hns(lane.owed)).max(self.read_at.saturating_sub(JOIN_LAG_HNS))
             })
     }
 
@@ -722,6 +729,7 @@ impl<S: LaneStream> MixLanes<S> {
         retired: &mut impl FnMut(Box<Opened<S>>),
     ) -> Result<(), i32> {
         self.switch(now);
+        self.read_at = now;
         let mut quiet = self.quiet;
         let sink = &mut |out: &[f32], frames: usize, filled: &[bool]| {
             for frame in out[..frames * 2].as_chunks::<2>().0 {
