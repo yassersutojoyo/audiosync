@@ -1739,6 +1739,24 @@ mod tests {
         );
     }
 
+    // Until it is pointed at the call's output, a call's stream that starts
+    // after its microphone opened plays into the monitor the capture takes.
+    // covers: S487, S514
+    #[test]
+    fn a_playback_stream_that_starts_during_a_recording_wakes_the_check_once() {
+        let started = |graph: &mut Graph, id: u32| {
+            let voice = props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
+            graph.add(id, Kind::Node, voice);
+            graph.take_new_recording()
+        };
+        let (mut graph, _) = recording("call");
+        assert!(graph.take_new_recording());
+        assert!(started(&mut graph, 24));
+        assert!(!graph.take_new_recording(), "one wake per stream");
+        graph.nodes.get_mut(&30).unwrap().running = false;
+        assert!(!started(&mut graph, 25), "nothing is recorded");
+    }
+
     // covers: S487
     #[test]
     fn an_effects_app_with_a_sink_or_source_of_its_own_is_no_app_listening() {
