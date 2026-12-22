@@ -560,11 +560,7 @@ fn after_loop_error(
     let own = std::process::id();
     let args = surface_loss::relaunch_args(std::env::args_os().skip(1), app.main_visible(), own);
     let start = match std::env::current_exe() {
-        Ok(exe) => start_and_wait(
-            std::process::Command::new(surface_loss::relaunch_exe(exe)).args(args),
-            own,
-            START_WAIT,
-        ),
+        Ok(exe) => start_and_wait(std::process::Command::new(exe).args(args), own, START_WAIT),
         Err(why) => Start::Failed(why),
     };
     // The new copy waits for this one to end before it takes the instance and the settings.

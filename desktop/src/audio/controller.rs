@@ -7717,6 +7717,40 @@ mod tests {
         session(&mut backend, true);
     }
 
+    // covers: S519, S472
+    #[cfg(windows)]
+    #[test]
+    fn a_close_request_puts_back_the_level_of_a_second_local_output() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{DestroyWindow, SendMessageW, WM_CLOSE};
+
+        let mut backend = backend();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        // Raised in Windows while it streams.
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        assert_eq!(crate::platform::counted_quits(), 0);
+        let window = crate::platform::on_session_end(Box::new(|| {})).expect("the hidden window");
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        // SAFETY: the window belongs to this thread, so its procedure runs right here.
+        unsafe { SendMessageW(hwnd, WM_CLOSE, None, None) };
+        // What main does once that quit has ended the event loop.
+        if crate::platform::counted_quits() == 1 {
+            backend.shut_down();
+        }
+        let found = crate::audio::mock::VolumeWrite::Level {
+            id: HEADPHONES.to_owned(),
+            level: 0.18,
+        };
+        let writes = backend.volume_record().writes();
+        assert!(writes.contains(&found), "{writes:?}");
+        // SAFETY: made on this thread above.
+        unsafe { DestroyWindow(hwnd) }.expect("a close request leaves the window");
+    }
+
     // covers: S491, S472
     #[test]
     fn the_found_level_goes_back_before_the_default_output_after_a_late_switch_off() {
