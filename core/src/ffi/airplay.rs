@@ -819,6 +819,10 @@ pub struct AscAirPlay {
     /// The receivers in `ending` whose pairing the host forgot since: what
     /// their cancelled pairing still reports pairs nothing.
     forgotten_while_ending: HashSet<String>,
+    /// The receivers whose pairing the host forgot since they were last
+    /// added: credentials the session under way then still reports are
+    /// dropped.
+    forgotten_since_add: HashSet<String>,
     /// The zone position, 0 to 100, of each speaker ID in a zone
     /// ([`asc_airplay_set_zone_volume`]); one not here is in no zone.
     zones: HashMap<String, f64>,
@@ -1324,6 +1328,10 @@ impl AscAirPlay {
                     self.relist(&id);
                 }
                 if let SpeakerEvent::HomeKitPaired(credentials) = event {
+                    if self.forgotten_since_add.contains(&id) {
+                        self.sender.forget_homekit(&key);
+                        return;
+                    }
                     // When the file can't be written they last for this
                     // handle; the sender keeps them as well.
                     let _ = self.identity.insert(&id, credentials);
@@ -2885,6 +2893,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 pairing: HashMap::new(),
                 ending: HashMap::new(),
                 forgotten_while_ending: HashSet::new(),
+                forgotten_since_add: HashSet::new(),
                 zones: HashMap::new(),
                 master: 100.0,
                 hold_back: Duration::ZERO,
@@ -3158,7 +3167,10 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                     .members
                     .iter()
                     .map(|member| receiver_id(&member.key))
-                    .collect();
+                    .collect::<Vec<String>>();
+                for member in &members {
+                    airplay.forgotten_since_add.remove(member);
+                }
                 let counters =
                     airplay
                         .sender
@@ -3187,6 +3199,7 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                 return false;
             };
             let device = info.device.clone();
+            airplay.forgotten_since_add.remove(id);
             let position = sanitize_own(volume);
             let key = device.key.clone();
             let zone = zone_in(&airplay.zones, id);
@@ -4669,6 +4682,7 @@ pub unsafe extern "C" fn asc_airplay_forget_pairing(
             if airplay.ending.contains_key(id) {
                 airplay.forgotten_while_ending.insert(id.to_owned());
             }
+            airplay.forgotten_since_add.insert(id.to_owned());
             // Also when it isn't paired, so a copy kept aside that holds it
             // goes; forgotten for this handle even when the file can't be
             // written.
@@ -10641,6 +10655,40 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
         let (again, _) = IdentityStore::open(path);
         assert_eq!(again.get(id), None);
+    }
+
+    // covers: S223, S224
+    #[test]
+    fn credentials_a_session_reports_after_a_forget_are_dropped() {
+        let id = "02005E005334";
+        let mut handle = listing(vec![loopback_record(id, "Attic", closed_port())]);
+        let c_id = c_string(id);
+        inside(handle)
+            .identity
+            .insert(id, homekit_blob(6))
+            .expect("kept");
+        let late = |byte| SenderEvent::Speaker {
+            key: DeviceKey::Id(DeviceId([0x02, 0, 0x5E, 0, 0x53, 0x34])),
+            event: SpeakerEvent::HomeKitPaired(homekit_blob(byte)),
+        };
+        // SAFETY: a live handle, used by this thread only and destroyed
+        // once; a local C string.
+        unsafe {
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            assert_eq!(
+                asc_airplay_forget_pairing(handle, c_id.as_ptr()),
+                AIRPLAY_FORGET_FORGOTTEN
+            );
+            inside(handle).take_in(late(7));
+            assert_eq!(inside(handle).identity.get(id), None);
+            asc_airplay_remove_speaker(handle, c_id.as_ptr());
+
+            // Switched on again, it pairs for good.
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            inside(handle).take_in(late(8));
+            assert_eq!(inside(handle).identity.get(id), Some(&homekit_blob(8)));
+            asc_airplay_destroy(&mut handle);
+        }
     }
 
     // covers: S224

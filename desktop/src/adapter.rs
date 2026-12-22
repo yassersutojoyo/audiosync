@@ -563,7 +563,8 @@ pub struct AudioAdapter<A: AudioBackend> {
     airplay_on_by_hand: BTreeSet<String>,
     /// The AirPlay speakers listed as open that refused a session for want
     /// of a pairing, went off asking for a PIN outside the user's attempt,
-    /// or refused again right after pairing in it: auto-connect leaves them
+    /// or refused again right after pairing in it, and the pairs and groups
+    /// a member refused for a password: auto-connect leaves them
     /// off until the user turns one on, so a refusal never loops (S349).
     airplay_refused: BTreeMap<String, AirPlayProblem>,
     /// Set while a web remote command runs: the AirPlay speakers it switches
@@ -4932,6 +4933,17 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     AirPlayProblem::PairingNotYet => OffReason::PairingNotYet,
                     AirPlayProblem::StillNeedsCode => OffReason::StillNeedsCode,
                     AirPlayProblem::NeedsPin => OffReason::NeedsPin,
+                    // Its password still held, it turned its stored pairing
+                    // down (S223).
+                    AirPlayProblem::NeedsPassword
+                        if self
+                            .audio
+                            .airplay_speakers()
+                            .iter()
+                            .any(|speaker| speaker.id == id && speaker.holds_password) =>
+                    {
+                        OffReason::PairingNotYet
+                    }
                     _ => OffReason::Other,
                 };
                 if pairing_rules::stays_refused(reason, by_hand) {
@@ -4961,6 +4973,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
             BackendEvent::AirPlayMemberNeedsPassword { id, member_id } => {
                 self.reconnecting.remove(&id);
+                // Its other member would play for a moment at every try.
+                self.airplay_refused
+                    .insert(id.clone(), AirPlayProblem::NeedsPassword);
                 let system = self.audio.airplay_listed_name(&member_id);
                 let message = NoticeMessage::AirPlayMemberNeedsPassword {
                     target: self.airplay_name(&id),
@@ -7058,7 +7073,7 @@ mod tests {
     use crate::audio::airplay::StartedSender;
     use crate::audio::airplay::tests::{
         APPLE_TV_TXT, Call, FakeAirPlay, OPEN_TXT, airplay2_device, airplay2_every_time_tv,
-        airplay2_tv, device, dual_device, id_of,
+        airplay2_flagged, airplay2_tv, device, dual_device, id_of,
     };
     use crate::audio::capture::{CaptureTarget, LoopbackMode};
     use crate::audio::cast::tests::{
@@ -12549,6 +12564,50 @@ mod tests {
         }
     }
 
+    // covers: S223
+    #[test]
+    fn a_password_speaker_reset_while_it_plays_stays_off_until_turned_on_at_the_pc() {
+        use crate::audio::pairings::tests::homekit;
+
+        let study = airplay2_flagged(2, "Study", 0x80);
+        let id = ap(&study);
+        let mut audio = MockBackend::empty();
+        audio.connect_output(SPEAKERS, "Speakers");
+        let fake = with_stored_credentials(&mut audio, &study);
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.poll();
+        adapter.set_speaker_enabled(&id, true);
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        adapter.submit_password(&id, "hunter2");
+        fake.pairing(&study, PairingEvent::HomeKitPaired(homekit(0x44)));
+        fake.state(&study, AirPlayState::Playing);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &id).enabled);
+
+        // Its owner resets it.
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        assert!(speaker_of(&adapter, &id).refused_for_code);
+        fake.take_calls();
+        adapter.set_speaker_enabled_from_phone(&id, true);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &id).enabled);
+        assert!(
+            !fake
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, Call::Add { .. })),
+            "no session starts"
+        );
+
+        adapter.set_speaker_enabled(&id, true);
+        fake.fail(&study, ErrorKind::PairingRequired);
+        adapter.poll();
+        assert_eq!(adapter.snapshot().password_prompt, None, "typed once");
+        assert!(starts_a_pairing(&fake.take_calls()));
+    }
+
     /// Study switched on by the user, with its password prompt open.
     fn study_asks(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeAirPlay, study: &Device) {
         adapter.set_speaker_enabled(&ap(study), true);
@@ -12896,7 +12955,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
         assert!(!adapter.snapshot().speaker(&ap(&kitchen)).unwrap().enabled);
@@ -14324,7 +14383,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
     }
@@ -22330,8 +22389,9 @@ mod tests {
         adapter.cancel_password(&ap(&right));
         assert_eq!(format!("{:?}", state_of(&adapter, id)), "Off");
 
-        // Right is known to ask now, so the prompt opens before any session.
+        // Right's listing asks for no password, so the pair joins first.
         adapter.set_speaker_enabled(id, true);
+        fake.fail(&right, ErrorKind::PasswordRequired);
         adapter.poll();
         assert!(adapter.snapshot().password_prompt.is_some());
         assert_eq!(
@@ -22348,6 +22408,51 @@ mod tests {
         adapter.poll();
         assert_eq!(format!("{:?}", state_of(&adapter, id)), "Playing");
         assert!(messages(&adapter).is_empty());
+    }
+
+    // covers: S223, P176
+    #[test]
+    fn a_stereo_pair_whose_member_refused_stays_off_until_turned_on_at_the_pc() {
+        use crate::audio::airplay::tests::stereo_pair;
+
+        let (mut adapter, fake, _) = airplay2_adapter(true);
+        let (pair, left, right) = stereo_pair();
+        let appear = || {
+            fake.appear_in(&left, &pair);
+            fake.appear_in(&right, &pair);
+            fake.target(&pair);
+        };
+        appear();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        let id = "ap:pair:5f0c";
+        adapter.set_auto_connect(id, true);
+        adapter.set_speaker_enabled_from_phone(id, true);
+        assert!(speaker_of(&adapter, id).enabled);
+        fake.fail(&right, ErrorKind::PasswordRequired);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, id).enabled);
+        fake.take_calls();
+
+        adapter.set_speaker_enabled_from_phone(id, true);
+        assert!(!speaker_of(&adapter, id).enabled, "for the phone");
+        fake.target_gone(&pair);
+        fake.gone(&left);
+        fake.gone(&right);
+        adapter.poll();
+        appear();
+        adapter.poll();
+        assert!(!speaker_of(&adapter, id).enabled, "for auto-connect");
+        let calls = fake.take_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, Call::AddTarget { .. })),
+            "Left stays silent: {calls:?}"
+        );
+
+        adapter.set_speaker_enabled(id, true);
+        assert!(speaker_of(&adapter, id).enabled, "the user's switch-on");
     }
 
     // covers: S223, P176
