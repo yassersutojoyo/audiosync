@@ -2,11 +2,19 @@ name: Stranger
 
 # A stranger's machine: the package a release ships, installed on a clean
 # runner, launched, played to a receiver once and uninstalled. Runs on every
-# train and on main; a manual run tries any branch.
+# train and on main; a manual run tries any branch. With only_updates it runs
+# the Windows update jobs alone, which no push runs:
+#
+#   gh workflow run stranger.yml --ref <branch> -f only_updates=true
 on:
   push:
     branches: [main, 'integ/**']
   workflow_dispatch:
+    inputs:
+      only_updates:
+        description: Run the Windows update jobs alone
+        type: boolean
+        default: false
 
 # Every commit on main keeps its own group, so main's runs are never cancelled.
 concurrency:
@@ -40,9 +48,10 @@ jobs:
           REPO: ${{ github.repository }}
           WORKFLOW_REF: ${{ github.workflow_ref }}
           SHA: ${{ github.sha }}
+          ONLY_UPDATES: ${{ inputs.only_updates || false }}
         # Any API error leaves skip=false, so main runs everything.
         run: |
-          skip=false
+          skip=$ONLY_UPDATES
           if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
             wf=${WORKFLOW_REF%@*}
             if n=$(gh api "repos/$REPO/actions/workflows/${wf##*/}/runs?head_sha=$SHA&status=success&per_page=100" \
@@ -202,7 +211,7 @@ jobs:
   skia:
     # Builds and caches Skia only when the cache misses.
     needs: proven
-    if: needs.proven.outputs.skip != 'true'
+    if: needs.proven.outputs.skip != 'true' || inputs.only_updates
     uses: ./.github/workflows/skia.yml
 
   windows:
@@ -522,11 +531,21 @@ jobs:
   update-windows:
     # The in-app update of an install for everyone, up to the latest release.
     # Manual runs only: what it ends on depends on what is published that day.
-    name: Windows update (installed for everyone, admin question, new version)
+    name: Windows update (${{ matrix.what }})
     needs: [proven, skia]
     if: github.event_name == 'workflow_dispatch'
     runs-on: windows-latest
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Below every release, so this build is offered the latest one.
+          - version: 0.0.1
+            what: installed for everyone, admin question, new version
+          # The version after 0.9.4, which those installs have to get to.
+          - version: 0.9.5
+            what: from the released 0.9.3 and 0.9.4
     defaults:
       run:
         shell: bash
@@ -552,15 +571,15 @@ jobs:
           key: ${{ steps.skia.outputs.key }}
           fail-on-cache-miss: true
 
-      # The updater is on and the version is below every release, so the app
-      # offers the latest one. Nothing built here is kept.
-      - name: Release build as version 0.0.1, and its notices
+      # The updater is on. Nothing built here is kept.
+      - name: Release build as version ${{ matrix.version }}, and its notices
         working-directory: desktop
         env:
           AUDIOSYNC_RELEASE_BUILD: '1'
+          VERSION: ${{ matrix.version }}
         run: |
-          sed -i '0,/^version = .*/s//version = "0.0.1"/' Cargo.toml
-          sed -i '/^name = "audiosync-desktop"/{n;s/.*/version = "0.0.1"/}' Cargo.lock
+          sed -i "0,/^version = .*/s//version = \"$VERSION\"/" Cargo.toml
+          sed -i "/^name = \"audiosync-desktop\"/{n;s/.*/version = \"$VERSION\"/}" Cargo.lock
           cargo build --locked --release --target x86_64-pc-windows-msvc
           python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
 
@@ -576,15 +595,36 @@ jobs:
         run: bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
 
       - name: Install for everyone, press Install Update, see the admin question, end on the new version
+        if: matrix.version == '0.0.1'
         shell: pwsh
         timeout-minutes: 25
         run: ./scripts/stranger/windows_update.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work update
+
+      - name: The released installers
+        if: matrix.version != '0.0.1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir released
+          for version in 0.9.3 0.9.4; do
+            gh release download "v$version" -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -O "released/$version.exe"
+          done
+          sha256sum -c <<'EOF'
+          88d079fe94b8582f8c002cda0fe82b747b2e9d6afa4ce262e934a84587d32612  released/0.9.3.exe
+          fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/0.9.4.exe
+          EOF
+
+      - name: Press Install Update in the released versions, then run this Setup by hand
+        if: matrix.version != '0.0.1'
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./scripts/stranger/windows_update.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work update -Released released
 
       - name: Upload the results, pictures and debug logs (workflow artifact)
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: stranger-windows-update
+          name: stranger-windows-update-${{ matrix.version }}
           path: update
           if-no-files-found: warn
           retention-days: 7

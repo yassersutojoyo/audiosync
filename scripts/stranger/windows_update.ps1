@@ -8,11 +8,20 @@
 # version, the latest release, and checks its signature.
 # results.txt holds one PASS or FAIL line per check.
 #
-#   pwsh scripts/stranger/windows_update.ps1 -Setup <AudioSync-Setup.exe> -Work <folder>
+# With -Released, a folder with the released 0.9.3.exe and 0.9.4.exe, it measures
+# those versions instead. They install only a download signed with the release
+# key, so none can be offered a build of this branch. 0.9.3 is offered the
+# released 0.9.4, installed for the account only (forme) and for everyone
+# (refused-0.9.3). 0.9.4 gets the same offer once its version number is changed to
+# 0.9.3 (refused-0.9.4). Last, -Setup is started by hand while the untouched
+# 0.9.4 for everyone runs, and its wizard is clicked through (byhand).
+#
+#   pwsh scripts/stranger/windows_update.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-Released <folder>]
 param(
   [Parameter(Mandatory, ParameterSetName = 'Run')] [string] $Setup,
+  [Parameter(ParameterSetName = 'Run')] [string] $Released,
   # The part the new account runs, started by the rest of this script.
-  [Parameter(Mandatory, ParameterSetName = 'Drive')] [ValidateSet('ask', 'install')] [string] $Drive,
+  [Parameter(Mandatory, ParameterSetName = 'Drive')] [ValidateSet('ask', 'install', 'forme', 'refused-0.9.3', 'refused-0.9.4', 'byhand')] [string] $Drive,
   [Parameter(Mandatory)] [string] $Work
 )
 $ErrorActionPreference = 'Stop'
@@ -21,6 +30,10 @@ $results = Join-Path $Work 'results.txt'
 $dir = Join-Path $env:ProgramFiles 'AudioSync'
 $exe = Join-Path $dir 'audiosync.exe'
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+$A = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+$Invoke = [System.Windows.Automation.InvokePattern]::Pattern
+$Any = [System.Windows.Automation.Condition]::TrueCondition
 $script:failed = 0
 
 function Record([bool] $Ok, [string] $What) {
@@ -50,17 +63,15 @@ function Save-Screen([string] $Name) {
 
 if ($Drive) {
   Add-Type -Namespace Native -Name Window -MemberDefinition '[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);'
-  $A = [System.Windows.Automation.AutomationElement]
-  $Scope = [System.Windows.Automation.TreeScope]
-  $Invoke = [System.Windows.Automation.InvokePattern]::Pattern
   $log = Join-Path $env:TEMP 'audiosync-debug.log'
+  $settings = Join-Path $env:LOCALAPPDATA 'AudioSync\settings.json'
   $swapEnded = 'updater: the elevated swap ended'
 
   function Get-Elements {
     $mine = New-Object System.Windows.Automation.PropertyCondition($A::ProcessIdProperty, $script:app.Id)
     foreach ($window in $A::RootElement.FindAll($Scope::Children, $mine)) {
       if ([Native.Window]::IsWindowVisible([IntPtr]$window.Current.NativeWindowHandle)) {
-        $window.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
+        $window.FindAll($Scope::Descendants, $Any)
       }
     }
   }
@@ -78,6 +89,26 @@ if ($Drive) {
     try { $button.GetCurrentPattern($Invoke).Invoke() } catch { "invoke '$Name': $($_.Exception.Message)" }
   }
 
+  # The copies of AudioSync on this PC, how often Windows lists it, and whether
+  # the theme and the preset written before the update are still there.
+  function Record-Install {
+    $copies = @((Join-Path $env:ProgramFiles 'AudioSync'), (Join-Path $env:LOCALAPPDATA 'Programs\AudioSync') |
+      Where-Object { Test-Path (Join-Path $_ 'audiosync.exe') })
+    $lists = 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE' |
+      ForEach-Object { "$_\Microsoft\Windows\CurrentVersion\Uninstall\*" }
+    $listed = @(Get-ItemProperty $lists -ErrorAction SilentlyContinue | Where-Object DisplayName -like 'AudioSync*')
+    Record ($copies.Count -eq 1 -and $copies[0] -eq $dir -and $listed.Count -eq 1) `
+      "${Drive}: one copy, listed once by Windows (copies: $($copies -join ', '); listed as: $($listed.DisplayVersion -join ', '))"
+    $kept = Get-Content -Raw $settings
+    Record ($kept -match '"appearance":\s*"dark"' -and $kept -match '"Kept"') "${Drive}: the settings are kept"
+  }
+
+  function Exit-Drive {
+    if (Test-Path $log) { Copy-Item $log (Join-Path $Work "audiosync-debug-$Drive.log") }
+    Get-Process audiosync -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    exit $script:failed
+  }
+
   Start-Transcript (Join-Path $Work "drive-$Drive.txt") | Out-Null
   try {
     "account $env:USERNAME, its data in $env:LOCALAPPDATA"
@@ -85,8 +116,36 @@ if ($Drive) {
     Record (-not $me.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) "${Drive}: the app starts without admin rights"
     # A stored check would put the next one off for a day.
     Remove-Item -Recurse -Force -ErrorAction SilentlyContinue (Join-Path $env:LOCALAPPDATA 'AudioSync'), $log
+    if ($Drive -notin 'ask', 'install') {
+      New-Item -ItemType Directory (Split-Path $settings) | Out-Null
+      Set-Content -Encoding ascii $settings ('{"version":3,"appearance":"dark","speaker_presets_migrated":true,"speaker_presets":[' +
+        '{"id":"kept","name":"Kept","members":[{"key":"lc:absent","volume":0.5}],"zones":[],"master_volume":50,' +
+        '"gains_db":[0,0,0,0,0,0,0,0,0,0],"reference_member":true}]}')
+    }
+    if ($Drive -eq 'forme') {
+      $dir = Join-Path $env:LOCALAPPDATA 'Programs\AudioSync'
+      $exe = Join-Path $dir 'audiosync.exe'
+      Start-Process (Join-Path $Work '0.9.3.exe') -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
+    }
     $env:AUDIOSYNC_DEBUG = '1'
     $script:app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+
+    if ($Drive -eq 'byhand') {
+      if (-not (Wait-For { Get-Elements } 60)) { throw 'the app shows no window' }
+      Save-Screen 'byhand-0-before'
+      $file = Join-Path $Work 'AudioSync-Setup.exe'
+      $new = (Get-Item $file).VersionInfo.ProductVersion.Trim()
+      $wizard = Start-Process $file -PassThru
+      if (-not $wizard.WaitForExit(300000)) { throw 'Setup did not end within 5 minutes' }
+      $script:app = Wait-For { Get-Process audiosync | Where-Object Id -ne $script:app.Id | Select-Object -First 1 } 60
+      if (-not $script:app) { throw 'AudioSync does not run after Setup' }
+      $shown = [bool](Wait-For { Get-Elements } 60)
+      Save-Screen 'byhand-9-after'
+      $runs = $script:app.MainModule.FileVersionInfo.ProductVersion
+      Record ($shown -and $script:app.Path -eq $exe -and $runs -eq $new) "byhand: Setup $new opens $runs from $($script:app.Path), its window shows: $shown"
+      Record-Install
+      Exit-Drive
+    }
 
     $offer = 'AudioSync (\S+) is available\. You have (\S+)\.'
     $notice = Wait-For { Get-Elements | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match $offer } | Select-Object -First 1 } 120
@@ -97,39 +156,55 @@ if ($Drive) {
     Press 'Install Update'
     # Longer than the 2 minutes Windows' question stays open.
     $ended = Wait-For {
-      (Select-String -Path $log -SimpleMatch $swapEnded | Select-Object -Last 1).Line
-      if (Find-Button 'Open Release Page') { 'the app only offers the release page' }
-    } 300 | Select-Object -First 1
+      $line = (Select-String -Path $log -SimpleMatch $swapEnded | Select-Object -Last 1).Line
+      if ($line) { $line }
+      elseif (Find-Button 'Open Release Page') { 'the app only offers the release page' }
+      elseif (Find-Button 'Restart Now') { 'installed without admin rights' }
+    } 300
     Start-Sleep -Seconds 2
     Save-Screen "$Drive-2-after-install-update"
     Add-Content $results "note | ${Drive}: after Install Update: $ended"
 
-    if ($Drive -eq 'install') {
-      Record ($ended -like "*$swapEnded (Ok(*") 'install: the app ran its copy with admin rights'
+    if ($Drive -like 'refused-*') {
+      $says = Get-Elements | ForEach-Object { $_.Current.Name } | Where-Object { $_ -match 'release page\.' } | Select-Object -First 1
+      $still = (Get-Item $exe).VersionInfo.ProductVersion
+      Record ($says -and (Find-Button 'Open Release Page') -and $still -eq $old -and -not $script:app.HasExited) `
+        "${Drive}: nothing is installed, the old version runs on, and the app says: $($says -replace '\s+', ' ')"
+      Record-Install
+    }
+
+    if ($Drive -in 'install', 'forme') {
+      if ($Drive -eq 'install') { Record ($ended -like "*$swapEnded (Ok(*") 'install: the app ran its copy with admin rights' }
       Press 'Restart Now'
       $next = Wait-For { if ($script:app.HasExited) { Get-Process audiosync | Sort-Object StartTime | Select-Object -First 1 } } 60
       if (-not $next) { throw 'no new copy runs after Restart Now' }
       Start-Sleep -Seconds 10
-      Save-Screen 'install-3-restarted'
+      Save-Screen "$Drive-3-restarted"
       $runs = if ($next.HasExited) { 'nothing' } else { $next.MainModule.FileVersionInfo.ProductVersion }
-      Record ($runs -eq $new) "install: after Restart Now $runs runs, $new was offered"
+      Record ($runs -eq $new) "${Drive}: after Restart Now $runs runs, $new was offered"
+    }
+
+    if ($Drive -eq 'forme') {
+      Record-Install
+      Start-Process (Join-Path $dir 'unins000.exe') -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+      if (-not (Wait-For { -not (Test-Path $exe) } 60)) { throw 'the uninstall left audiosync.exe' }
     }
   } catch {
     Record $false "${Drive}: $($_.Exception.Message)"
     Save-Screen "$Drive-failed"
   }
-  if (Test-Path $log) { Copy-Item $log (Join-Path $Work "audiosync-debug-$Drive.log") }
-  Get-Process audiosync -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-  exit $script:failed
+  Exit-Drive
 }
 
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this adds an account and changes how Windows asks: GitHub runners only' }
 $policy = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System'
 if ((Get-ItemProperty $policy).EnableLUA -ne 1) { throw 'not measured: this runner has UAC off, so Windows asks nobody' }
 
-$install = Start-Process -FilePath $Setup -Wait -PassThru `
-  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$Work\install.log`""
-if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw "install failed (exit $($install.ExitCode))" }
+function Install-ForEveryone([string] $File) {
+  $install = Start-Process -FilePath $File -Wait -PassThru `
+    -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$Work\install-$((Get-Item $File).BaseName).log`""
+  if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) { throw "install failed (exit $($install.ExitCode))" }
+}
 
 # The runner's own account always has admin rights. A second administrator gets
 # UAC's ordinary token; its password is made here and never printed.
@@ -161,26 +236,91 @@ function Complete-Drive($Process, [string] $Part) {
   elseif ($Process.ExitCode -ne 0) { $script:failed++ }
 }
 
+# Whether Windows asks for admin rights before $Driver ends. Nobody presses Yes.
+function Watch-Question($Driver, [string] $Part) {
+  [void](Wait-For { $Driver.HasExited -or (Get-Process consent -ErrorAction SilentlyContinue) } 540)
+  $asks = [bool](Get-Process consent -ErrorAction SilentlyContinue)
+  if ($asks) {
+    Start-Sleep -Seconds 3
+    Save-Screen "$Part-question"
+    taskkill /F /IM consent.exe | Out-Null
+  }
+  $asks
+}
+
+# Presses the button each page of Setup's wizard proposes, and notes what the page says.
+function Complete-Wizard($Driver) {
+  $page = 0
+  while (-not $Driver.HasExited) {
+    Start-Sleep -Seconds 1
+    try {
+      $setups = @(Get-Process 'AudioSync-Setup*' -ErrorAction SilentlyContinue).Id
+      $window = $A::RootElement.FindAll($Scope::Children, $Any) |
+        Where-Object { $_.Current.ProcessId -in $setups -and -not $_.Current.IsOffscreen } | Select-Object -First 1
+      if (-not $window) { continue }
+      $parts = @($window.FindAll($Scope::Descendants, $Any) | Where-Object { $_.Current.Name -and -not $_.Current.IsOffscreen })
+      $button = $parts | Where-Object { $_.Current.IsEnabled -and $_.Current.Name -match '^(Next|Install|Finish|OK|Yes|For everyone on this PC)\b' -and
+        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
+      if (-not $button) { continue }
+      $page++
+      Save-Screen "byhand-$page-setup"
+      Add-Content $results "note | byhand: Setup's page $page, '$($button.Current.Name)' pressed: $((($parts.Current.Name | Select-Object -Unique) -join ' / ') -replace '\s+', ' ')"
+      $button.GetCurrentPattern($Invoke).Invoke()
+    } catch { "wizard: $($_.Exception.Message)" }
+  }
+}
+
 # 5 is a home PC's setting: ask before any program that isn't Windows' own.
 # Off the secure desktop, so a picture shows the question.
 Set-ItemProperty $policy ConsentPromptBehaviorAdmin 5 -Type DWord
 Set-ItemProperty $policy PromptOnSecureDesktop 0 -Type DWord
-$before = (Get-FileHash $exe).Hash
-$driver = Start-Drive 'ask'
-[void](Wait-For { $driver.HasExited -or (Get-Process consent -ErrorAction SilentlyContinue) } 540)
-$asks = [bool](Get-Process consent -ErrorAction SilentlyContinue)
-Record $asks 'ask: Windows asks for admin rights after Install Update'
-if ($asks) {
-  Start-Sleep -Seconds 3
-  Save-Screen 'ask-question'
-  taskkill /F /IM consent.exe | Out-Null
-}
-Complete-Drive $driver 'ask'
-Record ((Get-FileHash $exe).Hash -eq $before) 'ask: the question ended without a Yes leaves the old version'
 
-# 0 is the runner's own setting: Windows approves without asking.
-Set-ItemProperty $policy ConsentPromptBehaviorAdmin 0 -Type DWord
-Complete-Drive (Start-Drive 'install') 'install'
+if ($Released) {
+  Copy-Item (Join-Path $Released '*.exe'), $Setup $Work
+  Complete-Drive (Start-Drive 'forme') 'forme'
+
+  foreach ($version in '0.9.3', '0.9.4') {
+    $part = "refused-$version"
+    Install-ForEveryone (Join-Path $Work "$version.exe")
+    $untouched = [IO.File]::ReadAllBytes($exe)
+    if ($version -eq '0.9.4') {
+      # Latin-1 maps every byte to one character and back; the version stands in the exe as ASCII and as UTF-16.
+      $latin = [Text.Encoding]::Latin1
+      $code = $latin.GetString($untouched).Replace('0.9.4', '0.9.3').Replace("0`0.`09`0.`04`0", "0`0.`09`0.`03`0")
+      [IO.File]::WriteAllBytes($exe, $latin.GetBytes($code))
+    }
+    $before = (Get-FileHash $exe).Hash
+    $driver = Start-Drive $part
+    $asks = Watch-Question $driver $part
+    Add-Content $results "note | ${part}: Windows asks for admin rights after Install Update: $asks"
+    Complete-Drive $driver $part
+    Record ((Get-FileHash $exe).Hash -eq $before) "${part}: the program in Program Files is the old one, byte for byte"
+    if ($version -eq '0.9.3') {
+      Start-Process (Join-Path $dir 'unins000.exe') -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+      if (-not (Wait-For { -not (Test-Path $exe) } 60)) { throw 'the uninstall left audiosync.exe' }
+    } else {
+      [IO.File]::WriteAllBytes($exe, $untouched)
+    }
+  }
+
+  # Windows approves without asking, as a person who presses Yes.
+  Set-ItemProperty $policy ConsentPromptBehaviorAdmin 0 -Type DWord
+  $driver = Start-Drive 'byhand'
+  Complete-Wizard $driver
+  Complete-Drive $driver 'byhand'
+  Remove-Item (Join-Path $Work '*.exe')
+} else {
+  Install-ForEveryone $Setup
+  $before = (Get-FileHash $exe).Hash
+  $driver = Start-Drive 'ask'
+  Record (Watch-Question $driver 'ask') 'ask: Windows asks for admin rights after Install Update'
+  Complete-Drive $driver 'ask'
+  Record ((Get-FileHash $exe).Hash -eq $before) 'ask: the question ended without a Yes leaves the old version'
+
+  # 0 is the runner's own setting: Windows approves without asking.
+  Set-ItemProperty $policy ConsentPromptBehaviorAdmin 0 -Type DWord
+  Complete-Drive (Start-Drive 'install') 'install'
+}
 
 Remove-Item $copy
 Get-Content $results
