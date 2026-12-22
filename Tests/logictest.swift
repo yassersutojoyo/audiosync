@@ -22790,6 +22790,20 @@ do {
               "volume keys: Settings says why the switch has nothing to do on an output with its own volume")
     }
 
+    // covers: S493 (a muted output moved down in AudioSync never plays its old level on the way)
+    do {
+        let mutedMac = macWith(0.8, muted: true)
+        let mutedApp = FakeApp(mutedMac, rows: ["built-in": 100])
+        mutedApp.master.follow(speakers)
+        mutedMac.late = true
+        _ = mutedApp.master.set(10, by: .slider)
+        mutedMac.deliver(1)
+        let firstWrite = mutedMac.outputs[41]!
+        check(firstWrite.muted || firstWrite.position < 0.11,
+              "system master: a move of a muted output writes the level before the unmute, so the old level never plays",
+              "first write left it at \(firstWrite.position), muted \(firstWrite.muted)")
+    }
+
     // covers: S494 (S456's remembered level leaves the default output alone)
     var smMemory = LocalVolumeMemory(remembered: ["a": 0.8], found: [:], left: ["a": 0.2])
     let smSet = smMemory.switchedOn("a", current: 0.2)
