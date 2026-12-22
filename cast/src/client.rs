@@ -27,7 +27,7 @@ use crate::framing::{FrameReader, encode_frame};
 use crate::group::MultizoneMessage;
 use crate::ids::RequestIds;
 use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
-use crate::status::{AppSession, DeviceVolume, ReceiverStatus};
+use crate::status::{AppSession, DeviceVolume, LostVolume, ReceiverStatus};
 
 /// TCP connect and TLS handshake limit per address.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -897,8 +897,16 @@ impl CastClient {
 
     /// The level still waiting for its interval or for its answer (C70),
     /// taken off the channel.
-    pub fn take_unanswered_volume(&mut self) -> Option<(u64, f64)> {
-        self.channel.take_unanswered_volume()
+    pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
+        self.channel.take_lost_volume()
+    }
+
+    /// Reports `level` as one no status will answer (C70), after the events
+    /// already waiting, so the host first reads the status that settled it.
+    pub(crate) fn give_up_volume(&mut self, ask: u64, level: f64) {
+        let event = Event::VolumeUnanswered { level, ask };
+        queue_event(&mut self.events, (self.next_event, event));
+        self.next_event += 1;
     }
 
     /// Mutes or unmutes the device (C65).

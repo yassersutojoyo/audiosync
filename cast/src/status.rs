@@ -123,6 +123,34 @@ pub fn answers_volume(sent: f64, volume: &DeviceVolume) -> bool {
                 .is_some_and(|step| (sent - volume.level).abs() < step / 2.0))
 }
 
+/// The level a dead channel left waiting for its turn or its answer (C70).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LostVolume {
+    pub ask: u64,
+    pub level: f64,
+    /// The asks and levels sent before it, unanswered too, oldest first.
+    pub earlier: Vec<(u64, f64)>,
+    /// The level the device last reported before it.
+    pub before: Option<f64>,
+}
+
+impl LostVolume {
+    /// Whether what the device reports after the reconnect shows that the
+    /// level never reached it (C70).
+    pub fn never_arrived(&self, reported: &DeviceVolume) -> bool {
+        if answers_volume(self.level, reported) {
+            return false;
+        }
+        let Some(before) = self.before else {
+            return true;
+        };
+        let earlier = self.earlier.iter().map(|&(_, level)| level);
+        earlier
+            .chain([before])
+            .any(|level| answers_volume(level, reported))
+    }
+}
+
 /// One entry of `applications` (C37).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Application {

@@ -18,7 +18,9 @@ use crate::media::{
 use crate::message::{
     self, BROADCAST, CastMessage, DEFAULT_MEDIA_RECEIVER, Namespace, PLATFORM, PayloadError, SENDER,
 };
-use crate::status::{AppSession, ControlType, DeviceVolume, ReceiverStatus, answers_volume};
+use crate::status::{
+    AppSession, ControlType, DeviceVolume, LostVolume, ReceiverStatus, answers_volume,
+};
 
 /// How long the first `RECEIVER_STATUS` may take (C33).
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -229,6 +231,9 @@ pub struct Channel {
     /// The request id, ask and level of every level sent that no
     /// `RECEIVER_STATUS` has answered yet, oldest first (C70).
     volume_unconfirmed: VecDeque<(u32, u64, f64)>,
+    /// The level the device reported before them, the answer to an older one
+    /// included (C70).
+    volume_before: Option<f64>,
     /// The volume the previous channel to the device knew, for a first
     /// status that leaves it out (C37).
     assumed_volume: Option<DeviceVolume>,
@@ -257,6 +262,7 @@ impl Channel {
             volume_interval: VOLUME_INTERVAL,
             volume_queued: None,
             volume_unconfirmed: VecDeque::new(),
+            volume_before: None,
             assumed_volume: None,
             multizone: false,
         };
@@ -571,6 +577,19 @@ impl Channel {
         self.volume_queued.take().or_else(|| {
             let (_, ask, level) = self.volume_unconfirmed.pop_back()?;
             Some((ask, level))
+        })
+    }
+
+    /// [`Channel::take_unanswered_volume`] with what tells the next channel
+    /// whether that level arrived.
+    pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
+        let (ask, level) = self.take_unanswered_volume()?;
+        let earlier = self.volume_unconfirmed.drain(..);
+        Some(LostVolume {
+            ask,
+            level,
+            earlier: earlier.map(|(_, ask, level)| (ask, level)).collect(),
+            before: self.volume_before,
         })
     }
 
@@ -1073,6 +1092,9 @@ impl Channel {
         let settled = by_id.max(by_level);
         if let Some(settled) = settled {
             self.volume_unconfirmed.drain(..=settled);
+        }
+        if status.volume.has_level && (settled.is_some() || self.volume_unconfirmed.is_empty()) {
+            self.volume_before = Some(status.volume.level);
         }
         self.status = Some(status.clone());
         self.events.push_back(Event::Status(status.clone()));

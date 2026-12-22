@@ -24,7 +24,7 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{AppSession, DeviceVolume, answers_volume};
+use crate::status::{AppSession, DeviceVolume, LostVolume, answers_volume};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -393,6 +393,9 @@ pub struct CastSession {
     /// The level in force: the later of the last one the host sent, true
     /// while no status has answered it, and the last one reported (C81).
     in_force: Option<(f64, bool)>,
+    /// The level the last channel left unanswered, until the session is back
+    /// and has sent it again or given it up (C70).
+    lost_volume: Option<LostVolume>,
     /// What the first level a relaunch in the recovery reports is held
     /// against (C81).
     relaunch_check: Option<RelaunchCheck>,
@@ -605,6 +608,7 @@ impl CastSession {
             recovering: false,
             load_unanswered: false,
             in_force: None,
+            lost_volume: None,
             relaunch_check: None,
             ended: false,
             last_volume: None,
@@ -1221,6 +1225,26 @@ impl CastSession {
         self.report(SessionEvent::Playing);
     }
 
+    /// Sends the lost level again when the device the session came back to
+    /// never got it, and gives it up otherwise (C70).
+    fn settle_volume(&mut self) {
+        if self.client.is_ended() {
+            return;
+        }
+        let Some(lost) = self.lost_volume.take() else {
+            return;
+        };
+        let arrived = self
+            .client
+            .status()
+            .is_some_and(|status| !lost.never_arrived(&status.volume));
+        let sent = !arrived && self.client.set_volume(lost.ask, lost.level).is_ok();
+        let last = (!sent).then_some((lost.ask, lost.level));
+        for (ask, level) in lost.earlier.into_iter().chain(last) {
+            self.client.give_up_volume(ask, level);
+        }
+    }
+
     /// C81: a relaunch's level above the cap, or any level but an
     /// unanswered one the host sent, gets the cap; a mute that was on goes
     /// back on. True when the level was held.
@@ -1371,12 +1395,13 @@ impl CastSession {
     }
 
     fn recover_now(&mut self, mut reason: EndReason, reload: bool) {
-        // A level the dead channel never sent, or sent with no answer, goes on the new one.
-        let queued = self.client.take_unanswered_volume();
         let mut launch_unanswered = false;
         loop {
             if self.ended {
                 return;
+            }
+            if let Some(lost) = self.client.take_lost_volume() {
+                self.lost_volume = Some(lost);
             }
             self.report(SessionEvent::Recovering(reason.clone()));
             self.playing = false;
@@ -1444,6 +1469,9 @@ impl CastSession {
                     self.stall_since.is_some() || self.start_up_stall.is_some(),
                 )
             };
+            if resumed {
+                self.settle_volume();
+            }
             let result = if resumed && !reload {
                 self.playing = true;
                 self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
@@ -1492,7 +1520,7 @@ impl CastSession {
             };
             match result {
                 Ok(relaunched) => {
-                    if let Some((ask, level)) = queued
+                    if let Some(LostVolume { ask, level, .. }) = self.lost_volume.take()
                         && self.client.set_volume(ask, level).is_err()
                     {
                         self.report(SessionEvent::VolumeUnanswered { level, ask });

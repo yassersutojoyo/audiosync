@@ -269,3 +269,25 @@ fn a_speaker_left_at_an_older_level_of_a_drag_gets_the_last_one() {
         player.stop();
     }
 }
+
+// covers: C70, C81, C104
+#[test]
+fn a_level_changed_on_the_device_after_ours_is_not_undone_by_an_outage() {
+    // A group answers 0.75 with 0.7 and without the request id, so 0.75 stays
+    // unanswered; someone then turns the group down to 0.2 on the device.
+    for restarted in [false, true] {
+        let mut player = Player::start(Behavior::default());
+        player.cut_off(|player| {
+            player.session.set_volume(0.75).expect("sent");
+            player.device.send(report(0.7));
+            player.run(100);
+            player.device.send(report(0.2));
+            player.run(100);
+        });
+        assert_eq!(player.plays_at(), (0.2, false));
+        let (_, sent) = player.come_back(0.2, false, restarted);
+        assert!(sent.is_empty(), "restarted {restarted}: {sent:?}");
+        assert_eq!(player.plays_at(), (0.2, false));
+        player.stop();
+    }
+}
