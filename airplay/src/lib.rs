@@ -56,7 +56,6 @@ pub mod connects;
 pub mod dacp;
 pub mod digest;
 pub mod discovery;
-pub mod encrypted;
 pub mod error;
 pub mod homekit;
 pub mod ids;
