@@ -22,6 +22,16 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
 #
+# With check, one question on that build_ref's own packages, and none of the rows
+# above. linux-stalls: 90 pauses of the music, 90 changes of the quantum and 90
+# starts on a suspended output must not read as a stall, on a real PipeWire.
+# downgrade: the published 0.9.4 put in over that build and started on its
+# settings, on Windows and Linux: no speaker louder, no setting lost.
+# check_count.py ends either in one line, with PASS, FAIL or UNTESTED.
+#
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f check=linux-stalls
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f check=downgrade
+#
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
 # stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
@@ -51,9 +61,15 @@ on:
         description: The music in mpv and the call in Chrome, in place of the stand-ins
         type: boolean
         default: false
+      check:
+        description: linux-stalls or downgrade, a short check of its own; empty for the rows above
+        default: ''
+      build_ref:
+        description: Ref whose build check measures
+        default: integ/rust6-1222
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}-${{ inputs.check }}
   cancel-in-progress: true
 
 permissions:
@@ -66,27 +82,86 @@ env:
   ROWS: ${{ inputs.rows || github.event_name == 'push' && '12s' || '6,1,4,4d,4e,5' }}
 
 jobs:
+  linux-build:
+    name: The Linux package of ${{ inputs.build_ref }}
+    if: inputs.check
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.build_ref }}
+          persist-credentials: false
+
+      # As stranger.yml builds it.
+      - name: Release build, the package and the stand-in tray host
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cd desktop
+          cargo build --locked --release
+          cargo build --locked --release --example sni_watcher_stub
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: check-linux-package
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
   linux:
-    name: Linux, ${{ matrix.system }}
+    name: Linux, ${{ matrix.system }}${{ matrix.rows && format(', rows {0}', matrix.rows) }}
+    needs: [linux-build]
     # A push measures Windows only for now.
-    if: github.event_name == 'workflow_dispatch' && !inputs.hole_count
+    if: ${{ !cancelled() && needs.linux-build.result != 'failure' && github.event_name == 'workflow_dispatch' && !inputs.hole_count }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "debian-13"]') }}
+        # Rows 16 change the package, so each has a machine of its own.
+        include: >-
+          ${{ fromJSON(inputs.check == 'linux-stalls' && '[
+          {"system":"ubuntu-24.04","rows":"15-silence,15-silence-2"},
+          {"system":"ubuntu-24.04","rows":"15-quantum,15-suspend,15-suspend-2,15-control"}]' || inputs.check == 'downgrade' && '[
+          {"system":"ubuntu-24.04","rows":"16-quieter"},{"system":"ubuntu-24.04","rows":"16-louder"}]' || '[
+          {"system":"ubuntu-24.04"},{"system":"debian-13"}]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: ${{ !inputs.check }}
         with:
           name: stranger-linux-package
           path: pkg
           run-id: ${{ env.PACKAGE_RUN }}
           github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: inputs.check
+        with:
+          name: check-linux-package
+          path: pkg
+
+      - name: The released 0.9.4, put in over the package
+        if: inputs.check == 'downgrade'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
+          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
 
       - name: The fake AirPlay receiver
         run: |
@@ -98,6 +173,8 @@ jobs:
         timeout-minutes: 50
         env:
           SYSTEM: ${{ matrix.system }}
+          CHECK: ${{ inputs.check }}
+          ROWS: ${{ matrix.rows || env.ROWS }}
         run: |
           cat > measure.sh <<'EOF'
           set -eux
@@ -112,6 +189,16 @@ jobs:
           sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
           chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
           if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
+          case "${CHECK:-}" in
+            linux-stalls)
+              sudo apt-get install -y --no-install-recommends gcc pkg-config libpipewire-0.3-dev
+              # shellcheck disable=SC2046
+              cc -shared -fPIC -O2 -Wall -o pulls.so scripts/stranger/linux_pulls.c $(pkg-config --cflags libpipewire-0.3)
+              export PULLS_SHIM="$PWD/pulls.so" ;;
+            downgrade)
+              sudo apt-get install -y --no-install-recommends xdotool
+              set -- "$@" --update-to "$PWD/released/AudioSync-0.9.4-amd64.deb" ;;
+          esac
           scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
             airplay/target/release/examples/stranger_rx "$ROWS" "$@"
           EOF
@@ -131,7 +218,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-linux-${{ matrix.system }}
+          name: system-volume-linux-${{ matrix.system }}${{ matrix.rows && format('-{0}', matrix.rows) }}
           path: |
             system-volume/*.txt
             system-volume/*.csv
@@ -141,8 +228,8 @@ jobs:
           retention-days: 14
 
   hole-build:
-    name: The installer of ${{ inputs.hole_count }}
-    if: inputs.hole_count
+    name: The installer of ${{ inputs.hole_count || inputs.build_ref }}
+    if: inputs.hole_count || inputs.check == 'downgrade'
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -154,7 +241,7 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
-          ref: ${{ env.BUILD == 'true' && inputs.hole_count || '' }}
+          ref: ${{ env.BUILD == 'true' && (inputs.hole_count || inputs.build_ref) || '' }}
           persist-credentials: false
 
       - name: The released 0.9.4
@@ -204,7 +291,7 @@ jobs:
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
     needs: [hole-build]
-    if: ${{ !cancelled() && needs.hole-build.result != 'failure' }}
+    if: ${{ !cancelled() && needs.hole-build.result != 'failure' && inputs.check != 'linux-stalls' }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 55
@@ -218,7 +305,8 @@ jobs:
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
         # A count has a runner to spare: 15 of its 16 give 90 calls of each kind, and 2 of the 3 of 12-mic-first its 60.
         include: >-
-          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
+          ${{ fromJSON(inputs.check == 'downgrade' && '[
+          {"rows":"16-quieter","take":1,"cards":1,"older":true},{"rows":"16-louder","take":1,"cards":1,"older":true}]' || inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
           {"rows":"12k","take":1,"cards":1},{"rows":"12k","take":2,"cards":1},{"rows":"12k","take":3,"cards":1},{"rows":"12k","take":4,"cards":1},
           {"rows":"12k","take":5,"cards":1},{"rows":"12k","take":6,"cards":1},{"rows":"12k","take":7,"cards":1},{"rows":"12k","take":8,"cards":1},
           {"rows":"12k","take":9,"cards":1},{"rows":"12k","take":10,"cards":1},{"rows":"12k","take":11,"cards":1},{"rows":"12k","take":12,"cards":1},
@@ -237,6 +325,7 @@ jobs:
       ONLY_RECEIVER: ${{ matrix.only || false }}
       OLD_FRONT: ${{ matrix.old || false }}
       FROM_RELEASE: ${{ matrix.update || false }}
+      TO_RELEASE: ${{ matrix.older || false }}
       SECOND_IS_B: ${{ matrix.second || false }}
     permissions:
       actions: read
@@ -248,7 +337,7 @@ jobs:
           persist-credentials: false
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        if: ${{ !inputs.hole_count }}
+        if: ${{ !inputs.hole_count && !inputs.check }}
         with:
           name: stranger-windows-setup
           path: pkg
@@ -256,7 +345,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        if: inputs.hole_count
+        if: inputs.hole_count || inputs.check
         with:
           name: hole-count-setup
           path: pkg
@@ -286,8 +375,8 @@ jobs:
           powershell -NoProfile -Command "(Get-Item '$chrome').VersionInfo.ProductVersion"
           { echo "REAL_APPS=true"; echo "MPV=$(cygpath -w "$mpv")"; echo "CHROME=$chrome"; } >> "$GITHUB_ENV"
 
-      - name: The released 0.9.4, which the package updates
-        if: matrix.update
+      - name: The released 0.9.4, which the package updates or is put in over it
+        if: matrix.update || matrix.older
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
@@ -304,7 +393,7 @@ jobs:
           HEARTBEAT_LINES: 200
           HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
         run: |
-          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' }; if ($env:TO_RELEASE -eq 'true') { '-Update'; 'released/AudioSync-Setup.exe' })
           $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
           ./scripts/stranger/with_deadline.ps1 -Minutes 45 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
             -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
@@ -343,6 +432,31 @@ jobs:
           set -o pipefail
           python3 -I scripts/stranger/call_count.py --self-test > /dev/null
           python3 -I scripts/stranger/call_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
+
+  check-count:
+    name: Verdict, ${{ inputs.check }}
+    needs: [linux, windows]
+    if: ${{ always() && inputs.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: system-volume-*
+          path: takes
+
+      # Green on PASS alone: UNTESTED is red too.
+      - name: Count
+        env:
+          CHECK: ${{ inputs.check }}
+        run: |
+          set -o pipefail
+          python3 -I scripts/stranger/check_count.py --self-test > /dev/null
+          python3 -I scripts/stranger/check_count.py "$CHECK" takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,
