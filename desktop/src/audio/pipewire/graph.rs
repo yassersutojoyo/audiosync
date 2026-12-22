@@ -464,28 +464,46 @@ impl Graph {
             .collect()
     }
 
-    /// The playback streams of `pids` whose `target.object` must be set
-    /// (`pin`) or cleared to match, `targeted` holding those set (S487).
+    /// The playback streams of `pids` whose `target.object` must be set to
+    /// `sink` or cleared to match, `targeted` holding the sink each was set
+    /// to (S487, S511).
     pub fn to_target(
         &self,
-        targeted: &mut BTreeSet<String>,
+        targeted: &mut BTreeMap<String, String>,
         pids: &[u32],
         processes: &ProcessTable,
-        pin: bool,
+        sink: Option<&str>,
     ) -> Vec<u32> {
         // Keyed by `object.serial`: PipeWire gives a freed node ID to the
         // next node, never a serial.
         let serial = |id: &u32| self.nodes.get(id)?.prop("object.serial");
         let live: BTreeSet<&str> = self.streams().filter_map(|id| serial(&id)).collect();
-        targeted.retain(|key| live.contains(key.as_str()));
+        targeted.retain(|key, _| live.contains(key.as_str()));
         self.streams_of(pids, processes)
             .into_iter()
-            .filter(|id| match serial(id) {
-                Some(key) if pin => targeted.insert(key.to_owned()),
-                Some(key) => targeted.remove(key),
-                None => false,
+            .filter(|id| match (serial(id), sink) {
+                (Some(key), Some(sink)) => {
+                    targeted.insert(key.to_owned(), sink.to_owned()).as_deref() != Some(sink)
+                }
+                (Some(key), None) => targeted.remove(key).is_some(),
+                (None, _) => false,
             })
             .collect()
+    }
+
+    /// The sink a call goes to once the recorded default left: the one with
+    /// the highest session priority but AudioSync's own, as PipeWire's own
+    /// pick of a default ranks them, a hands-free one included (S511).
+    pub fn call_sink(&self) -> Option<String> {
+        let priority = |node: &Node| {
+            node.prop("priority.session")
+                .and_then(|value| value.parse::<i64>().ok())
+                .unwrap_or(0)
+        };
+        self.sinks()
+            .filter(|(_, node)| node.name() != OWN_SINK)
+            .max_by_key(|(id, node)| (priority(node), std::cmp::Reverse(*id)))
+            .map(|(_, node)| node.name().to_owned())
     }
 
     /// Whether stream `id` is linked into node `sink`.
@@ -1699,23 +1717,23 @@ mod tests {
             node.props.insert("object.serial".into(), value.into());
         };
         serial(&mut graph, "220");
-        let mut targeted = BTreeSet::new();
+        let mut targeted = BTreeMap::new();
         assert_eq!(
-            graph.to_target(&mut targeted, &[60], &processes, true),
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
             vec![22]
         );
         assert_eq!(
-            graph.to_target(&mut targeted, &[60], &processes, true),
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
             Vec::<u32>::new()
         );
         // The stream ended and PipeWire gave its ID to the app's next one.
         serial(&mut graph, "231");
         assert_eq!(
-            graph.to_target(&mut targeted, &[60], &processes, true),
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
             vec![22]
         );
         assert_eq!(
-            graph.to_target(&mut targeted, &[60], &processes, false),
+            graph.to_target(&mut targeted, &[60], &processes, None),
             vec![22]
         );
         assert!(targeted.is_empty());

@@ -191,3 +191,21 @@ fn a_listener_that_moved_is_never_reported_as_stayed() {
     assert_eq!(poll(&mut watch, true, &[CALL], &[], STAYED_AFTER), vec![]);
     assert_eq!(poll(&mut watch, true, &[CALL], &[CALL], 1.0), vec![]);
 }
+
+// covers: S510
+#[test]
+fn a_listener_whose_act_is_refused_never_stays_and_is_checked_from_the_act() {
+    let mut watch = CallListeners::default();
+    let mut now = 0.0;
+    poll(&mut watch, true, &[CALL], &[CALL], now);
+    for _ in 0..20 {
+        watch.refused(CALL);
+        now += 0.5;
+        assert_eq!(poll(&mut watch, true, &[CALL], &[CALL], now), vec![]);
+    }
+    watch.acted(CALL, now);
+    assert_eq!(
+        poll(&mut watch, true, &[CALL], &[CALL], now + STAYED_AFTER),
+        vec![ListenerAction::Stayed(CALL.to_owned())]
+    );
+}

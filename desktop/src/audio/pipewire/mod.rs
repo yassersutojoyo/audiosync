@@ -100,7 +100,7 @@ mod driver {
         own_pid: u32,
         registry: Registry,
         /// The streams pointed at the recorded sink for a call (S487).
-        targeted: std::collections::BTreeSet<String>,
+        targeted: std::collections::BTreeMap<String, String>,
         power: sleep::SleepWatch,
     }
 
@@ -167,7 +167,7 @@ mod driver {
             let (Ok(graph), Ok(processes)) = (self.registry.graph(), self.snapshot()) else {
                 return;
             };
-            for node in graph.to_target(&mut self.targeted, pids, &processes, sink.is_some()) {
+            for node in graph.to_target(&mut self.targeted, pids, &processes, sink) {
                 self.registry.target(node, sink);
             }
         }
@@ -320,7 +320,7 @@ mod driver {
         Ok(Controller::with_driver(PipeWireDriver {
             own_pid: std::process::id(),
             registry: Registry::start()?,
-            targeted: std::collections::BTreeSet::new(),
+            targeted: std::collections::BTreeMap::new(),
             power: sleep::start(),
         }))
     }

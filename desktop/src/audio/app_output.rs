@@ -229,13 +229,6 @@ impl AppRedirect {
         self.move_to(endpoints, store, List::Calls, original, processes)
     }
 
-    /// Whether `exe` is pinned for a call (S486).
-    pub fn pinned(&self, exe: &str) -> bool {
-        self.record
-            .as_ref()
-            .is_some_and(|record| record.calls.iter().any(|app| app.exe == exe))
-    }
-
     /// Whether `exe` is pinned to `original` itself, not to an earlier
     /// stream's default.
     pub fn pinned_to(&self, exe: &str, original: &str) -> bool {

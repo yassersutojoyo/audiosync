@@ -1133,11 +1133,12 @@ pub struct Controller<D: Driver> {
     app_output: Option<(Box<dyn AppEndpoints>, Box<dyn AppRecordStore>)>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
-    /// (S485), on the clock `calls_clock` starts, and those that stayed on
-    /// the silent endpoint.
+    /// (S485), on the clock `calls_clock` starts, those that stayed on the
+    /// silent endpoint, and those whose pin Windows refuses (S510).
     call_listeners: CallListeners,
     calls_clock: Instant,
     calls_stayed: Vec<String>,
+    calls_refused: Vec<String>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
     app_said: Vec<&'static str>,
@@ -1381,6 +1382,7 @@ impl<D: Driver> Controller<D> {
             call_listeners: CallListeners::default(),
             calls_clock: Instant::now(),
             calls_stayed: Vec::new(),
+            calls_refused: Vec::new(),
             app_checked: None,
             app_said: Vec::new(),
             restore_guard: None,
@@ -2037,10 +2039,6 @@ impl<D: Driver> Controller<D> {
             running
         };
         let pids = |exe: &str| -> Vec<u32> { table.running(exe).collect() };
-        let original = self
-            .default_switch
-            .record()
-            .map(|record| record.console.clone());
         let mut lines = Vec::new();
         for action in actions {
             match action {
@@ -2056,6 +2054,7 @@ impl<D: Driver> Controller<D> {
                 }
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
+                    self.calls_refused.retain(|refused| *refused != exe);
                     // Not checked in this pass: its stream is still moving
                     // back and would be captured twice.
                     self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
@@ -2088,13 +2087,25 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
-        let Some(original) = original else {
+        // Re-read at each poll, which a device change wakes, so a call
+        // follows its output out of the active list (S509, S511).
+        let target = match self.default_output.as_mut() {
+            _ if self.call_listeners.left_out().next().is_none() => None,
+            Some((endpoints, _)) => self.default_switch.call_target(endpoints.as_mut()),
+            None => self
+                .default_switch
+                .record()
+                .map(|record| record.console.clone()),
+        };
+        let Some(target) = target else {
             for line in lines {
                 self.log.log(|| line);
             }
             return;
         };
         let mut acted = Vec::new();
+        let mut refused = Vec::new();
+        let in_stream = self.calls_refused.clone();
         for exe in self.call_listeners.left_out() {
             if self.calls_stayed.iter().any(|stayed| stayed == exe) {
                 continue;
@@ -2102,7 +2113,7 @@ impl<D: Driver> Controller<D> {
             let Some((endpoints, store)) = self.app_output.as_mut() else {
                 // The driver skips the streams it already moved.
                 self.driver
-                    .target_streams(&pids(exe), Some(original.as_str()));
+                    .target_streams(&pids(exe), Some(target.as_str()));
                 continue;
             };
             // Windows refuses an app with no audio session, so the pin
@@ -2111,21 +2122,41 @@ impl<D: Driver> Controller<D> {
                 .into_iter()
                 .find(|process| sessions.contains(&process.pid));
             if let Some(process) = process
-                && !self.app_redirect.pinned_to(exe, &original)
+                && !self.app_redirect.pinned_to(exe, &target)
             {
-                lines.extend(self.app_redirect.pin(
+                let said = self.app_redirect.pin(
                     endpoints.as_mut(),
                     store.as_mut(),
-                    &original,
+                    &target,
                     std::slice::from_ref(&process),
-                ));
-                if self.app_redirect.pinned(exe) {
+                );
+                if self.app_redirect.pinned_to(exe, &target) {
+                    lines.extend(said);
+                    self.calls_refused.retain(|refused| refused != exe);
                     acted.push(exe.to_owned());
+                } else {
+                    // Not stayed: the call is heard in the stream while the
+                    // pin is tried again at each poll (S510).
+                    if !self.calls_refused.iter().any(|refused| refused == exe) {
+                        lines.extend(said);
+                        lines.push(format!(
+                            "call: {exe}'s pin was refused, so it stays in the stream and the \
+                             pin is tried again at each poll"
+                        ));
+                        self.calls_refused.push(exe.to_owned());
+                    }
+                    refused.push(exe.to_owned());
                 }
             }
         }
         for exe in acted {
             self.call_listeners.acted(&exe, now);
+        }
+        for exe in refused {
+            self.call_listeners.refused(&exe);
+        }
+        if self.calls_refused != in_stream {
+            self.leave_out_of_capture(&self.left_out_pids(&table));
         }
         for line in lines {
             self.log.log(|| line);
@@ -2133,11 +2164,12 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The processes of the apps a call leaves out of the stream, without
-    /// those that stayed in it (S485).
+    /// those that stayed in it (S485) or whose pin is refused (S510).
     fn left_out_pids(&self, table: &ProcessTable) -> Vec<u32> {
         self.call_listeners
             .left_out()
             .filter(|exe| !self.calls_stayed.iter().any(|stayed| stayed == exe))
+            .filter(|exe| !self.calls_refused.iter().any(|refused| refused == exe))
             .flat_map(|exe| table.running(exe))
             .collect()
     }

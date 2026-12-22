@@ -103,6 +103,14 @@ pub trait DefaultEndpoints: Send {
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String>;
     /// The active render endpoints.
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String>;
+    /// Where a call goes once the recorded default left `listed`: the
+    /// endpoint holding Windows' communications role (S509).
+    fn call_output(&mut self, listed: &[Candidate]) -> Option<String> {
+        listed
+            .iter()
+            .find(|candidate| candidate.communications)
+            .map(|candidate| candidate.id.clone())
+    }
 }
 
 /// Where the restore record lives: the settings file.
@@ -519,6 +527,26 @@ impl DefaultSwitch {
         }
     }
 
+    /// Where an app left out for a call is pinned (S486, S509, S511): the
+    /// recorded default while it is active, else the endpoints' call output
+    /// unless that is the silent endpoint, else what a restore would take.
+    pub fn call_target(&self, endpoints: &mut dyn DefaultEndpoints) -> Option<String> {
+        let record = self.record()?;
+        let Ok(listed) = endpoints.endpoints() else {
+            return Some(record.console.clone());
+        };
+        if listed
+            .iter()
+            .any(|candidate| candidate.id == record.console)
+        {
+            return Some(record.console.clone());
+        }
+        endpoints
+            .call_output(&listed)
+            .filter(|id| *id != record.silent)
+            .or_else(|| reference(&listed))
+    }
+
     /// Sets each role still on the silent endpoint back to its recorded
     /// default (every role with `every_role`), the reference output (else
     /// the smallest real one) standing in for one that is no longer active,
@@ -532,17 +560,7 @@ impl DefaultSwitch {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let listed = endpoints.endpoints().ok();
-        let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
-            listed.as_ref().and_then(|listed| {
-                listed
-                    .iter()
-                    .filter(|candidate| kept(candidate.kind))
-                    .map(|candidate| candidate.id.clone())
-                    .min()
-            })
-        };
-        let reference = smallest(&|kind| kind == OutputKind::BuiltIn)
-            .or_else(|| smallest(&|kind| kind != OutputKind::Virtual));
+        let reference = listed.as_deref().and_then(reference);
         let mut failed = false;
         for role in ROLES {
             if !every_role {
@@ -603,6 +621,20 @@ impl DefaultSwitch {
         }
         lines
     }
+}
+
+/// The output a restore takes for a recorded default no longer active: the
+/// smallest built-in one, else the smallest real one.
+fn reference(listed: &[Candidate]) -> Option<String> {
+    let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
+        listed
+            .iter()
+            .filter(|candidate| kept(candidate.kind))
+            .map(|candidate| candidate.id.clone())
+            .min()
+    };
+    smallest(&|kind| kind == OutputKind::BuiltIn)
+        .or_else(|| smallest(&|kind| kind != OutputKind::Virtual))
 }
 
 #[cfg(test)]
@@ -833,6 +865,23 @@ pub(crate) mod tests {
         assert_eq!(*calls.borrow(), ["write record".to_owned()]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
+    }
+
+    // covers: S509
+    #[test]
+    fn a_call_goes_to_the_communications_output_once_the_original_left() {
+        let (_, mut fake, mut store) = world();
+        let switch = switched(&mut fake, &mut store);
+        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(SPEAKERS));
+        fake.endpoints.retain(|endpoint| endpoint.id != SPEAKERS);
+        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(HEADSET));
+        fake.endpoints.push(candidate(PHONE, OutputKind::Bluetooth));
+        fake.endpoints[2].communications = true;
+        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(PHONE));
+        // A role on the silent endpoint names no output for the call.
+        fake.endpoints[2].communications = false;
+        fake.endpoints[1].communications = true;
+        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(HEADSET));
     }
 
     // covers: S469
