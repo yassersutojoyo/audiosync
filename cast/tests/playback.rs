@@ -509,7 +509,8 @@ fn a_dead_channel_reconnects_and_reuses_or_relaunches_the_app() {
     assert!(device.wait_for_count("GET_STATUS", 3, Duration::from_secs(2)));
     let statuses = device.payloads(NS_MEDIA, "GET_STATUS");
     assert_eq!(statuses.len(), 1, "media GET_STATUS after the reconnect");
-    assert_eq!(statuses[0]["mediaSessionId"], 1);
+    // Naming our own session would hide another sender's (C81).
+    assert_eq!(statuses[0].get("mediaSessionId"), None, "asks for all");
     let connects: Vec<String> = device
         .received()
         .into_iter()
