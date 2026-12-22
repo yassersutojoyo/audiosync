@@ -291,6 +291,8 @@ impl Graph {
 
     /// Forgets a global; true when it was an output or input.
     pub fn remove(&mut self, id: u32) -> bool {
+        // PipeWire gives a freed ID to the next stream, which wakes the check anew.
+        self.recording.remove(&id);
         self.ports.remove(&id);
         self.links.remove(&id);
         self.clients.remove(&id);
@@ -1935,6 +1937,19 @@ mod tests {
         assert!(!graph.take_new_recording(), "one wake per stream");
         graph.nodes.get_mut(&30).unwrap().running = false;
         assert!(!started(&mut graph, 25), "nothing is recorded");
+    }
+
+    // PipeWire gives a freed node ID to the next node.
+    // covers: S487, S514
+    #[test]
+    fn a_stream_that_takes_over_a_gone_ones_id_wakes_the_check() {
+        let voice = || props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
+        let (mut graph, _) = recording("call");
+        graph.add(24, Kind::Node, voice());
+        assert!(graph.take_new_recording());
+        graph.remove(24);
+        graph.add(24, Kind::Node, voice());
+        assert!(graph.take_new_recording());
     }
 
     // covers: S487
