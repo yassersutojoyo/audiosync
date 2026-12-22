@@ -1285,7 +1285,10 @@ impl<D: Driver> Controller<D> {
                     self.let_go(&id, true);
                 }
                 TakeoverReport::NoEvidence => {
-                    actions.extend(self.on_demand.no_evidence(&id, &member, now));
+                    let partner_plays = (self.airplay.as_ref())
+                        .is_some_and(|airplay| airplay.partner_plays(&id, &member));
+                    let action = self.on_demand.no_evidence(&id, &member, partner_plays, now);
+                    actions.extend(action);
                 }
             }
         }

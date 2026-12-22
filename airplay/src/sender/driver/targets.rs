@@ -38,6 +38,10 @@ impl Driver {
         if self.stopping.is_some() {
             return;
         }
+        // A member out of view too, which joins later (P181).
+        for (key, ..) in &members {
+            self.taken.remove(key);
+        }
         let id = target.id.clone();
         if let Some(run) = self.driven.get_mut(&id) {
             for (key, options, counters) in &members {
@@ -167,7 +171,6 @@ impl Driver {
             }
             return;
         }
-        self.taken.remove(&key);
         self.insert_speaker(id, device, options, counters);
         self.start_session(&key, kind, now);
     }

@@ -860,6 +860,8 @@ pub struct AscAirPlay {
     /// The key of each receiver that closed, by its ID, for a retry of that
     /// member alone (P181).
     closed_keys: HashMap<String, DeviceKey>,
+    /// The receivers whose session plays, for a pair's partner (S482).
+    playing: HashSet<String>,
     /// The start of the window the policy takes next, and the largest
     /// peak handed over since.
     demand_fed: Option<Instant>,
@@ -1263,6 +1265,17 @@ impl AscAirPlay {
             }
             SenderEvent::Speaker { key, mut event } => {
                 let id = receiver_id(&key);
+                match &event {
+                    SpeakerEvent::State(SpeakerState::Playing) => {
+                        self.playing.insert(id.clone());
+                    }
+                    // The sender sends no state with a receiver's close (P249).
+                    SpeakerEvent::State(_)
+                    | SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) => {
+                        self.playing.remove(&id);
+                    }
+                    _ => {}
+                }
                 if let SpeakerEvent::Path(path) = event {
                     self.note_session_path(&id, Some(path));
                     return;
@@ -1988,7 +2001,9 @@ impl AscAirPlay {
                     self.let_go(row, true);
                 }
                 TakeoverReport::NoEvidence => {
-                    let action = self.on_demand.no_evidence(&row, &id, now);
+                    let mut members = self.added[&row].members.iter();
+                    let partner_plays = members.any(|m| *m != id && self.playing.contains(m));
+                    let action = self.on_demand.no_evidence(&row, &id, partner_plays, now);
                     self.carry_out(action.into_iter().collect());
                 }
             }
@@ -2874,6 +2889,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 on_demand: OnDemand::new(0.0),
                 taking_back: HashSet::new(),
                 closed_keys: HashMap::new(),
+                playing: HashSet::new(),
                 demand_fed: None,
                 demand_peak: 0.0,
             })),
@@ -12409,6 +12425,35 @@ mod tests {
             assert_eq!(
                 inside(handle).on_demand.status(&pair_id),
                 Some(on_demand::Status::Active)
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
+    }
+
+    // Left closes with no evidence while nothing plays, and one short sound
+    // follows inside its window: Left is started again only while Right plays
+    // that sound. With Right closed too, or dropped, the pair is let go.
+    // covers: P181, S482
+    #[test]
+    fn a_short_sound_starts_a_closed_member_again_only_while_its_partner_plays() {
+        let closed = SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver);
+        let dropped = SpeakerEvent::State(SpeakerState::Retrying { at: Instant::now() });
+        for right_event in [None, Some(closed), Some(dropped)] {
+            let (mut handle, pair_id, [left, right]) = pair_playing_music();
+            let mut at = inside(handle).created_at + Duration::from_secs(8);
+            feed_for(handle, &mut at, 10.0, 0.0);
+            take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+            if let Some(event) = right_event.clone() {
+                inside(handle).take_in(SenderEvent::Speaker { key: right, event });
+            }
+            feed_for(handle, &mut at, 0.3, 0.1);
+            take_over(handle, &left, TakeoverReport::NoEvidence);
+            let let_go = right_event.as_ref().map(|_| (pair_id, true));
+            assert_eq!(
+                demand_events(handle),
+                let_go.into_iter().collect::<Vec<_>>(),
+                "Right: {right_event:?}"
             );
             // SAFETY: destroyed once, by this thread.
             unsafe { asc_airplay_destroy(&mut handle) };
