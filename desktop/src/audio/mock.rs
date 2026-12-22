@@ -948,6 +948,9 @@ impl Driver for MockDriver {
             return;
         };
         for &pid in pids {
+            if let Some(log) = &self.capture_log {
+                log.borrow_mut().push(format!("point {pid} {sink:?}"));
+            }
             match sink {
                 Some(sink) => pointed.insert(pid, sink.to_owned()),
                 None => pointed.remove(&pid),
@@ -1243,7 +1246,8 @@ impl Controller<MockDriver> {
         backend
     }
 
-    /// Writes each capture start into `log`, next to other fakes' calls.
+    /// Writes each capture start and each stream pointed at an output into
+    /// `log`, next to other fakes' calls.
     pub fn log_captures_to(&mut self, log: &Arc<SyncRefCell<Vec<String>>>) {
         self.driver_mut().capture_log = Some(Arc::clone(log));
     }

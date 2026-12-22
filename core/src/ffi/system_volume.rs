@@ -92,6 +92,7 @@ pub struct AscMasterArrival {
     pub folded: bool,
     pub has_row: bool,
     pub row: f64,
+    pub fell_db: f64,
 }
 
 /// A volume for the host to write, when `writes`: slider position 0 when
@@ -218,6 +219,7 @@ fn arrival(from: AscMasterArrival) -> Option<Arrival> {
         lowest_db: from.lowest_db,
         folded: from.folded,
         row: from.has_row.then_some(from.row),
+        fell_db: from.fell_db,
     })
 }
 
@@ -261,6 +263,12 @@ pub extern "C" fn asc_master_position_db(position: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_for_gain(gain_db: f64) -> f64 {
     guard(0.0, || system_volume::master_for_gain(gain_db))
+}
+
+/// [`system_volume::turned_down`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_turned_down(began: AscMasterLevel, now: AscMasterLevel) -> f64 {
+    guard(0.0, || system_volume::turned_down(began.into(), now.into()))
 }
 
 /// [`Arrival::lower`]
@@ -309,6 +317,21 @@ pub extern "C" fn asc_master_settle(
                     Notice::Silent => MASTER_NOTICE_SILENT,
                 },
             })
+    })
+}
+
+/// [`Arrival::moved_row`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_moved_row(
+    from: AscMasterArrival,
+    row: f64,
+    last: AscMasterLevel,
+    now: AscMasterLevel,
+) -> f64 {
+    guard(row, || {
+        arrival(from).map_or(row, |arrival| {
+            arrival.moved_row(row, last.into(), now.into())
+        })
     })
 }
 
@@ -409,6 +432,7 @@ mod tests {
             folded: false,
             has_row: true,
             row: 60.0,
+            fell_db: 0.0,
         }
     }
 
@@ -497,6 +521,15 @@ mod tests {
         assert_eq!(asc_master_preset_row(fresh, false, level(0.0), 40.0), 40.0);
         let fresh = asc_master_settle(fresh, false, level(0.0));
         assert_eq!(fresh.offset, AscMasterOffset::default());
+
+        let fell_db = asc_master_turned_down(level(-5.33), level(-25.33));
+        assert_eq!(fell_db, -20.0);
+        let lower = AscMasterArrival {
+            fell_db,
+            ..update()
+        };
+        let lower = asc_master_settle(lower, true, level(-53.25));
+        assert!((lower.offset.k_db - settled.offset.k_db - fell_db).abs() < 1e-9);
     }
 
     // covers: S516
@@ -509,6 +542,11 @@ mod tests {
         assert!(settled.row > update().row);
         assert_eq!(row(update().row), settled.row);
         assert_eq!(row(0.0), 0.0);
+        let found = update().found;
+        let given = asc_master_settle(update(), true, found).row;
+        let moved = |row| asc_master_moved_row(update(), row, found, read_back);
+        assert_eq!(moved(given), settled.row);
+        assert!(moved(given / 2.0) > given / 2.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
             position: 0.0,

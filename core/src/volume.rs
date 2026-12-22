@@ -182,6 +182,21 @@ pub fn own_for_device_level(level: f64, zone_position: f64) -> Option<f64> {
     Some(level.clamp(MIN_POSITION, MAX_POSITION) / scale)
 }
 
+/// The own volume of a speaker heard at `heard`, 0 to 100, that joins a zone
+/// (S518): heard ÷ k, at most 100 and never a level louder than `heard`; in
+/// a zone at 0 it stays. In no zone that is `heard` itself.
+pub fn own_joining(heard: f64, zone_position: f64) -> f64 {
+    let Some(own) = own_for_device_level(heard, zone_position) else {
+        return heard;
+    };
+    let own = own.min(MAX_POSITION);
+    if device_level(own, zone_position) > heard {
+        own.next_down()
+    } else {
+        own
+    }
+}
+
 /// What a level set on the speaker itself and read back as `db` sets
 /// (S290): the device level D and the own volume D ÷ k, or `own_position`
 /// with k at 0. None when `db` isn't finite or neither the own volume nor

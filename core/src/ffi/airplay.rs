@@ -819,6 +819,10 @@ pub struct AscAirPlay {
     /// The receivers in `ending` whose pairing the host forgot since: what
     /// their cancelled pairing still reports pairs nothing.
     forgotten_while_ending: HashSet<String>,
+    /// The receivers whose pairing the host forgot since they were last
+    /// added: credentials the session under way then still reports are
+    /// dropped.
+    forgotten_since_add: HashSet<String>,
     /// The zone position, 0 to 100, of each speaker ID in a zone
     /// ([`asc_airplay_set_zone_volume`]); one not here is in no zone.
     zones: HashMap<String, f64>,
@@ -1058,6 +1062,18 @@ fn c_string(text: &str) -> CString {
 fn zone_in(zones: &HashMap<String, f64>, id: &str) -> f64 {
     zones.get(id).copied().unwrap_or(NO_ZONE_POSITION)
 }
+
+/// Stores zone position `zone` for speaker `id`; 100 is no zone.
+fn keep_zone(zones: &mut HashMap<String, f64>, id: &str, zone: f64) {
+    if zone == NO_ZONE_POSITION {
+        zones.remove(id);
+    } else {
+        zones.insert(id.to_owned(), zone);
+    }
+}
+
+/// Two device levels closer than this are one: only the arithmetic differs.
+const SAME_LEVEL: f64 = 1e-6;
 
 /// The volume an AirPlay speaker plays at for its own volume and its zone's
 /// (P118 leaves the mapping to the host; S249, S290), never the master's
@@ -1312,6 +1328,10 @@ impl AscAirPlay {
                     self.relist(&id);
                 }
                 if let SpeakerEvent::HomeKitPaired(credentials) = event {
+                    if self.forgotten_since_add.contains(&id) {
+                        self.sender.forget_homekit(&key);
+                        return;
+                    }
                     // When the file can't be written they last for this
                     // handle; the sender keeps them as well.
                     let _ = self.identity.insert(&id, credentials);
@@ -2873,6 +2893,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 pairing: HashMap::new(),
                 ending: HashMap::new(),
                 forgotten_while_ending: HashSet::new(),
+                forgotten_since_add: HashSet::new(),
                 zones: HashMap::new(),
                 master: 100.0,
                 hold_back: Duration::ZERO,
@@ -3146,7 +3167,10 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                     .members
                     .iter()
                     .map(|member| receiver_id(&member.key))
-                    .collect();
+                    .collect::<Vec<String>>();
+                for member in &members {
+                    airplay.forgotten_since_add.remove(member);
+                }
                 let counters =
                     airplay
                         .sender
@@ -3175,6 +3199,7 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                 return false;
             };
             let device = info.device.clone();
+            airplay.forgotten_since_add.remove(id);
             let position = sanitize_own(volume);
             let key = device.key.clone();
             let zone = zone_in(&airplay.zones, id);
@@ -3444,14 +3469,54 @@ pub unsafe extern "C" fn asc_airplay_set_zone_volume(
             if zone == zone_in(&airplay.zones, id) {
                 return true;
             }
-            if zone == NO_ZONE_POSITION {
-                airplay.zones.remove(id);
-            } else {
-                airplay.zones.insert(id.to_owned(), zone);
-            }
+            keep_zone(&mut airplay.zones, id, zone);
             if let Some(added) = airplay.added.get_mut(id) {
                 added.volume_set();
                 added.set_volume(&airplay.sender, speaker_volume(added.position, zone));
+            }
+            true
+        })
+    }
+}
+
+/// Sets the zone position of speaker `id` as [`asc_airplay_set_zone_volume`]
+/// does and its own position in the same step (S252, S518): live, it gets
+/// one level, the final one, and none when it has that level already. False,
+/// changing nothing, when the handle or `id` is null or a value isn't finite.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract; `id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_set_zone_and_own_volume(
+    airplay: *mut AscAirPlay,
+    id: *const c_char,
+    zone: f64,
+    own_position: f64,
+) -> bool {
+    // SAFETY: by the caller's contract null or a NUL-terminated string.
+    let Some(id) = (unsafe { host_text(id) }) else {
+        return false;
+    };
+    if !zone.is_finite() || !own_position.is_finite() {
+        return false;
+    }
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, false, |airplay| {
+            let zone = zone.clamp(0.0, 100.0);
+            keep_zone(&mut airplay.zones, id, zone);
+            if let Some(added) = airplay.added.get_mut(id) {
+                added.position = sanitize_own(own_position);
+                let volume = speaker_volume(added.position, zone);
+                let level = device_level_for_db(volume.wire_db()).unwrap_or(0.0);
+                if (level - added.level).abs() > SAME_LEVEL {
+                    added.volume_set();
+                    added.set_volume(&airplay.sender, volume);
+                    airplay.remote.forget(id);
+                }
             }
             true
         })
@@ -4617,6 +4682,7 @@ pub unsafe extern "C" fn asc_airplay_forget_pairing(
             if airplay.ending.contains_key(id) {
                 airplay.forgotten_while_ending.insert(id.to_owned());
             }
+            airplay.forgotten_since_add.insert(id.to_owned());
             // Also when it isn't paired, so a copy kept aside that holds it
             // goes; forgotten for this handle even when the file can't be
             // written.
@@ -6979,6 +7045,48 @@ mod tests {
                 expected,
                 "no zone: as before zones"
             );
+        }
+    }
+
+    // covers: S252, S518
+    #[test]
+    fn a_zone_and_an_own_volume_set_together_give_the_speaker_one_level() {
+        let mut handle = create_with(quiet);
+        let id = "02005E005368";
+        let c_id = c_string(id);
+        let key = DeviceKey::Id(DeviceId([0x02, 0, 0x5E, 0, 0x53, 0x68]));
+        // SAFETY: a live handle, used by this thread only; a C string.
+        let set = |zone, own| unsafe {
+            asc_airplay_set_zone_and_own_volume(handle, c_id.as_ptr(), zone, own)
+        };
+        assert!(set(0.0, 50.0), "before it is added");
+        add_for_volume(handle, id, key.clone(), 50.0);
+        // SAFETY: as above.
+        unsafe { asc_airplay_read_volumes(handle) };
+        report_volume(handle, &key, -6.0);
+        let level = || inside(handle).added[id].level;
+        assert!((level() - 80.0).abs() < 1e-9, "set on the speaker itself");
+        assert!(!just_sent(handle, id), "read, not sent");
+
+        assert!(set(100.0, 80.0));
+        assert!(!just_sent(handle, id), "out of the zone at that level");
+        assert!((level() - 80.0).abs() < 1e-9);
+        assert_eq!(inside(handle).added[id].position, 80.0);
+        assert!(!inside(handle).zones.contains_key(id));
+
+        assert!(set(50.0, 50.0));
+        assert!(just_sent(handle, id));
+        assert!((level() - 25.0).abs() < 1e-9, "{}", level());
+        assert!(!set(f64::NAN, 50.0) && !set(50.0, f64::NAN));
+        // SAFETY: a null ID is refused; the handle is destroyed once, by this thread.
+        unsafe {
+            assert!(!asc_airplay_set_zone_and_own_volume(
+                handle,
+                ptr::null(),
+                50.0,
+                50.0
+            ));
+            asc_airplay_destroy(&mut handle);
         }
     }
 
@@ -10547,6 +10655,40 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
         let (again, _) = IdentityStore::open(path);
         assert_eq!(again.get(id), None);
+    }
+
+    // covers: S223, S224
+    #[test]
+    fn credentials_a_session_reports_after_a_forget_are_dropped() {
+        let id = "02005E005334";
+        let mut handle = listing(vec![loopback_record(id, "Attic", closed_port())]);
+        let c_id = c_string(id);
+        inside(handle)
+            .identity
+            .insert(id, homekit_blob(6))
+            .expect("kept");
+        let late = |byte| SenderEvent::Speaker {
+            key: DeviceKey::Id(DeviceId([0x02, 0, 0x5E, 0, 0x53, 0x34])),
+            event: SpeakerEvent::HomeKitPaired(homekit_blob(byte)),
+        };
+        // SAFETY: a live handle, used by this thread only and destroyed
+        // once; a local C string.
+        unsafe {
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            assert_eq!(
+                asc_airplay_forget_pairing(handle, c_id.as_ptr()),
+                AIRPLAY_FORGET_FORGOTTEN
+            );
+            inside(handle).take_in(late(7));
+            assert_eq!(inside(handle).identity.get(id), None);
+            asc_airplay_remove_speaker(handle, c_id.as_ptr());
+
+            // Switched on again, it pairs for good.
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            inside(handle).take_in(late(8));
+            assert_eq!(inside(handle).identity.get(id), Some(&homekit_blob(8)));
+            asc_airplay_destroy(&mut handle);
+        }
     }
 
     // covers: S224

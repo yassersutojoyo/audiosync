@@ -249,3 +249,4 @@ S512 Linux host only: a Bluetooth headset's hands-free sink is listed under its 
 S513 Linux host only: the PipeWire output ending a stream that hands PipeWire no frame for 2 s while streaming; the desktop tests named in the clause check it.
 S514 host only (Mac, Linux): a microphone that opens wakes the host's check for calls; the core rule (S485) is unchanged.
 S515 host only (Mac, Windows, Linux): which speakers count as met, and the saved levels that wait for a late AirPlay sender.
+S517 Windows host only: a close request to the hidden window quits the app; the desktop tests named in the clause check it.
