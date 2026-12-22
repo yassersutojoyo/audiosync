@@ -962,6 +962,9 @@ impl Sender {
         self.command(Command::RemoveSpeaker(key.clone()));
     }
 
+    /// Starts a speaker again after its window ended with no evidence.
+    pub fn retry_closed(&self, _key: &DeviceKey) {}
+
     /// Pairs with an Apple TV that needs the legacy pairing (P46 to P54): on
     /// its own connection to the receiver's RAOP port, it is asked OPTIONS
     /// first (a receiver that can't take AirPlay 1 audio ends the pairing

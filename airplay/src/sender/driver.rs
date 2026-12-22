@@ -1792,18 +1792,21 @@ impl Driver {
         let (Some(key), Some(body)) = (self.info_probes.remove(&probe), body) else {
             return;
         };
-        let after_loss = (self.speakers.get(&key))
-            .filter(|speaker| speaker.evidence.is_none())
-            .and_then(|speaker| speaker.after_loss.clone());
+        let Some(speaker) = self.speakers.get(&key) else {
+            return;
+        };
+        let keys = speaker.device.group_keys().clone();
+        let after_loss = (speaker.after_loss.clone()).filter(|_| speaker.evidence.is_none());
         if let Some(gid) = after_loss {
-            let found = crate::takeover::info_evidence(&body, gid.as_deref(), &self.own_groups);
+            let own = &self.own_groups;
+            let found = crate::takeover::info_evidence(&body, &keys, gid.as_deref(), own);
             if let Some(group) = found {
                 self.taken_after_loss(&key, group, now);
             }
             return;
         }
         self.evidence_found(&key, |gid, own| {
-            crate::takeover::info_evidence(&body, gid, own)
+            crate::takeover::info_evidence(&body, &keys, gid, own)
         });
     }
 

@@ -11,6 +11,7 @@
 
 use std::time::Instant;
 
+use audiosync_airplay::discovery::Device;
 use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
 use audiosync_airplay::takeover::TakeoverReport;
 
@@ -45,7 +46,7 @@ fn pair_plays_again(one_poll: bool) -> bool {
     }
     assert!(backend.on_demand.playing());
 
-    let report = |device: &audiosync_airplay::discovery::Device, report| {
+    let report = |device: &Device, report| {
         fake.push(SenderEvent::Speaker {
             key: device.key.clone(),
             event: SpeakerEvent::Takeover(report),
@@ -87,4 +88,144 @@ fn a_pair_closed_while_playing_is_retried_after_both_members_report_no_evidence(
         pair_plays_again(false),
         "a poll between the two reports: the pair is let go for good while Active"
     );
+}
+
+// One member's receiver closes (a HomePod restarts) while its partner plays
+// on: only the closed member is started again (P181, P249, S482).
+// covers: P181, P249, S482
+#[test]
+fn a_pair_member_that_plays_on_is_left_alone_when_its_partner_is_retried() {
+    let mut backend = MockBackend::empty();
+    let fake = FakeAirPlay::new();
+    fake.set_airplay2(true);
+    backend.set_airplay(fake.link(), None);
+    let (pair, left, right) = stereo_pair();
+    let id = pair.id.to_string();
+    fake.appear_in(&left, &pair);
+    fake.appear_in(&right, &pair);
+    fake.target(&pair);
+    backend.poll();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    fake.state(&left, SpeakerState::Playing);
+    fake.state(&right, SpeakerState::Playing);
+    backend.poll();
+
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..60).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    assert!(backend.on_demand.playing());
+    fake.take_calls();
+
+    for report in [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence] {
+        fake.push(SenderEvent::Speaker {
+            key: left.key.clone(),
+            event: SpeakerEvent::Takeover(report),
+        });
+        backend.poll();
+    }
+    backend.poll();
+    assert_eq!(backend.on_demand.status(&id), Some(Status::Active));
+
+    let calls = fake.take_calls();
+    assert!(!calls.is_empty(), "the closed member is started again");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::RemoveTarget(removed) if *removed == id)),
+        "the member that never dropped is torn down with the pair: {calls:?}"
+    );
+}
+
+/// A stereo pair playing music for 6 s, its calls so far forgotten: the
+/// backend, its sender, the pair's ID and its members.
+fn playing_pair() -> (MockBackend, FakeAirPlay, String, [Device; 2]) {
+    let mut backend = MockBackend::empty();
+    let fake = FakeAirPlay::new();
+    fake.set_airplay2(true);
+    backend.set_airplay(fake.link(), None);
+    let (pair, left, right) = stereo_pair();
+    let id = pair.id.to_string();
+    fake.appear_in(&left, &pair);
+    fake.appear_in(&right, &pair);
+    fake.target(&pair);
+    backend.poll();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    fake.state(&left, SpeakerState::Playing);
+    fake.state(&right, SpeakerState::Playing);
+    backend.poll();
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..60).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    assert!(backend.on_demand.playing());
+    fake.take_calls();
+    (backend, fake, id, [left, right])
+}
+
+/// `device` reports `report`, taken in by a poll of its own.
+fn reported(
+    backend: &mut MockBackend,
+    fake: &FakeAirPlay,
+    device: &Device,
+    report: TakeoverReport,
+) {
+    fake.push(SenderEvent::Speaker {
+        key: device.key.clone(),
+        event: SpeakerEvent::Takeover(report),
+    });
+    backend.poll();
+}
+
+// Right's receiver closes while Left's window still runs: Left's end starts
+// Left, and Right is not started inside its own window.
+// covers: P181, P249, S482
+#[test]
+fn a_pair_member_in_its_own_window_is_not_started_with_its_partner() {
+    let (mut backend, fake, pair, [left, right]) = playing_pair();
+    for device in [&left, &right] {
+        reported(
+            &mut backend,
+            &fake,
+            device,
+            TakeoverReport::ClosedByReceiver,
+        );
+    }
+    reported(&mut backend, &fake, &left, TakeoverReport::NoEvidence);
+    backend.poll();
+    let calls = fake.take_calls();
+    assert!(
+        !calls.iter().any(|call| matches!(
+            call,
+            Call::AddTarget { id, .. } | Call::RemoveTarget(id) if *id == pair
+        )),
+        "the pair starts whole, Right inside its window: {calls:?}"
+    );
+}
+
+// Another sender took one member: to the user the pair is one speaker, so it
+// is let go whole and waits for sound.
+// covers: P181, S482
+#[test]
+fn a_pair_with_one_member_taken_yields_as_a_whole() {
+    let (mut backend, fake, pair, [left, _]) = playing_pair();
+    reported(
+        &mut backend,
+        &fake,
+        &left,
+        TakeoverReport::Taken { group: None },
+    );
+    let calls = fake.take_calls();
+    assert!(
+        calls.contains(&Call::RemoveTarget(pair.clone())),
+        "{calls:?}"
+    );
+    assert!(matches!(
+        backend.on_demand.status(&pair),
+        Some(Status::Waiting { .. })
+    ));
 }

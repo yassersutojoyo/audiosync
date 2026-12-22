@@ -5,7 +5,9 @@
 //! network (P215). The sender's own
 //! backoff is the airplay crate's (P142).
 //!
-//! Plain data in and out; the Mac host keeps its own copy in Swift for now.
+//! Plain data in and out; the Mac host keeps its own copy in Swift for now,
+//! except whether a speaker stays on after an error, which it reads from
+//! the error event (S222).
 
 use audiosync_airplay::error::ErrorKind;
 
@@ -220,9 +222,14 @@ pub fn stays_in_sender(streaming: bool, on: bool, let_go: bool) -> bool {
     streaming && on && !let_go
 }
 
-/// Whether a speaker stays on after an error the sender reported.
-pub fn stays_on_after(_kind: ErrorKind, retry_given: bool) -> bool {
-    retry_given
+/// Whether a speaker stays on after an error the sender reported, with
+/// `retry_given` when the sender named a time for its next try: only while
+/// that try can end in playing without the user (S222). Off otherwise, with
+/// the error's reason.
+pub fn stays_on_after(kind: ErrorKind, retry_given: bool) -> bool {
+    // The sender retries a cancelled PIN pairing, but the retry asks for
+    // the code again.
+    retry_given && kind != ErrorKind::PairingCancelled
 }
 
 #[cfg(test)]

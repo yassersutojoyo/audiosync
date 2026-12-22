@@ -2076,6 +2076,38 @@ fn a_speaker_the_host_added_on_its_own_stays_the_hosts() {
     sender.shutdown();
 }
 
+// A stereo pair made an Apple TV's default output while it plays is listed as
+// that home theater group too: the host wants the group, then drops the pair.
+// covers: P177, P181
+#[test]
+fn a_target_plays_its_members_once_another_target_lets_them_go() {
+    let _serial = serial();
+    let a = NetReceiver::start(Behavior::default());
+    let b = NetReceiver::start(Behavior::default());
+    let (sender, _host) = start(false);
+    let mut events = Events::default();
+    let (da, db) = (a.device(1, PCM_TXT), b.device(2, PCM_TXT));
+    let target = |control| pair(vec![member(Some(&da), 1), member(Some(&db), 2)], control);
+    let stereo = target(None);
+    let id = stereo.id.clone();
+    sender.add_target(stereo, options(), |_, _| {});
+    for key in [&da.key, &db.key] {
+        assert!(playing(&mut events, &sender, key, 1));
+    }
+
+    let theater = target(Some(DeviceKey::Id(device_id(9))));
+    sender.add_target(theater, options(), |_, _| {});
+    sender.remove_target(&id);
+    for key in [&da.key, &db.key] {
+        assert!(
+            playing(&mut events, &sender, key, 2),
+            "the group the host wants stays silent: {:?}",
+            events.of(key)
+        );
+    }
+    sender.shutdown();
+}
+
 fn closed_port() -> u16 {
     TcpListener::bind("127.0.0.1:0")
         .and_then(|socket| socket.local_addr())

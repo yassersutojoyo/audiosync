@@ -106,6 +106,7 @@ use crate::airplay2_identity::IdentityStore;
 use crate::airplay2_timing::{self, TimingStore};
 use crate::fade::InputFade;
 use crate::policy::Seconds;
+use crate::policy::airplay_reconnect::stays_on_after;
 use crate::policy::airplay_standby::Outcome;
 use crate::policy::airplay_volume::{
     MAC, Reads, kept_volume, refuses_reads, slider_held, within_echo_window,
@@ -529,7 +530,8 @@ pub struct AscAirPlayEvent {
     /// With `AIRPLAY_ERROR_UNSUPPORTED`, its `AIRPLAY_REASON_*`.
     pub unsupported: i32,
     /// Milliseconds until the next session of a retrying speaker, or of the
-    /// speaker an error event names; -1 when the user must act (P142).
+    /// speaker an error event names; -1 when the user must act (P142), and
+    /// for an error whose retry can't play without the user (S222).
     pub retry_ms: i64,
     /// A latency event's L + d_s, or a timeline event's L, in ms (P113).
     pub latency_ms: f64,
@@ -1943,6 +1945,7 @@ impl AscAirPlay {
             match action {
                 on_demand::Action::Release(id) => self.let_go(id, true),
                 on_demand::Action::Start(id) => self.let_go(id, false),
+                on_demand::Action::Retry(_) => {}
             }
         }
     }
@@ -1963,7 +1966,7 @@ impl AscAirPlay {
                 self.let_go(owner, true);
             }
             TakeoverReport::NoEvidence => {
-                let action = self.on_demand.no_evidence(&owner, now);
+                let action = self.on_demand.no_evidence(&owner, &id.to_owned(), now);
                 self.carry_out(action.into_iter().collect());
             }
         }
@@ -2320,7 +2323,10 @@ impl AscAirPlay {
                 event.kind = AIRPLAY_EVENT_ERROR;
                 event.standby = standby_outcome_code(Outcome::of_error(&error));
                 (event.error, event.unsupported) = error_code(reason);
-                event.retry_ms = retry_at.map_or(-1, millis_until);
+                // -1 turns the speaker off on the Mac (S222).
+                event.retry_ms = retry_at
+                    .filter(|_| stays_on_after(error.kind, true))
+                    .map_or(-1, millis_until);
                 (id, error.to_string())
             }
             Pending::Volume(id, position, level) => {
@@ -12312,6 +12318,75 @@ mod tests {
             inside(handle).on_demand.status(&pair_id),
             Some(on_demand::Status::Active)
         );
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// A handle with a stereo pair added and playing music, its ID and the
+    /// keys of its members.
+    fn pair_playing_music() -> (*mut AscAirPlay, String, [DeviceKey; 2]) {
+        let handle = create_with(quiet);
+        let (left, right) = (pair_member(0x1C, "0x2004"), pair_member(0x1D, "0x4"));
+        let found = audiosync_airplay::targets::find_targets([&left, &right]);
+        let pair = found.first().cloned().expect("a pair");
+        let pair_id = pair.id.to_string();
+        inside(handle).airplay2 = true;
+        inside(handle).take_in(SenderEvent::Receiver(ReceiverEvent::Target(
+            TargetChange::Updated(Box::new(pair)),
+        )));
+        let c_id = c_string(&pair_id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        assert!(unsafe { asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0) });
+        let mut at = inside(handle).created_at;
+        feed_for(handle, &mut at, 8.0, 0.1);
+        let members = [left.key, right.key];
+        for key in &members {
+            inside(handle).take_in(SenderEvent::Speaker {
+                key: key.clone(),
+                event: SpeakerEvent::State(SpeakerState::Playing),
+            });
+        }
+        (handle, pair_id, members)
+    }
+
+    fn take_over(handle: *mut AscAirPlay, key: &DeviceKey, report: TakeoverReport) {
+        inside(handle).take_in(SenderEvent::Speaker {
+            key: key.clone(),
+            event: SpeakerEvent::Takeover(report),
+        });
+    }
+
+    // A take-back makes the Mac app end every session of the pair and start
+    // it again, so one member's close must never lead to one: its partner
+    // plays on, or waits out a window of its own.
+    // covers: P181, P249, S482
+    #[test]
+    fn a_pair_member_retried_after_its_close_never_restarts_the_pair() {
+        for partner_closes in [false, true] {
+            let (mut handle, pair_id, [left, right]) = pair_playing_music();
+            take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+            if partner_closes {
+                take_over(handle, &right, TakeoverReport::ClosedByReceiver);
+            }
+            take_over(handle, &left, TakeoverReport::NoEvidence);
+            assert_eq!(demand_events(handle), [], "partner {partner_closes}");
+            assert_eq!(
+                inside(handle).on_demand.status(&pair_id),
+                Some(on_demand::Status::Active)
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
+    }
+
+    // Another sender took one member: to the user the pair is one speaker,
+    // so the app is asked to let all of it go.
+    // covers: P181, S482
+    #[test]
+    fn a_pair_with_one_member_taken_yields_as_a_whole() {
+        let (mut handle, pair_id, [left, _]) = pair_playing_music();
+        take_over(handle, &left, TakeoverReport::Taken { group: None });
+        assert_eq!(demand_events(handle), [(pair_id, true)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }
