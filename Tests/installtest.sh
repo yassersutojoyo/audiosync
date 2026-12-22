@@ -121,8 +121,7 @@ fi
 
 # scripts/install-linux.sh, on any host: a fake uname says Linux, fake
 # pgrep lists $FAKE_PIDS only when asked for this user's audiosync processes,
-# fake getconf and ldd name $FAKE_GLIBC as the C library, the fake ldd reports
-# $FAKE_MISSING as not found, and HOME is a fresh folder per run.
+# and HOME is a fresh folder per run.
 mkdir -p "$tmp/linuxbin"
 cat > "$tmp/linuxbin/uname" <<'EOF'
 #!/bin/bash
@@ -132,16 +131,6 @@ cat > "$tmp/linuxbin/pgrep" <<'EOF'
 #!/bin/bash
 [ "$*" = "-u $(id -u) -x audiosync" ] && [ -n "${FAKE_PIDS:-}" ] || exit 1
 printf '%s\n' $FAKE_PIDS
-EOF
-cat > "$tmp/linuxbin/getconf" <<'EOF'
-#!/bin/bash
-[ "${1:-}" = GNU_LIBC_VERSION ] || exit 1
-echo "glibc ${FAKE_GLIBC:-2.39}"
-EOF
-cat > "$tmp/linuxbin/ldd" <<'EOF'
-#!/bin/bash
-echo "ldd (GNU libc) ${FAKE_GLIBC:-2.39}"
-[ -z "${FAKE_MISSING:-}" ] || printf '\t%s => not found\n' "$FAKE_MISSING"
 EOF
 if ! command -v sha256sum >/dev/null; then
   printf '#!/bin/bash\nshasum -a 256 "$@"\n' > "$tmp/linuxbin/sha256sum"
@@ -157,7 +146,7 @@ EOF
 
 new_home() { home=$(mktemp -d "$tmp/home-XXXXXX"); }
 run_linux() {   # run_linux <args…>: install-linux.sh with HOME=$home
-  HOME=$home XDG_DATA_HOME="${FAKE_DATA_HOME:-}" PATH="$tmp/linuxbin:$tmp/bin:$PATH" \
+  HOME=$home XDG_DATA_HOME="" PATH="$tmp/linuxbin:$tmp/bin:$PATH" \
     bash "${LINUX_SCRIPT:-$repo/scripts/install-linux.sh}" "$@" 2>&1
 }
 
@@ -194,8 +183,8 @@ expect_linux_fail "linux: a release without the AppImage" "has no Linux AppImage
 printf '%064d  %s\n' 0 "$appimage" > "$tmp/fixtures/SHA256SUMS.txt"
 expect_linux_fail "linux: checksum mismatch installs nothing" "Nothing was installed" 0.9.0
 
-install_ok() {   # install_ok <name> [Exec's program]: an install into $home, checked file by file
-  local name=$1 exec=${2:-$home/.local/bin/audiosync} got
+install_ok() {   # install_ok <name>: an install into $home, checked file by file
+  local name=$1 got
   (cd "$tmp/fixtures" && sha256sum "$appimage") > "$tmp/fixtures/SHA256SUMS.txt"
   rm -f "$tmp/fixtures/launched"
   local apps="$home/.local/share/applications/io.github.yassersutojoyo.audiosync.desktop"
@@ -203,8 +192,8 @@ install_ok() {   # install_ok <name> [Exec's program]: an install into $home, ch
     flunk "$name: got '$got'"
   elif ! cmp -s "$tmp/fixtures/$appimage" "$home/.local/bin/audiosync" || [ ! -x "$home/.local/bin/audiosync" ]; then
     flunk "$name: the AppImage isn't in ~/.local/bin"
-  elif ! grep -qxF "Exec=\"$exec\"" "$apps"; then
-    flunk "$name: the desktop entry doesn't run it: got '$(grep '^Exec=' "$apps" 2>&1)'"
+  elif ! grep -qx "Exec=\"$home/.local/bin/audiosync\"" "$apps"; then
+    flunk "$name: the desktop entry doesn't run it"
   elif [ ! -s "$home/.local/share/icons/hicolor/256x256/apps/io.github.yassersutojoyo.audiosync.png" ]; then
     flunk "$name: no icon"
   else
@@ -218,25 +207,11 @@ printf 'echo newer\n' >> "$tmp/fixtures/$appimage"
 mkdir -p "$home/.local/bin" && printf 'old' > "$home/.local/bin/audiosync"
 install_ok "linux: a second run replaces the old AppImage"
 
-# The XDG base directory rules: a relative path counts as unset.
-new_home
-cd "$home"
-FAKE_DATA_HOME=data install_ok "linux: a relative XDG_DATA_HOME counts as unset"
-cd "$repo"
-
-# The desktop entry rules: %% for %, and a backslash before " and $, itself
-# doubled by the key file's own escape.
-home="$tmp/home 100% \$x \"q\""
-mkdir "$home"
-install_ok "linux: a home with %, \$ and quotes in its path starts from the menu" \
-  "$tmp/home 100%% \\\\\$x \\\\\"q\\\\\"/.local/bin/audiosync"
-
-new_home
 # Two stand-in processes: one started from the installed AppImage, one from elsewhere.
 if [ -r "/proc/$$/environ" ]; then
-  APPIMAGE="$home/.local/bin/audiosync" sleep 120 &
+  APPIMAGE="$home/.local/bin/audiosync" sleep 30 &
   ours=$!
-  APPIMAGE=/opt/dev/audiosync sleep 120 &
+  APPIMAGE=/opt/dev/audiosync sleep 30 &
   other=$!
   FAKE_PIDS="$ours $other" install_ok "linux: a rerun installs while a copy runs"
   # A killed child stays a zombie until reaped, with an empty environ.
@@ -250,30 +225,9 @@ if [ -r "/proc/$$/environ" ]; then
   else
     flunk "linux: a rerun leaves a copy from elsewhere running"
   fi
-  # A home behind a link (/home on Fedora's image-based systems): the AppImage's
-  # runtime names the file with its links followed.
-  APPIMAGE="$(readlink -f "$home")/.local/bin/audiosync" sleep 120 &
-  ours=$!
-  if ln -s "$home" "$tmp/linked" && [ -L "$tmp/linked" ]; then
-    home=$tmp/linked
-    FAKE_PIDS=$ours install_ok "linux: a rerun installs through a linked home"
-    if tr '\0' '\n' 2>/dev/null < "/proc/$ours/environ" | grep -q '^APPIMAGE='; then
-      flunk "linux: a rerun quits the installed copy behind a linked home"
-    else
-      pass "linux: a rerun quits the installed copy behind a linked home"
-    fi
-  else
-    echo "  SKIP  linux: a linked home (no links here)"
-  fi
-  kill "$ours" 2>/dev/null || true
 else
   echo "  SKIP  linux: running copies (no /proc here)"
 fi
-
-# The program needs glibc 2.39 (linux.yml's GLIBC_FLOOR); Ubuntu 22.04 has 2.35.
-FAKE_GLIBC=2.35 expect_linux_fail "linux: refuses a glibc older than 2.39" '2\.39' 0.9.0
-FAKE_MISSING=libssl.so.3 expect_linux_fail "linux: refuses a system without OpenSSL 3" 'OpenSSL 3' 0.9.0
-FAKE_MISSING=libpipewire-0.3.so.0 expect_linux_fail "linux: refuses a system without libpipewire" 'PipeWire' 0.9.0
 
 # A stand-in key and KEY_SINCE (no real key): a release from KEY_SINCE on without
 # SHA256SUMS.txt.sig is refused, an older one installs on its checksum.

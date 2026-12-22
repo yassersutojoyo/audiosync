@@ -485,11 +485,11 @@ final class SystemMaster {
         afterSwap = nil
     }
 
-    /// Output `old` is listed under the new UID `new` (S384). It stays the last
-    /// default output under `old`: the new port's level isn't the user's (S506).
+    /// Output `old` is listed under the new UID `new` (S384).
     func moved(_ old: String, to new: String) {
         guard memory.folded.remove(old) != nil || memory.last?.output == old else { return }
         memory.folded.insert(new)
+        if memory.last?.output == old { memory.last?.output = new }
         if let level = memory.heard.removeValue(forKey: old) { memory.heard[new] = level }
         if let levels = memory.balances.removeValue(forKey: old) { memory.balances[new] = levels }
         host.save(memory)

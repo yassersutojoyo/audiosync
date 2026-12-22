@@ -59,24 +59,6 @@ struct Notice: Identifiable, Equatable {
     static func castUnauthenticated(_ device: String) -> String { "cast-unauthenticated:" + device }
     /// What Forget Pairing or Forget Password on an AirPlay speaker drops (S223).
     static func forgotten(airPlay id: String) -> [String] { [SpeakerKey.make(id: id, airplay: true)] }
-    /// The Google Cast sender stopped working with `speaker` on (S401).
-    static func castStopped(speaker: String, _ text: UIStrings) -> Notice {
-        Notice(subject: castSender, text: text.castSenderStopped(speaker: speaker), date: Date(),
-               shortName: text.castStoppedNoticeName)
-    }
-    /// The warnings in `list` that a Google Cast speaker plays without having
-    /// proved it's genuine, done now that `device` is the one on (C131).
-    static func castWarningsDone(in list: NoticeList, on device: String?) -> [String] {
-        list.items.map(\.subject).filter {
-            $0.hasPrefix(castUnauthenticated("")) && $0 != device.map(castUnauthenticated)
-        }
-    }
-    /// The `start` notice in `list`, done once another source is picked (S163),
-    /// unless what it says holds for any source.
-    static func startDone(in list: NoticeList, _ text: UIStrings) -> [String] {
-        let stays = [text.chooseSpeakerBeforeStart, text.engineSetupFailed]
-        return list.items.filter { $0.subject == start && !stays.contains($0.text) }.map(\.subject)
-    }
     /// The subjects in `list` about a Google Cast speaker.
     static func castSubjects(in list: NoticeList) -> [String] {
         list.items.map(\.subject).filter {

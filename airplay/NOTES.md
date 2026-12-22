@@ -13,7 +13,6 @@ Where the spec leaves room, the readings below were chosen, each taking the clau
 - `discovery/resolve.rs`: a `Resolver` that assembles services from raw PTR, SRV, TXT and address records, for a browser that hands those over.
 - `rtsp.rs`: requests, responses, a parser for both directions, header helpers.
 - `sdp.rs`, `digest.rs`, `volume.rs`, `metadata.rs`: the ANNOUNCE body, RFC 2617, the volume text and the DMAP, artwork and progress bodies.
-- `encrypted.rs`: the encrypted form of AirPlay 1 (P59): the shared receiver key, the session's AES key and IV, the two SDP lines and the packet cipher.
 - `session.rs`: the AirPlay 1 session from OPTIONS to TEARDOWN, with the connect fallback of P17.
 - `error.rs`, `ids.rs`: the error kinds of P133 and the random identifiers of P5 (the SSRC of P78 among them).
 
@@ -262,16 +261,14 @@ Tests: `tests/ap2_session.rs` against the sans-I/O fake receiver of `tests/commo
 | sha1, sha2 | 0.11.0, 0.11.0 | MIT OR Apache-2.0 | SHA-1 for SRP (P50), SHA-512 for the pairing keys (P53, P56) (RustCrypto), without default features |
 | aes, aes-gcm, ctr | 0.9.2, 0.11.1, 0.10.1 | MIT OR Apache-2.0 | AES-128, GCM with a 16-byte nonce (P53), CTR (P56) (RustCrypto); aes-gcm without its default features (no allocation helpers, no OS random source) |
 | aead, cipher, ghash, polyval, universal-hash, inout, cpufeatures, cpubits, cmov, ctutils | 0.6.1, 0.5.2, 0.6.0, 0.7.3, 0.6.1, 0.2.4, 0.3.1, 0.1.1, 0.5.4, 0.4.2 | MIT OR Apache-2.0 | their dependencies |
-| crypto-bigint | 0.7.11 | Apache-2.0 OR MIT | constant-time 2048-bit modular arithmetic for SRP (RustCrypto), without default features |
+| crypto-bigint | 0.7.5 | Apache-2.0 OR MIT | constant-time 2048-bit modular arithmetic for SRP (RustCrypto), without default features |
 | num-traits, rand_core | 0.2.19, 0.10.1 | MIT OR Apache-2.0 | crypto-bigint's and the dalek crates' dependencies |
 | ed25519-dalek, x25519-dalek, curve25519-dalek | 3.0.0, 3.0.0, 5.0.0 | BSD-3-Clause | Ed25519 (RFC 8032) for a_pub and the verify signature, X25519 (RFC 7748) for pair-verify and /auth-setup; without default features, with `zeroize` (and `static_secrets` for x25519) |
 | ed25519, signature, subtle, fiat-crypto | 3.0.0, 3.0.0, 2.6.1, 0.3.0 | Apache-2.0 OR MIT, Apache-2.0 OR MIT, BSD-3-Clause, MIT OR Apache-2.0 OR BSD-1-Clause (taken under MIT) | the dalek crates' dependencies; `subtle` is also a direct one, for the constant-time comparison of M2 and of credentials |
 | curve25519-dalek-derive, proc-macro2, quote, syn, unicode-ident, rustc_version, semver, autocfg | 0.1.1, 1.0.107, 1.0.47, 2.0.119, 1.0.27, 0.4.1, 1.0.28, 1.5.1 | MIT/Apache-2.0; unicode-ident (MIT OR Apache-2.0) AND Unicode-3.0 | build time only: curve25519-dalek's backend macro and build script, num-traits' build script |
 | zeroize | 1.9.1 | Apache-2.0 OR MIT | wiping the pairing secrets |
 | plist | 1.8.0 | MIT | the binary property list bodies of the pairing (P47), without default features (no serde) |
-| base64, indexmap, equivalent, hashbrown, quick-xml, memchr, time, time-core, deranged, powerfmt, num-conv | 0.22.1, 2.14.2, 1.0.3, 0.17.1, 0.38.4, 2.8.3, 0.3.55, 0.1.9, 0.5.9, 0.2.1, 0.2.2 | MIT OR Apache-2.0, except quick-xml (MIT) and memchr (Unlicense OR MIT, taken under MIT) | plist's dependencies; `base64` is also a direct one, for the SDP lines of P59 |
-| rsa, cbc | 0.10.0, 0.2.1 | MIT OR Apache-2.0 | RSA-OAEP with SHA-1 and AES-CBC for the encrypted form of AirPlay 1 (P59) (RustCrypto), without default features; cbc with `zeroize` |
-| crypto-primes, const-oid | 0.7.2, 0.10.2 | Apache-2.0 OR MIT | rsa's dependencies |
+| base64, indexmap, equivalent, hashbrown, quick-xml, memchr, time, time-core, deranged, powerfmt, num-conv | 0.22.1, 2.14.2, 1.0.3, 0.17.1, 0.38.4, 2.8.3, 0.3.55, 0.1.9, 0.5.9, 0.2.1, 0.2.2 | MIT OR Apache-2.0, except quick-xml (MIT) and memchr (Unlicense OR MIT, taken under MIT) | plist's dependencies |
 | chacha20poly1305, hkdf | 0.11.0, 0.13.0 | Apache-2.0 OR MIT, MIT OR Apache-2.0 | ChaCha20-Poly1305 (RFC 8439) and HKDF-SHA-512 (RFC 5869) for the HomeKit pairing (P65, P66) (RustCrypto), without default features (no allocation helpers, no OS random source); chacha20poly1305 with `zeroize` |
 | chacha20, poly1305, hmac | 0.10.2, 0.9.1, 0.13.0 | MIT OR Apache-2.0 | their dependencies |
 

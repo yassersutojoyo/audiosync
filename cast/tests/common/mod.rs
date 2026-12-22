@@ -1201,7 +1201,7 @@ fn write(stream: &mut StreamOwned<ServerConnection, PeekedTcp>, message: &CastMe
 fn rsa_pkcs8() -> &'static [u8] {
     static KEY: OnceLock<Vec<u8>> = OnceLock::new();
     KEY.get_or_init(|| {
-        let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).expect("RSA key");
+        let key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).expect("RSA key");
         key.to_pkcs8_der().expect("PKCS#8").as_bytes().to_vec()
     })
 }
