@@ -1057,8 +1057,8 @@ pub trait AudioBackend {
     fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]);
 
     /// The level speaker `key`, on or off, is heard at through its zone, 0
-    /// to 100: the own volume that keeps it there in no zone (spec S521).
-    /// `None` when it isn't known here.
+    /// to 100, which it keeps in another zone or none (spec S521). `None`
+    /// when it isn't known here.
     fn level_heard(&self, key: &SpeakerKey) -> Option<f64>;
 
     /// The master volume slider position: the default output's own volume

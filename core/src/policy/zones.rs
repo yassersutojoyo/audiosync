@@ -35,6 +35,14 @@ pub fn zone_volume(stored: f64) -> f64 {
     }
 }
 
+/// A speaker an edit took from one zone, or none, to another or none (S521).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ZoneMove<'a> {
+    pub key: &'a str,
+    pub from: Option<&'a Zone>,
+    pub to: Option<&'a Zone>,
+}
+
 /// Every zone, in order, with each speaker key in at most one of them (S245).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Zones {
@@ -90,18 +98,20 @@ impl Zones {
             .find(|zone| zone.members.iter().any(|member| member == key))
     }
 
-    /// The speakers an edit took out of a zone since `before`, for none or
-    /// another one, each with the zone it left (S521).
-    pub fn left_since<'a>(&self, before: &'a Zones) -> Vec<(&'a str, &'a Zone)> {
-        let mut left = Vec::new();
-        for zone in &before.list {
-            for key in &zone.members {
-                if self.zone_of(key).is_none_or(|now| now.id != zone.id) {
-                    left.push((key.as_str(), zone));
-                }
-            }
-        }
-        left
+    /// The speakers an edit took from one zone or none to another or none
+    /// since `before` (S521).
+    pub fn moved_since<'a>(&'a self, before: &'a Zones) -> Vec<ZoneMove<'a>> {
+        let members = |zones: &'a Zones| zones.list.iter().flat_map(|zone| &zone.members);
+        let joined = members(self).filter(|key| before.zone_of(key).is_none());
+        members(before)
+            .chain(joined)
+            .map(|key| ZoneMove {
+                key,
+                from: before.zone_of(key),
+                to: self.zone_of(key),
+            })
+            .filter(|moved| moved.from.map(|zone| &zone.id) != moved.to.map(|zone| &zone.id))
+            .collect()
     }
 
     /// The name member `key` was last listed under (S286), kept by the zone

@@ -934,6 +934,14 @@ fn describe_reported(us: u64, sources: LatencySources) -> String {
     )
 }
 
+/// Whether `a` and `b` are one level: only the arithmetic differs.
+fn same_volume(a: Volume, b: Volume) -> bool {
+    match (a, b) {
+        (Volume::Db(a), Volume::Db(b)) => (a - b).abs() < 1e-9,
+        _ => a == b,
+    }
+}
+
 /// A volume as the debug log writes it.
 fn describe_volume(volume: Volume) -> String {
     match volume {
@@ -3104,7 +3112,7 @@ impl AirPlaySpeakers {
         for id in changed {
             let volume = self.volume_of(&id);
             if let Some(had) = had.get(&id) {
-                if *had == volume {
+                if same_volume(*had, volume) {
                     continue;
                 }
                 self.remote.forget(&id);
@@ -11405,6 +11413,15 @@ pub mod tests {
             fake.take_calls(),
             [Call::Volume(id.clone(), Volume::Db(-22.5))]
         );
+
+        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 7.0)]));
+        fake.take_calls();
+        // Through the zone it is 7 but for the last digit.
+        let own = (7.0_f64 / 0.3).next_down();
+        let zones = BTreeMap::from([(id.clone(), 30.0)]);
+        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), own)]));
+        let calls = fake.take_calls();
+        assert!(calls.is_empty(), "the level it has: {calls:?}");
     }
 
     // covers: S271, S291

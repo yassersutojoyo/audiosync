@@ -35,6 +35,11 @@ struct SpeakerZone: Codable, Equatable {
         zones.first { $0.members.contains(key) }?.memberNames?[key]
     }
 
+    /// The glyph member `key` was last listed with, kept by the zone that holds it (S286).
+    static func storedIcon(of key: String, in zones: [SpeakerZone]) -> String? {
+        zones.first { $0.members.contains(key) }?.memberIcons?[key]
+    }
+
     /// The name member `key` shows before the user's own: `listed`, the one
     /// it is listed under now, else the one its zone kept (S286), else empty.
     static func systemName(of key: String, listed: String, in zones: [SpeakerZone]) -> String {
@@ -222,15 +227,16 @@ enum ZoneEdit {
         offList ? removing(CastID.key(id), from: zones) : zones
     }
 
-    /// `key` after the members of zone `id`, with its kept name, out of the
+    /// `key` after the members of zone `id`, with its kept name and glyph, out of the
     /// zone that held it. Nothing changes for a zone that isn't there.
     static func moving(_ key: String, to id: String, in zones: [SpeakerZone]) -> [SpeakerZone] {
         guard zones.contains(where: { $0.id == id }) else { return zones }
-        let name = SpeakerZone.storedName(of: key, in: zones)
+        let names = [key: SpeakerZone.storedName(of: key, in: zones)].compactMapValues { $0 }
+        let icons = [key: SpeakerZone.storedIcon(of: key, in: zones)].compactMapValues { $0 }
         var out = removing(key, from: zones)
         if let index = out.firstIndex(where: { $0.id == id }) {
             out[index].members.append(key)
-            if let name { out = SpeakerZone.remembering([key: name], in: out) }
+            out = SpeakerZone.remembering(names, icons: icons, in: out)
         }
         return out
     }
@@ -253,15 +259,16 @@ enum ZoneEdit {
 
     /// `zones` with a new zone of `members` after them, at volume 100, named
     /// `name` cleaned as a speaker name is; each member leaves the zone that
-    /// held it, with its kept name.
+    /// held it, with its kept name and glyph.
     static func adding(id: String, name: String, members: [String], to zones: [SpeakerZone]) -> [SpeakerZone] {
         let names = members.reduce(into: [String: String]()) { $0[$1] = SpeakerZone.storedName(of: $1, in: zones) }
+        let icons = members.reduce(into: [String: String]()) { $0[$1] = SpeakerZone.storedIcon(of: $1, in: zones) }
         var out = zones
         for key in members { out = removing(key, from: out) }
         var seen = Set<String>()
         out.append(SpeakerZone(id: id, name: SpeakerNames.clean(name), members: members.filter { seen.insert($0).inserted },
                                volume: SpeakerZone.defaultVolume))
-        return SpeakerZone.remembering(names, in: out)
+        return SpeakerZone.remembering(names, icons: icons, in: out)
     }
 
     /// Use <target> Instead (S247): in zone `id`, `target` takes the place of

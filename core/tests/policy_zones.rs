@@ -547,40 +547,41 @@ fn migrating_twice_changes_nothing() {
 
 // covers: S521
 #[test]
-fn an_edit_tells_which_speakers_left_which_zone() {
+fn an_edit_tells_which_speakers_went_from_which_zone_to_which() {
     let before = Zones::from_stored([
         zone("z1", "Downstairs", &["lc:desk", "ap:kitchen"]),
         zone("z2", "Den", &["cc:den"]),
     ]);
-    let left = |edit: fn(&mut Zones)| -> Vec<String> {
+    let moved = |edit: fn(&mut Zones)| -> Vec<String> {
         let mut zones = before.clone();
         edit(&mut zones);
+        let id = |zone: Option<&Zone>| zone.map_or("none", |zone| zone.id.as_str()).to_owned();
         zones
-            .left_since(&before)
+            .moved_since(&before)
             .iter()
-            .map(|(key, zone)| format!("{key} left {}", zone.id))
+            .map(|moved| format!("{} {} to {}", moved.key, id(moved.from), id(moved.to)))
             .collect()
     };
     assert_eq!(
-        left(|zones| {
+        moved(|zones| {
             zones.remove_speaker("ap:kitchen");
         }),
-        ["ap:kitchen left z1"]
+        ["ap:kitchen z1 to none"]
     );
     assert_eq!(
-        left(|zones| {
+        moved(|zones| {
             zones.move_speaker("lc:desk", "z2");
+            zones.move_speaker("ap:study", "z1");
         }),
-        ["lc:desk left z1"]
+        ["lc:desk z1 to z2", "ap:study none to z1"]
     );
     assert_eq!(
-        left(|zones| {
+        moved(|zones| {
             zones.delete("z1");
         }),
-        ["lc:desk left z1", "ap:kitchen left z1"]
+        ["lc:desk z1 to none", "ap:kitchen z1 to none"]
     );
-    let stayed = left(|zones| {
-        zones.move_speaker("ap:study", "z2");
+    let stayed = moved(|zones| {
         zones.move_speaker("cc:den", "z2");
         zones.set_volume("z1", 5.0);
     });
