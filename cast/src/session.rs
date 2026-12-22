@@ -554,7 +554,7 @@ impl CastSession {
         let auth = config.auth.as_ref();
         let mut client = match &records {
             Some(records) => {
-                connect_retrying_with(|| records.get().group, &selected, auth, on_failure)?
+                connect_retrying_with(|| records.look_up(&selected), &selected, auth, on_failure)?
             }
             None => connect_retrying(&config.addresses, &selected, auth, on_failure)?,
         };
@@ -1694,7 +1694,7 @@ impl CastSession {
                 return Err(SessionEnd::Deselected);
             }
             let addresses = match &self.records {
-                Some(records) => records.get().group,
+                Some(records) => records.look_up(&self.selected),
                 None => self.addresses.clone(),
             };
             let known = self.last_volume.as_ref();

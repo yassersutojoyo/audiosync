@@ -170,6 +170,7 @@ impl MdnsBrowser {
                     }
                     return Some(BrowseEvent::Resolved(record));
                 }
+                // The daemon reports no rename; `report` tells one from a removal.
                 Some(BrowseEvent::Renamed { .. }) | None => {}
             }
         }
@@ -298,6 +299,11 @@ impl MdnsBrowser {
         self.query_due = true;
         self.ask_all = true;
     }
+
+    /// The device that is on: one that doesn't answer
+    /// [`MdnsBrowser::browse_again`] is not reported gone until it is off
+    /// (S352).
+    pub fn keep_listed(&mut self, _on: Option<DeviceId>) {}
 
     /// The event source is gone; nothing will ever arrive again.
     pub fn is_dead(&self) -> bool {

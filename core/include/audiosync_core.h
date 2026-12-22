@@ -2718,6 +2718,22 @@ void asc_cast_stop_discovery(AscCast *cast);
 bool asc_cast_add_device(AscCast *cast, const char *address);
 
 /*
+ * Says the device about to be added at `address`, in the form
+ * asc_cast_add_device takes, is the one a browse found to be `id` before a
+ * relaunch: another device that is at `address` by now is not taken for it.
+ * Returns false for a NULL or dead handle or a text that doesn't read.
+ */
+bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
+
+/*
+ * Says the device just added at `address`, in the form asc_cast_add_device
+ * takes, was typed as the host name `host`: each check of it and each
+ * connect of a session looks the name up again from then on. Returns false
+ * for a NULL or dead handle or a text that doesn't read.
+ */
+bool asc_cast_set_device_host(AscCast *cast, const char *address, const char *host);
+
+/*
  * Takes back a device added by address that no browse has found yet, by its
  * "manual:<ip:port>" ID; its gone change follows. Turn it off first. Returns
  * false for a NULL or dead handle, or an ID that names no such device: one a

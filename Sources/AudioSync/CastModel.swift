@@ -1607,7 +1607,8 @@ struct CastMemoryStore {
 
 /// A Google Cast device the user adds by address when multicast DNS is
 /// blocked (C18): an IPv4 address or a host name, and a port, 8009 when
-/// none is typed. A host name is looked up when the device is added.
+/// none is typed. A host name is looked up when the device is added, and
+/// again by the sender at every new connection.
 struct CastManualAddress: Hashable {
     static let defaultPort: UInt16 = 8009
 

@@ -2,13 +2,13 @@
 //! multicast DNS is blocked (spec C18): a host name or IPv4 address with an
 //! optional port, 8009 when none is given.
 
-use std::io;
-use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
 use audiosync_cast::discovery::DeviceId;
+use audiosync_cast::discovery::host_name::resolve;
 
 /// The port a single Cast device listens on (spec C14).
 pub const DEFAULT_PORT: u16 = 8009;
@@ -134,14 +134,6 @@ fn is_host_name(host: &str) -> bool {
         .next()
         .is_some_and(|last| last.bytes().all(|b| b.is_ascii_digit()));
     labels_ok && !last_numeric
-}
-
-/// Looks the host up, IPv4 only. It blocks, so it runs off the UI thread.
-pub fn resolve(host: &str, port: u16) -> io::Result<SocketAddr> {
-    (host, port)
-        .to_socket_addrs()?
-        .find(SocketAddr::is_ipv4)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no IPv4 address"))
 }
 
 /// Whether something answers at `address`: its host resolves and its port

@@ -14,6 +14,7 @@ use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::channel::new_volume_ask;
 use audiosync_cast::client::DeviceAuth;
 use audiosync_cast::device_keys::DeviceKeyBook;
+use audiosync_cast::discovery::{BrowseEvent, DeviceKey, DeviceList, ServiceRecord};
 use audiosync_cast::error::{ConnectError, EndReason, ReconnectPacer};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::media::{IdleReason, MediaError, Metadata, VolumeError};
@@ -954,6 +955,119 @@ fn a_device_that_moves_during_recovery_is_reconnected_at_its_new_address() {
     assert!(!moved.fetches().is_empty(), "the new address is served");
     session.stop();
     moved.join();
+}
+
+static NAMED: Mutex<Option<SocketAddr>> = Mutex::new(None);
+
+// covers: C18, C111
+#[test]
+fn a_device_typed_as_a_host_name_is_looked_up_again_at_every_connect() {
+    let device = FakeDevice::start(Behavior::default());
+    let moved = FakeDevice::start(Behavior::default());
+    // Nothing listens on port 1.
+    let typed = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut list = DeviceList::new();
+    list.add_manual(typed);
+    list.set_host_name(typed, "speaker.local", |_, _| {
+        Ok(NAMED.lock().unwrap().expect("set"))
+    });
+    *NAMED.lock().unwrap() = Some(device.address);
+    let key = DeviceKey::Manual(typed);
+    let records = GroupRecords::new(vec![typed]);
+    list.follow(key, &records);
+    let (writer, reader) = audio_ring(48_000);
+    let _feed = feed(writer, 9);
+    let config = SessionConfig {
+        addresses: vec![typed],
+        records: Some(records.clone()),
+        ..config(&device)
+    };
+    let selected = Arc::new(AtomicBool::new(true));
+    let mut session = CastSession::start(config, reader, selected, |error, _| {
+        panic!("went to the old address: {error}")
+    })
+    .expect("plays");
+    list.follow(key, &records);
+    let now_at = |list: &DeviceList, key| list.get(key).expect("listed").addresses.clone();
+    assert_eq!(now_at(&list, key), [device.address]);
+
+    let fullname = "A._googlecast._tcp.local.".to_owned();
+    list.set_in_session(key, true);
+    list.apply(BrowseEvent::Resolved(ServiceRecord {
+        fullname: fullname.clone(),
+        port: device.address.port(),
+        txt: vec![b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12".to_vec()],
+        addresses: vec![device.address.ip()],
+    }));
+    let key = list.entries()[0].key;
+    assert!(matches!(key, DeviceKey::Id(_)), "{key:?}");
+    list.follow(key, &records);
+    list.apply(BrowseEvent::Removed { fullname });
+    list.follow(key, &records);
+    *NAMED.lock().unwrap() = Some(typed);
+    device.join();
+    // The session reconnects until the name leads somewhere again.
+    let (named, new_address) = (records.clone(), moved.address);
+    let host = thread::spawn(move || {
+        for _ in 0..400 {
+            list.follow(key, &named);
+            if now_at(&list, key) == [typed] {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        let left = now_at(&list, key);
+        *NAMED.lock().unwrap() = Some(new_address);
+        (list, left)
+    });
+    run_until(&mut session, Duration::from_secs(20), |event| {
+        matches!(event, SessionEvent::Recovered { relaunched: true })
+    });
+    let (mut list, left) = host.join().expect("the host's side");
+    assert_eq!(
+        left,
+        [typed],
+        "not where it last connected, which its name has left"
+    );
+    list.follow(key, &records);
+    assert_eq!(now_at(&list, key), [moved.address]);
+    assert_eq!(moved.connection_count(), 1);
+    session.stop();
+    moved.join();
+}
+
+// covers: C18, C88
+#[test]
+fn a_deselect_never_waits_for_a_host_name() {
+    let typed = SocketAddr::from(([127, 0, 0, 1], 1));
+    let mut list = DeviceList::new();
+    list.add_manual(typed);
+    list.set_host_name(typed, "speaker.local", |_, _| {
+        thread::sleep(Duration::from_secs(30));
+        Err(std::io::ErrorKind::NotFound.into())
+    });
+    let records = GroupRecords::new(vec![typed]);
+    list.follow(DeviceKey::Manual(typed), &records);
+    let (_writer, reader) = audio_ring(48_000);
+    let config = SessionConfig {
+        addresses: vec![typed],
+        format: StreamFormat::wav(48_000).expect("rate"),
+        metadata: Metadata::default(),
+        artwork: None,
+        group: None,
+        records: Some(records),
+        fingerprints: None,
+        auth: None,
+    };
+    let selected = Arc::new(AtomicBool::new(true));
+    let deselect = Arc::clone(&selected);
+    thread::spawn(move || {
+        thread::sleep(Duration::from_millis(300));
+        deselect.store(false, Ordering::SeqCst);
+    });
+    let started = Instant::now();
+    assert!(CastSession::start(config, reader, selected, |_, _| {}).is_err());
+    assert!(started.elapsed() < Duration::from_secs(3));
 }
 
 // A record can name any address; only the channel's peer is the device.

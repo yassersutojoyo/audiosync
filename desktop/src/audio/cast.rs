@@ -44,6 +44,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioReader, AudioWriter, Codec, MasterGain, audio_ring};
+use audiosync_cast::discovery::host_name::{self, Resolver};
 use audiosync_cast::discovery::mdns::{DiscoveryError, MdnsBrowser};
 use audiosync_cast::discovery::reach::Reachability;
 use audiosync_cast::discovery::{
@@ -71,7 +72,7 @@ use super::backend::{
     CastStatus, ProductKind,
 };
 use super::capture::CONVERT_CHUNK;
-use super::cast_address::{self, CastAddress};
+use super::cast_address::CastAddress;
 use crate::debug_log::DebugLog;
 
 /// The ring between the capture and a Cast session: 2 s at the session
@@ -387,6 +388,8 @@ pub trait CastLink: Send {
     fn failed(&self) -> bool;
     /// Browses afresh, keeping the devices listed (S352).
     fn browse_again(&mut self);
+    /// The device that is on stays though it doesn't answer (S352).
+    fn keep_listed(&mut self, _on: Option<DeviceId>) {}
     /// Tears down whatever runs within C88's budget; the one call that
     /// waits. Returns whether it finished in time.
     fn shutdown(&mut self) -> bool;
@@ -550,9 +553,6 @@ const LOOKUP_RETRY: Duration = Duration::from_secs(30);
 /// 3 s after the start when refused and 18 s when the TCP connect times out (5 s).
 const FAILURES_BEFORE_OFF: u32 = 3;
 
-/// Looks a host name up, IPv4 only; it may block.
-type Resolver = fn(&str, u16) -> io::Result<SocketAddr>;
-
 /// A finished lookup: the address's text, and where it is.
 type Lookup = (String, io::Result<SocketAddr>);
 
@@ -709,7 +709,7 @@ impl CastSpeakers {
             pending: Vec::new(),
             manual: Vec::new(),
             lookups: mpsc::channel(),
-            resolver: cast_address::resolve,
+            resolver: host_name::resolve,
             #[cfg(not(test))]
             reach: Reachability::default(),
             // Unit tests never reach the network; one that needs an answer sets a probe.
@@ -907,6 +907,10 @@ impl CastSpeakers {
             let Some(socket) = manual.resolved else {
                 continue;
             };
+            if manual.address.socket_address().is_none() {
+                let host = manual.address.host();
+                self.list.set_host_name(socket, host, self.resolver);
+            }
             match self.list.add_manual(socket) {
                 ListEvent::Added(_) => self.pending.push(BackendEvent::CastChanged),
                 ListEvent::Updated(DeviceKey::Id(id)) if manual.found.is_none() => {
@@ -1287,13 +1291,8 @@ impl CastSpeakers {
         let (Some(records), Some(attempt)) = (&self.records, self.attempt) else {
             return;
         };
-        if let Some(reached) = records.get().reached {
-            let key = self.key_of(attempt.device);
-            self.list.remember_address(key, reached);
-        }
-        if let Some(entry) = self.entry(attempt.device) {
-            records.set_group(entry.addresses.clone());
-        }
+        let key = self.key_of(attempt.device);
+        self.list.follow(key, records);
         let members = self
             .members
             .get(&attempt.device)
@@ -1472,6 +1471,9 @@ impl CastSpeakers {
             group: records.clone().filter(|_| group),
             records: records.clone().filter(|_| !group),
         };
+        if let Some(records) = &records {
+            self.list.follow(self.key_of(id), records);
+        }
         let Some(link) = self.link.as_mut() else {
             return;
         };
@@ -2405,6 +2407,8 @@ pub mod tests {
         /// The sender's worker ended on its own.
         pub sender_failed: bool,
         pub browses_again: usize,
+        /// The speaker the browser last heard is on.
+        pub kept: Option<DeviceId>,
         pub next: u64,
     }
 
@@ -2538,6 +2542,10 @@ pub mod tests {
 
         fn browse_again(&mut self) {
             self.state().browses_again += 1;
+        }
+
+        fn keep_listed(&mut self, on: Option<DeviceId>) {
+            self.state().kept = on;
         }
 
         fn failed(&self) -> bool {
@@ -3107,6 +3115,19 @@ pub mod tests {
         );
         assert!(!cast.is_on());
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+    }
+
+    // Refresh Devices while nothing plays: the browser keeps the one that is on.
+    // covers: S352
+    #[test]
+    fn the_browser_hears_which_speaker_is_on() {
+        let (fake, mut cast) = listed();
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.poll();
+        assert_eq!(fake.state().kept, Some(id(KITCHEN)));
+        cast.set_enabled(KITCHEN, false).unwrap();
+        cast.poll();
+        assert_eq!(fake.state().kept, None);
     }
 
     // covers: C2, C17, S339
@@ -4707,6 +4728,39 @@ pub mod tests {
         );
     }
 
+    // Kitchen, off and saved at an address the router gave to Den since.
+    // covers: C18, S341
+    #[test]
+    fn another_speaker_at_a_saved_address_never_gets_that_speakers_music() {
+        const DEN: &str = "00112233445566778899aabbccddeeff";
+        for typed in ["192.0.2.31", "speaker.local"] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            cast.set_resolver(|_, port| Ok(SocketAddr::from(([192, 0, 2, 31], port))));
+            cast.add_address(address(typed));
+            cast.set_found(&address(typed), KITCHEN);
+            cast.set_streaming(true);
+            assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
+            fake.announce_at(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 31));
+            for _ in 0..100 {
+                cast.poll();
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert_eq!(
+                fake.state().targets,
+                Vec::<Vec<SocketAddr>>::new(),
+                "{typed}"
+            );
+            let rows = cast.speakers();
+            let row = |id: &str| rows.iter().find(|row| row.id == id).expect("a row");
+            assert_eq!(rows.len(), 2, "{typed}: {rows:?}");
+            assert_eq!(row(KITCHEN).address.as_deref(), Some(typed));
+            assert!(row(KITCHEN).enabled && row(KITCHEN).offline, "{typed}");
+            assert!(row(DEN).address.is_none() && !row(DEN).enabled, "{typed}");
+        }
+    }
+
     // covers: S341
     #[test]
     fn a_playing_speaker_added_by_address_that_a_browse_finds_plays_as_loud_as_before() {
@@ -5208,6 +5262,33 @@ pub mod tests {
             [vec![SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT))]]
         );
         assert_eq!(cast.speakers().len(), 1);
+    }
+
+    // covers: C18
+    #[test]
+    fn a_host_name_that_moves_before_a_browse_finds_the_speaker_can_still_be_removed() {
+        static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_resolver(|_, port| {
+            let first = LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0;
+            let last = if first { 40 } else { 41 };
+            Ok(SocketAddr::from(([192, 0, 2, last], port)))
+        });
+        cast.set_probe(|at| at == SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT)));
+        cast.add_address(address("speaker.local"));
+        for _ in 0..2000 {
+            cast.poll();
+            if !cast.speakers()[0].offline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        let rows = cast.speakers();
+        assert!(!rows[0].offline, "found where the name is now");
+        assert_eq!(rows[0].address.as_deref(), Some("speaker.local"));
+        cast.remove_address(&address("speaker.local"));
+        assert!(cast.speakers().is_empty());
     }
 
     // covers: C18

@@ -3950,7 +3950,12 @@ mod tests {
         let browse = |driver: &mut Driver, answering: &[u8], at: Instant| {
             let records = answering
                 .iter()
-                .map(|&n| BrowseEvent::Resolved(place_record(ServiceKind::AirPlay, n, 7000)))
+                .map(|&n| {
+                    BrowseEvent::Resolved(crate::discovery::ServiceRecord {
+                        instance: format!("02005E0053{n:02X}@Speaker {n}"),
+                        ..place_record(ServiceKind::Raop, n, 7000)
+                    })
+                })
                 .collect();
             driver.command(Command::StartDiscovery(Box::new(Held(records))), at);
         };

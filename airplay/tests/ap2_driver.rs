@@ -10,14 +10,14 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use audiosync_airplay::discovery::{
-    Device, DeviceId, DeviceKey, ScopedAddr, ServiceKind, ServiceRecord,
+    BrowseEvent, Browser, Device, DeviceId, DeviceKey, ScopedAddr, ServiceKind, ServiceRecord,
 };
 use audiosync_airplay::error::{ErrorKind, UnsupportedReason, UserReason};
 use audiosync_airplay::homekit::HomeKitCredentials;
 use audiosync_airplay::pairing::PairingEvent;
 use audiosync_airplay::secret::Secret;
 use audiosync_airplay::sender::{
-    Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
+    ReceiverEvent, Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
 };
 use audiosync_airplay::targets::{Member, Target, TargetId, TargetKind};
 use audiosync_airplay::volume::Volume;
@@ -100,6 +100,54 @@ fn errors(events: &Events, key: &DeviceKey) -> Vec<ErrorKind> {
             _ => None,
         })
         .collect()
+}
+
+struct Replay(Vec<BrowseEvent>);
+
+impl Browser for Replay {
+    fn poll_event(&mut self) -> Option<BrowseEvent> {
+        (!self.0.is_empty()).then(|| self.0.remove(0))
+    }
+}
+
+// Kitchen is gone and Den answers at its address, before Den's own records
+// say so: nothing is paired, set up or played there.
+// covers: P41, P142
+#[test]
+fn another_receiver_that_answers_at_a_speakers_address_is_let_go_after_info() {
+    let _serial = serial();
+    let mut fake = FakeAp2::new();
+    let txt = b"\x1adeviceid=02:00:5E:00:53:3E".to_vec();
+    fake.info_body = common::ap2::plist(common::ap2::dict(&[
+        ("statusFlags", common::ap2::int(4)),
+        ("txtAirPlay", plist::Value::Data(txt)),
+    ]));
+    let den = Ap2Server::start(fake);
+    let port = den.address.port();
+    let mut den_before = airplay_record(port, 62);
+    den_before.addresses = vec![ScopedAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 22)))];
+    let (sender, _host) = start();
+    let mut events = Events::default();
+    sender.start_discovery_with(Box::new(Replay(vec![
+        BrowseEvent::Resolved(airplay_record(port, 61)),
+        BrowseEvent::Resolved(den_before),
+    ])));
+    let kitchen = airplay2_only(&den, 61);
+    let key = kitchen.key.clone();
+    let listed = events.wait_for(&sender, LONG, |event| {
+        matches!(event, SenderEvent::Receiver(ReceiverEvent::Appeared(info))
+            if info.device.key != key)
+    });
+    assert!(listed.is_some(), "Den is listed at its former address");
+    sender.add_speaker(kitchen, options());
+    let failed = events.wait_for(&sender, LONG, |event| {
+        matches!(event, SenderEvent::Speaker { key: k, event: SpeakerEvent::Error(e) }
+            if *k == key && e.error.kind == ErrorKind::Unreachable && e.retry_at.is_some())
+    });
+    let keys = den.fake().keys();
+    assert!(failed.is_some(), "{:?} {keys:?}", events.of(&key));
+    assert!(keys.iter().all(|key| key == "GET /info"), "{keys:?}");
+    sender.shutdown();
 }
 
 // covers: P169

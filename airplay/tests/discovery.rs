@@ -884,6 +884,49 @@ fn discovery_goodbye_and_txt_changes_update_the_device_but_not_the_session() {
     );
 }
 
+// The router gives Kitchen's address to Den. Kitchen went without a goodbye,
+// so its own records still name the address until they expire.
+// covers: P17, P18
+#[test]
+fn a_receiver_is_not_tried_where_another_ones_later_records_say_it_is() {
+    let key = |id: u8| DeviceKey::Id(DeviceId([0x00, 0x00, 0x5E, 0x00, 0x53, id]));
+    let announce = |directory: &mut Directory, name: &str, id: u8, last: u8| {
+        let deviceid = format!("deviceid=00:00:5E:00:53:0{id}");
+        let mut changes = Vec::new();
+        for mut record in [
+            raop(&format!("00005E00530{id}@{name}"), &[]),
+            airplay(name, &[deviceid.as_str()]),
+        ] {
+            record.addresses = vec![v4(192, 0, 2, last)];
+            changes.extend(directory.apply(BrowseEvent::Resolved(record)));
+        }
+        changes
+    };
+    let tried = |directory: &Directory, id: u8| {
+        let device = directory.device(&key(id)).expect("listed");
+        let both = [device.connect_socket_addrs(), device.airplay_socket_addrs()];
+        both.map(|list| {
+            (list.iter())
+                .map(|address| address.ip().to_string())
+                .collect::<Vec<_>>()
+        })
+    };
+    let mut directory = Directory::new();
+    announce(&mut directory, "Kitchen", 1, 20);
+    let changes = announce(&mut directory, "Den", 2, 20);
+    assert_eq!(tried(&directory, 1), [vec![""; 0], vec![]]);
+    assert_eq!(tried(&directory, 2), [["192.0.2.20"], ["192.0.2.20"]]);
+    let told = (updated(&changes).into_iter()).rfind(|device| device.key == key(1));
+    assert_eq!(told, directory.device(&key(1)), "the host hears of it");
+
+    announce(&mut directory, "Kitchen", 1, 21);
+    assert_eq!(tried(&directory, 1), [["192.0.2.21"], ["192.0.2.21"]]);
+    announce(&mut directory, "Den", 2, 22);
+    announce(&mut directory, "Kitchen", 1, 20);
+    assert_eq!(tried(&directory, 1), [["192.0.2.20"], ["192.0.2.20"]]);
+    assert_eq!(tried(&directory, 2), [["192.0.2.22"], ["192.0.2.22"]]);
+}
+
 // covers: P18
 #[test]
 fn a_renamed_device_keeps_its_new_name_when_the_old_instance_lapses() {

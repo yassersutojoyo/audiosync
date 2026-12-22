@@ -17,7 +17,7 @@ use audiosync_cast::discovery::{
     Announcements, BrowseEvent, CastDevice, DEVICE_PORT, DeviceId, DeviceKey, DeviceKind,
     DeviceList, ListEvent, MAX_DEVICES, SERVICE_TYPE, ServiceRecord, Skipped, Txt,
 };
-use audiosync_cast::group::{MemberList, MultizoneMessage};
+use audiosync_cast::group::{GroupRecords, MemberList, MultizoneMessage};
 use audiosync_cast::media::{IdleReason, MediaStatus};
 use audiosync_cast::status::ReceiverStatus;
 use common::{Behavior, FakeDevice};
@@ -555,6 +555,41 @@ fn a_device_that_does_not_answer_a_fresh_browse_is_reported_gone_after_ten_secon
     assert_eq!(browser.poll_event_at(due), None);
 }
 
+// It is on, though nothing plays on it: it leaves once it is off. Its own
+// goodbye still counts at once.
+// covers: C134
+#[test]
+fn a_device_that_is_on_stays_after_a_fresh_browse_it_does_not_answer() {
+    let id = DeviceId::parse(ID).expect("id");
+    let fullname = format!("Kitchen.{SERVICE_TYPE}");
+    let gone = Some(BrowseEvent::Removed {
+        fullname: fullname.clone(),
+    });
+    let start = Instant::now();
+    let refreshed = || {
+        let (send, receive) = mpsc::channel();
+        let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+        let kitchen = resolved("Kitchen", 8009, &[v4(10)], &[("id", ID)]);
+        send.send(kitchen).expect("send");
+        while browser.poll_event_at(start).is_some() {}
+        browser.keep_listed(Some(id));
+        browser.browse_again();
+        assert_eq!(browser.poll_event_at(start), None);
+        (send, browser)
+    };
+    let later = start + Duration::from_secs(60);
+    let (_send, mut browser) = refreshed();
+    assert_eq!(browser.poll_event_at(later), None, "it is on");
+    browser.keep_listed(None);
+    assert_eq!(browser.poll_event_at(later), gone);
+
+    let (send, mut browser) = refreshed();
+    let goodbye = ServiceEvent::ServiceRemoved(SERVICE_TYPE.to_owned(), fullname);
+    send.send(goodbye).expect("send");
+    assert_eq!(browser.poll_event_at(start), None);
+    assert_eq!(browser.poll_event_at(start + CONFIRM_WAIT), gone);
+}
+
 // covers: C134
 #[test]
 fn a_held_goodbye_is_reported_after_thirty_seconds_even_while_a_flood_holds_the_query() {
@@ -873,6 +908,46 @@ fn poll_until_changed(reach: &mut Reachability, list: &mut DeviceList) -> Vec<Li
 
 static STALE_PROBES: AtomicUsize = AtomicUsize::new(0);
 static STALE_ANSWER: AtomicBool = AtomicBool::new(true);
+
+// covers: C18
+#[test]
+fn a_typed_host_name_is_looked_up_again_by_every_check() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let mut list = DeviceList::new();
+    list.add_manual(at(10));
+    list.set_host_name(at(10), "speaker.local", |_, port| {
+        Ok(SocketAddr::new(v4(11), port))
+    });
+    let mut reach = Reachability::new(|address| address == SocketAddr::new(v4(11), 8009));
+    let typed = DeviceKey::Manual(at(10));
+    assert_eq!(
+        poll_until_changed(&mut reach, &mut list),
+        [ListEvent::Updated(typed)]
+    );
+    let entry = list.get(typed).expect("keeps its key");
+    assert!(entry.online);
+    assert_eq!(entry.addresses, [at(11)]);
+
+    let named = |last: u8, name: &str| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses: vec![v4(last)],
+            ..record(
+                &format!("{name}._googlecast._tcp.local."),
+                8009,
+                &[format!("id=0000000000000000000000000000000{name}").as_bytes()],
+            )
+        })
+    };
+    assert!(
+        matches!(list.apply(named(10, "b")), ListEvent::Added(_)),
+        "another device has its old address"
+    );
+    assert!(matches!(
+        list.apply(named(11, "a")),
+        ListEvent::Identified { from, .. } if from == at(10)
+    ));
+    assert_eq!(list.entries().len(), 2);
+}
 
 // covers: C17, C18
 // A check that started before a session opened and ended says nothing
@@ -1196,10 +1271,11 @@ fn a_device_added_by_address_is_where_its_records_say_then_where_it_worked_then_
     let mut list = DeviceList::new();
     list.add_manual(at(10));
     list.apply(moved(vec![v4(9), v4(10)]));
-    assert_eq!(list.entries()[0].addresses, [at(10), at(9)]);
-    list.apply(moved(vec![v4(11)]));
-    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
+    assert_eq!(list.entries()[0].addresses, [at(10)], "it has not moved");
+    list.apply(moved(vec![v4(11), v4(13)]));
+    assert_eq!(list.entries()[0].addresses, [at(11), at(13), at(10)]);
     list.remember_address(key, at(11));
+    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
     list.apply(moved(vec![v4(12)]));
     list.remember_address(key, at(11));
     assert_eq!(list.entries()[0].addresses, [at(12), at(11), at(10)]);
@@ -1299,6 +1375,92 @@ fn a_listed_device_added_again_at_its_new_address_stays_one_row() {
     let id = DeviceId::parse(ID).expect("id");
     assert_eq!(keys, [DeviceKey::Id(id)]);
     assert_eq!(list.entries()[0].addresses, [new_address]);
+}
+
+const DEN: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
+/// The records of the speaker `name`, device `id`, at the address ending
+/// in `last`.
+fn announced(name: &str, id: &str, last: u8) -> BrowseEvent {
+    BrowseEvent::Resolved(ServiceRecord {
+        addresses: vec![v4(last)],
+        ..record(
+            &format!("{name}._googlecast._tcp.local."),
+            8009,
+            &[format!("id={id}").as_bytes()],
+        )
+    })
+}
+
+// The router hands out new addresses: Kitchen goes from .20 to .21 and Den
+// gets .20. Kitchen loses power, and its music never plays in Den.
+// covers: C18, C111
+#[test]
+fn a_speaker_is_never_tried_where_another_ones_records_say_it_is() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let kitchen = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+    let den = DeviceKey::Id(DeviceId::parse(DEN).expect("id"));
+    for typed in [true, false] {
+        let mut list = DeviceList::new();
+        if typed {
+            list.add_manual(at(20));
+        }
+        list.apply(announced("Kitchen", ID, 20));
+        let records = GroupRecords::new(vec![at(20)]);
+        list.set_in_session(kitchen, true);
+        records.set_reached(at(20));
+        let mut tried = |list: &mut DeviceList| {
+            list.follow(kitchen, &records);
+            records.get().group
+        };
+        assert_eq!(tried(&mut list), [at(20)]);
+
+        list.apply(announced("Den", DEN, 20));
+        assert_eq!(tried(&mut list), [], "typed: {typed}, before its own news");
+        list.apply(announced("Kitchen", ID, 21));
+        assert_eq!(tried(&mut list), [at(21)], "typed: {typed}");
+        list.apply(BrowseEvent::Removed {
+            fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+        });
+        assert_eq!(tried(&mut list), [at(21)], "typed: {typed}, no power");
+        assert_eq!(list.get(den).expect("listed").addresses, [at(20)]);
+    }
+}
+
+// Kitchen, typed at .20, is off and out of the browse when Den gets .20.
+// covers: C16, C18
+#[test]
+fn a_typed_address_stays_its_speakers_when_another_one_gets_it() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let typed = DeviceKey::Manual(at(20));
+    let den = DeviceKey::Id(DeviceId::parse(DEN).expect("id"));
+    let mut list = DeviceList::new();
+    list.add_manual(at(20));
+    list.apply(announced("Kitchen", ID, 20));
+    list.apply(BrowseEvent::Removed {
+        fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+    });
+    assert_eq!(list.add_manual(at(20)), ListEvent::Added(typed));
+    assert_eq!(list.get(typed).expect("listed").addresses, [at(20)]);
+
+    for _ in 0..2 {
+        let change = list.apply(announced("Den", DEN, 20));
+        assert!(
+            matches!(change, ListEvent::Added(key) | ListEvent::Updated(key) if key == den),
+            "{change:?}"
+        );
+        assert_eq!(list.add_manual(at(20)), ListEvent::Updated(typed));
+        assert_eq!(list.get(typed).expect("listed").addresses, []);
+    }
+    list.apply(announced("Den", DEN, 22));
+    assert_eq!(list.get(typed).expect("listed").addresses, [at(20)]);
+
+    let id = DeviceId::parse(ID).expect("id");
+    assert_eq!(
+        list.apply(announced("Kitchen", ID, 21)),
+        ListEvent::Identified { from: at(20), id }
+    );
+    assert_eq!(list.entries().len(), 2);
 }
 
 // covers: C136

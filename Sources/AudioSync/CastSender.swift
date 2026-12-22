@@ -256,14 +256,18 @@ final class CastSender {
                 return
             }
             let target = "\(ip):\(address.port)"
+            let host = address.isIPv4 ? nil : address.host
             DispatchQueue.main.async { [weak self] in
                 guard let self, stillWanted() else { return completion(nil) }
-                self.addOnQueue(target, offsetFrom: offsetFrom, completion: completion)
+                self.addOnQueue(target, host: host, offsetFrom: offsetFrom, completion: completion)
             }
         }
     }
 
-    private func addOnQueue(_ target: String, offsetFrom: String?, completion: @escaping (String?) -> Void) {
+    /// `host`: the name the device was typed as, which the sender looks up
+    /// again at every new connection (C18).
+    private func addOnQueue(_ target: String, host: String?, offsetFrom: String?,
+                            completion: @escaping (String?) -> Void) {
         queue.async { [weak self] in
             guard let self, let handle = self.handle else {
                 DispatchQueue.main.async { completion(nil) }
@@ -280,6 +284,7 @@ final class CastSender {
                 DispatchQueue.main.async { completion(nil) }
                 return
             }
+            if let host { _ = asc_cast_set_device_host(handle, target, host) }
             let changes = self.takeChanges(handle).items
             let id = changes.first?.id
             DispatchQueue.main.async { [weak self] in

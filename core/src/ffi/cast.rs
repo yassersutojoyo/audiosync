@@ -42,6 +42,7 @@ use std::time::{Duration, Instant};
 use audiosync_cast::audio::{AudioWriter, Codec, MasterGain, audio_ring};
 use audiosync_cast::client::FingerprintBook;
 use audiosync_cast::device_keys::DeviceKeyBook;
+use audiosync_cast::discovery::host_name;
 use audiosync_cast::discovery::mdns::MdnsBrowser;
 use audiosync_cast::discovery::reach::Reachability;
 use audiosync_cast::discovery::{
@@ -330,6 +331,8 @@ trait Browse {
     /// Asks for every device found so far again; one that doesn't answer
     /// is reported removed (C134, S352).
     fn browse_again(&mut self);
+    /// The device that is on stays though it doesn't answer (S352).
+    fn keep_listed(&mut self, _on: Option<DeviceId>) {}
 }
 
 impl Browse for MdnsBrowser {
@@ -822,12 +825,7 @@ impl AscCast {
             let Some(records) = attempt.group.as_ref().or(attempt.records.as_ref()) else {
                 continue;
             };
-            if let Some(reached) = records.get().reached {
-                self.list.remember_address(attempt.key, reached);
-            }
-            if let Some(entry) = self.list.get(attempt.key) {
-                records.set_group(entry.addresses.clone());
-            }
+            self.list.follow(attempt.key, records);
             if attempt.group.is_some() {
                 records.set_members(member_ips.clone());
             }
@@ -1052,9 +1050,9 @@ impl AscCast {
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
         let all = GroupRecords::new(entry.addresses.clone());
         let (group, records) = if entry.is_group() {
-            (Some(all), None)
+            (Some(all.clone()), None)
         } else {
-            (None, Some(all))
+            (None, Some(all.clone()))
         };
         let target = CastTarget {
             id: memory_id(key),
@@ -1062,6 +1060,7 @@ impl AscCast {
             group: group.clone(),
             records: records.clone(),
         };
+        self.list.follow(key, &all);
         let (writer, reader) = audio_ring(RING_FRAMES);
         let attempt = self
             .host
@@ -1554,6 +1553,64 @@ pub unsafe extern "C" fn asc_cast_add_device(cast: *mut AscCast, address: *const
             let event = cast.list.add_manual(address);
             cast.listed(event);
             cast.check_manual();
+            true
+        })
+    }
+}
+
+/// Says the device about to be added at `address` is the one a browse found
+/// to be `id` before a relaunch: another device that is at `address` by now
+/// is not taken for it (C18). False for a null or dead handle or a text that
+/// doesn't read.
+///
+/// # Safety
+///
+/// `cast` is null or a live handle, called under the threading contract;
+/// `address` and `id` are null or NUL-terminated strings, unchanged during
+/// the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_cast_expect_device(
+    cast: *mut AscCast,
+    address: *const c_char,
+    id: *const c_char,
+) -> bool {
+    // SAFETY: as the caller's.
+    let address = unsafe { host_text(address) }.and_then(manual_address);
+    // SAFETY: as the caller's.
+    let id = unsafe { host_text(id) }.and_then(DeviceId::parse);
+    let (Some(_address), Some(_id)) = (address, id) else {
+        return false;
+    };
+    // SAFETY: as the caller's.
+    unsafe { live(cast, false, |_| true) }
+}
+
+/// Says the device just added at `address` was typed as the host name
+/// `host`, which each check of it and each connect of a session looks up
+/// again from then on (C18). False for a null or dead handle or a text that
+/// doesn't read.
+///
+/// # Safety
+///
+/// `cast` is null or a live handle, called under the threading contract;
+/// `address` and `host` are null or NUL-terminated strings, unchanged
+/// during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_cast_set_device_host(
+    cast: *mut AscCast,
+    address: *const c_char,
+    host: *const c_char,
+) -> bool {
+    // SAFETY: as the caller's.
+    let address = unsafe { host_text(address) }.and_then(manual_address);
+    // SAFETY: as the caller's.
+    let (Some(address), Some(host)) = (address, unsafe { host_text(host) }) else {
+        return false;
+    };
+    // SAFETY: as the caller's.
+    unsafe {
+        live(cast, false, |cast| {
+            cast.list.set_host_name(address, host, host_name::resolve);
             true
         })
     }
@@ -2471,7 +2528,9 @@ pub unsafe extern "C" fn asc_cast_input_destroy(input: *mut *mut AscCastInput) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::RefCell;
     use std::net::{Ipv4Addr, TcpListener};
+    use std::rc::Rc;
     use std::time::Instant;
 
     use audiosync_cast::client::{Fingerprint, FingerprintChange};
@@ -2567,6 +2626,47 @@ mod tests {
         }
 
         fn browse_again(&mut self) {}
+    }
+
+    /// A browser that notes each speaker it hears is on.
+    struct Noted(Rc<RefCell<Vec<Option<DeviceId>>>>);
+
+    impl Browse for Noted {
+        fn poll_event(&mut self) -> Option<BrowseEvent> {
+            None
+        }
+
+        fn is_dead(&self) -> bool {
+            false
+        }
+
+        fn browse_again(&mut self) {}
+
+        fn keep_listed(&mut self, on: Option<DeviceId>) {
+            let mut noted = self.0.borrow_mut();
+            if noted.last() != Some(&on) {
+                noted.push(on);
+            }
+        }
+    }
+
+    // covers: S352
+    #[test]
+    fn the_browser_hears_which_speaker_is_on() {
+        let handle = create();
+        let noted = Rc::new(RefCell::new(Vec::new()));
+        inside(handle).browser = Some(Box::new(Noted(noted.clone())));
+        let kitchen = CString::new(KITCHEN).unwrap();
+        // SAFETY: a live handle, used by this thread only.
+        unsafe {
+            assert!(asc_cast_set_selected(handle, kitchen.as_ptr()));
+            devices(handle);
+            assert!(asc_cast_set_selected(handle, ptr::null()));
+            devices(handle);
+        }
+        let on = DeviceId::parse(KITCHEN).expect("id");
+        assert_eq!(*noted.borrow(), [Some(on), None]);
+        destroy(handle);
     }
 
     fn quiet() -> Option<Box<dyn Browse>> {
@@ -3023,6 +3123,11 @@ mod tests {
             assert!(!asc_cast_start_discovery(no_handle));
             asc_cast_stop_discovery(no_handle);
             assert!(!asc_cast_add_device(no_handle, c"127.0.0.1".as_ptr()));
+            assert!(!asc_cast_set_device_host(
+                no_handle,
+                c"127.0.0.1".as_ptr(),
+                c"localhost".as_ptr()
+            ));
             assert!(!asc_cast_remove_device(
                 no_handle,
                 c"manual:127.0.0.1:8009".as_ptr()
@@ -3066,6 +3171,11 @@ mod tests {
             assert!(!asc_cast_next_event(handle, ptr::null_mut()));
             assert!(!asc_cast_add_device(handle, ptr::null()));
             assert!(!asc_cast_add_device(handle, c"not an address".as_ptr()));
+            assert!(!asc_cast_set_device_host(
+                handle,
+                c"127.0.0.1".as_ptr(),
+                ptr::null()
+            ));
             assert!(!asc_cast_remove_device(handle, ptr::null()));
             assert!(!asc_cast_remove_device(handle, c"\xff".as_ptr()));
             assert_eq!(asc_cast_set_volume(handle, f64::NAN), 0);
@@ -3414,6 +3524,32 @@ mod tests {
 
     // CAST_SPEC: C18
     #[test]
+    fn a_device_typed_as_a_host_name_is_checked_where_the_name_is_now() {
+        let handle = create();
+        add(handle, "192.0.2.5:8010");
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe {
+            asc_cast_set_device_host(handle, c"192.0.2.5:8010".as_ptr(), c"localhost".as_ptr())
+        });
+        inside(handle).reach = Reachability::new(|at| at.ip() == Ipv4Addr::LOCALHOST);
+        let mut seen = Vec::new();
+        for _ in 0..400 {
+            seen.extend(devices(handle).into_iter().map(|c| (c.event, c.flags)));
+            if seen.len() >= 2 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let answers = CAST_FLAG_MANUAL | CAST_FLAG_GROUP;
+        assert_eq!(seen.last(), Some(&(CAST_CHANGED, answers)));
+        let typed = manual_address("192.0.2.5:8010").unwrap();
+        let entry = inside(handle).list.get(DeviceKey::Manual(typed)).unwrap();
+        assert_eq!(entry.addresses, [SocketAddr::from(([127, 0, 0, 1], 8010))]);
+        destroy(handle);
+    }
+
+    // CAST_SPEC: C18
+    #[test]
     fn a_device_added_by_address_is_listed_until_a_browse_finds_its_id() {
         let handle = create();
         add(handle, "192.0.2.5");
@@ -3620,6 +3756,89 @@ mod tests {
         assert!(devices(handle).is_empty());
         let (attempt, refused) = start(handle, &id);
         assert_eq!((attempt, refused), (0, CAST_REFUSED_UNKNOWN));
+        destroy(handle);
+    }
+
+    // The app starts again, and the router has given Kitchen's saved address
+    // to Den since: Den gets its own row, and Kitchen's is never played there.
+    // CAST_SPEC: C18
+    #[test]
+    fn another_device_at_a_saved_address_is_not_taken_for_the_saved_one() {
+        let handle = create();
+        let (address, id) = (c"192.0.2.6", CString::new(KITCHEN).unwrap());
+        // SAFETY: a live handle, used by this thread only.
+        unsafe {
+            assert!(asc_cast_expect_device(
+                handle,
+                address.as_ptr(),
+                id.as_ptr()
+            ));
+            assert!(!asc_cast_expect_device(
+                handle,
+                address.as_ptr(),
+                address.as_ptr()
+            ));
+        }
+        let kitchen = add(handle, "192.0.2.6:8009");
+        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
+        browse(handle, vec![BrowseEvent::Resolved(den)], false);
+        let seen = devices(handle);
+        assert!(
+            (seen.iter()).any(|change| change.event == CAST_APPEARED && change.id == DEN),
+            "{seen:?}"
+        );
+        assert!(
+            seen.iter().all(|change| change.event != CAST_GONE),
+            "{seen:?}"
+        );
+        let there = |id: &str| {
+            let key = device_key(id).expect("an id");
+            let entry = inside(handle).list.get(key).expect("listed");
+            entry.addresses.clone()
+        };
+        let den_at = SocketAddr::from(([192, 0, 2, 6], DEVICE_PORT));
+        assert_eq!(there(&kitchen), []);
+        assert_eq!(there(DEN), [den_at]);
+
+        let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 7));
+        browse(handle, vec![BrowseEvent::Resolved(found)], false);
+        assert!(devices(handle).iter().any(|change| change.id == KITCHEN));
+        let kitchen_at = SocketAddr::from(([192, 0, 2, 7], DEVICE_PORT));
+        assert_eq!(there(KITCHEN), [kitchen_at]);
+        destroy(handle);
+    }
+
+    // Remove on a speaker a browse found: it stays listed, and the address
+    // the user took back is no longer tried.
+    // CAST_SPEC: C15, C18
+    #[test]
+    fn a_removed_address_of_a_found_device_is_not_tried_again() {
+        let handle = create();
+        add(handle, "192.0.2.6");
+        for last in [6, 7] {
+            let found = record(
+                KITCHEN,
+                "Kitchen",
+                DEVICE_PORT,
+                Ipv4Addr::new(192, 0, 2, last),
+            );
+            browse(handle, vec![BrowseEvent::Resolved(found)], false);
+        }
+        devices(handle);
+        let tried = |handle| {
+            let key = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
+            let entry = inside(handle).list.get(key).expect("listed");
+            entry.addresses.clone()
+        };
+        let at = |last: u8| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT));
+        assert_eq!(tried(handle), [at(7), at(6)]);
+        let id = CString::new(KITCHEN).unwrap();
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_remove_device(handle, id.as_ptr()) });
+        assert_eq!(tried(handle), [at(7)]);
+        assert!(devices(handle).is_empty(), "it stays listed");
+        // SAFETY: as above.
+        assert!(!unsafe { asc_cast_remove_device(handle, id.as_ptr()) });
         destroy(handle);
     }
 

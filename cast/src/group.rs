@@ -2,11 +2,13 @@
 //! and the addresses a group session follows while its leader changes.
 
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
 use crate::discovery::DeviceId;
+use crate::discovery::host_name::HostName;
 use crate::media::device_text;
 
 /// One member of a group as the multizone namespace names it (C94).
@@ -140,6 +142,8 @@ pub struct GroupAddresses {
     pub members: Vec<IpAddr>,
     /// Where the session last connected, for the host's list to keep (C90).
     pub reached: Option<SocketAddr>,
+    /// The host name typed for the device (C18).
+    pub name: Option<HostName>,
 }
 
 /// [`GroupAddresses`] shared between the host, which updates them as
@@ -191,6 +195,28 @@ impl GroupRecords {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .reached = Some(address);
+    }
+
+    pub(crate) fn exchange(&self, with: impl FnOnce(&mut GroupAddresses)) {
+        with(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
+    }
+
+    /// Where to connect now, with a typed host name looked up again (C18):
+    /// it blocks for that, no longer than `selected` stays set.
+    pub(crate) fn look_up(&self, selected: &AtomicBool) -> Vec<SocketAddr> {
+        if let Some(mut name) = self.get().name
+            && let Some(at) = name.look_up_while(selected)
+        {
+            self.exchange(|shared| {
+                // The name itself says the device has left there.
+                if at != name.at && shared.reached == Some(name.at) {
+                    shared.reached = None;
+                }
+                name.moved(at, &mut shared.group);
+                shared.name = Some(name);
+            });
+        }
+        self.get().group
     }
 
     /// Every address the stream server answers for this group (C103).
