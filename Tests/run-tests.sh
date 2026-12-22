@@ -337,6 +337,30 @@ else
   echo "PASSED"
 fi
 
+echo "▶ the Mac says whose address a Cast speaker is added at, and takes its keys back on Remove"
+# The core's own tests cover what each call does; these prove the Mac makes them, in this order.
+cast_add=$(awk '/^    private func addOnQueue/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/CastSender.swift")
+cast_remove=$(awk '/^    func removeCastAddress/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+# in_order <text> <string>...: each string is on a line after the one before it.
+in_order() {
+  local text=$1 last=0 at wanted
+  shift
+  for wanted in "$@"; do
+    at=$(grep -nF -- "$wanted" <<< "$text" | head -n 1 | cut -d: -f1) || true
+    if [ -z "$at" ] || [ "$at" -le "$last" ]; then return 1; fi
+    last=$at
+  done
+}
+if ! in_order "$cast_add" 'if let from = offsetFrom { _ = asc_cast_expect_device(handle, target, from) }' \
+    'guard asc_cast_add_device(handle, target) else' \
+    || ! in_order "$cast_remove" 'let manualIDs = castModel.manualSenderIDs(of: id)' 'castModel.removeManual(id)' \
+    'castSender?.clearDeviceKeys(manualIDs)' 'for manualID in manualIDs { castSender?.removeDevice(manualID) }'; then
+  echo "FAIL: addOnQueue no longer names the expected device before the add, or removeCastAddress no longer clears the keys and removes every address"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ cargo lookup (Tests/cargolookuptest.sh)"
 Tests/cargolookuptest.sh || status=1
 
