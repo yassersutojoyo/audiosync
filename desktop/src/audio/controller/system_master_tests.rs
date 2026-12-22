@@ -1748,6 +1748,58 @@ fn a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker() {
     near(backend.master_volume(), 8.0);
 }
 
+// covers: S502
+#[test]
+fn only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing() {
+    for stand_in in [false, true] {
+        for (untagged, late) in [(false, false), (false, true), (true, false), (true, true)] {
+            let case = format!("stand-in {stand_in}, untagged {untagged}, late {late}");
+            let mut backend = updated(50.0);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.5);
+            backend.list_outputs().unwrap();
+            backend.read_decibels(untagged);
+            let fakes = stand_in.then(|| with_stand_in(&mut backend));
+            if late {
+                backend.delay_volume_writes();
+            }
+            let taken = |backend: &MockBackend| backend.master_view().epoch;
+            follow_default(&mut backend);
+            let held = taken(&backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            // Windows shows the lower number only once the output does.
+            let shows = !late || untagged;
+            assert_eq!(taken(&backend) != held, shows, "{case}: the start");
+            all_show(&mut backend);
+            assert_ne!(taken(&backend), held, "{case}: the fold");
+            let held = taken(&backend);
+            backend.set_master_volume(40.0);
+            all_show(&mut backend);
+            backend.set_output_level(if stand_in { CABLE } else { SPEAKERS }, 0.3);
+            backend.follow_volumes();
+            all_show(&mut backend);
+            backend.mute_master(true);
+            all_show(&mut backend);
+            backend.mute_master(false);
+            all_show(&mut backend);
+            backend.stop();
+            backend.poll();
+            all_show(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            all_show(&mut backend);
+            assert_eq!(taken(&backend), held, "{case}: the user's moves");
+            backend.set_default_output(HEADSET);
+            if let Some((fake, _)) = &fakes {
+                fake.0.borrow_mut().console = Some(HEADSET.to_owned());
+                fake.0.borrow_mut().multimedia = Some(HEADSET.to_owned());
+            }
+            follow_default(&mut backend);
+            all_show(&mut backend);
+            assert_ne!(taken(&backend), held, "{case}: another default output");
+        }
+    }
+}
+
 // covers: S496, S506
 #[test]
 fn our_own_late_write_ends_no_wait_of_the_others() {
@@ -2928,6 +2980,9 @@ struct Walk {
     /// to: a move from before it may still show, and counts for nothing.
     since_fold: Option<f32>,
     offset: Offset,
+    /// A slider the user has held since the last step: the epoch it was taken
+    /// at and the offset then, `None` at 0, where no offset counts.
+    held: Option<(u32, f64)>,
     /// The others' last gain above position 0, in dB.
     kept: f64,
     /// The last default output went muted or at 0, and the user hasn't moved
@@ -2991,6 +3046,7 @@ impl Walk {
             folding: None,
             since_fold: None,
             offset: Offset::default(),
+            held: None,
             kept: position_db(50.0),
             silent: false,
             unplugged: false,
@@ -3330,6 +3386,7 @@ impl Walk {
         self.streams = false;
         self.folding = None;
         self.since_fold = None;
+        self.held = None;
         self.wanted = volume(&mut self.backend, self.default);
         self.note();
     }
@@ -3362,6 +3419,8 @@ impl Walk {
     fn reads_the_file(&mut self) -> bool {
         self.steps.push("the settings file is read late".to_owned());
         self.lands();
+        // Its offset is the user's own, whatever this launch began with.
+        self.held = None;
         let (file, in_app) = self.file.take().unwrap();
         let port = self.backend.stored_master().and_then(|stored| stored.port);
         let another_port = file.port.is_some() && port.is_some() && file.port != port;
@@ -3718,6 +3777,21 @@ impl Walk {
                 law == others || others >= law - slack,
                 "the others play at only {others} dB where the law gives {law}"
             );
+        }
+        // What a held slider sends next is a move from the number it was
+        // taken at, or counts for nothing.
+        if self.folding.is_none() {
+            let (epoch, k_db) = (self.backend.master_view().epoch, self.offset.k_db);
+            let louder = self
+                .held
+                .filter(|held| held.0 == epoch)
+                .map(|held| k_db - held.1);
+            assert!(
+                louder.is_none_or(|louder| louder <= slack),
+                "a held slider plays the others {louder:?} dB louder"
+            );
+            let on = self.backend.master_volume() > 0.0;
+            self.held = on.then_some((epoch, k_db));
         }
         // A level the user left before it showed is none the others had, nor
         // is one while they wait, which the windows call muted while it is.
