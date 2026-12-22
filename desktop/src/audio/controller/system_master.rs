@@ -333,6 +333,9 @@ impl SystemMaster {
 
     /// Keeps the level for unmuting at 0, where the master is the system's.
     fn note_level(&mut self) {
+        if self.rests_in_call {
+            return;
+        }
         let Some(live) = &self.live else {
             return;
         };
@@ -481,6 +484,7 @@ impl<D: Driver> Controller<D> {
             self.master_rests(heard, reading, first);
             return;
         }
+        self.system_master.rests_in_call = false;
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
         let mut live = match settled {
             Ok(live) => live,
@@ -1087,15 +1091,17 @@ impl<D: Driver> Controller<D> {
     /// back.
     fn write_heard(&mut self, live: &mut Live, position: f64, muted: bool) -> bool {
         let output = live.heard.output.clone();
-        // Only the mute changed, so a fold on its way keeps its level.
-        let folds = self.system_master.fold.is_some_and(|fold| !fold.closed)
-            && (position - live.master.level.position).abs() <= POSITION_SLACK;
+        // Only the mute changed, so a fold on its way keeps its level, and so
+        // does a call (S512).
+        let mute_only = (position - live.master.level.position).abs() <= POSITION_SLACK;
+        let folds = mute_only && self.system_master.fold.is_some_and(|fold| !fold.closed);
         if !folds && let Some(master) = self.close_fold(&output) {
             let held = live.master.held;
             live.master = Master { held, ..master };
         }
         let shown = self.driver.endpoint_volume(&output);
-        let written = if folds {
+        let in_call = shown.as_ref().is_ok_and(|shown| shown.hands_free);
+        let written = if folds || (mute_only && in_call) {
             self.driver.set_endpoint_mute(&output, muted)
         } else {
             self.write_volume(&output, position, muted, false)
@@ -1232,6 +1238,8 @@ impl<D: Driver> Controller<D> {
         {
             let heard = live.heard.clone();
             self.system_master.live = Some(live);
+            // Asked of the call's sink, which is gone.
+            self.system_master.asked = None;
             self.master_rests(heard, Ok(reading), true);
             return;
         }
@@ -1726,14 +1734,19 @@ impl<D: Driver> Controller<D> {
         if live.master.model != MasterModel::SystemVolume || self.system_master.drives(id) {
             return;
         }
-        // At 0 the last gain the others were heard with counts (S506).
+        // At 0 and in a call (S512) the last gain the others were heard with
+        // counts (S506).
         let last = self
             .system_master
             .stored
             .clone()
             .unwrap_or_default()
             .saved();
-        let gain = live.master.saved(last).gain_db;
+        let gain = if self.system_master.rests_in_call {
+            last.gain_db
+        } else {
+            live.master.saved(last).gain_db
+        };
         if network {
             if let Some(airplay) = self.airplay.as_mut() {
                 airplay.set_volume(id, first_network_row(gain));
