@@ -63,6 +63,7 @@ Master is your computer's own volume on all three, so the volume keys, the syste
 
 - **Mac:** macOS asks once for Local Network access (to find speakers) and for permission to record system audio, and for the microphone when you pick an input device or calibrate.
 - **Windows:** when no speaker is found and the PC is on a network Windows marks Public, the note suggests allowing AudioSync in Windows Firewall or setting the network to Private. Only Windows tells apps a network's profile.
+- **Linux:** the Web Remote's `.local` address uses the name Avahi announces, which can differ from the computer's name, for example when another device has it. On the Mac and Windows it's the computer's own local name.
 
 ## Motion
 
