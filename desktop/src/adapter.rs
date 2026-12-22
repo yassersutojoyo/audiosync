@@ -1181,6 +1181,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
         let (default_unread, apps_unread) = self.audio.records_unread();
+        let fold = self.audio.fold_on_its_way();
+        let row = |id: &str, row: f64| match &fold {
+            Some(fold) if fold.output == id => fold.own.1,
+            _ => row,
+        };
+        let mut presets = self.presets.clone();
+        if let Some(fold) = &fold {
+            Self::fold_into(&mut presets, &self.zones, self.preset_fold.as_ref(), fold);
+        }
         let kept = self
             .audio
             .kept_output_settings()
@@ -1188,7 +1197,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .map(|(id, settings)| {
                 let speaker = SavedSpeaker {
                     enabled: settings.enabled,
-                    volume: settings.volume,
+                    volume: row(&id, settings.volume),
                     delay_ms: settings.delay_ms,
                 };
                 (id, speaker)
@@ -1198,7 +1207,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             kept.chain(self.audio.outputs().into_iter().map(|output| {
                 let speaker = SavedSpeaker {
                     enabled: output.enabled,
-                    volume: output.volume,
+                    volume: row(&output.id, output.volume),
                     delay_ms: output.delay_ms,
                 };
                 (output.id, speaker)
@@ -1297,10 +1306,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             zone_member_kinds: self.zone_member_kinds(),
             zone_member_products: self.zone_member_products(),
             speaker_zones_migrated: true,
-            speaker_presets: self
-                .presets
-                .iter()
-                .cloned()
+            speaker_presets: presets
+                .into_iter()
                 .map(|preset| SavedPreset {
                     reference_member: !self.presets_leaving_reference.contains(&preset.id),
                     ..SavedPreset::from(preset)
@@ -3458,38 +3465,44 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Takes the folds of S502 into the presets' rows of those outputs
-    /// (S516). A fold whose level a device showed later starts again from the
-    /// rows as they were, but for one saved since.
+    /// (S516).
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
-            if fold.arrival.loses_the_old_master(fold.read_back) {
-                for preset in &mut self.presets {
-                    preset.fold_master(0.0, None, &self.zones);
-                }
-            }
-            let key = speaker_key(&fold.output);
             let last = self.preset_fold.take();
-            let last = last.filter(|(last, _)| fold.repeats(last));
-            let mut before = BTreeMap::new();
-            for preset in &mut self.presets {
-                let mut members = preset.members.iter_mut();
-                let Some(member) = members.find(|member| member.key == key) else {
-                    continue;
-                };
-                let row = match (&last, member.volume) {
-                    (None, row) => row,
-                    (Some((last, rows)), now) => rows
-                        .get(&preset.id)
-                        .copied()
-                        .filter(|&row| Some(last.row(row)) == now),
-                };
-                if let Some(row) = row {
-                    member.volume = Some(fold.row(row));
-                    before.insert(preset.id.clone(), row);
-                }
-            }
+            let before = Self::fold_into(&mut self.presets, &self.zones, last.as_ref(), &fold);
             self.preset_fold = Some((fold, before));
         }
+    }
+
+    /// Takes `fold` into `presets`, and gives their rows from before it. One
+    /// whose level a device showed later is the `last` one again: it starts
+    /// from those rows, and from the row as it is where that was set since.
+    fn fold_into(
+        presets: &mut [Preset],
+        zones: &Zones,
+        last: Option<&(RowFold, BTreeMap<String, f64>)>,
+        fold: &RowFold,
+    ) -> BTreeMap<String, f64> {
+        let last = last.filter(|(last, _)| fold.repeats(last));
+        let mut before = last.map(|(_, rows)| rows.clone()).unwrap_or_default();
+        let key = speaker_key(&fold.output);
+        for preset in presets {
+            if fold.arrival.loses_the_old_master(fold.read_back) {
+                preset.fold_master(0.0, None, zones);
+            }
+            let mut members = preset.members.iter_mut();
+            let Some(member) = members.find(|member| member.key == key) else {
+                continue;
+            };
+            let Some(row) = member.volume else { continue };
+            member.volume = Some(if let Some((last, _)) = last {
+                fold.row_after(last, before.get(&preset.id).copied(), row)
+            } else {
+                before.insert(preset.id.clone(), row);
+                fold.row(row)
+            });
+        }
+        before
     }
 
     /// Takes in the outputs as last listed: remembers their names and kinds,
@@ -21236,6 +21249,160 @@ mod tests {
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
+    }
+
+    /// The first start after the update from `saved`, on speakers that show
+    /// the fold only once the late write comes through.
+    fn adapter_in_a_fold(saved: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
+        let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.delay_volume_writes();
+        adapter.restore(saved);
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        assert_eq!(speakers_level(&mut adapter), 0.7, "still as found");
+        (adapter, fake)
+    }
+
+    fn speakers_level(adapter: &mut AudioAdapter<MockBackend>) -> f32 {
+        use crate::audio::controller::Driver;
+        let driver = adapter.audio.driver_mut();
+        driver.endpoint_volume(SPEAKERS).expect("it reads").level
+    }
+
+    fn fold_shows(adapter: &mut AudioAdapter<MockBackend>) {
+        while adapter.audio.apply_late_write() {
+            adapter.audio.follow_volumes();
+        }
+        adapter.poll();
+        assert!(speakers_level(adapter) < 0.4);
+    }
+
+    /// How loud the speakers play, with the computer's volume, in dB.
+    fn speakers_db(adapter: &mut AudioAdapter<MockBackend>) -> f64 {
+        let level = position_db(f64::from(speakers_level(adapter)) * 100.0);
+        let params = adapter.audio.playing_params(SPEAKERS).expect("playing");
+        level + 20.0 * f64::from(params.gain).log10()
+    }
+
+    /// Settings from before the update at master 50, with the speakers at 80
+    /// in a zone at 50 and two presets.
+    fn settings_with_a_zone() -> Settings {
+        Settings {
+            speaker_zones: vec![SavedZone {
+                volume: 50.0,
+                ..zone(vec![key(SPEAKERS)])
+            }],
+            ..settings_with_old_presets(50.0, &[50.0, 25.0])
+        }
+    }
+
+    // covers: S502, S516, S521
+    #[test]
+    fn what_the_user_sets_before_the_fold_shows_stays_as_loud() {
+        type Act = fn(&mut AudioAdapter<MockBackend>);
+        let acts: [(&str, Act); 8] = [
+            ("nothing", |_| {}),
+            ("the row down", |adapter| {
+                adapter.set_speaker_volume(&key(SPEAKERS), 10.0);
+            }),
+            ("the zone down", |adapter| {
+                adapter.set_zone_volume("zone:1", 25.0);
+            }),
+            ("out of the zone", |adapter| {
+                adapter.remove_from_zone(&key(SPEAKERS));
+            }),
+            ("the zone deleted", |adapter| adapter.delete_zone("zone:1")),
+            ("a preset recalled", |adapter| {
+                adapter.set_speaker_volume(&key(SPEAKERS), 10.0);
+                let recalled = adapter.recall_preset("preset:1");
+                recalled.expect("the preset exists");
+            }),
+            ("a quieter preset recalled", |adapter| {
+                let recalled = adapter.recall_preset("preset:2");
+                recalled.expect("the preset exists");
+            }),
+            ("out of the zone, then a preset saved", |adapter| {
+                adapter.remove_from_zone(&key(SPEAKERS));
+                adapter.save_preset("Night").expect("a speaker is on");
+            }),
+        ];
+        for (act, run) in acts {
+            let (mut adapter, _fake) = adapter_in_a_fold(settings_with_a_zone());
+            run(&mut adapter);
+            adapter.poll();
+            let heard = speakers_db(&mut adapter);
+            let preset = adapter.current_preset();
+            fold_shows(&mut adapter);
+            let now = speakers_db(&mut adapter);
+            assert!((now - heard).abs() < 0.8, "{act}: {now} dB, not {heard}");
+            assert_eq!(adapter.current_preset(), preset, "{act}");
+            let Some(preset) = preset else { continue };
+            adapter.set_speaker_volume(&key(SPEAKERS), 1.0);
+            adapter.recall_preset(&preset).expect("the preset exists");
+            let now = speakers_db(&mut adapter);
+            assert!((now - heard).abs() < 0.8, "{act}: recalled at {now} dB");
+        }
+    }
+
+    // covers: S502, S506, S516
+    #[test]
+    fn audiosync_gone_before_the_fold_shows_starts_again_as_loud() {
+        type End = fn(&mut AudioAdapter<MockBackend>);
+        let ends: [(&str, End); 4] = [
+            ("killed", |_| {}),
+            ("quit", |adapter| {
+                adapter.save_settings();
+                adapter.shut_down();
+            }),
+            ("stopped, then killed", |adapter| {
+                adapter.set_speaker_enabled(&key(SPEAKERS), false);
+                adapter.poll();
+            }),
+            ("quit after the row went down", |adapter| {
+                adapter.set_speaker_volume(&key(SPEAKERS), 10.0);
+                adapter.poll();
+                adapter.save_settings();
+                adapter.shut_down();
+            }),
+        ];
+        for (end, run) in ends {
+            let old = settings_with_old_presets(50.0, &[50.0, 25.0]);
+            let (mut adapter, _fake) = adapter_in_a_fold(old);
+            let lower = end == "quit after the row went down";
+            let before = speakers_db(&mut adapter);
+            let heard = if lower {
+                let row = speaker_of(&adapter, &key(SPEAKERS)).volume;
+                before + position_db(10.0) - position_db(row)
+            } else {
+                before
+            };
+            let under = |adapter: &AudioAdapter<MockBackend>| {
+                let master = adapter.snapshot().master;
+                master.others_under_db.expect("the system volume")
+            };
+            let others = under(&adapter);
+            run(&mut adapter);
+            let saved = adapter.current_settings();
+            while adapter.audio.apply_late_write() {}
+            let level = f64::from(speakers_level(&mut adapter));
+            assert!(level < 0.4, "{end}: {level}");
+
+            let (mut next, _fake) = system_master_airplay_adapter_at(level, saved);
+            let now = speakers_db(&mut next);
+            assert!((now - heard).abs() < 0.8, "{end}: {now} dB, not {heard}");
+            let now = under(&next);
+            assert!((now - others).abs() <= 1, "{end}: others {now} under");
+            for (preset, under) in [("preset:1", 0.0), ("preset:2", -position_db(50.0))] {
+                next.recall_preset(preset).expect("the preset exists");
+                let now = speakers_db(&mut next);
+                let to = before - under;
+                assert!((now - to).abs() < 0.8, "{end}: {preset} at {now}, not {to}");
+            }
+        }
     }
 
     // covers: S516

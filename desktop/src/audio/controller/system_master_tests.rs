@@ -1432,6 +1432,116 @@ fn a_fold_the_device_applies_late_moves_no_other_speaker() {
     }
 }
 
+/// How loud the speakers play their own row, with the computer's volume.
+fn speakers_db(backend: &mut MockBackend) -> f64 {
+    position_db(level(backend, SPEAKERS) * 100.0) + gain_db(backend, SPEAKERS)
+}
+
+/// The writes on their way show, and have had their time.
+fn all_show(backend: &mut MockBackend) {
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+    }
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+}
+
+// covers: S502
+#[test]
+fn a_row_set_before_the_fold_shows_stays_as_loud_as_the_user_has_it() {
+    type Act = fn(&mut MockBackend);
+    let acts: [(&str, Act); 6] = [
+        ("nothing", |_| {}),
+        ("down", |backend| {
+            backend.set_output_volume(SPEAKERS, 10.0);
+        }),
+        ("down, then up", |backend| {
+            backend.set_output_volume(SPEAKERS, 5.0);
+            backend.set_output_volume(SPEAKERS, 25.0);
+        }),
+        ("to 0", |backend| {
+            backend.set_output_volume(SPEAKERS, 0.0);
+        }),
+        ("down while muted", |backend| {
+            backend.mute_master(true);
+            backend.set_output_volume(SPEAKERS, 10.0);
+            backend.mute_master(false);
+        }),
+        ("down, then a stop and a start", |backend| {
+            backend.set_output_volume(SPEAKERS, 10.0);
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }),
+    ];
+    for stand_in in [false, true] {
+        for (act, run) in acts {
+            let mut backend = updated(50.0);
+            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let others = gain_db(&backend, DESK);
+            run(&mut backend);
+            let heard = speakers_db(&mut backend);
+            all_show(&mut backend);
+            assert!(level(&mut backend, SPEAKERS) < 0.3, "{act}");
+            let now = speakers_db(&mut backend);
+            let same = now == heard || (now - heard).abs() < 0.8;
+            assert!(same, "{act}: {now} dB, not {heard}");
+            let row = backend.policy.settings(SPEAKERS).volume;
+            assert_eq!(row == 100.0, act == "nothing", "{act}: at {row}");
+            near(gain_db(&backend, DESK), others);
+        }
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes() {
+    let mut backend = updated(50.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.5);
+    backend.list_outputs().unwrap();
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.set_output_volume(SPEAKERS, 10.0);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    all_show(&mut backend);
+    let row = backend.policy.settings(SPEAKERS).volume;
+    assert!((33.0..35.0).contains(&row), "at {row}");
+}
+
+// covers: S502, S500
+#[test]
+fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {
+    for stand_in in [false, true] {
+        for to in [60.0, 50.0, 35.0] {
+            let mut backend = updated(50.0);
+            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let (own, others) = (speakers_db(&mut backend), gain_db(&backend, DESK));
+            near(backend.master_volume(), 70.0);
+            let moved = position_db(to) - position_db(70.0);
+            if stand_in {
+                backend.apply_late_writes_to(CABLE);
+                backend.set_output_level(CABLE, (to / 100.0) as f32);
+                backend.follow_volumes();
+            } else {
+                backend.set_master_volume(to);
+            }
+            near(gain_db(&backend, DESK), others);
+            all_show(&mut backend);
+            let case = format!("stand-in {stand_in}, to {to}");
+            assert!((backend.master_volume() - to).abs() < 0.6, "{case}");
+            let now = gain_db(&backend, DESK) - others;
+            assert!((now - moved).abs() < 0.8, "{case}: the others by {now}");
+            let now = speakers_db(&mut backend) - own;
+            assert!((now - moved).abs() < 0.8, "{case}: the speakers by {now}");
+        }
+    }
+}
+
 // covers: S496, S506
 #[test]
 fn our_own_late_write_ends_no_wait_of_the_others() {
@@ -2764,6 +2874,7 @@ impl Walk {
             1 | 2 => {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
+                self.moves_on(to);
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 self.wanted = (to, false);
                 self.silent = false;
@@ -2773,6 +2884,7 @@ impl Walk {
                 let to = self.apart(id, to);
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
+                self.moves_on(to);
                 self.backend.set_output_level(id, to);
                 self.wanted = volume(&mut self.backend, id);
                 self.silent = false;
@@ -3190,6 +3302,18 @@ impl Walk {
         }
         if id == self.default {
             self.folding = None;
+        }
+    }
+
+    /// The user moves the volume before the fold shows: the others go on from
+    /// the level the slider showed.
+    fn moves_on(&mut self, to: f32) {
+        let found = level(&mut self.backend, self.default) as f32;
+        let shown = (self.backend.master_volume() / 100.0) as f32;
+        let at_found = |at: f32| (at - found).abs() < ROUNDED;
+        if self.folding.is_some() && at_found(shown) && !at_found(to) {
+            self.folding = None;
+            self.arrives(None);
         }
     }
 

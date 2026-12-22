@@ -880,6 +880,35 @@ fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
     assert_eq!(folded.preset_row(30.0, None), 30.0);
 }
 
+// covers: S502, S516
+#[test]
+fn a_row_set_before_the_fold_shows_moves_by_what_the_volume_moved() {
+    let arrival = update(50.0, -10.0, Some(80.0));
+    let found = arrival.found;
+    let shown = at(target(arrival));
+    let given = arrival.settle(Some(found)).unwrap().row.unwrap();
+    assert_eq!(arrival.moved_row(given, found, shown), 100.0, "as given");
+    assert_eq!(arrival.moved_row(100.0, shown, found), given);
+    let heard = |row: f64, level: Level| level.db + position_db(row);
+    for row in [1.0, 10.0, 25.0, 38.0] {
+        let moved = arrival.moved_row(row, found, shown);
+        let (before, now) = (heard(row, found), heard(moved, shown));
+        assert!(near(now, before, 1e-9), "{row}: {now}, not {before}");
+        assert!(near(arrival.moved_row(moved, shown, found), row, 1e-9));
+        assert_eq!(arrival.moved_row(row, found, found), row);
+    }
+    assert_eq!(arrival.moved_row(60.0, found, shown), 100.0, "the end");
+    assert_eq!(arrival.moved_row(0.0, found, shown), 0.0);
+    let unread = Level {
+        position: 0.5,
+        db: f64::NEG_INFINITY,
+    };
+    for level in [ZERO, unread] {
+        assert_eq!(arrival.moved_row(10.0, found, level), 10.0);
+        assert_eq!(arrival.moved_row(10.0, level, found), 10.0);
+    }
+}
+
 // covers: S516
 #[test]
 fn the_master_for_older_versions_is_where_the_others_are_heard_now() {

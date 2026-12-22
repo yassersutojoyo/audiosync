@@ -193,9 +193,10 @@ extension AppDelegate {
         var host = SystemMaster.Host()
         host.row = { [weak self] uid in self?.heardRow(uid) }
         host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
-        host.foldPresets = { [weak self] uid, fold in
+        host.foldPresets = { [weak self] uid, fold, moved in
             guard let self else { return }
-            self.presets = self.presetFolds.folded(self.presets, SpeakerKey.make(id: uid, airplay: false), fold)
+            let key = SpeakerKey.make(id: uid, airplay: false)
+            self.presets = self.presetFolds.folded(self.presets, key, own: self.localVolume[uid], fold, moved)
         }
         host.foldPresetsWhole = { [weak self] in
             guard let self else { return }

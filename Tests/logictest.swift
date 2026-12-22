@@ -22283,8 +22283,8 @@ do {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
-            host.foldPresets = { [unowned self] uid, fold in
-                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
+            host.foldPresets = { [unowned self] uid, fold, moved in
+                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
             }
             host.foldPresetsWhole = { [unowned self] in
                 self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
@@ -23254,6 +23254,66 @@ do {
         mac.change(41) { $0.position = now + 10 / 64.5 }
         check(near(app.others, position(db(27) + 10)), "system master: the next move is the user's", "\(app.others)")
     }
+    // covers: S502, S516 (what the user sets before the output shows the fold)
+    for (name, row, act) in [
+        ("nothing", 100, { _ in }),
+        ("the row down", 20, { $0.rows["built-in"] = 20 }),
+        ("the row down and up", 40, { app in
+            app.rows["built-in"] = 5
+            app.rows["built-in"] = 40
+        }),
+        ("the row down, then a stop and a start", 20, { app in
+            app.rows["built-in"] = 20
+            app.master.stop()
+            app.master.start(speakers)
+        }),
+    ] as [(String, Double, (FakeApp) -> Void)] {
+        for shows in [true, false] {
+            let mac = macWith(0.9)
+            mac.late = true
+            let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+            let preset = { (id: String, volume: Double?) in
+                SpeakerPreset(id: id, name: "", members: [.init(key: "lc:built-in", volume: volume)], zones: [], master: nil, gains: [])
+            }
+            let heard = {
+                (mac.db(at: mac.outputs[41]?.position ?? 0, 41, kAudioObjectPropertyElementMain) ?? 0)
+                    + db(app.loudness(of: "built-in"))
+            }
+            app.presets = [preset("before", 60)]
+            app.master.start(speakers)
+            let before = heard()
+            act(app)
+            app.presets.append(preset("meanwhile", app.rows["built-in"]))
+            check(near(heard(), before + db(row)), "system master: \(name) before the lower volume shows is heard at once",
+                  "\(heard()) \(before)")
+            if shows { mac.deliver() } else { mac.lose() }
+            app.timeOut()
+            check(near(heard(), before + db(row)) && near(app.others, 50),
+                  "system master: and stays as loud when \(shows ? "it shows" : "it never does")",
+                  "\(name): \(heard()) \(before) \(app.rows) \(app.others)")
+            let rowsNow = app.presets.map { $0.members[0].volume ?? -1 }
+            check(rowsNow[1] == app.rows["built-in"] && near(rowsNow[0], shows ? 100 : 30),
+                  "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
+        }
+    }
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.start(speakers)
+        app.rows["built-in"] = 0
+        mac.deliver()
+        check(app.rows["built-in"] == 0, "system master: a row at 0 stays there when the lower volume shows", "\(app.rows)")
+        let left = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 50)
+        left.mac.late = true
+        left.master.start(speakers)
+        left.rows["built-in"] = 20
+        left.master.follow(headphones)
+        left.mac.deliver()
+        left.timeOut()
+        check(near(left.rows["built-in"] ?? 0, 20), "system master: a lower row stays when the default output changes before that",
+              "\(left.rows)")
+    }
     do {
         let mac = macWith(14.0 / 16)
         mac.outputs[41]?.steps = 16
@@ -23289,8 +23349,17 @@ do {
               "system master: a move before the lower volume shows waits for it", "\(app.master.shown)")
         mac.deliver()
         mac.deliver()
-        check(mac.outputs[41]?.position == 0.5 && near(app.others, position(db(27) - 32.25 + 6.45 - db(27) - db(60))),
-              "system master: and then carries the others from there", "\(app.others)")
+        check(mac.outputs[41]?.position == 0.5 && near(app.others, position(db(27) - 32.25 + 6.45)) && app.rows["built-in"] == 16,
+              "system master: and then moves every speaker by as much as the slider moved", "\(app.others) \(app.rows)")
+        let quieter = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 50)
+        quieter.mac.late = true
+        quieter.master.start(speakers)
+        quieter.rows["built-in"] = 20
+        _ = quieter.master.set(80, by: .slider)
+        quieter.mac.deliver()
+        quieter.mac.deliver()
+        check(near(quieter.others, position(db(50) - 6.45)) && near(quieter.rows["built-in"] ?? 0, 6),
+              "system master: also with a row set lower before", "\(quieter.others) \(quieter.rows)")
     }
     do {
         let mac = macWith(0.9)
@@ -23461,7 +23530,9 @@ do {
             /// The fold is through, or had its time.
             /// A queued move goes out at once, so the fold landed at `position` rather than at the level now.
             func landed(_ fold: Pending, at position: Double? = nil, wasMuted: Bool = false) {
-                let position = position ?? level
+                var position = position ?? level
+                // A level the user asked for counts from the one the slider showed.
+                if case .set(endsHold: true)? = queued, fold.gain.isFinite { position = mean(fold.found) }
                 pending = nil
                 anchor(fold.gain, at: position)
                 if fold.update { held = !fold.gain.isFinite && position > 0 }
