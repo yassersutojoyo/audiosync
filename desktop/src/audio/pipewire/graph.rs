@@ -619,8 +619,9 @@ impl Graph {
 
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
-    /// of them plays in the default output, that output's monitor would carry
-    /// it, so each other stream is linked instead (S473).
+    /// of them plays in a real default output, each other stream is linked
+    /// instead of that output's monitor (S473). AudioSync's own sink, which
+    /// calls are moved off, keeps its monitor: a new route cuts 10 ms of music.
     pub fn capture_links_leaving_out(
         &self,
         capture: u32,
@@ -630,9 +631,12 @@ impl Graph {
         processes: &ProcessTable,
     ) -> BTreeSet<Link> {
         let streams = self.streams_of(left_out, processes);
-        self.capture_links(capture, whole_system, |id| {
-            !streams.contains(&id) && takes(id)
-        })
+        let own_sink = self.default_sink.as_deref() == Some(OWN_SINK);
+        let mut links = self.capture_links(capture, whole_system, |id| {
+            (own_sink || !streams.contains(&id)) && takes(id)
+        });
+        links.retain(|link| !streams.contains(&link.output_node));
+        links
     }
 
     /// The default output's monitor into `capture`, while it holds none of
