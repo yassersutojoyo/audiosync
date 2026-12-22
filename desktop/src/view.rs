@@ -5019,29 +5019,44 @@ impl App {
     }
 
     /// At quit, before the settings are saved: after a swap whose exe
-    /// Windows security removed, the old one comes back (spec S315).
-    pub fn updater_at_exit(&self) {
+    /// Windows security removed, the old one comes back (spec S315). When it
+    /// can't, as without admin rights under Program Files, answers the
+    /// updater's notice, which no window shows any more.
+    pub fn updater_at_exit(&self) -> Option<String> {
         #[cfg(any(windows, all(target_os = "linux", not(test))))]
         {
-            let changed = match self.updater.borrow_mut().as_mut() {
-                Some(updater) => updater.at_quit(),
-                None => return,
+            let (shown, changed, notice) = {
+                let mut updater = self.updater.borrow_mut();
+                let updater = updater.as_mut()?;
+                let shown = updater.notice().cloned();
+                let changed = updater.at_quit();
+                (shown, changed, updater.notice().cloned())
             };
             if changed {
                 self.keep_update_record();
             }
+            notice
+                .filter(|notice| matches!(notice, ui_model::UpdaterNotice::RestoreFailed { .. }))
+                .filter(|notice| shown.as_ref() != Some(notice))
+                .map(|notice| update_notice_text(&self.strings(), &notice).to_string())
+        }
+        #[cfg(not(any(windows, all(target_os = "linux", not(test)))))]
+        {
+            None
         }
     }
 
-    /// Once the event loop has ended.
-    pub fn at_quit(&self) {
+    /// Once the event loop has ended. Answers what the user has to do by
+    /// hand when the updater couldn't put a removed exe back.
+    pub fn at_quit(&self) -> Option<String> {
         // The updater's step can wait 2 s, long enough for a phone to pair
         // and get commands accepted that would never apply.
         self.stop_remote_at_exit();
-        self.updater_at_exit();
+        let by_hand = self.updater_at_exit();
         // Changes since the last poll, and where the main window is.
         self.save_settings();
         self.backend.borrow_mut().shut_down();
+        by_hand
     }
 
     /// When Windows ends the session or Linux sends an exit signal, which
@@ -14013,6 +14028,22 @@ pub(crate) mod tests {
             })],
             "the one save already holds the record"
         );
+    }
+
+    // covers: S315, S457
+    #[cfg(windows)]
+    #[test]
+    fn a_quit_that_cant_put_a_removed_exe_back_says_which_file_to_rename() {
+        let app = app_over(MockBackend::new());
+        let updater = crate::updater::tests::swapped_exe_gone_bak_held("quit-refused");
+        *app.updater.borrow_mut() = Some(updater);
+        let renames = vec![("audiosync.exe.bak".to_owned(), "audiosync.exe".to_owned())];
+        let text = update_notice_text(
+            &app.main.global::<Strings>(),
+            &ui_model::UpdaterNotice::RestoreFailed { renames },
+        );
+        assert_eq!(app.at_quit().as_deref(), Some(text.as_str()));
+        assert_eq!(app.at_quit(), None, "said once");
     }
 
     /// An app streaming to an AirPlay and a Google Cast speaker.

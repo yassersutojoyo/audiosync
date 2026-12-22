@@ -1092,6 +1092,39 @@ unsafe extern "system" fn color_set_procedure(
     result
 }
 
+#[cfg(windows)]
+const SESSION_END_CLASS: windows::core::PCWSTR = windows::core::w!("AudioSyncSessionEnd");
+
+/// Asks AudioSync in the processes `ids` to quit, through the hidden window
+/// [`on_session_end`] made there (S519).
+#[cfg(windows)]
+pub fn ask_to_quit(ids: &[u32]) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+    use windows::core::BOOL;
+
+    // SAFETY: called by EnumWindows below only, with `ids` behind the
+    // pointer; a window that is gone by now fails each call.
+    unsafe extern "system" fn ask(window: HWND, ids: LPARAM) -> BOOL {
+        let (mut id, mut class) = (0, [0; 64]);
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&raw mut id));
+            let length = GetClassNameW(window, &mut class) as usize;
+            if (*(ids.0 as *const &[u32])).contains(&id)
+                && class[..length] == *SESSION_END_CLASS.as_wide()
+            {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        true.into()
+    }
+
+    // SAFETY: `ids` outlives the call, which runs `ask` on this thread.
+    let _ = unsafe { EnumWindows(Some(ask), LPARAM(&raw const ids as isize)) };
+}
+
 /// Runs `ending` on this thread when Windows ends the session (sign-out,
 /// shutdown or restart), which may end the process as soon as it returns.
 /// Returns the hidden window that receives that message, `None` without one.
@@ -1105,7 +1138,7 @@ pub fn on_session_end(ending: Box<dyn Fn()>) -> Option<isize> {
     SESSION_ENDING.with(|slot| *slot.borrow_mut() = Some(ending));
     let class = WNDCLASSW {
         lpfnWndProc: Some(session_end_procedure),
-        lpszClassName: w!("AudioSyncSessionEnd"),
+        lpszClassName: SESSION_END_CLASS,
         ..Default::default()
     };
     // SAFETY: the class names a procedure and a NUL-terminated literal that
@@ -1118,7 +1151,7 @@ pub fn on_session_end(ending: Box<dyn Fn()>) -> Option<isize> {
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("AudioSyncSessionEnd"),
+            SESSION_END_CLASS,
             w!("AudioSync"),
             WINDOW_STYLE(0),
             0,
@@ -1159,9 +1192,16 @@ unsafe extern "system" fn session_end_procedure(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION,
+        DefWindowProcW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
     };
 
+    // Windows' default would destroy this window and leave the app running.
+    if message == WM_CLOSE {
+        if let Some(quit) = CONSOLE_QUIT.get() {
+            quit();
+        }
+        return LRESULT(0);
+    }
     if message == WM_QUERYENDSESSION {
         SESSION_QUERY.with(|slot| {
             if let Some(query) = slot.borrow().as_ref() {
@@ -1184,7 +1224,8 @@ unsafe extern "system" fn session_end_procedure(
 
 /// Runs `quit` when a Ctrl-C or Ctrl-Break reaches the process (S414), from
 /// a thread Windows starts for it, and keeps the process running so the
-/// quit steps can follow. A second one ends the process at once.
+/// quit steps can follow. A second one ends the process at once. A close
+/// request to [`on_session_end`]'s window runs it too (S519).
 #[cfg(windows)]
 pub fn on_console_quit(quit: fn()) {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -1217,6 +1258,22 @@ unsafe extern "system" fn console_quit_procedure(event: u32) -> windows::core::B
         }
         None => false.into(),
     }
+}
+
+/// Held by a test that asks this whole process, and so every test's hidden
+/// window, to quit.
+#[cfg(all(test, windows))]
+pub(crate) static ASKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The quits asked for on this thread: in tests the stored quit only counts.
+#[cfg(all(test, windows))]
+pub(crate) fn counted_quits() -> u32 {
+    thread_local! {
+        static QUITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    // Stored without registering the procedure, so a Ctrl-C still stops the test run.
+    let _ = CONSOLE_QUIT.set(|| QUITS.set(QUITS.get() + 1));
+    QUITS.get()
 }
 
 /// Whether the taskbar (and the notification area) is light, so the tray
@@ -1602,6 +1659,34 @@ mod tests {
         assert!(!names_color_set(&[]));
     }
 
+    // covers: S519
+    #[cfg(windows)]
+    #[test]
+    fn a_process_asked_to_quit_gets_one_close_request() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        let _alone = ASKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(counted_quits(), 0);
+        let window = on_session_end(Box::new(|| {})).expect("the hidden window");
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        ask_to_quit(&[]);
+        ask_to_quit(&[std::process::id()]);
+        let mut message = MSG::default();
+        // SAFETY: the window belongs to this thread, which handles its messages here.
+        unsafe {
+            while PeekMessageW(&mut message, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+        assert_eq!(counted_quits(), 1);
+    }
+
     // covers: S212
     #[cfg(windows)]
     #[test]
@@ -1638,19 +1723,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ctrl_c_or_ctrl_break_ends_the_event_loop_as_quit_does_and_keeps_the_process() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::Ordering;
         use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT};
 
-        static QUITS: AtomicUsize = AtomicUsize::new(0);
-        // Stored without registering the procedure, so a Ctrl-C still stops the test run.
-        CONSOLE_QUIT
-            .set(|| {
-                QUITS.fetch_add(1, Ordering::Relaxed);
-            })
-            .unwrap();
+        assert_eq!(counted_quits(), 0);
         for event in [CTRL_C_EVENT, CTRL_BREAK_EVENT] {
             CONSOLE_QUIT_SENT.store(false, Ordering::Relaxed);
-            // SAFETY: the procedure only calls the quit stored above.
+            // SAFETY: the procedure only calls the counted quit.
             let handled = unsafe { console_quit_procedure(event) };
             assert!(
                 handled.as_bool(),
@@ -1661,7 +1740,7 @@ mod tests {
             assert!(!again.as_bool(), "a second one ends the process at once");
         }
         assert_eq!(
-            QUITS.load(Ordering::Relaxed),
+            counted_quits(),
             2,
             "each first one ends the event loop, as Quit does"
         );
@@ -1669,7 +1748,7 @@ mod tests {
         // SAFETY: as above.
         let logoff = unsafe { console_quit_procedure(CTRL_LOGOFF_EVENT) };
         assert!(!logoff.as_bool(), "the session's end has its own handler");
-        assert_eq!(QUITS.load(Ordering::Relaxed), 2);
+        assert_eq!(counted_quits(), 2);
     }
 
     #[test]

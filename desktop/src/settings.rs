@@ -1511,6 +1511,22 @@ impl Settings {
         }
     }
 
+    /// The presets with what an edit of the zones before S521 left in them
+    /// read as it played: see [`Preset::read_left_zones`]. It comes before
+    /// [`Settings::with_presets_folded`], which counts the zones that are left.
+    pub fn with_left_zones_read(mut self) -> Settings {
+        let zones = self.stored_zones();
+        for saved in &mut self.speaker_presets {
+            let mut preset = saved.preset();
+            preset.read_left_zones(&zones);
+            *saved = SavedPreset {
+                reference_member: saved.reference_member,
+                ..SavedPreset::from(preset)
+            };
+        }
+        self
+    }
+
     /// The fold of the masters the presets keep from before the system
     /// volume was the master (spec S516), after
     /// [`Settings::with_presets_migrated`]: of all at the first start after
@@ -4546,6 +4562,54 @@ mod tests {
         let read = settings.with_presets_folded();
         let row = read.speaker_presets[0].members[0].volume;
         assert_eq!(row, Some(40.0));
+    }
+
+    // covers: S516, S521
+    #[test]
+    fn a_preset_with_the_marks_of_a_fold_loads_the_same_twice() {
+        let zone = |id: &str, volume| SavedPresetZone {
+            id: id.to_owned(),
+            volume,
+        };
+        let member = |key: &str, volume| SavedPresetMember {
+            key: key.to_owned(),
+            volume: Some(volume),
+        };
+        let settings = Settings {
+            master_volume: 50.0,
+            system_master: Some(StoredMaster {
+                output: Some("speakers".to_owned()),
+                system_volume: true,
+                gain_db: Some(position_db(50.0)),
+                in_app: Some(50.0),
+                ..StoredMaster::default()
+            }),
+            speaker_zones: vec![SavedZone {
+                id: "zone:1".to_owned(),
+                name: "Downstairs".to_owned(),
+                members: vec!["ap:kitchen".to_owned()],
+                volume: 10.0,
+                ..SavedZone::default()
+            }],
+            speaker_presets: vec![SavedPreset {
+                master_volume: Some(15.0),
+                zones: vec![
+                    zone("zone:1", 10.0),
+                    zone(presets::FOLDED_ZONE, 60.0),
+                    zone(presets::SYSTEM_VOLUME_ZONE, 15.0),
+                ],
+                members: vec![member("ap:kitchen", 500.0), member("lc:desk", 80.0)],
+                ..every_field().speaker_presets[0].clone()
+            }],
+            ..Settings::default()
+        };
+        let load = |settings: &Settings| {
+            let (read, _) = Settings::from_json(&settings.to_json()).expect("reads");
+            read.with_left_zones_read().with_presets_folded()
+        };
+        let once = load(&settings);
+        assert_eq!(once.speaker_presets, settings.speaker_presets);
+        assert_eq!(load(&once), once);
     }
 
     // covers: S516
