@@ -2064,18 +2064,17 @@ impl<D: Driver> Controller<D> {
                 .then(|| table.get(*pid).map(|entry| entry.executable.clone()))
                 .flatten()
         };
-        let mut listening: Vec<String> = if whole_system {
-            self.driver
-                .listening_pids()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(exe)
-                .collect()
+        let listeners = |pids: Vec<u32>| -> Vec<String> {
+            let mut apps: Vec<String> = pids.iter().filter_map(exe).collect();
+            apps.sort();
+            apps.dedup();
+            apps
+        };
+        let mut listening = if whole_system {
+            listeners(self.driver.listening_pids().unwrap_or_default())
         } else {
             Vec::new()
         };
-        listening.sort();
-        listening.dedup();
         let audio = self.driver.endpoint_audio().unwrap_or_default();
         let silent = self
             .default_switch
@@ -2087,6 +2086,16 @@ impl<D: Driver> Controller<D> {
             .flat_map(|endpoint| endpoint.active_pids.iter().filter_map(exe))
             .collect();
         let now = self.calls_clock.elapsed().as_secs_f64();
+        // Read again before an app rejoins: a call may have begun while the
+        // outputs were read (S485).
+        let quiet = |out: &str| !listening.iter().any(|app| app == out);
+        let rejoining = self.call_listeners.left_out().any(quiet);
+        if whole_system
+            && rejoining
+            && let Ok(pids) = self.driver.listening_pids()
+        {
+            listening = listeners(pids);
+        }
         let actions = self.call_listeners.update(
             Facts {
                 whole_system,
@@ -9428,6 +9437,22 @@ mod tests {
         // Process loopback alone holds the call; the next check of where apps
         // play comes up to 500 ms later.
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.stop();
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_is_never_captured_while_the_copy_on_its_output_still_plays() {
+        let mut backend = backend();
+        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS);
+        assert!(backend.is_playing(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        // The copy's own output is never the endpoint captured.
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&Some(switch_fakes::CABLE.to_owned()))
+        );
         backend.stop();
     }
 

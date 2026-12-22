@@ -2149,6 +2149,27 @@ mod tests {
 
     // covers: S480, S485
     #[test]
+    fn a_call_beside_audiosyncs_copy_on_the_endpoint_has_every_app_heard_on_its_own() {
+        // The default is back on the speakers, where the copy still plays:
+        // the helper (202) has moved there, 500 not yet.
+        let audio = [
+            render("speakers", true, &[202]),
+            render("cable", false, &[202, 500]),
+        ];
+        let local = ["speakers".to_owned()];
+        let players = |audio: &[EndpointAudio], left_out: &[u32]| {
+            system_route(audio, OWN_PID, &desktop(), &local, None, left_out)
+                .map(|route| (route.apps, route.players))
+        };
+        let own = Some((Vec::new(), Some(vec![202, 500])));
+        assert_eq!(players(&audio, &[700]), own, "before the call sounds");
+        assert_eq!(players(&audio, &[]), None, "no call");
+        let overlapping = [render("speakers", true, &[200, 202, 700])];
+        assert_eq!(players(&overlapping, &[700]), None);
+    }
+
+    // covers: S480, S485
+    #[test]
     fn a_relay_left_out_for_recording_a_cable_is_no_call_on_the_endpoint() {
         // An equalizer (600) records the cable's recording side, so it is
         // left out as a call, and the cable it plays from to the speakers.
