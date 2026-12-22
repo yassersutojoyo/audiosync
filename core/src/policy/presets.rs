@@ -9,7 +9,9 @@ use super::speakers::{SpeakerKey, new_group_name, renamed_group};
 use super::system_volume::MasterModel;
 use super::zones::{self, MemberKind, SavedGroup, Zones, zone_volume};
 use crate::eq::{BAND_COUNT, quantize_gain_db};
-use crate::volume::{DEFAULT_MASTER_POSITION, sanitize_own, sanitize_position};
+use crate::volume::{
+    DEFAULT_MASTER_POSITION, MAX_POSITION, device_level, sanitize_own, sanitize_position,
+};
 
 /// One stored member: its speaker key and its own volume slider position,
 /// 0 to 100. A fixed-volume Cast speaker (C68) has none.
@@ -198,6 +200,39 @@ impl Preset {
         )
     }
 
+    /// Speaker `key` left zone `zone`: with that zone's volume stored here,
+    /// its own volume takes it in, so a recall plays it as loud as before
+    /// (S521).
+    pub fn left_zone(&mut self, key: &str, zone: &str) {
+        let Some(stored) = self.zones.iter().find(|stored| stored.id == zone) else {
+            return;
+        };
+        let members = self.members.iter_mut().filter(|member| member.key == key);
+        for own in members.filter_map(|member| member.volume.as_mut()) {
+            *own = own_heard(key, *own, stored.volume);
+        }
+    }
+
+    /// A preset from before S521 may hold an own volume above 100 for a
+    /// speaker that left its zone since. Which zone that was isn't stored, so
+    /// the lowest volume of those stored counts, never louder than it played.
+    pub fn read_left_zones(&mut self, zones: &Zones) {
+        let Some(lowest) = self.zones.iter().map(|zone| zone.volume).reduce(f64::min) else {
+            return;
+        };
+        for member in &mut self.members {
+            let held = zones
+                .zone_of(&member.key)
+                .is_some_and(|now| self.zones.iter().any(|zone| zone.id == now.id));
+            if !held
+                && let Some(own) = member.volume.as_mut()
+                && *own > MAX_POSITION
+            {
+                *own = own_heard(&member.key, *own, lowest);
+            }
+        }
+    }
+
     /// A speaker's key changed from `from` to `to` (S204): `to` takes
     /// `from`'s place, unless the preset holds `to` already, which then
     /// keeps its place and `from` goes.
@@ -297,6 +332,18 @@ pub struct ZoneNow {
     pub stored: f64,
     /// The zone's volume now; none once the zone is deleted.
     pub volume: Option<f64>,
+}
+
+/// The own volume that plays speaker `key` in no zone as `own` does through
+/// a zone at `zone` (S521). A Cast speaker's own level is kept from 0 to 1,
+/// so it is stored as it reads back: [`matches`] allows no difference.
+fn own_heard(key: &str, own: f64, zone: f64) -> f64 {
+    let level = device_level(own, zone);
+    if SpeakerKey::cast_id(key).is_some() {
+        level / MAX_POSITION * MAX_POSITION
+    } else {
+        level
+    }
 }
 
 /// The master position and the ten gains.

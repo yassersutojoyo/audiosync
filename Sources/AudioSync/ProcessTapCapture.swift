@@ -19,6 +19,16 @@ struct CaptureMakeup {
     }
 }
 
+/// Whether a capture of a source hands over sums the limiter covers (S492):
+/// a tap mixes its processes in float and can pass full scale, one app being
+/// a mix of one; an input device hands over its own channels.
+enum CaptureSummed {
+    static func of(_ source: AudioSource) -> Bool {
+        if case .input = source { return false }
+        return true
+    }
+}
+
 /// The capture stage: reads the session's source and hands its audio to the
 /// session's engine parts as interleaved stereo float32 at the capture rate
 /// (S11–S21). Clause numbers (S…) refer to docs/ENGINE_SPEC.md.
@@ -168,6 +178,19 @@ final class SourceCapture {
     private var io: IOLink?
     /// The tap and its aggregate device, while a tap source has one.
     private var tap: TapObjects?
+    /// Whether the tap mutes what it captures on the Mac's own output (`OwnOutput`).
+    var silencesSource = true {
+        didSet {
+            guard silencesSource != oldValue, tap != nil else { return }
+            DebugTrace.log("[AudioSync] capture: the Mac's own output " + (silencesSource ? "goes silent" : "plays again"))
+            let mark = sessionMark
+            // A tap that can't be built ends the capture, so not inside the caller's work.
+            Self.nextTurn { [weak self] in
+                guard let self, self.isCurrent(mark), self.tap != nil else { return }
+                self.retap("the source", to: self.tapped, inPlace: false)
+            }
+        }
+    }
     /// The processes the app tap covers; empty while it waits for one.
     private var tapped: [AudioObjectID] = []
     /// Listeners for the whole session: the app's processes, the input device.
@@ -209,6 +232,8 @@ final class SourceCapture {
     private var callWatch: CallListenerWatch?
     /// Polls `callWatch` while it is set.
     private var callPoll: DispatchSourceTimer?
+    /// Wakes `pollCalls` when a process starts or stops reading an input (S514).
+    private var callInputListeners = Listeners()
 
     init() {}
 
@@ -230,6 +255,7 @@ final class SourceCapture {
         self.source = source
         self.inputPair = inputPair
         self.parts = parts
+        parts.equalizer.setSummed(CaptureSummed.of(source))
         _ = Self.runHeard   // the static's lazy init runs here, never on the IO thread
         sink = CaptureSink(parts: parts, provesPermission: CaptureCheck.provesPermission(source))
         sampleRate = CaptureRate.untilRead(reopening: reopening)
@@ -284,6 +310,7 @@ final class SourceCapture {
         callPoll?.cancel()
         callPoll = nil
         callWatch = nil
+        callInputListeners.removeAll()
         closeCapture()
         if let sink {
             DebugTrace.log("[AudioSync] capture stopped: \(sink.callbacks.load(ordering: .relaxed)) callbacks, "
@@ -434,7 +461,7 @@ final class SourceCapture {
     /// off the main thread (S461).
     private func openTap(_ description: CATapDescription, _ note: @escaping (Double) -> String) throws {
         guard let opened = opening, let parts, let sink else {
-            let objects = try Self.makeTapOnMain(description)
+            let objects = try Self.makeTapOnMain(description, silent: silencesSource)
             sampleRate = CaptureRate.session(reported: Self.rate(of: objects))
             do { try startReading(objects) } catch { retire(objects); throw error }
             DebugTrace.log(note(sampleRate))
@@ -442,10 +469,10 @@ final class SourceCapture {
         }
         opening = nil
         tapOpening = true
-        let mark = sessionMark
+        let mark = sessionMark, silent = silencesSource
         pendingOpen = CaptureOpen.run(
             make: { () throws -> TapObjects in
-                try MainBlock.timedOffMain("the tap's creation") { try TapObjects(description) }
+                try MainBlock.timedOffMain("the tap's creation") { try TapObjects(description, silent: silent) }
             },
             read: { (objects: TapObjects) throws -> (link: IOLink, rate: Double) in
                 let rate = CaptureRate.session(reported: SourceCapture.rate(of: objects))
@@ -501,9 +528,9 @@ final class SourceCapture {
 
     /// Makes a tap on the main thread once every earlier one queued for
     /// destroying is gone, as when both ran on main.
-    private static func makeTapOnMain(_ description: CATapDescription) throws -> TapObjects {
+    private static func makeTapOnMain(_ description: CATapDescription, silent: Bool) throws -> TapObjects {
         MainBlock.timed("the wait for the last tap's destroy") { teardown.sync {} }
-        return try MainBlock.timed("the tap's creation") { try TapObjects(description) }
+        return try MainBlock.timed("the tap's creation") { try TapObjects(description, silent: silent) }
     }
 
     /// Starts an IOProc on the tap's aggregate device and makes the tap the
@@ -531,7 +558,7 @@ final class SourceCapture {
     private func updateTap(to processes: [AudioObjectID], logsRefusal: Bool = true) -> Bool {
         guard let tap else { return false }
         let description = Self.describe(processes, excluding: tapExcludes)
-        Self.configureTap(description)
+        Self.configureTap(description, silent: silencesSource)
         description.uuid = tap.uuid   // the same tap, which the aggregate device names by its UID
         let status = HAL.setTapDescription(of: tap.tap, to: description)
         if status != noErr && logsRefusal { DebugTrace.log("[AudioSync] capture: the tap can't be changed in place (status \(status))") }
@@ -549,6 +576,27 @@ final class SourceCapture {
         }
         timer.resume()
         callPoll = timer
+        sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
+            [weak self] in
+            guard let self, self.isCurrent(mark) else { return }
+            self.watchCallInputs(mark)
+            self.pollCalls()
+        }
+        watchCallInputs(mark)
+    }
+
+    /// Listens to every audio process's running-input flag, so a microphone
+    /// that opens leaves its call out at once, not at the next poll (S514).
+    private func watchCallInputs(_ mark: UInt64) {
+        guard let own = AudioProcesses.processObject(for: getpid()) else { return }
+        callInputListeners.removeAll()
+        CallListenerWatch.wakeOnInputs(
+            listed: AudioProcesses.processObjects(), own: own,
+            listen: { callInputListeners.add($0, $1, $2) },
+            wake: { [weak self] in
+                guard let self, self.isCurrent(mark) else { return }
+                self.pollCalls()
+            })
     }
 
     /// Feeds the apps listening now to the core's rule and changes the tap
@@ -570,7 +618,7 @@ final class SourceCapture {
                 to: excluded, changeInPlace: { updateTap(to: excluded, logsRefusal: false) },
                 log: { DebugTrace.log($0) },
                 makeTap: { () throws -> TapObjects in
-                    try Self.makeTapOnMain(Self.describe(excluded, excluding: tapExcludes))
+                    try Self.makeTapOnMain(Self.describe(excluded, excluding: tapExcludes), silent: silencesSource)
                 },
                 rateFits: { !CaptureRate.needsRestart(current: sampleRate, reported: Self.rate(of: $0)) },
                 discard: { retire($0) },
@@ -721,14 +769,15 @@ final class SourceCapture {
     }
 
     /// Moves the app tap to `processes` (S11) while the old tap keeps the app
-    /// muted until the new one exists (S13, `AppRetap`).
-    private func retap(_ bundleID: String, to processes: [AudioObjectID]) {
+    /// muted until the new one exists (S13, `AppRetap`). Not `inPlace` to change
+    /// whether it mutes: macOS may take that change and ignore it.
+    private func retap(_ bundleID: String, to processes: [AudioObjectID], inPlace: Bool = true) {
         let outcome: AppRetap.Outcome
         do {
             outcome = try AppRetap.run(
-                updateInPlace: { updateTap(to: processes) },
+                updateInPlace: { inPlace && updateTap(to: processes) },
                 makeTap: { () throws -> TapObjects in
-                    try Self.makeTapOnMain(Self.describe(processes, excluding: tapExcludes))
+                    try Self.makeTapOnMain(Self.describe(processes, excluding: tapExcludes), silent: silencesSource)
                 },
                 rateFits: { !CaptureRate.needsRestart(current: sampleRate, reported: Self.rate(of: $0)) },
                 discard: { retire($0) },
@@ -903,12 +952,12 @@ final class SourceCapture {
                                 own: AudioProcesses.processObject(for: getpid()))
     }
 
-    /// Every tap AudioSync makes: it mutes what it taps, and only
+    /// Every tap AudioSync makes: `silent`, it mutes what it taps, and only
     /// AudioSync's own process sees it.
-    static func configureTap(_ setup: CATapDescription) {
+    static func configureTap(_ setup: CATapDescription, silent: Bool = true) {
         setup.name = "AudioSync Capture"
         setup.isPrivate = true
-        setup.muteBehavior = .muted
+        setup.muteBehavior = silent ? .muted : .unmuted
     }
 }
 
@@ -1020,8 +1069,8 @@ private extension SourceCapture {
 
         /// Makes the tap, reads its format, then makes an aggregate device
         /// holding only the tap.
-        init(_ setup: CATapDescription) throws {
-            SourceCapture.configureTap(setup)
+        init(_ setup: CATapDescription, silent: Bool) throws {
+            SourceCapture.configureTap(setup, silent: silent)
             // A UUID of its own for every tap, so a new tap never shares one
             // with an earlier tap that has yet to be destroyed (`CaptureClose`).
             setup.uuid = UUID()

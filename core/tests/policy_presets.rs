@@ -708,3 +708,74 @@ fn a_preset_never_stores_sets_or_compares_the_system_volume() {
     assert_eq!(kept.master, Some(80.0), "it stays in the file");
     assert_eq!(saved(SystemVolume).sanitized().master, None);
 }
+
+/// A preset that stores zone z1 at 50 and z2 at 20.
+fn zoned_preset(members: &[(&str, Option<f64>)]) -> Preset {
+    let zone = |id: &str, volume| PresetZone {
+        id: id.to_owned(),
+        volume,
+    };
+    Preset {
+        id: "p".to_owned(),
+        name: "P".to_owned(),
+        members: members
+            .iter()
+            .map(|&(key, volume)| PresetMember {
+                key: key.to_owned(),
+                volume,
+            })
+            .collect(),
+        zones: vec![zone("z1", 50.0), zone("z2", 20.0)],
+        master: None,
+        gains_db: GAINS,
+    }
+}
+
+fn own_volumes(preset: &Preset) -> Vec<Option<f64>> {
+    preset.members.iter().map(|member| member.volume).collect()
+}
+
+// covers: S521
+#[test]
+fn a_preset_plays_a_speaker_that_left_its_zone_as_loud_as_before() {
+    let mut preset = zoned_preset(&[
+        ("ap:kitchen", Some(160.0)),
+        ("lc:desk", Some(40.0)),
+        ("cc:den", None),
+    ]);
+    preset.left_zone("ap:kitchen", "z1");
+    preset.left_zone("cc:den", "z2");
+    preset.left_zone("lc:desk", "z9");
+    assert_eq!(
+        own_volumes(&preset),
+        [Some(80.0), Some(40.0), None],
+        "z9 isn't in the preset, so the desk was saved outside it"
+    );
+    preset.left_zone("lc:desk", "z1");
+    assert_eq!(own_volumes(&preset), [Some(80.0), Some(20.0), None]);
+}
+
+// covers: S251, S521
+#[test]
+fn an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume() {
+    let members = [
+        ("ap:kitchen", Some(160.0)),
+        ("ap:study", Some(300.0)),
+        ("ap:attic", Some(100.0)),
+        ("cc:bar", None),
+    ];
+    let mut preset = zoned_preset(&members);
+    preset.read_left_zones(&zones());
+    let read = [Some(160.0), Some(60.0), Some(100.0), None];
+    assert_eq!(own_volumes(&preset), read, "z1 still holds the kitchen");
+    preset.read_left_zones(&zones());
+    assert_eq!(own_volumes(&preset), read, "the same at every load");
+
+    let mut alone = Preset {
+        zones: Vec::new(),
+        ..zoned_preset(&members)
+    };
+    let saved = own_volumes(&alone);
+    alone.read_left_zones(&zones());
+    assert_eq!(own_volumes(&alone), saved, "it played at 100 in no zone");
+}

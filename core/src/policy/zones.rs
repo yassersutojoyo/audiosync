@@ -90,6 +90,20 @@ impl Zones {
             .find(|zone| zone.members.iter().any(|member| member == key))
     }
 
+    /// The speakers an edit took out of a zone since `before`, for none or
+    /// another one, each with the zone it left (S521).
+    pub fn left_since<'a>(&self, before: &'a Zones) -> Vec<(&'a str, &'a Zone)> {
+        let mut left = Vec::new();
+        for zone in &before.list {
+            for key in &zone.members {
+                if self.zone_of(key).is_none_or(|now| now.id != zone.id) {
+                    left.push((key.as_str(), zone));
+                }
+            }
+        }
+        left
+    }
+
     /// The name member `key` was last listed under (S286), kept by the zone
     /// that holds it.
     pub fn member_name(&self, key: &str) -> Option<&str> {

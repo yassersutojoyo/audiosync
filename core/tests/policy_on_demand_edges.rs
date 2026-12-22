@@ -75,7 +75,7 @@ fn music_started_after_a_quiet_close_brings_the_speaker_back() {
                 "a start before the window ended: {actions:?}"
             );
             assert_eq!(
-                policy.no_evidence(&key, at(n)),
+                policy.no_evidence(&key, &key, at(n)),
                 Some(Action::Release(key.clone()))
             );
         }

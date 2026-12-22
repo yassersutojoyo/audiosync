@@ -93,8 +93,10 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
-    mutating func chosen(_ uid: String, level: Double) {
+    /// Off, the level the device `reads` then counts as the one AudioSync left, so a later change in macOS wins.
+    mutating func chosen(_ uid: String, level: Double, reads: Double? = nil) {
         remembered[uid] = level
+        if !playing.contains(uid) { left[uid] = reads }
     }
 
     /// Output `uid` stopped playing (switched off, streaming stopped or

@@ -161,6 +161,7 @@ impl From<AscSavedMaster> for SavedMaster {
             offset: saved.offset.into(),
             gain_db: saved.gain_db,
             position: saved.position,
+            db: None,
             silent: saved.silent,
         }
     }

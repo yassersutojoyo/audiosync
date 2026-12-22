@@ -153,6 +153,10 @@ pub trait AirPlayLink: Send {
     /// Stops a speaker: TEARDOWN, then its connection closes.
     fn remove_speaker(&mut self, key: &DeviceKey);
 
+    /// Starts a speaker whose receiver closed again, its target's other
+    /// members left alone (P181).
+    fn retry_closed(&mut self, key: &DeviceKey);
+
     /// Plays a stereo pair or home theater group with one delay and one
     /// volume, those of `options`; `members` holds each member's own
     /// password and credentials (P177). Returns the members' counters when
@@ -386,6 +390,10 @@ impl AirPlayLink for SenderLink {
 
     fn remove_speaker(&mut self, key: &DeviceKey) {
         self.sender.remove_speaker(key);
+    }
+
+    fn retry_closed(&mut self, key: &DeviceKey) {
+        self.sender.retry_closed(key);
     }
 
     fn add_target(
@@ -1213,6 +1221,9 @@ pub struct AirPlaySpeakers {
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, String, TakeoverReport)>,
+    /// The key of each receiver that closed, by speaker ID, for a retry of
+    /// that member alone (P181).
+    closed_keys: BTreeMap<String, DeviceKey>,
     /// Rows whose receiver answered since the last call (S482).
     answered: Vec<(String, String)>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
@@ -1288,6 +1299,9 @@ pub struct AirPlaySpeakers {
     pause: ExplicitPause,
     /// The clock the remote decisions count on.
     created_at: Instant,
+    /// The sleeps [`Instant`] counted, which the standby rule leaves out
+    /// (P262).
+    slept: Duration,
     /// Each speaker's run toward the standby hint, by speaker ID (P262).
     standby: BTreeMap<String, Standby>,
     /// The two marks each speaker stores, by speaker ID (P263).
@@ -1335,6 +1349,7 @@ impl AirPlaySpeakers {
             let_go: BTreeSet::new(),
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
+            closed_keys: BTreeMap::new(),
             answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
             session_paths: BTreeMap::new(),
@@ -1365,6 +1380,7 @@ impl AirPlaySpeakers {
             remote_controls: Vec::new(),
             pause: ExplicitPause::default(),
             created_at: Instant::now(),
+            slept: Duration::ZERO,
             standby: BTreeMap::new(),
             standby_marks: BTreeMap::new(),
             log,
@@ -1913,7 +1929,8 @@ impl AirPlaySpeakers {
     }
 
     fn standby_seconds(&self, now: Instant) -> f64 {
-        now.saturating_duration_since(self.created_at).as_secs_f64()
+        let awake = now.saturating_duration_since(self.created_at);
+        awake.saturating_sub(self.slept).as_secs_f64()
     }
 
     /// Counts a state or an error of `id` toward the standby rule (P262).
@@ -1933,7 +1950,7 @@ impl AirPlaySpeakers {
 
     /// Brings every speaker's standby hint up to date at `now` and logs one
     /// that shows (P262 to P264). Returns whether a hint came or went.
-    fn update_standby(&mut self, now: Instant) -> bool {
+    pub(super) fn update_standby(&mut self, now: Instant) -> bool {
         // A stopped sender's silence is its own, not a receiver's (S222).
         if self.stopped {
             let shown = self.standby.values().any(Standby::hint);
@@ -3006,7 +3023,7 @@ impl AirPlaySpeakers {
 
     /// The device level D speaker `id` has: min(100, s × k), or with k at 0
     /// the level set on the speaker since (S290).
-    fn device_level_of(&self, id: &str) -> f64 {
+    pub fn device_level_of(&self, id: &str) -> f64 {
         let settings = self.settings(id);
         let level = device_level(settings.volume, self.zone(id));
         match settings.held_level {
@@ -3045,27 +3062,53 @@ impl AirPlaySpeakers {
     /// being in no zone; a speaker whose zone volume changed gets its new
     /// level at once.
     pub fn set_zones(&mut self, zones: BTreeMap<String, f64>) {
+        self.set_levels(zones, &BTreeMap::new());
+    }
+
+    /// [`AirPlaySpeakers::set_zones`], with the own volumes in `own` set in
+    /// the same step: a speaker given one is sent its final level only, and
+    /// nothing when that is the level it has (S521).
+    pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<String, f64> = zones
             .into_iter()
             .filter_map(|(id, zone)| sanitize_position(zone).map(|zone| (id, zone)))
             .filter(|(_, zone)| *zone != NO_ZONE_POSITION)
             .collect();
-        let changed: BTreeSet<String> = self
+        let mut changed: BTreeSet<String> = self
             .zones
             .keys()
             .chain(zones.keys())
             .filter(|id| self.zones.get(*id) != zones.get(*id))
             .cloned()
             .collect();
+        let had: BTreeMap<&String, Volume> =
+            own.keys().map(|id| (id, self.volume_of(id))).collect();
         self.zones = zones;
         for id in &changed {
             if let Some(settings) = self.settings.get_mut(id) {
                 settings.held_level = None;
             }
         }
+        for (id, volume) in own {
+            let volume = sanitize_own(*volume);
+            let settings = self.settings(id);
+            if settings.volume != volume || settings.held_level.is_some() {
+                let entry = self.entry(id);
+                entry.volume = volume;
+                entry.held_level = None;
+                self.log_row(id);
+                changed.insert(id.clone());
+            }
+        }
         let now = Instant::now();
         for id in changed {
             let volume = self.volume_of(&id);
+            if let Some(had) = had.get(&id) {
+                if *had == volume {
+                    continue;
+                }
+                self.remote.forget(&id);
+            }
             if let Some(added) = self.added.get_mut(&id) {
                 added.read.set(now);
                 added.set_volume(self.link.as_mut(), volume);
@@ -3527,6 +3570,26 @@ impl AirPlaySpeakers {
         }
     }
 
+    /// The user picked row `id` again: one the core let go starts as a new
+    /// session, not as a take-back (S482).
+    pub fn picked(&mut self, id: &str) {
+        if self.let_go.remove(id) {
+            self.log
+                .log(|| format!("AirPlay speaker {} picked again", self.label(id)));
+            self.reconcile();
+        }
+    }
+
+    /// Starts the member `id` of a pair or group again after its close; the
+    /// others play on (P181, S482).
+    pub fn retry_member(&mut self, id: &str) {
+        if let Some(key) = self.closed_keys.remove(id) {
+            self.log
+                .log(|| format!("AirPlay speaker {} started again", self.label(id)));
+            self.link.retry_closed(&key);
+        }
+    }
+
     /// The sender's takeover reports since the last call, by row and the
     /// receiver that closed: a pair's member or the row itself (P249).
     pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
@@ -3546,8 +3609,11 @@ impl AirPlaySpeakers {
         self.asleep = true;
     }
 
-    /// The PC woke: the speakers held back while it slept join (S412).
-    pub fn woke(&mut self) {
+    /// The PC woke after `slept` on the clock [`Instant`] reads, which
+    /// counts a sleep on Windows only: the speakers held back while it slept
+    /// join (S412).
+    pub fn woke(&mut self, slept: Duration) {
+        self.slept += slept;
         if std::mem::take(&mut self.asleep) {
             for id in std::mem::take(&mut self.changed_asleep) {
                 self.retake_records(&id);
@@ -3842,6 +3908,8 @@ impl AirPlaySpeakers {
                     let id = speaker_id(&key);
                     if let SpeakerEvent::HomeKitPaired(_) = event {
                         self.homekit_keys.insert(id.clone(), key);
+                    } else if let SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) = event {
+                        self.closed_keys.insert(id.clone(), key);
                     }
                     changed |= self.speaker_event(&id, event, &mut events);
                 }
@@ -4562,7 +4630,7 @@ impl AirPlaySpeakers {
                     return Some(self.target_state(target, events));
                 }
                 added.waiting = problem.waits();
-                let retry_at = retry_at.filter(|_| problem.retried());
+                let retry_at = retry_at.filter(|_| reconnect::stays_on_after(error.kind, true));
                 let error = reconnect::SpeakerError {
                     retried: retry_at.is_some(),
                     waits: problem.waits(),
@@ -4790,7 +4858,9 @@ impl AirPlaySpeakers {
                         self.label(id)
                     )
                 });
-                if problem == AirPlayProblem::NeedsPin {
+                // A cancelled pairing turned nothing down, so it doesn't pair again (S222).
+                if problem == AirPlayProblem::NeedsPin && error.kind != ErrorKind::PairingCancelled
+                {
                     match pairing_rules::pin_refused(PinRefusal {
                         in_attempt: self.password_attempts.contains(id),
                         paired_in_attempt: self.paired_in_attempt.contains(id),
@@ -4822,7 +4892,7 @@ impl AirPlaySpeakers {
                     return false;
                 };
                 added.waiting = problem.waits();
-                let retry_at = retry_at.filter(|_| problem.retried());
+                let retry_at = retry_at.filter(|_| reconnect::stays_on_after(error.kind, true));
                 let error = reconnect::SpeakerError {
                     retried: retry_at.is_some(),
                     waits: problem.waits(),
@@ -5223,6 +5293,7 @@ pub mod tests {
             delay: Duration,
         },
         Remove(String),
+        RetryClosed(String),
         Volume(String, Volume),
         KeepVolume(String, Volume),
         /// The stream's linear gain (S413).
@@ -5531,6 +5602,13 @@ pub mod tests {
                 .borrow_mut()
                 .calls
                 .push(Call::Remove(speaker_id(key)));
+        }
+
+        fn retry_closed(&mut self, key: &DeviceKey) {
+            self.0
+                .borrow_mut()
+                .calls
+                .push(Call::RetryClosed(speaker_id(key)));
         }
 
         fn add_target(
@@ -7901,6 +7979,80 @@ pub mod tests {
         assert!(airplay.enabled_ids().is_empty());
     }
 
+    // The sender would retry it, but the retry asks for the code again.
+    // covers: S222
+    #[test]
+    fn a_cancelled_pin_pairing_turns_the_speaker_off() {
+        use crate::audio::pairings::tests::credentials;
+
+        let fake = FakeAirPlay::new();
+        let mut store = PairingStore::in_memory();
+        let tv = device(6, "Den TV", APPLE_TV_TXT);
+        let id = id_of(&tv);
+        store
+            .insert(&id, credentials("0123456789ABCDEF", 3))
+            .unwrap();
+        let mut airplay = AirPlaySpeakers::new(fake.link(), 100.0, DebugLog::default(), store);
+        fake.appear(&tv);
+        airplay.poll();
+        airplay.set_streaming(true);
+        airplay.set_enabled(&id, true).unwrap();
+        airplay.begin_attempt(&id);
+        fake.take_calls();
+        fake.fail(&tv, ErrorKind::PairingCancelled);
+        let events = airplay.poll();
+        assert!(
+            events.contains(&BackendEvent::AirPlayFailed {
+                id: id.clone(),
+                problem: AirPlayProblem::NeedsPin,
+            }),
+            "{events:?}"
+        );
+        let calls = fake.take_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, Call::StartPairing(_))),
+            "{calls:?}"
+        );
+        assert!(airplay.enabled_ids().is_empty());
+    }
+
+    // covers: S222
+    #[test]
+    fn an_airplay1_attempt_the_receiver_cant_take_keeps_the_speaker_on_while_it_moves_to_airplay2()
+    {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        airplay.set_enabled(&id, true).unwrap();
+        airplay.set_streaming(true);
+        fake.take_calls();
+        let kind = ErrorKind::Unsupported(UnsupportedReason::Methods);
+        fake.push(SenderEvent::Speaker {
+            key: kitchen.key.clone(),
+            event: SpeakerEvent::Error(SpeakerError {
+                error: SessionError::new(kind),
+                reason: kind.user_reason(),
+                retry_at: Some(Instant::now()),
+            }),
+        });
+        let events = airplay.poll();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::AirPlayFailed { .. })),
+            "{events:?}"
+        );
+        assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
+        fake.state(&kitchen, SpeakerState::Playing);
+        airplay.poll();
+        assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
+    }
+
     // covers: S223, P154
     #[test]
     fn a_legacy_apple_tv_that_turns_its_credentials_down_pairs_again_in_the_same_attempt() {
@@ -8730,7 +8882,7 @@ pub mod tests {
 
     /// A Denon receiver's RAOP record: its identifier in a D&M block, a
     /// receiver model.
-    fn denon_receiver() -> Device {
+    pub fn denon_receiver() -> Device {
         let device_id = DeviceId([0x00, 0x05, 0xCD, 0x11, 0x22, 0x33]);
         let mut txt: Vec<Vec<u8>> = OPEN_TXT.iter().map(|s| s.as_bytes().to_vec()).collect();
         txt.push(b"am=AVR-X1700H".to_vec());
@@ -8745,7 +8897,7 @@ pub mod tests {
         Device::from_records(DeviceKey::Id(device_id), Some(&record), None).expect("a device")
     }
 
-    fn unanswered(fake: &FakeAirPlay, device: &Device) {
+    pub fn unanswered(fake: &FakeAirPlay, device: &Device) {
         fake.push(SenderEvent::Speaker {
             key: device.key.clone(),
             event: SpeakerEvent::Error(SpeakerError {
@@ -8764,6 +8916,32 @@ pub mod tests {
             .speakers()
             .iter()
             .any(|speaker| speaker.id == id && speaker.standby_hint)
+    }
+
+    // Windows' Instant counts a sleep: an hour asleep inside a 20 s run is
+    // no standby time, as on the Mac and Linux, whose clocks stand still.
+    // covers: P262
+    #[test]
+    fn the_standby_run_counts_awake_time_only() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let den = denon_receiver();
+        let id = id_of(&den);
+        fake.appear(&den);
+        airplay.poll();
+        airplay.set_enabled(&id, true).unwrap();
+        airplay.set_streaming(true);
+        fake.state(&den, SpeakerState::Playing);
+        airplay.poll();
+        let start = Instant::now();
+        unanswered(&fake, &den);
+        airplay.poll();
+        assert!(!airplay.update_standby(start + Duration::from_secs(5)));
+        airplay.sleeping();
+        airplay.woke(Duration::from_secs(3600));
+        assert!(!airplay.update_standby(start + Duration::from_secs(3605)));
+        assert!(!hint(&airplay, &id), "5 s awake after the hour asleep");
+        assert!(airplay.update_standby(start + Duration::from_secs(3631)));
     }
 
     // The Windows and Linux host's part: the hint on the row 30 s into the
@@ -10490,7 +10668,7 @@ pub mod tests {
             airplay.sleeping();
             airplay.set_streaming(false);
             airplay.set_streaming(true);
-            airplay.woke();
+            airplay.woke(Duration::ZERO);
         });
         assert_eq!(sleep, 50.0, "a sleep");
     }
@@ -11201,6 +11379,31 @@ pub mod tests {
         assert_eq!(
             fake.take_calls(),
             [Call::Volume(id.clone(), Volume::Db(-12.0))]
+        );
+    }
+
+    // covers: S521, S290
+    #[test]
+    fn an_own_volume_set_with_the_zones_sends_one_level_or_none() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        airplay.set_zones(BTreeMap::from([(id.clone(), 0.0)]));
+        settle(&mut airplay, &id);
+        read_now(&mut airplay);
+        report_volume(&fake, &kitchen, -6.0);
+        airplay.poll();
+        assert_eq!(airplay.device_level_of(&id), 80.0);
+        fake.take_calls();
+        // Out of the zone at the level set on the speaker while it was at 0.
+        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 80.0)]));
+        assert!(fake.take_calls().is_empty(), "the speaker has that level");
+        assert_eq!(airplay.speakers()[0].volume, 80.0);
+
+        let zones = BTreeMap::from([(id.clone(), 50.0)]);
+        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), 50.0)]));
+        assert_eq!(
+            fake.take_calls(),
+            [Call::Volume(id.clone(), Volume::Db(-22.5))]
         );
     }
 
