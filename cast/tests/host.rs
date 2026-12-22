@@ -24,7 +24,7 @@ use audiosync_cast::session::{
     CastSession, Fingerprints, START_UP_BUFFERING, SessionConfig, SessionEnd, SessionError,
     SessionEvent,
 };
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, json_message};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, json_message};
 use serde_json::{Value, json};
 
 const A: DeviceId = DeviceId([0xA1; 16]);
@@ -499,7 +499,6 @@ fn the_format_that_worked_is_tried_first_next_time() {
     // FLAC refused now: the attempt ends, and the next one starts with WAV.
     let refuses_flac = FakeDevice::start(Behavior {
         on_load_of: Some(("audio/flac", OnLoad::Error("LOAD_FAILED", json!({})))),
-        on_media_status: OnMediaStatus::IdleUntilLoaded,
         ..Behavior::default()
     });
     let (_feed, reader) = ring();

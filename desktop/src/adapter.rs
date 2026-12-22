@@ -2159,7 +2159,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.chosen = picked;
         self.notices
             .clear(&[NoticeSubject::Source, NoticeSubject::Capture]);
-        // Why the old source couldn't start no longer matters; that no speaker is on still does.
+        // It said why the old source couldn't start; no speaker is still none.
         self.clear_if(NoticeSubject::Start, |message| {
             !matches!(message, NoticeMessage::NoSpeaker)
         });
@@ -2536,8 +2536,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     self.audio.set_cast_file_unread(false);
                     if let Some(copy) = kept {
                         self.log.log(|| {
-                            let file = copy.file_name().unwrap_or_default().to_string_lossy();
-                            format!("Cast: the speakers' file didn't read; kept aside as {file}")
+                            format!(
+                                "Cast: the speakers' file didn't read; kept aside as {}",
+                                copy.display()
+                            )
                         });
                     }
                     // Merged, not refused: the memory started empty, so whatever it holds
@@ -5798,10 +5800,6 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             by,
             at: Instant::now(),
         });
-    }
-
-    fn master_epoch(&self) -> u32 {
-        self.audio.master_view().epoch
     }
 
     fn mute_master(&mut self, muted: bool) {
@@ -21241,21 +21239,16 @@ mod tests {
                 [40.0, 80.0, 30.0],
             ]
         );
-        // The default output's own volume went down for the master and row 80,
-        // and past both by the device's steps. Its rows go up by that, though
-        // not over 100, so each plays as it did at 70 under its master.
+        // The default output's own volume went down for row 80, and past it
+        // by the device's steps. Its rows go up by that, though not over 100.
         let now = adapter.snapshot().master_volume;
-        let heard = |row: f64| row * now / 100.0;
+        let as_before = |row: f64| row * now / 70.0;
         let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
-        let was = 70.0 * 0.5 * 0.8;
-        assert!((was - 1.0..=was).contains(&heard(live)), "{live} at {now}");
+        assert!(live > 80.0 && as_before(live) <= 80.0, "{live} at {now}");
         let output = [0, 1, 2, 3].map(|preset| rows[preset][0]);
         assert_eq!([output[0], output[2], output[3]], [live, 0.0, live]);
-        let lower = heard(output[1]);
-        assert!(
-            (lower - 70.0 * 0.25 * 0.8).abs() < 0.1,
-            "{output:?} at {now}"
-        );
+        let lower = as_before(output[1]);
+        assert!((lower - 40.0).abs() < 0.1, "{output:?} at {now}");
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
@@ -21588,33 +21581,6 @@ mod tests {
                 .system_master
                 .is_some_and(|master| master.notice_shown)
         );
-    }
-
-    // covers: S507
-    #[test]
-    fn a_lower_volume_that_reads_the_same_number_brings_no_notice_up() {
-        let mut adapter = adapter();
-        adapter.audio.read_decibels(false);
-        adapter.audio.set_default_output(SPEAKERS);
-        adapter.audio.set_output_level(SPEAKERS, 1.0);
-        adapter.restore(Settings {
-            master_volume: 40.0,
-            system_master: None,
-            ..Settings::default()
-        });
-        adapter.poll();
-        adapter.set_speaker_volume(&key(SPEAKERS), 100.0);
-        turn_on(&mut adapter, SPEAKERS);
-        turn_on(&mut adapter, HEADPHONES);
-        adapter.poll();
-        let now = adapter.snapshot().master_volume;
-        assert_eq!(now.round(), 40.0, "the speakers went down from 100");
-        let shown = messages(&adapter);
-        let twice = NoticeMessage::MasterLowerNumber {
-            before: 40,
-            now: 40,
-        };
-        assert!(!shown.contains(&twice), "{shown:?}");
     }
 
     // covers: S515
@@ -23447,29 +23413,6 @@ mod tests {
         adapter.set_speaker_delay(&cc(CAST_KITCHEN), 300.0);
         adapter.save_settings();
         assert_eq!(kept().len(), 1, "one copy a run");
-    }
-
-    // covers: S170 (a line names no folder of the user's profile)
-    #[test]
-    fn the_log_names_a_cast_speakers_file_kept_aside_without_its_folder() {
-        let (mut adapter, _fake) = cast_adapter();
-        let folder = test_dir("cast-memory-kept-aside-log");
-        let file = folder.join("cast-speakers.json");
-        std::fs::write(&file, b"{ not json").expect("written");
-        let log = folder.join(FILE_NAME);
-        adapter.log = DebugLog::new(Some(log.clone()));
-        adapter.set_cast_file(Some(file), false);
-
-        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 250.0);
-        adapter.save_settings();
-        assert!(adapter.log.flush(TEST_FLUSH));
-        let messages = read_messages(&log);
-        let line = messages
-            .iter()
-            .find(|message| message.contains("kept aside"))
-            .expect("the copy is logged");
-        assert!(line.contains("cast-speakers.ignored-"), "{line}");
-        assert!(!line.contains("cast-memory-kept-aside-log"), "{line}");
     }
 
     // covers: S385

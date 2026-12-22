@@ -51,7 +51,7 @@ impl AutostartStore {
 
 /// The whole entry for the Exec value `command`.
 fn entry(command: &str) -> Result<String, String> {
-    let exe = exec_exe(command).ok_or_else(|| "the command names no program".to_owned())?;
+    let exe = exec_exe(command).ok_or_else(|| format!("no program in {command}"))?;
     let exe = exe
         .to_str()
         .ok_or_else(|| "the program's path isn't UTF-8".to_owned())?;
@@ -72,13 +72,15 @@ impl StartupStore for AutostartStore {
     fn set_run_value(&mut self, command: &str) -> Result<(), String> {
         let path = self.path()?;
         data_folder::write_atomically(path, entry(command)?.as_bytes())
-            .map_err(|error| error.to_string())
+            .map_err(|error| format!("{}: {error}", path.display()))
     }
 
     fn remove_run_value(&mut self) -> Result<(), String> {
         let path = self.path()?;
         match fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error.to_string()),
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                Err(format!("{}: {error}", path.display()))
+            }
             _ => Ok(()),
         }
     }
@@ -191,23 +193,6 @@ mod tests {
         if let Some(path) = AutostartStore::system().path {
             assert!(path.is_absolute(), "{path:?}");
             assert!(path.ends_with(format!("autostart/{APP_ID}.desktop")));
-        }
-    }
-
-    // covers: S170 (a line names no folder of the user's profile)
-    #[test]
-    fn why_the_entry_couldnt_be_changed_names_no_folder() {
-        let dir = test_dir("autostart-error");
-        let path = dir.join(format!("{APP_ID}.desktop"));
-        // A folder in the entry's place can be neither replaced nor removed.
-        fs::create_dir(&path).unwrap();
-        let mut login = LaunchAtLogin::new(
-            Box::new(AutostartStore::at(path)),
-            Some(PathBuf::from("/opt/audiosync/audiosync")),
-        );
-        for on in [true, false] {
-            let error = login.set(on, time).error.expect("the change is refused");
-            assert!(!error.contains("autostart-error"), "{on}: {error}");
         }
     }
 

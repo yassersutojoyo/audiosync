@@ -70,14 +70,6 @@ impl LossWindow {
         !visible
     }
 
-    /// The user clicked or typed in the window: the icon's return leaves
-    /// it open.
-    pub fn used(&mut self) {
-        if let Some(opened) = self.opened.as_mut() {
-            *opened = false;
-        }
-    }
-
     /// The icon is back: whether to close the window to the tray.
     pub fn returned(&mut self) -> bool {
         self.opened.take() == Some(true)
@@ -178,18 +170,6 @@ mod tests {
             assert!(window.returned(), "lock {lock}: the loss opened it");
             assert!(!window.returned(), "lock {lock}: a repeated return");
         }
-    }
-
-    #[test]
-    fn a_window_the_user_works_in_stays_open_when_the_tray_is_back() {
-        let mut window = LossWindow::default();
-        // Input before a loss says nothing about the window a later one opens.
-        window.used();
-        assert!(window.lost(false));
-        window.used();
-        assert!(!window.returned());
-        assert!(window.lost(false), "the next loss counts afresh");
-        assert!(window.returned());
     }
 
     #[test]

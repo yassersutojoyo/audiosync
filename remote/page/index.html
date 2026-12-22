@@ -713,12 +713,8 @@ function sender(send, onFail, onSettle = () => {}) {
   };
 }
 
-// `epoch` changes when the app itself puts the level on another number. A
-// slider held since before says nothing about the new one until it is let go.
-function rangeControl(input, output, read, write, onFail, epoch = () => undefined) {
+function rangeControl(input, output, read, write, onFail) {
   let held = false;
-  let taken = null;
-  let sent;
   const showPercent = (value) => {
     output.value = TEXT.percent(value);
     input.setAttribute("aria-valuetext", TEXT.percent(value));
@@ -726,7 +722,7 @@ function rangeControl(input, output, read, write, onFail, epoch = () => undefine
   // A snapshot can trail this phone's own sends, so a level it set earlier says nothing about a later failure.
   const delivered = [];
   let failedAt = -Infinity;
-  const send = sender((value) => write(value, sent).then((reply) => {
+  const send = sender((value) => write(value).then((reply) => {
     delivered.push(value);
     if (delivered.length > 8) { delivered.shift(); }
     return reply;
@@ -747,26 +743,15 @@ function rangeControl(input, output, read, write, onFail, epoch = () => undefine
       showPercent(Math.round(value));
     },
   };
-  const move = () => {
-    taken ??= { epoch: epoch() };
-    if (taken.epoch !== epoch()) {
-      control.show(read());
-      return;
-    }
+  input.addEventListener("pointerdown", () => { held = true; });
+  input.addEventListener("input", () => {
     const value = Number(input.value);
     showPercent(value);
-    sent = taken.epoch;
     send.set(value);
-  };
-  input.addEventListener("pointerdown", () => {
-    held = true;
-    taken = { epoch: epoch() };
   });
-  input.addEventListener("input", move);
   input.addEventListener("change", () => {
     held = false;
-    move();
-    taken = null;
+    send.set(Number(input.value));
   });
   input.addEventListener("pointerup", () => { held = false; });
   input.addEventListener("pointercancel", () => { held = false; });
@@ -1441,8 +1426,7 @@ function makeMaster() {
     });
   });
   return rangeControl(ui.master, ui.masterValue, () => (snapshot ? snapshot.master.volume : 0),
-    (value, epoch) => change({ volume: value, epoch }), fail,
-    () => (snapshot ? snapshot.master.epoch : undefined));
+    (value) => change({ volume: value }), fail);
 }
 
 const masterControl = makeMaster();

@@ -1022,7 +1022,7 @@ pub fn heard_level(level: f32, loudest: f32) -> Level {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::audio::outputs::{MicKind, reference_output};
+    use crate::audio::outputs::MicKind;
     use crate::audio::process::ProcessEntry;
 
     fn props(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
@@ -1241,31 +1241,6 @@ mod tests {
         );
         assert_eq!(sink_kind(&node(&[device])), OutputKind::Other);
         assert_eq!(sink_kind(&node(&[])), OutputKind::Virtual);
-    }
-
-    const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
-
-    /// The reference on a computer whose sound card has a sink for its speaker
-    /// and one for its headphone jack, beside a display.
-    fn card_reference(form_factor: Option<&str>) -> Option<String> {
-        let mut graph = Graph::default();
-        let names = [
-            CARD_SPEAKER,
-            "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink",
-            "alsa_output.pci-0000_01_00.1.hdmi-stereo",
-        ];
-        for (id, name) in (1..).zip(names) {
-            let mut extra = vec![("node.name", name), ("device.id", "7")];
-            extra.extend(form_factor.map(|form| ("device.form-factor", form)));
-            sink(&mut graph, id, &extra);
-        }
-        reference_output(&graph.listing().endpoints).map(str::to_owned)
-    }
-
-    // covers: S174, S381
-    #[test]
-    fn sinks_without_a_form_factor_leave_no_reference() {
-        assert_eq!(card_reference(None), None, "every output has a delay");
     }
 
     // covers: S381

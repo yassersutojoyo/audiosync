@@ -775,7 +775,7 @@ final class CalibrateAllRun {
         case .airPlay:
             CalibrationTap.setTarget(.airPlay)
             localSolo = ""
-            silent = CalibrateAllFlow.silentAirPlay(app.calibrateAllContext(taking: []), measured: speaker.id)
+            silent = app.calibratePlayingAirPlay().subtracting([speaker.id])
         }
         for id in silenced.subtracting(silent) { app.calibrateSilence(airPlay: id, false) }
         for id in silent.subtracting(silenced) { app.calibrateSilence(airPlay: id, true) }
