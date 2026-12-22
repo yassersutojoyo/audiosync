@@ -2140,6 +2140,7 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
                 member.volume = member.volume.map(|row| fold.row(row));
             }
         }
+        settings.master_volume = master.in_app.unwrap_or(settings.master_volume);
         settings.system_master = Some(StoredMaster {
             in_app: Some(settings.master_volume),
             ..master.clone()
@@ -4496,6 +4497,35 @@ mod tests {
         let rows: Vec<_> = members.map(|member| member.volume).collect();
         assert_eq!(rows, [Some(20.0), Some(20.0)]);
         assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
+    }
+
+    // covers: S516
+    #[test]
+    fn an_older_versions_preset_is_folded_for_where_the_file_has_the_others() {
+        // The computer's volume was raised after the last session, at 30.
+        let settings = Settings {
+            master_volume: 50.0,
+            system_master: Some(StoredMaster {
+                output: Some("speakers".to_owned()),
+                system_volume: true,
+                gain_db: Some(position_db(30.0)),
+                in_app: Some(50.0),
+                ..StoredMaster::default()
+            }),
+            speaker_presets: vec![SavedPreset {
+                master_volume: Some(25.0),
+                zones: Vec::new(),
+                members: vec![SavedPresetMember {
+                    key: "lc:desk".to_owned(),
+                    volume: Some(80.0),
+                }],
+                ..every_field().speaker_presets[0].clone()
+            }],
+            ..Settings::default()
+        };
+        let read = settings.with_presets_folded();
+        let row = read.speaker_presets[0].members[0].volume;
+        assert_eq!(row, Some(40.0));
     }
 
     // covers: S516

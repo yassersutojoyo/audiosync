@@ -309,6 +309,15 @@ final class SystemMaster {
         return VolumeCurve.position(gain: isDefault ? gains.default_output : gains.others)
     }
 
+    /// AudioSync's own master as the settings keep it for older versions, 0 to 100 (S516): where one
+    /// may play the other speakers, once a system volume is the master.
+    var forOlderVersions: Double {
+        guard let last = memory.last, last.systemVolume else { return host.inAppMaster() }
+        // During a fold `last` counts it as through, and the output doesn't show it yet.
+        let here = fold == nil && output.map(arrivalKind) == UInt32(ASC_MASTER_ARRIVAL_SAME)
+        return asc_master_for_older(Self.saved(last), master(), here)
+    }
+
     /// How far under their rows the others play, in whole dB; nil while they
     /// are silent and where the master is AudioSync's own.
     var othersUnderDb: Int? {

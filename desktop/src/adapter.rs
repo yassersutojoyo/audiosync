@@ -1271,7 +1271,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }),
                 _ => None,
             },
-            master_volume: self.audio.in_app_master(),
+            master_volume: self.master_for_older(),
             master_unmute: self.master_unmute,
             outputs,
             airplay,
@@ -3234,7 +3234,17 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     fn capture_preset(&self, id: &str, name: &str) -> Result<Preset, PresetError> {
-        ui_model::capture_preset(id, name, &self.snapshot()).ok_or(PresetError::NoSpeakerOn)
+        let preset = ui_model::capture_preset(id, name, &self.snapshot());
+        let preset = preset.ok_or(PresetError::NoSpeakerOn)?;
+        Ok(preset.with_master_for_older(self.master_for_older()))
+    }
+
+    /// AudioSync's own master for the settings file and a preset saved on
+    /// the system volume, which older versions play at (S516).
+    fn master_for_older(&self) -> f64 {
+        let stored = self.audio.stored_master();
+        let older = stored.and_then(|stored| stored.in_app);
+        older.unwrap_or_else(|| self.audio.in_app_master())
     }
 
     /// Tells why a Cast speaker can't play; it is off.

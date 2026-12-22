@@ -705,6 +705,7 @@ fn the_master_shows_the_system_volume_while_nothing_streams() {
     near(level(&mut backend, SPEAKERS), 0.55);
     let stored = StoredMaster {
         unmute: Default::default(),
+        in_app: None,
         ..backend.stored_master().unwrap()
     };
     assert_eq!(

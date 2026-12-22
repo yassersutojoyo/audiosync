@@ -156,9 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var masterVolume: Double {
         didSet {
             guard masterVolume != oldValue else { return }
-            store.save(master: masterVolume)
+            saveMasterForOlderVersions()
         }
     }
+    /// The master as last saved (`saveMasterForOlderVersions`).
+    var savedMaster: Double?
     var masterTrail = MasterVolumeTrail()
     /// Slider positions (0…100) of local speakers, by device UID.
     var localVolume: [String: Double] {

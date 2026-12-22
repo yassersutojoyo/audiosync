@@ -35,8 +35,9 @@ pub struct StoredMaster {
     /// The one-time notice was shown (S507).
     pub notice_shown: bool,
     pub unmute: UnmuteLevels,
-    /// AudioSync's own master as this file has it, 0 to 100: another value
-    /// there at the next start is an older version's (S516).
+    /// AudioSync's own master as this file has it, 0 to 100, where an older
+    /// version may play the other speakers: another value there at the next
+    /// start is an older version's (S516).
     pub in_app: Option<f64>,
 }
 

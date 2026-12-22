@@ -411,22 +411,18 @@ pub fn others_position(last: SavedMaster) -> f64 {
 }
 
 /// AudioSync's own master as the settings keep it for older versions (S516):
-/// where the other speakers are heard, 0 while they are silent. `now` is the
-/// master of the output `last` belongs to; on another one they keep the gain
-/// they had.
-pub fn master_for_older(last: SavedMaster, now: Option<Master>) -> f64 {
-    let (gain_db, silent) = match now {
-        Some(now) => {
-            let now = Master {
-                offset: last.offset,
-                ..now
-            };
-            let silent = now.muted || now.held || now.level.is_zero();
-            (now.gain_db(), silent)
-        }
-        None => (last.gain_db, last.silent),
+/// where the other speakers are heard under the master `now`, 0 while they
+/// are silent. `here` says `last` is of the same output; on another one they
+/// keep the gain they had, and with no volume to read never more than
+/// AudioSync's own master there.
+pub fn master_for_older(last: SavedMaster, now: Master, here: bool) -> f64 {
+    let gain_db = match now.model {
+        MasterModel::SystemVolume if here => last.offset.gain_db(now.level.db),
+        MasterModel::SystemVolume => last.gain_db,
+        MasterModel::StandInGain | MasterModel::InAppMaster => last.gain_db.min(now.gain_db()),
     };
-    if silent {
+    let held = if here { now.held } else { last.silent };
+    if held || now.muted || now.level.is_zero() {
         0.0
     } else {
         master_for_gain(gain_db)

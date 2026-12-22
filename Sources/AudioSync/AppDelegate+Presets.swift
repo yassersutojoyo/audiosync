@@ -21,7 +21,7 @@ extension AppDelegate {
         }
         return PresetScene(on: on, zones: zones, master: masterVolume,
                            gains: equalizerModel?.settings.gains ?? Equalizer.Settings().gains,
-                           masterModel: systemMaster.model)
+                           masterModel: systemMaster.model, masterForOlder: systemMaster.forOlderVersions)
     }
 
     /// The rows the windows show, worked out again on every push (S264).

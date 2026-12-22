@@ -127,6 +127,15 @@ extension AppDelegate {
         pushModel()
     }
 
+    /// AudioSync's own master in the settings follows where the other speakers are heard, so an older
+    /// version plays them no louder (S516).
+    func saveMasterForOlderVersions() {
+        let master = systemMaster.forOlderVersions
+        guard master != savedMaster else { return }
+        savedMaster = master
+        store.save(master: master)
+    }
+
     func makeSystemMaster() -> SystemMaster {
         var host = SystemMaster.Host()
         host.row = { [weak self] uid in self?.heardRow(uid) }
@@ -142,11 +151,15 @@ extension AppDelegate {
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
-        host.save = { [weak self] in self?.store.save(masterMemory: $0) }
+        host.save = { [weak self] in
+            self?.store.save(masterMemory: $0)
+            self?.saveMasterForOlderVersions()
+        }
         host.changed = { [weak self] in
             guard let self else { return }
             if self.systemMaster.silence != .muted { self.clearNotices([Notice.masterMuted]) }
             if self.systemMaster.silence != .atZero { self.clearNotices([Notice.masterAtZero]) }
+            self.saveMasterForOlderVersions()
             self.applyMaster()
         }
         host.notice = { [weak self] in self?.postMasterNotice($0) }

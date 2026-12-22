@@ -115,13 +115,23 @@ struct SpeakerPreset: Codable, Equatable {
 }
 
 extension SpeakerPreset {
-    /// The master position its rows go with: its own, or since a fold the one they were folded for (S516).
+    /// The master position its rows go with: its own, or since a fold the one they were folded for; nil for
+    /// one saved on the system volume (S516).
     var heldAt: Double? {
-        master.map { own in zones.first { $0.id == ASC_PRESET_FOLDED_ZONE }?.volume ?? own }
+        guard let master, !isOnSystemVolume else { return nil }
+        return zones.first { $0.id == ASC_PRESET_FOLDED_ZONE }?.volume ?? master
     }
 
     /// Whether it was folded or saved since the update (S516).
-    var isFolded: Bool { zones.contains { $0.id == ASC_PRESET_FOLDED_ZONE } }
+    var isFolded: Bool { isOnSystemVolume || zones.contains { $0.id == ASC_PRESET_FOLDED_ZONE } }
+
+    private var isOnSystemVolume: Bool { zones.contains { $0.id == ASC_PRESET_SYSTEM_VOLUME_ZONE } }
+
+    /// The master older versions recall, which read none as 100, for one saved on the system volume (S516).
+    fileprivate mutating func markOnSystemVolume(_ master: Double) {
+        self.master = master
+        zones.append(ZoneVolume(id: ASC_PRESET_SYSTEM_VOLUME_ZONE, volume: master))
+    }
 
     fileprivate mutating func markHeld(at master: Double) {
         zones.removeAll { $0.id == ASC_PRESET_FOLDED_ZONE }
@@ -292,6 +302,8 @@ struct PresetScene {
     var gains: [Double]
     /// What the master is now, an ASC_MASTER_ code.
     var masterModel = UInt32(ASC_MASTER_IN_APP)
+    /// What an older version may play at (`SystemMaster.forOlderVersions`).
+    var masterForOlder: Double?
 
     /// A preset of what plays now, with the volume of each zone a speaker
     /// on is in; nil while no speaker is on.
@@ -308,7 +320,11 @@ struct PresetScene {
                                    members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
                                    zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
                                    gains: gains)
-        if let master = preset.master { preset.markHeld(at: master) }
+        if let master = preset.master {
+            preset.markHeld(at: master)
+        } else if let masterForOlder {
+            preset.markOnSystemVolume(masterForOlder)
+        }
         return preset.sanitized()
     }
 }
@@ -351,7 +367,7 @@ extension PresetCore {
         let inUse = PresetInUse.resolve(chosen: chosen, presets: presets, scene: scene)
         return presets.map {
             PresetRow(id: $0.id, name: $0.name, current: inUse == .exact($0.id), picked: $0.id == picked,
-                      speakers: $0.members.count, master: $0.master)
+                      speakers: $0.members.count, master: $0.heldAt == nil ? nil : $0.master)
         }
     }
 }

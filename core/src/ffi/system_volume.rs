@@ -345,11 +345,11 @@ pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
     guard(0.0, || system_volume::others_position(last.into()))
 }
 
-/// [`system_volume::master_for_older`]; `now` counts only with `here`.
+/// [`system_volume::master_for_older`]
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_for_older(last: AscSavedMaster, here: bool, now: AscMaster) -> f64 {
+pub extern "C" fn asc_master_for_older(last: AscSavedMaster, now: AscMaster, here: bool) -> f64 {
     guard(0.0, || {
-        system_volume::master_for_older(last.into(), here.then(|| now.into()))
+        system_volume::master_for_older(last.into(), now.into(), here)
     })
 }
 
@@ -525,7 +525,8 @@ mod tests {
             position: 0.5,
             ..AscSavedMaster::default()
         };
-        assert!((asc_master_others_position(kept) - 30.0).abs() < 1e-9);
+        assert_eq!(asc_master_others_position(20.0, kept), 20.0);
+        assert!((asc_master_others_position(f64::NAN, kept) - 30.0).abs() < 1e-9);
         assert_eq!(asc_master_after_older(30.0, 10.0, kept), 10.0);
         assert!(asc_master_after_older(30.0, 30.0, kept).is_nan());
         let now = AscMaster {
@@ -539,8 +540,8 @@ mod tests {
             held: false,
         };
         let six_under = asc_master_for_gain(-6.0);
-        assert!((asc_master_for_older(kept, true, now) - six_under).abs() < 1e-9);
-        assert!((asc_master_for_older(kept, false, now) - 30.0).abs() < 1e-9);
+        assert!((asc_master_for_older(kept, now, true) - six_under).abs() < 1e-9);
+        assert!((asc_master_for_older(kept, now, false) - 30.0).abs() < 1e-9);
     }
 
     // covers: S503, S505

@@ -6026,7 +6026,11 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn stored_master(&self) -> Option<StoredMaster> {
-        self.system_master.stored()
+        let stored = self.system_master.stored()?;
+        Some(StoredMaster {
+            in_app: Some(self.master_for_older()),
+            ..stored
+        })
     }
 
     fn take_row_folds(&mut self) -> Vec<RowFold> {

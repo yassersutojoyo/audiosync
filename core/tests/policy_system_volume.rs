@@ -791,15 +791,15 @@ fn the_master_for_older_versions_is_where_the_others_are_heard_now() {
         muted: false,
         held: false,
     };
-    let older = |now| master_for_older(settled.saved, now);
-    assert!(near(older(Some(now(-10.0))), 50.0, 1e-9));
+    let older = |now| master_for_older(settled.saved, now, true);
+    assert!(near(older(now(-10.0)), 50.0, 1e-9));
     for db in [-40.0, -20.0, -5.0, 0.0] {
         let live = Master {
             offset: settled.offset,
             ..now(db)
         };
         let heard = 20.0 * live.gains().others.log10();
-        let there = position_db(older(Some(now(db))));
+        let there = position_db(older(now(db)));
         assert!(near(there, heard, 1e-9), "{db}: {there}, not {heard}");
     }
     for silent in [
@@ -816,16 +816,34 @@ fn the_master_for_older_versions_is_where_the_others_are_heard_now() {
             ..now(-10.0)
         },
     ] {
-        assert_eq!(older(Some(silent)), 0.0, "{silent:?}");
+        assert_eq!(older(silent), 0.0, "{silent:?}");
     }
-    // On another output they keep the gain they had.
-    assert!(near(older(None), 50.0, 1e-9));
+    // Another output is the default: they keep the gain they had.
+    let elsewhere = |last, now| master_for_older(last, now, false);
+    assert!(near(elsewhere(settled.saved, now(-1.0)), 50.0, 1e-9));
     let silent = SavedMaster {
         silent: true,
         ..settled.saved
     };
-    assert_eq!(master_for_older(silent, None), 0.0);
-    assert_eq!(master_for_older(SavedMaster::default(), None), 0.0);
+    let muted = Master {
+        muted: true,
+        ..now(-1.0)
+    };
+    assert_eq!(elsewhere(silent, now(-1.0)), 0.0);
+    assert_eq!(elsewhere(settled.saved, muted), 0.0);
+    assert_eq!(elsewhere(SavedMaster::default(), now(-1.0)), 0.0);
+    // One without a volume: never above what the settings had.
+    for (in_app, kept) in [(20.0, 20.0), (90.0, 50.0), (0.0, 0.0)] {
+        let unreadable = Master {
+            model: MasterModel::InAppMaster,
+            level: Level {
+                position: in_app / 100.0,
+                db: position_db(in_app),
+            },
+            ..now(-1.0)
+        };
+        assert!(near(elsewhere(settled.saved, unreadable), kept, 1e-9));
+    }
 }
 
 // covers: S516
@@ -838,16 +856,20 @@ fn a_master_changed_in_an_older_version_is_folded_again_and_never_upwards() {
     assert_eq!(master_after_older(30.0, 10.0, at_30), Some(10.0));
     let raised = master_after_older(30.0, 100.0, at_30).unwrap();
     assert!(near(raised, 30.0, 1e-9), "{raised}");
-    // The system volume was raised since.
-    let louder = kept(position_db(80.0));
-    assert_eq!(master_after_older(30.0, 50.0, louder), Some(50.0));
+    // The system volume moved after the last session, and 30 is from then.
+    for moved in [kept(position_db(80.0)), kept(position_db(10.0))] {
+        assert_eq!(others_position(30.0, moved), 30.0);
+        assert_eq!(master_after_older(30.0, 50.0, moved), Some(30.0));
+    }
+    let muted_since = others_position(0.0, at_30);
+    assert!(near(muted_since, 30.0, 1e-9), "{muted_since}");
     // At position 0, or with no level known, the others come in at the slider's own.
     let silent = SavedMaster {
         silent: true,
         ..at_30
     };
     for unknown in [silent, kept(f64::NEG_INFINITY)] {
-        assert_eq!(others_position(unknown), 100.0);
+        assert_eq!(others_position(30.0, unknown), 100.0);
         assert_eq!(master_after_older(30.0, 50.0, unknown), Some(50.0));
     }
 }

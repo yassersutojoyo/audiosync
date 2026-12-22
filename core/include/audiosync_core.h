@@ -1439,9 +1439,10 @@ bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read
 /* The in-app master position the other speakers play at, 0 to 100; 100 while they are silent. */
 double asc_master_others_position(AscSavedMaster last);
 
-/* The in-app master position to store for older versions (S516): where the other speakers are heard, 0 while they are
-   silent. `now` is the master of the output `last` belongs to; without `here` the default output is another one. */
-double asc_master_for_older(AscSavedMaster last, bool here, AscMaster now);
+/* The in-app master position to store for older versions (S516): where the other speakers are heard under the master
+   `now`, 0 while they are silent. `here`: `last` is of the same output. Under IN_APP, with no volume to read, never
+   above now.level. */
+double asc_master_for_older(AscSavedMaster last, AscMaster now, bool here);
 
 /* The old master to fold once more after an older version ran (S516), from the in-app master as this one `left` it and
    as `found` now; never above asc_master_others_position. NaN when none did. */

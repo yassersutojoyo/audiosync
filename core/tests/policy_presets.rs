@@ -951,9 +951,9 @@ impl File {
                     master: self.in_app,
                 }
             }
-            Some((_, kept)) => {
+            Some((left, kept)) => {
                 if !self.preset.is_folded() {
-                    let master = others_position(kept);
+                    let master = others_position(left, kept);
                     self.preset.fold_master(master, Some(TABLE[0]), &zones);
                 }
                 Before::Same(kept)
@@ -987,7 +987,7 @@ impl File {
             muted: false,
             held: settled.held,
         };
-        self.in_app = master_for_older(settled.saved, Some(now));
+        self.in_app = master_for_older(settled.saved, now, true);
         self.kept = Some((self.in_app, settled.saved));
         now
     }
@@ -1119,7 +1119,7 @@ fn an_older_version_never_plays_louder_than_this_one_left_it() {
                 level: level(volume),
                 ..left
             };
-            let master = master_for_older(kept, Some(now));
+            let master = master_for_older(kept, now, true);
             let preset = table_preset(None, 40.0).with_master_for_older(master);
             let here = heard(&preset, volume, 0.0, 20.0 * now.gains().others.log10());
             let there = heard_before(&preset, volume);
@@ -1131,7 +1131,39 @@ fn an_older_version_never_plays_louder_than_this_one_left_it() {
             level: ZERO,
             ..left
         };
-        assert_eq!(master_for_older(kept, Some(silent)), 0.0);
+        assert_eq!(master_for_older(kept, silent, true), 0.0);
+    }
+}
+
+// covers: S516
+#[test]
+fn a_volume_moved_at_rest_counts_for_a_preset_an_older_version_saves() {
+    for rest in [-50.0, -41.0, -30.0] {
+        for saved_at in [20.0, 55.0, 90.0] {
+            let mut file = File {
+                in_app: 50.0,
+                row: LIVE_ROW,
+                kept: None,
+                preset: table_preset(None, 40.0),
+            };
+            let left = file.start(level(-10.0));
+            // `kept` still has the gain of the last session.
+            let (_, kept) = file.kept.unwrap();
+            let moved = Master {
+                level: level(rest),
+                ..left
+            };
+            let others = master_for_older(kept, moved, true);
+            file.in_app = others;
+            file.kept = Some((others, kept));
+            file.preset = table_preset(Some(saved_at), 40.0);
+            let saved = heard_before(&file.preset, rest);
+            let master = file.start(level(rest));
+            let now = file.heard(master, rest);
+            let cell = format!("saved at {saved_at}, the others at {others}");
+            never_louder(now, saved, &cell);
+            assert!(saved_at > others || now[1] > saved[1] - 1.0, "{cell}");
+        }
     }
 }
 
