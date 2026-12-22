@@ -13180,6 +13180,37 @@ do {
           "\(signalRuns)")
 }
 
+// A second local output playing at its remembered level gets the level it was found at back before AudioSync ends.
+// covers: S456
+do {
+    for asked in ["Quit, a logout or a restart", "an exit signal"] {
+        let quitCenter = NotificationCenter()
+        var quitLevels = LocalVolumeMemory(remembered: ["second": 0.8], found: [:], left: ["second": 0.3])
+        let quitRaised = quitLevels.switchedOn("second", current: 0.3)
+        var quitLevel = quitRaised
+        let quitAsked = QuitSteps(center: quitCenter) { quitLevel = quitLevels.switchedOff("second") }
+        if asked == "an exit signal" {
+            quitAsked.run()
+        } else {
+            quitCenter.post(name: NSApplication.willTerminateNotification, object: nil)
+        }
+        check(quitRaised == 0.8 && quitLevel == 0.3,
+              "quit: \(asked) puts back the level a second local output was found at",
+              "\(String(describing: quitRaised)), then \(String(describing: quitLevel))")
+    }
+    func quitText(_ file: String, _ head: String) -> String {
+        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
+            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let quitSource = quitText("AppDelegate.swift", "func performQuitSteps() {")
+    let quitVolumes = ["stopEngine(.quitting)", "engine.finishStopping()",
+                       "putBackLocalVolumes(localVolumeMemory.playing)", "nativeAirPlay?.shutdown()"]
+        .compactMap { quitSource.range(of: $0)?.lowerBound }
+    check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
+            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.playing)"),
+          "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
+}
+
 // MARK: Microphone calibration — what the estimate does to an offset (CalibrationFlow.swift, S232-S234)
 do {
     func answer(_ status: Int32, recording: Int32 = ASC_CALIBRATION_RECORDING_NONE, offset: Double = 0,
@@ -20908,7 +20939,7 @@ do {
     let tapOpenBody = tapOpenPart(tapOpenSource, "private func openTap(")
     check(tapOpenBody.contains("CaptureOpen.run(") && tapOpenBody.contains("offMain: { Self.teardown.async(execute: $0) }"),
           "capture start off main: a session's tap is made and started on the queue that destroys taps, so a switch's old tap still goes after the new one is made")
-    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription) throws {").dropFirst().first?
+    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription, silent: Bool) throws {").dropFirst().first?
         .components(separatedBy: "\n        }\n").first ?? ""
     check(!tapObjectsInit.isEmpty && !tapObjectsInit.contains("teardown.sync") && !tapObjectsInit.contains("MainBlock.timed("),
           "capture start off main: making a tap neither waits on the teardown queue, which would deadlock on it, nor times itself as main-thread work")
