@@ -76,19 +76,29 @@ fn started_by(command: Command, parent: Option<&str>) -> Command {
     }
 }
 
-/// Runs `command` with the settings file's records, logging to the debug
-/// log the environment asks for.
+/// Whether `command` writes the debug log the environment asks for.
+fn logs(_: &Command) -> bool {
+    true
+}
+
+/// Runs `command` with the settings file's records.
 pub fn run(command: Command) {
+    let command = started_by(
+        command,
+        crate::audio::wasapi::parent_executable().as_deref(),
+    );
+    if !logs(&command) {
+        // SAFETY: this process has no other thread yet. Without the variable
+        // no later part of the run opens the log by itself either.
+        unsafe { std::env::remove_var(crate::debug_log::ENV_VAR) };
+    }
     let log = DebugLog::appending_from_env();
     let mut records = SettingsRecords {
         path: SettingsFile::default_path(),
         log: log.clone(),
         audio: None,
     };
-    match started_by(
-        command,
-        crate::audio::wasapi::parent_executable().as_deref(),
-    ) {
+    match command {
         Command::Guard(parent) => guard(parent, &mut records, &mut ThisSession::new()),
         Command::Restore => restore(&mut records, &mut RunEntry, &mut || {
             let mut store = launch_at_login::system_store();
@@ -748,6 +758,19 @@ mod tests {
     fn the_uninstaller_names_the_copies_it_asks_to_quit() {
         let asked = ["audiosync", "--ask-to-quit", "7", "41"].map(OsString::from);
         assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
+    }
+
+    // covers: S474, S519
+    #[test]
+    fn neither_run_of_the_uninstaller_writes_the_debug_log() {
+        let written = [
+            Command::Restore,
+            Command::AskToQuit(vec![7]),
+            Command::Guard(7),
+            Command::SignIn,
+        ]
+        .map(|command| logs(&command));
+        assert_eq!(written, [false, false, true, true]);
     }
 
     /// The value of a Pascal string expression up to its comma: literals,

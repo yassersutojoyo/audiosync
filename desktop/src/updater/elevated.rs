@@ -30,24 +30,31 @@ pub trait Elevate: Send + Sync {
     fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<u32>;
 }
 
-/// Whether a swap refused in `install_dir` goes through one elevation
-/// prompt: only for a folder inside one of `machine_dirs`, so an install
+/// The real folder of an `install_dir` whose refused swap goes through one
+/// elevation prompt: only one inside one of `machine_dirs`, so an install
 /// for one user never prompts.
-pub fn elevates(install_dir: &Path, machine_dirs: &[PathBuf]) -> bool {
+pub fn elevates(install_dir: &Path, machine_dirs: &[PathBuf]) -> Option<PathBuf> {
     // Real paths, not their text: the running exe's folder carries a `\\?\`
     // prefix the environment's don't, and `..` or a link can leave a folder.
-    let Ok(dir) = install_dir.canonicalize() else {
-        return false;
-    };
+    let dir = install_dir.canonicalize().ok()?;
     machine_dirs
         .iter()
         .filter_map(|machine| machine.canonicalize().ok())
         .any(|machine| dir != machine && dir.starts_with(&machine))
+        .then_some(dir)
+}
+
+/// `path` without the `\\?\` prefix, which is for file calls, not the shell.
+fn for_the_shell(path: &Path) -> PathBuf {
+    let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
+    plain.map_or_else(|| path.to_owned(), PathBuf::from)
 }
 
 /// Runs the elevated copy for the verified download `zip` and reads its
-/// outcome; a declined prompt counts as Cancel.
-pub fn install(env: &Env, update: &Update, zip: &Path) -> Installed {
+/// outcome; a declined prompt counts as Cancel. The exe comes from `dir`,
+/// the folder [`elevates`] checked: the path AudioSync was started by may
+/// hold a link that leads elsewhere by now.
+pub fn install(env: &Env, update: &Update, zip: &Path, dir: &Path) -> Installed {
     let base64 = |text: &str| {
         !text.is_empty()
             && text
@@ -65,7 +72,8 @@ pub fn install(env: &Env, update: &Update, zip: &Path) -> Installed {
         OsStr::new(update.enclosure.signature.as_deref().unwrap_or("")),
     ]
     .map(OsStr::to_os_string);
-    let ran = std::env::current_exe().and_then(|exe| env.elevate.run(&exe, &args));
+    let exe = for_the_shell(&dir.join(&env.exe_name));
+    let ran = env.elevate.run(&exe, &args);
     env.log
         .log(|| format!("updater: the elevated swap ended ({ran:?})"));
     match ran {
@@ -429,7 +437,7 @@ pub mod tests {
             r"Program Files (x86)\AudioSync",
         ] {
             assert!(
-                elevates(&drive.join(install), &machine(&drive)),
+                elevates(&drive.join(install), &machine(&drive)).is_some(),
                 "{install}"
             );
         }
@@ -442,11 +450,11 @@ pub mod tests {
         let drive = drive("never-elevates");
         for install in [r"Profile\AudioSync", r"Program Files Extra\AudioSync"] {
             assert!(
-                !elevates(&drive.join(install), &machine(&drive)),
+                elevates(&drive.join(install), &machine(&drive)).is_none(),
                 "{install}"
             );
         }
-        assert!(!elevates(&drive.join(r"Program Files\AudioSync"), &[]));
+        assert!(elevates(&drive.join(r"Program Files\AudioSync"), &[]).is_none());
     }
 
     // covers: S457
@@ -460,7 +468,7 @@ pub mod tests {
             r"Program Files\Link\AudioSync",
         ] {
             assert!(
-                !elevates(&drive.join(install), &machine(&drive)),
+                elevates(&drive.join(install), &machine(&drive)).is_none(),
                 "{install}"
             );
         }
@@ -475,7 +483,7 @@ pub mod tests {
         // The environment names program folders without the long-path prefix.
         let machine = PathBuf::from(parent.strip_prefix(r"\\?\").unwrap_or(&parent));
         assert!(
-            elevates(&dir, std::slice::from_ref(&machine)),
+            elevates(&dir, std::slice::from_ref(&machine)).is_some(),
             "{dir:?} is inside {machine:?}"
         );
     }
@@ -902,7 +910,7 @@ pub mod tests {
         for planted in [r#"abc" "C:\x"#, "", "abc def"] {
             update.enclosure.signature = Some(planted.to_owned());
             assert_eq!(
-                install(&f.env, &update, &zip),
+                install(&f.env, &update, &zip, &f.env.install_dir),
                 Installed::BadSignature,
                 "{planted:?}"
             );
