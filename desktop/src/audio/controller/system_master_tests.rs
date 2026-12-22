@@ -389,6 +389,53 @@ fn headphones_first_met_while_streaming_are_not_written_and_move_no_other_speake
     near(gain_db(&backend, DESK), heard);
 }
 
+/// A headset's call mode on Linux has a level of its own: a row folded into
+/// it would leave the stereo sink at full row after the call.
+// covers: S512, S502
+#[test]
+fn a_default_headset_met_in_a_call_is_folded_at_the_next_start_after_it() {
+    let (mut backend, fake, _) = started();
+    backend.set_master_volume(50.0);
+    let desk = gain_db(&backend, DESK);
+    backend.stop();
+    backend.connect_output(HEADSET, "Headset");
+    backend.poll();
+    backend.set_output_enabled(HEADSET, true).unwrap();
+    backend.set_output_volume(HEADSET, 40.0);
+    backend.enter_call_mode(HEADSET, 0.9);
+    backend.set_default_output(HEADSET);
+    {
+        let mut fake = fake.0.borrow_mut();
+        fake.console = Some(HEADSET.to_owned());
+        fake.multimedia = Some(HEADSET.to_owned());
+    }
+    follow_default(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(level(&mut backend, HEADSET), 0.9);
+    near(gain_db(&backend, DESK), desk);
+
+    // As loud after the call as at row 40 with the master at 50.
+    backend.leave_call_mode(HEADSET, 0.6);
+    backend.poll();
+    near(level(&mut backend, HEADSET), 0.6);
+    near(gain_db(&backend, HEADSET), row_db(40.0, position_db(50.0)));
+    near(gain_db(&backend, DESK), desk);
+
+    backend.stop();
+    backend.poll();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    assert_eq!(backend.policy.settings(HEADSET).volume, 100.0);
+    let before = position_db(60.0) + row_db(40.0, position_db(50.0));
+    let now = position_db(level(&mut backend, HEADSET) * 100.0) + gain_db(&backend, HEADSET);
+    assert!(
+        now <= before + 0.01 && now > before - 0.76,
+        "{now} {before}"
+    );
+    near(gain_db(&backend, DESK), desk);
+}
+
 // covers: S506
 #[test]
 fn leaving_an_output_at_0_holds_the_others_silent_until_the_next_move() {

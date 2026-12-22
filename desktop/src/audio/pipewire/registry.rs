@@ -332,9 +332,7 @@ impl Registry {
     }
 
     pub fn volume(&self, id: &str) -> Result<EndpointVolume, BackendError> {
-        let graph = self.graph()?;
-        let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
-        node.volume.ok_or(BackendError::NotResponding)
+        self.graph()?.volume(id)
     }
 
     pub fn loudest(&self, id: &str) -> Result<f32, BackendError> {
@@ -432,9 +430,9 @@ impl SinkDefaults {
 
     fn configured(&self) -> Result<Option<String>, String> {
         let graph = self.graph()?;
-        Ok(locked(&self.shared.configured_sink)
-            .clone()
-            .or(graph.default_sink))
+        let name = locked(&self.shared.configured_sink).clone();
+        let name = name.or_else(|| graph.default_sink.clone());
+        Ok(name.map(|name| graph.listed_name(name)))
     }
 
     /// Writes the configured default sink, or clears it with `None`, and
@@ -961,18 +959,13 @@ fn bind_node(
                     node.running = running;
                     note_recording(&shared, &mut graph);
                 }
-                if let Some(node) = graph.nodes.get_mut(&id) {
-                    // An info event without the PROPS flag carries no properties.
-                    if output
-                        && info.change_mask().contains(NodeChangeMask::PROPS)
-                        && let Some(props) = info.props()
-                    {
-                        let props = owned(props);
-                        if node.props != props {
-                            node.props = props;
-                            shared.note_outputs();
-                        }
-                    }
+                // An info event without the PROPS flag carries no properties.
+                if output
+                    && info.change_mask().contains(NodeChangeMask::PROPS)
+                    && let Some(props) = info.props()
+                    && graph.described(id, owned(props))
+                {
+                    shared.note_outputs();
                 }
             }
         })
@@ -1012,6 +1005,7 @@ fn bind_node(
                             _ => EndpointVolume {
                                 muted,
                                 level: previous.map_or(1.0, |volume| volume.level),
+                                hands_free: false,
                             },
                         };
                         node.volume = Some(volume);

@@ -80,6 +80,7 @@ const MOCK_LOWEST_DB: f64 = -65.25;
 const FULL_VOLUME: EndpointVolume = EndpointVolume {
     muted: false,
     level: 1.0,
+    hands_free: false,
 };
 
 /// A write to an output's own volume, as the mock driver records it.
@@ -845,6 +846,7 @@ impl MockDriver {
         let volume = EndpointVolume {
             muted: muted.unwrap_or(now.is_some_and(|now| now.muted)),
             level: level.unwrap_or(now.map_or(1.0, |now| now.level)),
+            hands_free: now.is_some_and(|now| now.hands_free),
         };
         self.volumes.insert(id.clone(), Some(volume));
         self.notify_volume(id, true);
@@ -1060,6 +1062,7 @@ impl Driver for MockDriver {
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
+            hands_free: volume.hands_free,
         })
     }
 
@@ -1771,10 +1774,9 @@ impl Controller<MockDriver> {
     /// followed output is notified.
     pub fn mute_output(&mut self, id: &str, muted: bool) {
         let driver = self.driver_mut();
-        let level = driver.volume_of(id).map_or(1.0, |volume| volume.level);
-        driver
-            .volumes
-            .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
+        let now = driver.volume_of(id).unwrap_or(FULL_VOLUME);
+        let volume = EndpointVolume { muted, ..now };
+        driver.volumes.insert(id.to_owned(), Some(volume));
         driver.notify_volume(id, false);
     }
 
@@ -1798,10 +1800,38 @@ impl Controller<MockDriver> {
             *now = balance.at(level);
             balance.seen(now, at);
         }
-        driver
-            .volumes
-            .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
+        let now = driver.volume_of(id).unwrap_or(FULL_VOLUME);
+        let volume = EndpointVolume {
+            muted,
+            level,
+            ..now
+        };
+        driver.volumes.insert(id.to_owned(), Some(volume));
         driver.notify_volume(id, false);
+    }
+
+    /// Output `id`, a Bluetooth headset, changes to call mode on Linux,
+    /// where its sink is another one, at `level`: its stream ends.
+    /// [`Self::leave_call_mode`] takes it back.
+    pub fn enter_call_mode(&mut self, id: &str, level: f32) {
+        self.change_headset_mode(id, level, true);
+    }
+
+    /// The call is over: output `id` is its stereo sink again, at `level`.
+    pub fn leave_call_mode(&mut self, id: &str, level: f32) {
+        self.change_headset_mode(id, level, false);
+    }
+
+    fn change_headset_mode(&mut self, id: &str, level: f32, hands_free: bool) {
+        let driver = self.driver_mut();
+        let volume = EndpointVolume {
+            level,
+            hands_free,
+            ..FULL_VOLUME
+        };
+        driver.volumes.insert(id.to_owned(), Some(volume));
+        driver.notify_volume(id, false);
+        driver.end_renderers_of(id);
     }
 
     /// Gives output `id` a volume for each of its channels, at `volumes`.
