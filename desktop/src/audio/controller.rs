@@ -1049,8 +1049,9 @@ pub struct Controller<D: Driver> {
     airplay_standby_marks: StoredStandby,
     /// The AirPlay speakers' own volumes, for a sender that starts later (S101).
     airplay_volumes: BTreeMap<String, f64>,
-    /// The speakers met before, by key, that S503's first row is not for.
-    met: BTreeSet<String>,
+    /// The speakers met before, by key, that S503's first row is not for;
+    /// `None` when it is for none (S515).
+    met: Option<BTreeSet<String>>,
     /// The sender's feed, which each capture borrows.
     feed: Option<FeedSlot>,
     /// The Google Cast side, once its host runs; it holds its own feed.
@@ -1352,7 +1353,7 @@ impl<D: Driver> Controller<D> {
             airplay: None,
             airplay_standby_marks: StoredStandby::default(),
             airplay_volumes: BTreeMap::new(),
-            met: BTreeSet::new(),
+            met: Some(BTreeSet::new()),
             feed: None,
             cast: None,
             starter: None,
@@ -5809,19 +5810,19 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.local_volumes.replace(stored);
     }
 
-    fn met_speakers(&self) -> BTreeSet<String> {
+    fn met_speakers(&self) -> Option<BTreeSet<String>> {
+        let met = self.met.as_ref()?;
         let outputs = self.policy.kept_settings().into_iter();
         let airplay = self.airplay.iter().flat_map(AirPlaySpeakers::own_volumes);
-        outputs
+        let keys = outputs
             .map(|(id, _)| SpeakerKey::Local(id))
             .chain(airplay.map(|(id, _)| SpeakerKey::AirPlay(id)))
-            .map(|key| key.to_string())
-            .chain(self.met.iter().cloned())
-            .collect()
+            .map(|key| key.to_string());
+        Some(keys.chain(met.iter().cloned()).collect())
     }
 
-    fn meet_speakers(&mut self, keys: BTreeSet<String>) {
-        self.met.extend(keys);
+    fn restore_met_speakers(&mut self, stored: Option<BTreeSet<String>>) {
+        self.met = stored;
     }
 
     fn restore_default_output(&mut self) {
@@ -5881,7 +5882,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
             format!("output {} switched {state}", label(&self.names, id))
         });
         let key = SpeakerKey::Local(id.to_owned()).to_string();
-        if enabled && !self.policy.has_settings(id) && !self.met.contains(&key) {
+        let unmet = self.met.as_ref().is_some_and(|met| !met.contains(&key));
+        if enabled && unmet && !self.policy.has_settings(id) {
             self.give_first_row(id, false);
         }
         self.policy.set_enabled(id, enabled);
@@ -6130,9 +6132,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
             };
         };
         let key = SpeakerKey::AirPlay(id.to_owned()).to_string();
-        let unmet = enabled && !airplay.has_settings(id) && !self.met.contains(&key);
+        let unmet = self.met.as_ref().is_some_and(|met| !met.contains(&key));
+        let first = enabled && unmet && !airplay.has_settings(id);
         let result = airplay.set_enabled(id, enabled);
-        if unmet && result.is_ok() {
+        if first && result.is_ok() {
             self.give_first_row(id, true);
         }
         let Some(airplay) = self.airplay.as_mut() else {

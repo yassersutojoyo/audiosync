@@ -326,6 +326,33 @@ pub extern "C" fn asc_master_preset_row(
     })
 }
 
+/// [`Arrival::loses_the_old_master`]; `wrote` as in [`asc_master_settle`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_loses_old(
+    from: AscMasterArrival,
+    wrote: bool,
+    read_back: AscMasterLevel,
+) -> bool {
+    guard(false, || {
+        arrival(from)
+            .is_some_and(|arrival| arrival.loses_the_old_master(wrote.then(|| read_back.into())))
+    })
+}
+
+/// [`system_volume::others_position`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
+    guard(0.0, || system_volume::others_position(last.into()))
+}
+
+/// [`system_volume::master_after_older`], NaN for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_after_older(left: f64, found: f64, last: AscSavedMaster) -> f64 {
+    guard(f64::NAN, || {
+        system_volume::master_after_older(left, found, last.into()).unwrap_or(f64::NAN)
+    })
+}
+
 /// [`system_volume::first_network_row`] for a `network` speaker, else
 /// [`system_volume::first_local_row`].
 #[unsafe(no_mangle)]
@@ -470,9 +497,28 @@ mod tests {
         let read_back = level(lower.level_db);
         let row = |row| asc_master_preset_row(update(), true, read_back, row);
         let settled = asc_master_settle(update(), true, read_back);
-        assert_eq!(row(update().row), settled.row);
-        assert!(row(update().row / 2.0) < settled.row);
+        assert!(settled.row > update().row);
+        assert_eq!(row(update().row), update().row);
         assert_eq!(row(0.0), 0.0);
+        assert!(!asc_master_loses_old(update(), true, read_back));
+        let zero = AscMasterLevel {
+            position: 0.0,
+            db: -65.25,
+        };
+        assert!(asc_master_loses_old(update(), true, zero));
+    }
+
+    // covers: S516
+    #[test]
+    fn a_visit_to_an_older_version_crosses_the_boundary() {
+        let kept = AscSavedMaster {
+            gain_db: asc_master_position_db(30.0),
+            position: 0.5,
+            ..AscSavedMaster::default()
+        };
+        assert!((asc_master_others_position(kept) - 30.0).abs() < 1e-9);
+        assert_eq!(asc_master_after_older(30.0, 10.0, kept), 10.0);
+        assert!(asc_master_after_older(30.0, 30.0, kept).is_nan());
     }
 
     // covers: S503, S505

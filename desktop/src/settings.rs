@@ -50,6 +50,7 @@ use audiosync_core::policy::on_demand;
 use audiosync_core::policy::presets::{self, Preset, PresetMember, PresetZone};
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::SpeakerKey;
+use audiosync_core::policy::system_volume::{master_after_older, others_position};
 use audiosync_core::policy::zones::{self, DEFAULT_ZONE_VOLUME, Zone, Zones};
 use audiosync_core::volume::{
     DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, sanitize_own, sanitize_position,
@@ -368,7 +369,8 @@ pub struct SavedPreset {
     #[serde(deserialize_with = "entries_that_read")]
     pub zones: Vec<SavedPresetZone>,
     /// Null for a preset saved with the master as the system volume (spec
-    /// S251); versions before that read it as 100.
+    /// S251); versions before that read it as 100, so a folded one keeps the
+    /// one it had (S516).
     #[serde(deserialize_with = "number_or_null")]
     pub master_volume: Option<f64>,
     /// Band 0 (32 Hz) to band 9 (16 kHz), in dB; an entry without ten is
@@ -424,6 +426,16 @@ impl From<Preset> for SavedPreset {
 }
 
 impl SavedPreset {
+    /// [`Preset::fold_master`] on the preset as stored.
+    fn fold_master(&mut self, old_master: f64, output: Option<&str>, zones: &Zones) {
+        let mut preset = self.preset();
+        preset.fold_master(old_master, output, zones);
+        *self = SavedPreset {
+            reference_member: self.reference_member,
+            ..SavedPreset::from(preset)
+        };
+    }
+
     /// The core's preset, as stored; [`presets::from_stored`] makes it
     /// follow S251.
     pub fn preset(&self) -> Preset {
@@ -960,8 +972,8 @@ pub struct Settings {
     /// in a file from before it was.
     #[serde(default, deserialize_with = "master_or_fresh")]
     pub system_master: Option<StoredMaster>,
-    /// The speakers that aren't new (spec S503), by key; none in a file from
-    /// before they were kept.
+    /// The speakers that aren't new (spec S503), by key; none for good on an
+    /// install updated from before they were kept (spec S515).
     #[serde(default, deserialize_with = "or_default")]
     pub met_speakers: Option<BTreeSet<String>>,
     /// The fields this build doesn't know, written back as read so a newer
@@ -1499,40 +1511,33 @@ impl Settings {
         }
     }
 
-    /// The speakers these settings hold anything for. One that was off at row
-    /// 60 has no entry of its own in a file from before `met_speakers` (S503).
-    pub fn named_speakers(&self) -> BTreeSet<String> {
-        let zones = self.speaker_zones.iter().flat_map(|zone| &zone.members);
-        let presets = self.speaker_presets.iter().flat_map(|p| &p.members);
-        let played = self.local_volumes.remembered.keys();
-        self.auto_connect
-            .iter()
-            .chain(self.speaker_names.keys())
-            .chain(self.hidden_speakers.iter().map(|entry| &entry.key))
-            .chain(self.groups.iter().flat_map(|group| &group.members))
-            .chain(zones)
-            .chain(presets.map(|member| &member.key))
-            .cloned()
-            .chain(played.map(|id| SpeakerKey::Local(id.clone()).to_string()))
-            .collect()
-    }
-
-    /// The one-time fold of the masters the presets keep from before the
-    /// system volume was the master (spec S516), after
-    /// [`Settings::with_presets_migrated`]: the same save sets
-    /// `system_master`, which ends it.
+    /// The fold of the masters the presets keep from before the system
+    /// volume was the master (spec S516), after
+    /// [`Settings::with_presets_migrated`]: of all at the first start after
+    /// the update, else of those an older version saved since. That is a
+    /// first start again once an older version changed AudioSync's own master.
     pub fn with_presets_folded(mut self) -> Settings {
-        if self.system_master.is_some() {
-            return self;
+        if let Some(last) = &self.system_master
+            && (last.system_volume || last.output.is_none())
+            && let Some(left) = last.in_app
+            && let Some(master) = master_after_older(left, self.master_volume, last.saved())
+        {
+            self.master_volume = master;
+            self.system_master = None;
         }
+        let (old_master, output) = match &self.system_master {
+            Some(last) if last.system_volume => {
+                let output = last.output.clone().map(SpeakerKey::Local);
+                (others_position(last.saved()), output)
+            }
+            _ => (self.master_volume, None),
+        };
+        let output = output.map(|output| output.to_string());
         let zones = self.stored_zones();
         for saved in &mut self.speaker_presets {
-            let mut preset = saved.preset();
-            preset.fold_master(self.master_volume, &zones);
-            *saved = SavedPreset {
-                reference_member: saved.reference_member,
-                ..SavedPreset::from(preset)
-            };
+            if self.system_master.is_none() || !saved.preset().is_folded() {
+                saved.fold_master(old_master, output.as_deref(), &zones);
+            }
         }
         self
     }
@@ -1961,7 +1966,14 @@ impl SettingsFile {
         self.keep_aside.set(read.is_err());
         match read {
             Ok(read) => read,
-            Err(reason) => (Settings::default(), Loaded::Ignored(reason)),
+            Err(reason) => {
+                // Not a fresh install: the file may have named speakers (spec S515).
+                let settings = Settings {
+                    met_speakers: None,
+                    ..Settings::default()
+                };
+                (settings, Loaded::Ignored(reason))
+            }
         }
     }
 
@@ -2115,6 +2127,12 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
         }
+        if fold.arrival.loses_the_old_master(fold.read_back) {
+            let zones = settings.stored_zones();
+            for saved in &mut settings.speaker_presets {
+                saved.fold_master(0.0, None, &zones);
+            }
+        }
         let key = SpeakerKey::Local(fold.output.clone()).to_string();
         let presets = settings.speaker_presets.iter_mut();
         for member in presets.flat_map(|preset| &mut preset.members) {
@@ -2122,7 +2140,10 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
                 member.volume = member.volume.map(|row| fold.row(row));
             }
         }
-        settings.system_master = Some(master.clone());
+        settings.system_master = Some(StoredMaster {
+            in_app: Some(settings.master_volume),
+            ..master.clone()
+        });
         file.save(&settings)
             .map(|_| ())
             .map_err(|error| error.to_string())
@@ -2180,7 +2201,7 @@ mod tests {
     use crate::audio::system_master::RowFold;
     use crate::data_folder::copies_kept_aside;
     use crate::debug_log::test_dir;
-    use audiosync_core::policy::system_volume::{Arrival, Before, Level, Lower};
+    use audiosync_core::policy::system_volume::{Arrival, Before, Level, Lower, position_db};
 
     /// Settings with something in every field.
     pub fn sample() -> Settings {
@@ -2392,6 +2413,7 @@ mod tests {
                 fold_unread: true,
                 folded: BTreeSet::from(["cx".to_owned()]),
                 notice_shown: true,
+                in_app: Some(27.0),
             }),
             met_speakers: Some(BTreeSet::from([
                 "ap:AA:BB:CC:DD:EE:FF".to_owned(),
@@ -3200,7 +3222,16 @@ mod tests {
         assert!(json.contains(r#""appearance": "light""#), "{json}");
     }
 
-    // covers: S385
+    /// What a file that is ignored reads as: the defaults, but of an updated
+    /// install.
+    fn ignored() -> Settings {
+        Settings {
+            met_speakers: None,
+            ..Settings::default()
+        }
+    }
+
+    // covers: S385, S515
     #[test]
     fn a_corrupted_file_is_ignored_and_replaced_by_the_next_save() {
         let path = test_dir("settings-corrupted").join(FILE_NAME);
@@ -3214,7 +3245,7 @@ mod tests {
         ] {
             fs::write(&path, contents).expect("written");
             let (loaded, found) = file.load();
-            assert_eq!(loaded, Settings::default(), "{contents:?}");
+            assert_eq!(loaded, ignored(), "{contents:?}");
             assert!(matches!(found, Loaded::Ignored(_)), "{contents:?}: {found}");
         }
         file.save(&sample()).expect("saved over it");
@@ -3230,7 +3261,7 @@ mod tests {
         newer.version = VERSION + 1;
         fs::write(&path, newer.to_json()).expect("written");
         let (loaded, found) = file.load();
-        assert_eq!(loaded, Settings::default());
+        assert_eq!(loaded, ignored());
         assert!(
             found.to_string().contains("a newer AudioSync wrote it"),
             "{found}"
@@ -3853,7 +3884,7 @@ mod tests {
         fs::create_dir(&path).expect("the folder is made");
         let file = SettingsFile::at(path.clone());
         let (loaded, found) = file.load();
-        assert_eq!(loaded, Settings::default());
+        assert_eq!(loaded, ignored());
         assert!(matches!(found, Loaded::Ignored(_)), "{found}");
         // Still unreadable: the save is refused, nothing replaced.
         assert!(file.save(&Settings::default()).is_err());
@@ -3891,7 +3922,7 @@ mod tests {
             fs::create_dir(&path).expect("the folder is made");
             let file = SettingsFile::at(path.clone());
             let (loaded, found) = file.load();
-            assert_eq!(loaded, Settings::default());
+            assert_eq!(loaded, ignored());
             assert!(matches!(found, Loaded::Ignored(_)), "{found}");
             fs::remove_dir(&path).expect("the folder is removed");
             fs::rename(&held, &path).expect("moved back");
@@ -4443,15 +4474,72 @@ mod tests {
         };
         fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
-        assert_eq!(read.system_master.as_ref(), Some(&master));
+        let kept = StoredMaster {
+            in_app: Some(50.0),
+            ..master
+        };
+        assert_eq!(read.system_master.as_ref(), Some(&kept));
         assert_eq!(read.outputs["speakers"].volume, 100.0);
         assert_eq!(read.master_volume, settings.master_volume);
         let preset = &read.speaker_presets[0];
-        assert_eq!(preset.master_volume, None);
+        assert_eq!(preset.master_volume, Some(25.0), "for an older version");
         let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(50.0), Some(40.0)]);
+        assert_eq!(rows, [Some(40.0), Some(40.0)]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
+
+        // Lowered to 0, no offset carries the old master.
+        file.save(&settings).expect("saved");
+        let silent = RowFold {
+            read_back: Some(level(0.0, -65.0)),
+            ..fold.clone()
+        };
+        fold_saver(Some(path))(&StoredMaster::default(), 100.0, &silent).expect("written");
+        let (read, _) = file.load();
+        let members = read.speaker_presets[0].members.iter();
+        let rows: Vec<_> = members.map(|member| member.volume).collect();
+        assert_eq!(rows, [Some(20.0), Some(20.0)]);
         assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
+    }
+
+    // covers: S516
+    #[test]
+    fn an_in_app_master_an_older_version_changed_starts_the_update_again() {
+        let kept = StoredMaster {
+            output: Some("speakers".to_owned()),
+            system_volume: true,
+            gain_db: Some(position_db(30.0)),
+            in_app: Some(30.0),
+            ..StoredMaster::default()
+        };
+        let visited = |left, system_master: &StoredMaster| {
+            let settings = Settings {
+                master_volume: left,
+                system_master: Some(system_master.clone()),
+                ..Settings::default()
+            };
+            let settings = settings.with_presets_folded();
+            (settings.master_volume, settings.system_master.is_none())
+        };
+        assert_eq!(visited(30.0, &kept), (30.0, false));
+        assert_eq!(visited(10.0, &kept), (10.0, true));
+        let (raised, again) = visited(100.0, &kept);
+        assert!(again && (raised - 30.0).abs() < 1e-9, "{raised}");
+        // Its own gain is as the older version left it; a file without the value says nothing.
+        let own = StoredMaster {
+            system_volume: false,
+            ..kept.clone()
+        };
+        assert_eq!(visited(10.0, &own), (10.0, false));
+        let unknown = StoredMaster {
+            in_app: None,
+            ..kept
+        };
+        assert_eq!(visited(10.0, &unknown), (10.0, false));
+        let fresh = StoredMaster {
+            in_app: Some(100.0),
+            ..StoredMaster::default()
+        };
+        assert_eq!(visited(10.0, &fresh), (10.0, true));
     }
 
     /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.

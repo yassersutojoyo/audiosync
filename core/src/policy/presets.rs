@@ -21,6 +21,11 @@ pub struct PresetMember {
     pub volume: Option<f64>,
 }
 
+/// The ID of the entry in a preset's zones that marks it as folded (S516);
+/// its volume is the master position the rows go with now. A zone, because
+/// older versions keep one they don't know and drop any other field.
+pub const FOLDED_ZONE: &str = "folded";
+
 /// A zone volume a preset stores, by zone ID (S245).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetZone {
@@ -38,7 +43,8 @@ pub struct Preset {
     pub name: String,
     pub members: Vec<PresetMember>,
     pub zones: Vec<PresetZone>,
-    /// None when it was saved with the master as the system volume.
+    /// None when it was saved with the master as the system volume. A fold
+    /// leaves it for older versions; [`Preset::held_at`] counts here.
     pub master: Option<f64>,
     pub gains_db: [f64; BAND_COUNT],
 }
@@ -125,11 +131,38 @@ pub fn folded_row(network: bool, row: f64, zone: f64, saved_at: f64, old_master:
 }
 
 impl Preset {
-    /// Takes out the master of a preset from before the system volume was
-    /// the master, which was at `old_master` (S516); nothing without one.
-    pub fn fold_master(&mut self, old_master: f64, zones: &Zones) {
-        let Some(saved_at) = self.master.take() else {
+    /// The master position its rows go with: its own, or since a fold the
+    /// one they were folded for (S516).
+    pub fn held_at(&self) -> Option<f64> {
+        let mark = self.zones.iter().find(|zone| zone.id == FOLDED_ZONE);
+        self.master.map(|own| mark.map_or(own, |mark| mark.volume))
+    }
+
+    /// Whether it was folded or saved since the update (S516).
+    pub fn is_folded(&self) -> bool {
+        self.zones.iter().any(|zone| zone.id == FOLDED_ZONE)
+    }
+
+    fn mark_held_at(&mut self, master: f64) {
+        self.zones.retain(|zone| zone.id != FOLDED_ZONE);
+        self.zones.push(PresetZone {
+            id: FOLDED_ZONE.to_owned(),
+            volume: master,
+        });
+    }
+
+    /// Takes the master of a preset saved while it was a gain on every
+    /// speaker into the rows, for others at `old_master` (S516); nothing
+    /// without one. `output` is the default output's key once S502 folded
+    /// it: no master is left on it, so its row gives up the whole.
+    pub fn fold_master(&mut self, old_master: f64, output: Option<&str>, zones: &Zones) {
+        let Some(held_at) = self.held_at() else {
             return;
+        };
+        let old_master = if old_master > 0.0 {
+            old_master
+        } else {
+            MAX_POSITION
         };
         for member in &mut self.members {
             let zone = zones.zone_of(&member.key).and_then(|zone| {
@@ -138,10 +171,16 @@ impl Preset {
             });
             let zone = zone.unwrap_or(MAX_POSITION);
             let network = !matches!(usable(&member.key), Some(SpeakerKey::Local(_)));
+            let at = if output == Some(member.key.as_str()) {
+                MAX_POSITION
+            } else {
+                old_master
+            };
             member.volume = member
                 .volume
-                .map(|row| folded_row(network, row, zone, saved_at, old_master));
+                .map(|row| folded_row(network, row, zone, held_at, at));
         }
+        self.mark_held_at(held_at.max(old_master));
     }
 
     /// The preset as S251 keeps it on load: bad, repeated and second Cast
@@ -193,15 +232,18 @@ impl Preset {
             members.iter().map(|member| member.key.as_str()),
             scene.zones,
         );
-        Preset {
+        let mut preset = Preset {
             id: id.to_owned(),
             name: name.to_owned(),
             members,
             zones,
             master: preset_master(scene.master_model, Some(scene.master)),
             gains_db: scene.gains_db,
+        };
+        if let Some(master) = preset.master {
+            preset.mark_held_at(master);
         }
-        .sanitized()
+        preset.sanitized()
     }
 
     /// Whether `scene` is this preset exactly (S253): see [`matches`].
@@ -231,7 +273,7 @@ impl Preset {
             scene.on.len(),
             &zones,
             Levels {
-                master: self.master,
+                master: self.held_at(),
                 gains_db: self.gains_db,
             },
             Levels {
@@ -583,7 +625,19 @@ pub fn recall_zone_volumes<'a>(preset: &'a Preset, zones: &Zones) -> Vec<(&'a st
 
 /// The master position a recall sets under `model` (S252).
 pub fn recall_master(preset: &Preset, model: MasterModel) -> Option<f64> {
-    preset_master(model, preset.master)
+    preset_master(model, preset.held_at())
+}
+
+/// Whether a recall under `model` leaves a member off (S516): the preset was
+/// saved at `master` 0, the recall sets another or none, and the member has
+/// no row of its own (`has_row`) to keep it silent.
+pub fn stays_off(
+    model: MasterModel,
+    master: Option<f64>,
+    held_at: Option<f64>,
+    has_row: bool,
+) -> bool {
+    !has_row && master == Some(0.0) && preset_master(model, held_at) != Some(0.0)
 }
 
 /// What the migration reads besides the groups (S254): the zones now (after

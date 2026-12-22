@@ -10,7 +10,7 @@
 use std::time::Duration;
 
 use super::device_volume::DeviceVolume;
-use crate::volume::{DEFAULT_LOCAL_POSITION, clamp_position};
+use crate::volume::{DEFAULT_LOCAL_POSITION, MAX_POSITION, clamp_position};
 
 /// What the master is while a default output plays (S493, S505).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -374,8 +374,8 @@ impl Arrival {
     }
 
     /// The row a preset keeps for this output, `row` before: what
-    /// [`settle`](Arrival::settle) makes of it, but a silent one stays silent
-    /// and a fresh install has none to change (S516).
+    /// [`settle`](Arrival::settle) makes of it, never above `row`; a silent
+    /// one stays silent and a fresh install has none to change (S516).
     pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
         if row <= 0.0 || matches!(self.before, Before::FreshInstall) {
             return row;
@@ -385,8 +385,32 @@ impl Arrival {
             ..*self
         };
         let settled = arrival.settle(read_back);
-        settled.and_then(|settled| settled.row).unwrap_or(row)
+        let settled = settled.and_then(|settled| settled.row);
+        settled.map_or(row, |settled| settled.min(row))
     }
+
+    /// Whether the output at 0 leaves no offset to carry the old master in
+    /// (S502), so the presets give up the whole of their own (S516).
+    pub fn loses_the_old_master(&self, read_back: Option<Level>) -> bool {
+        matches!(self.before, Before::Update { .. }) && read_back.unwrap_or(self.found).is_zero()
+    }
+}
+
+/// The in-app master position the other speakers play at, 100 while they are
+/// silent, since they may come in at the system volume's own level then.
+pub fn others_position(last: SavedMaster) -> f64 {
+    if last.silent || !last.gain_db.is_finite() {
+        MAX_POSITION
+    } else {
+        master_for_gain(last.gain_db)
+    }
+}
+
+/// The old master for S502 to fold once more, after an older version ran
+/// (S516): it left the in-app master at `found` and not at `left`, where this
+/// one had. Never above where the others played in this one.
+pub fn master_after_older(left: f64, found: f64, last: SavedMaster) -> Option<f64> {
+    ((left - found).abs() > ROUND_SLACK).then(|| found.min(others_position(last)))
 }
 
 /// The second write when a driver rounded the fold up: one step under

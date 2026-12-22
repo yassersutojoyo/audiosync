@@ -131,6 +131,10 @@ extension AppDelegate {
         var host = SystemMaster.Host()
         host.row = { [weak self] uid in self?.heardRow(uid) }
         host.setRow = { [weak self] uid, row in self?.localVolume[uid] = row }
+        host.foldPresets = { [weak self] uid, fold in
+            guard let self else { return }
+            self.presets = self.presetFolds.folded(self.presets, SpeakerKey.make(id: uid, airplay: false), fold)
+        }
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
@@ -466,7 +470,6 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
-        metSpeakers.listed(localOrder.map { SpeakerKey.make(id: $0, airplay: false) })
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()
@@ -518,7 +521,7 @@ extension AppDelegate {
                                              enabledLocal: enabledLocal, localVolumes: localVolume,
                                              localOffsets: localOffsetMs)
         let moves = SpeakerIDMigration.movedOutputs(appeared: appeared, seen: localDevices, listed: listed,
-                                                    saved: saved)
+                                                    saved: saved, met: metSpeakers.keys ?? [])
         guard !moves.isEmpty else { return }
         for (new, old) in moves {
             saved = SpeakerIDMigration.localMoved(old, as: new, in: saved)

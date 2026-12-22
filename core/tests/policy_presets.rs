@@ -2,11 +2,15 @@
 //! and the migration from groups (S251 to S254).
 
 use audiosync_core::policy::presets::{
-    LeftOff, Preset, PresetMember, PresetZone, RecallAction, RecallMember, RecallOther, RecallStep,
-    Saved, Scene, SpeakerNow, current, folded_row, from_stored, migrate, new_preset_name,
-    presets_from_groups, recall_master, recall_plan, recall_zone_volumes, renamed_preset,
+    FOLDED_ZONE, LeftOff, Preset, PresetMember, PresetZone, RecallAction, RecallMember,
+    RecallOther, RecallStep, Saved, Scene, SpeakerNow, current, folded_row, from_stored, migrate,
+    new_preset_name, presets_from_groups, recall_master, recall_plan, recall_zone_volumes,
+    renamed_preset, stays_off,
 };
-use audiosync_core::policy::system_volume::MasterModel;
+use audiosync_core::policy::system_volume::{
+    Arrival, Before, Level, Lower, Master, MasterModel, SavedMaster, master_after_older,
+    master_for_gain, others_position, position_db,
+};
 use audiosync_core::policy::zones::{MemberKind, SavedGroup, Zone, Zones};
 
 const GAINS: [f64; 10] = [3.0, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 3.5];
@@ -109,10 +113,16 @@ fn a_preset_stores_on_set_volumes_master_and_gains_never_delays() {
                     volume: Some(80.0)
                 },
             ],
-            zones: vec![PresetZone {
-                id: "z1".to_owned(),
-                volume: 70.0
-            }],
+            zones: vec![
+                PresetZone {
+                    id: "z1".to_owned(),
+                    volume: 70.0
+                },
+                PresetZone {
+                    id: FOLDED_ZONE.to_owned(),
+                    volume: 90.0
+                }
+            ],
             master: Some(90.0),
             gains_db: [0.5, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 12.0],
         },
@@ -741,10 +751,12 @@ fn an_old_preset_gives_up_what_its_master_was_below_the_last_one() {
     let cut = 60.206;
     let folded = |saved_at, old_master| {
         let mut preset = old_preset(saved_at);
-        preset.fold_master(old_master, &zones());
-        assert_eq!(preset.master, None);
+        assert!(!preset.is_folded());
+        preset.fold_master(old_master, None, &zones());
+        assert_eq!(preset.master, Some(saved_at), "for an older version");
+        assert!(preset.is_folded());
         let again = preset.clone();
-        preset.fold_master(1.0, &zones());
+        preset.fold_master(old_master, None, &zones());
         assert_eq!(preset, again, "only once");
         let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
         assert_eq!(rows[3], None);
@@ -765,4 +777,274 @@ fn an_old_preset_gives_up_what_its_master_was_below_the_last_one() {
     assert_eq!(folded(0.0, 0.0), [0.0; 3]);
     assert_eq!(folded(100.0, 0.0), same);
     assert_eq!(folded_row(true, 60.0, 100.0, 25.0, 50.0), 0.0, "never 1");
+}
+
+// covers: S251, S252, S253, S516
+#[test]
+fn a_folded_preset_goes_with_the_master_its_rows_were_folded_for() {
+    use MasterModel::{InAppMaster, SystemVolume};
+    let mut zones = zones();
+    zones.set_volume("z1", 50.0);
+    let mut preset = old_preset(25.0);
+    preset.fold_master(50.0, None, &zones);
+    let preset = preset.sanitized();
+    assert_eq!(recall_master(&preset, InAppMaster), Some(50.0));
+    assert_eq!(recall_master(&preset, SystemVolume), None);
+    let volumes = recall_zone_volumes(&preset, &zones);
+    assert_eq!(volumes, [("z1", 50.0)], "the mark is no zone");
+    let on_now: Vec<_> = preset
+        .members
+        .iter()
+        .map(|member| on(&member.key, member.volume))
+        .collect();
+    let scene = |master| Scene {
+        on: &on_now,
+        zones: &zones,
+        master,
+        master_model: InAppMaster,
+        gains_db: preset.gains_db,
+    };
+    assert!(preset.is_current(&scene(50.0)));
+    assert!(!preset.is_current(&scene(25.0)));
+
+    // Saved again by an older version, which stores the zones of now.
+    let saved_again = Preset {
+        zones: old_preset(10.0).zones,
+        master: Some(10.0),
+        ..preset.clone()
+    };
+    assert!(!saved_again.is_folded());
+}
+
+// covers: S516
+#[test]
+fn a_preset_from_master_0_leaves_a_speaker_without_a_volume_of_its_own_off() {
+    use MasterModel::{InAppMaster, SystemVolume};
+    let off = |saved_at, model, has_row| {
+        let mut preset = old_preset(saved_at);
+        preset.fold_master(30.0, None, &zones());
+        stays_off(model, preset.master, preset.held_at(), has_row)
+    };
+    for model in [SystemVolume, InAppMaster] {
+        assert!(off(0.0, model, false), "{model:?}");
+        assert!(!off(0.0, model, true), "{model:?}: its row is 0");
+        assert!(!off(10.0, model, false), "{model:?}");
+    }
+    let own = |model| stays_off(model, Some(0.0), Some(0.0), false);
+    assert!(own(SystemVolume) && !own(InAppMaster), "a master it sets");
+    assert!(!stays_off(SystemVolume, None, None, false));
+}
+
+/// The table's default output, another output and a network speaker.
+const TABLE: [&str; 3] = ["lc:default", "lc:other", "ap:network"];
+
+/// The default output's own row before the update.
+const LIVE_ROW: f64 = 60.0;
+
+const ZERO: Level = Level {
+    position: 0.0,
+    db: -65.25,
+};
+
+fn level(db: f64) -> Level {
+    Level {
+        position: master_for_gain(db) / 100.0,
+        db,
+    }
+}
+
+fn table_preset(master: Option<f64>, row: f64) -> Preset {
+    let members = TABLE.map(|key| PresetMember {
+        key: key.to_owned(),
+        volume: Some(row),
+    });
+    Preset {
+        members: members.to_vec(),
+        zones: Vec::new(),
+        master,
+        ..old_preset(0.0)
+    }
+}
+
+/// How loud a recall plays each speaker of [`TABLE`], in dB: the default
+/// output at `volume`, with the master at `on_it` there and at `on_others`
+/// on the rest.
+fn heard(preset: &Preset, volume: f64, on_it: f64, on_others: f64) -> [f64; 3] {
+    let rows: Vec<f64> = preset.members.iter().flat_map(|m| m.volume).collect();
+    let network = if rows[2] > 0.0 {
+        0.3 * rows[2].min(100.0) - 30.0
+    } else {
+        f64::NEG_INFINITY
+    };
+    [
+        volume + on_it + position_db(rows[0]),
+        on_others + position_db(rows[1]),
+        on_others + network,
+    ]
+}
+
+/// A recall in a version whose master was a gain on every speaker: it sets
+/// the preset's, and a missing one reads as 100.
+fn heard_before(preset: &Preset, volume: f64) -> [f64; 3] {
+    let gain = position_db(preset.master.unwrap_or(100.0));
+    heard(preset, volume, gain, gain)
+}
+
+/// The settings a start reads and leaves.
+#[derive(Clone)]
+struct File {
+    in_app: f64,
+    row: f64,
+    /// The in-app master as this version left it, and what it kept.
+    kept: Option<(f64, SavedMaster)>,
+    preset: Preset,
+}
+
+impl File {
+    /// A start with the default output found at `found`, as a host does it.
+    fn start(&mut self, found: Level) -> Master {
+        let zones = Zones::default();
+        if let Some((left, kept)) = self.kept
+            && let Some(master) = master_after_older(left, self.in_app, kept)
+        {
+            self.in_app = master;
+            self.kept = None;
+        }
+        let before = match self.kept {
+            None => {
+                self.preset.fold_master(self.in_app, None, &zones);
+                Before::Update {
+                    master: self.in_app,
+                }
+            }
+            Some((_, kept)) => {
+                if !self.preset.is_folded() {
+                    let master = others_position(kept);
+                    self.preset.fold_master(master, Some(TABLE[0]), &zones);
+                }
+                Before::Same(kept)
+            }
+        };
+        let arrival = Arrival {
+            before,
+            found,
+            muted: false,
+            lowest_db: -64.5,
+            folded: self.kept.is_some(),
+            row: Some(self.row),
+        };
+        let lowered = arrival.lower().map(|lower| match lower {
+            Lower::To(db) => level(db),
+            Lower::Zero => ZERO,
+        });
+        let settled = arrival.settle(lowered).unwrap();
+        if self.kept.is_none() {
+            if arrival.loses_the_old_master(lowered) {
+                self.preset.fold_master(0.0, None, &zones);
+            }
+            let row = &mut self.preset.members[0].volume;
+            *row = row.map(|row| arrival.preset_row(row, lowered));
+        }
+        self.row = settled.row.unwrap_or(self.row);
+        self.kept = Some((self.in_app, settled.saved));
+        Master {
+            model: MasterModel::SystemVolume,
+            level: lowered.unwrap_or(found),
+            offset: settled.offset,
+            muted: false,
+            held: settled.held,
+        }
+    }
+
+    /// [`heard`] now, or, where the start left all silent, once the user has
+    /// raised the volume to `raised`.
+    fn heard(&self, mut master: Master, raised: f64) -> [f64; 3] {
+        if master.level == ZERO {
+            master.level = level(raised);
+            master.held = false;
+        }
+        let others = 20.0 * master.gains().others.log10();
+        heard(&self.preset, master.level.db, 0.0, others)
+    }
+}
+
+fn never_louder(now: [f64; 3], saved: [f64; 3], cell: &str) {
+    for ((speaker, now), saved) in TABLE.iter().zip(now).zip(saved) {
+        assert!(
+            now <= saved + 1e-6,
+            "{cell}: {speaker} at {now}, not {saved}"
+        );
+    }
+}
+
+/// Every way of one cell through the update, with the default output found
+/// at `found`.
+fn walk(cell: &str, old: &File, found: Level) {
+    const VOLUME: f64 = -10.0;
+    let saved = heard_before(&old.preset, VOLUME);
+
+    let mut updated = old.clone();
+    let left = updated.start(found);
+    let now = updated.heard(left, VOLUME);
+    never_louder(now, saved, &format!("{cell}, updated"));
+
+    let mut crashed = old.clone();
+    let again = crashed.start(left.level);
+    let now = crashed.heard(again, VOLUME);
+    never_louder(now, saved, &format!("{cell}, quit before the save"));
+
+    let there = heard_before(&updated.preset, VOLUME);
+    never_louder(there, saved, &format!("{cell}, in the older version"));
+    // What a recall there leaves, or the user.
+    let recalled = updated.preset.master.unwrap_or(100.0);
+    for in_app in [old.in_app, recalled, 30.0, 10.0] {
+        let mut back = File {
+            in_app,
+            ..updated.clone()
+        };
+        let master = back.start(left.level);
+        let others = |master: Master| 20.0 * master.gains().others.log10();
+        assert!(
+            others(master) <= position_db(in_app).min(others(left)) + 1e-6,
+            "{cell}: the others play louder than left at {in_app}"
+        );
+        let now = back.heard(master, VOLUME);
+        never_louder(now, saved, &format!("{cell}, back from {in_app}"));
+
+        // The same preset, saved there at the volume of then.
+        let mut back = File {
+            in_app,
+            preset: old.preset.clone(),
+            ..updated.clone()
+        };
+        let volume = if left.level == ZERO {
+            VOLUME
+        } else {
+            left.level.db
+        };
+        let saved = heard_before(&back.preset, volume);
+        let master = back.start(left.level);
+        let now = back.heard(master, VOLUME);
+        never_louder(now, saved, &format!("{cell}, saved again at {in_app}"));
+    }
+}
+
+// covers: S502, S516
+#[test]
+fn no_way_through_the_update_makes_a_preset_louder_than_saved() {
+    for in_app in [0.0, 10.0, 30.0, 100.0] {
+        for saved_at in [None, Some(0.0), Some(10.0), Some(30.0), Some(100.0)] {
+            for row in [0.0, 30.0, 100.0] {
+                let old = File {
+                    in_app,
+                    row: LIVE_ROW,
+                    kept: None,
+                    preset: table_preset(saved_at, row),
+                };
+                let cell = format!("master {in_app}, preset {saved_at:?}, row {row}");
+                walk(&cell, &old, level(-10.0));
+                walk(&format!("{cell}, found at 0"), &old, ZERO);
+            }
+        }
+    }
 }
