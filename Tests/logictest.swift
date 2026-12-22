@@ -12673,12 +12673,14 @@ do {
     hogNotices.refusedLost("usb")
     hogNotices.refusedLost("bt")
     let hogUnlisted = hogRefusals.settle(enabled: ["usb", "bt"], listed: [])
-    hogUnlisted.forEach { hogNotices.started($0) }
+    hogUnlisted.forEach { hogNotices.busyLeft($0) }
+    let hogLeft = hogNotices.settle(enabled: ["usb", "bt"], listed: [])
     let hogSwitchedOff = hogNotices.settle(enabled: [], listed: [])
-    // covers: S331
-    check(hogUnlisted == ["usb"] && hogSwitchedOff.clear == ["bt"] && hogRefusals.held(nowS: 131).isEmpty,
-          "S331 refused start: a busy device that leaves the list ends its busy notice; a refused one that isn't busy keeps its own",
-          "\(hogUnlisted) \(hogSwitchedOff)")
+    // covers: S68, S331
+    check(hogUnlisted == ["usb"] && hogLeft.post == ["usb"] && hogLeft.clear.isEmpty
+            && hogSwitchedOff.clear == ["usb", "bt"] && hogRefusals.held(nowS: 131).isEmpty,
+          "S331 refused start: a busy device that leaves the list ends its busy notice and gets the disconnected one; a refused one that isn't busy keeps its own",
+          "\(hogUnlisted) \(hogLeft) \(hogSwitchedOff)")
     var freedRefusals = OutputRefusalRetry()
     _ = freedRefusals.refused("usb", nowS: 100, busy: true)
     let freedStillRefused = freedRefusals.refused("usb", nowS: 103)
@@ -14161,6 +14163,11 @@ do {
     check(CalibrateAllFlow.end(start: connecting, now: connecting, taking: taking) == nil
             && CalibrateAllFlow.end(start: connecting, now: connected, taking: taking) == .speakersChanged,
           "calibrate all: a speaker still connecting at the start that begins playing stops the run, unmuted (S240)")
+    // covers: S235
+    check(CalibrateAllFlow.silentAirPlay(connecting, measured: "native:a") == ["native:b"]
+            && CalibrateAllFlow.silentAirPlay(connecting, measured: "native:b") == ["native:a"]
+            && CalibrateAllFlow.silentAirPlay(started, measured: "native:a").isEmpty,
+          "calibrate all: an AirPlay speaker still connecting is kept silent too while another one is swept (S235)")
     var referenced = started
     referenced.reference = "mac"
     var otherReference = referenced
@@ -21517,7 +21524,7 @@ do {
         source.components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
     }
     let haltBody = unitPart(unitSource, "private func halt(inline: Bool) {")
-    let handOff = haltBody.components(separatedBy: "Self.onUnitQueue {").dropFirst().first ?? ""
+    let handOff = haltBody.components(separatedBy: "Self.onUnitQueue(of: startedDevice) {").dropFirst().first ?? ""
     // covers: S134
     check(haltBody.contains("guard !inline") && handOff.contains("Self.tearDown(live, started: true, initialized: true)")
             && handOff.contains("withExtendedLifetime((self, rendering))"),
@@ -21525,7 +21532,7 @@ do {
     check(unitPart(unitSource, "    deinit {").contains("halt(inline: true)"),
           "output stop: an output let go while running stops its unit before its memory goes")
     let startBody = unitPart(unitSource, "func start(on device: AudioObjectID, captureRate: Double, delayMs: Double) throws {")
-    let startHandOff = startBody.components(separatedBy: "Self.onUnitQueue {").dropFirst().first ?? ""
+    let startHandOff = startBody.components(separatedBy: "Self.onUnitQueue(of: device) {").dropFirst().first ?? ""
     // covers: S458
     check(startHandOff.contains("AudioOutputUnitStart(fresh)")
             && startBody.components(separatedBy: "AudioOutputUnitStart(").count == 2,
@@ -21570,13 +21577,13 @@ do {
     final class FakeUnits { var playing: Set<Int> = []; var most = 0 }
     let fakeUnits = FakeUnits()
     func fakeOn(_ unit: Int) {
-        OutputRenderer.onUnitQueue {
+        OutputRenderer.onUnitQueue(of: 70) {
             Thread.sleep(forTimeInterval: 0.2)
             fakeUnits.playing.insert(unit)
             fakeUnits.most = max(fakeUnits.most, fakeUnits.playing.count)
         }
     }
-    func fakeOff(_ unit: Int) { OutputRenderer.onUnitQueue { _ = fakeUnits.playing.remove(unit) } }
+    func fakeOff(_ unit: Int) { OutputRenderer.onUnitQueue(of: 70) { _ = fakeUnits.playing.remove(unit) } }
     let fakeBegan = DispatchTime.now().uptimeNanoseconds
     fakeOn(1)
     let fakeHeldMs = Double(DispatchTime.now().uptimeNanoseconds - fakeBegan) / 1_000_000
@@ -21594,6 +21601,97 @@ do {
     check(fakeUnits.playing == [3] && fakeUnits.most == 1,
           "output start off main: a quick on, off and on leaves exactly one unit playing, never two at once",
           "\(fakeUnits.playing), at most \(fakeUnits.most)")
+}
+
+// MARK: A device start that never returns (OutputStall.swift, OutputRenderer.swift)
+do {
+    var unansweredWait = OutputStartWait()
+    unansweredWait.attached("bt", nowS: 100)
+    unansweredWait.attached("usb", nowS: 100)
+    let unansweredEarly = unansweredWait.due(waiting: ["bt"], nowS: 129.9)
+    let unansweredDue = unansweredWait.due(waiting: ["bt"], nowS: 130)
+    let unansweredLater = unansweredWait.due(waiting: ["bt"], nowS: 300)
+    let unansweredBack = unansweredWait.started(["bt", "usb"])
+    let unansweredBackAgain = unansweredWait.started(["bt", "usb"])
+    // covers: S331
+    check(unansweredEarly.isEmpty && unansweredDue == ["bt"] && unansweredLater.isEmpty
+            && unansweredBack == ["bt"] && unansweredBackAgain.isEmpty,
+          "S331 no answer: a speaker whose start hasn't returned for 30 s gets the disconnected notice, once, until it plays; one that started gets none",
+          "\(unansweredEarly) \(unansweredDue) \(unansweredLater) \(unansweredBack) \(unansweredBackAgain)")
+    unansweredWait.attached("tv", nowS: 400)
+    let unansweredOff = unansweredWait.due(waiting: [], nowS: 431)
+    unansweredWait.attached("tv", nowS: 440)
+    let unansweredOnEarly = unansweredWait.due(waiting: ["tv"], nowS: 469.9)
+    let unansweredOn = unansweredWait.due(waiting: ["tv"], nowS: 470)
+    var unansweredNotices = OutputGoneNotices()
+    unansweredOn.forEach { unansweredNotices.refusedLost($0) }
+    let unansweredCleared = unansweredNotices.settle(enabled: [], listed: ["tv"]).clear
+    // covers: S68, S331
+    check(unansweredOff.isEmpty && unansweredOnEarly.isEmpty && unansweredOn == ["tv"] && unansweredCleared == ["tv"],
+          "S331 no answer: a speaker switched off gets no notice and starts its 30 s over once on again; switching it off ends the notice",
+          "\(unansweredOff) \(unansweredOnEarly) \(unansweredOn) \(unansweredCleared)")
+
+    // A start that never returns, on the real queues; it gives up after 4 s so a failure can't hang the suite.
+    final class UnansweredUnits { var playing: Set<Int> = [] }
+    let unansweredUnits = UnansweredUnits()
+    let unansweredRelease = DispatchSemaphore(value: 0)
+    let unansweredOther = DispatchSemaphore(value: 0)
+    let unansweredBegan = DispatchTime.now().uptimeNanoseconds
+    func unansweredS() -> Double { Double(DispatchTime.now().uptimeNanoseconds - unansweredBegan) / 1_000_000_000 }
+    OutputRenderer.onUnitQueue(of: 71) {
+        _ = unansweredRelease.wait(timeout: .now() + 4)
+        unansweredUnits.playing.insert(1)
+    }
+    OutputRenderer.onUnitQueue(of: 72) { unansweredOther.signal() }
+    let unansweredOtherRan = unansweredOther.wait(timeout: .now() + 1) == .success
+    // covers: S331, S458
+    check(unansweredOtherRan, "S331 no answer: a start that never returns holds up no other speaker's start or stop")
+    OutputRenderer.finishTeardowns()
+    let unansweredWaitedS = unansweredS()
+    let unansweredStuck = OutputRenderer.isStuck(on: 71) && !OutputRenderer.isStuck(on: 72)
+    // covers: S331, S458
+    check(unansweredWaitedS < 3 && unansweredStuck,
+          "S331 no answer: quitting or starting again waits about a second for a start that never returns, not for ever",
+          String(format: "%.1f s", unansweredWaitedS))
+    OutputRenderer.onUnitQueue(of: 71) { _ = unansweredUnits.playing.remove(1) }
+    unansweredRelease.signal()
+    while OutputRenderer.isStuck(on: 71), unansweredS() < 10 { usleep(1000) }
+    OutputRenderer.finishTeardowns()
+    // covers: S331, S458
+    check(unansweredUnits.playing.isEmpty,
+          "S331 no answer: a start that returns after its speaker was switched off is stopped at once, never left playing",
+          "\(unansweredUnits.playing)")
+
+    func unansweredPart(_ file: String, _ head: String) -> String {
+        ((try? String(contentsOfFile: "Sources/AudioSync/" + file, encoding: .utf8)) ?? "")
+            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let unansweredStart = unansweredPart("OutputRenderer.swift", "func start(on device: AudioObjectID, captureRate: Double, delayMs: Double) throws {")
+    let unansweredGuard = unansweredStart.range(of: "guard !Self.isStuck(on: device) else { throw StartFailure.deviceNotAnswering }")
+    let unansweredRead = unansweredStart.range(of: "Self.hogOwner(device)")
+    typealias UnansweredFailure = OutputRenderer.StartFailure
+    // covers: S331
+    check(unansweredGuard != nil && unansweredRead != nil && unansweredGuard!.lowerBound < unansweredRead!.lowerBound
+            && UnansweredFailure.deviceNotAnswering.isRefusal && !UnansweredFailure.deviceNotAnswering.isBusy,
+          "S331 no answer: switched on again while its earlier start still waits, a speaker is tried every 3 s without a call that could hold the main thread")
+    // covers: S331, S185
+    check(unansweredPart("OutputRenderer.swift", "private func halt(inline: Bool) {")
+            .contains("if !startFinished { target?.renderer.requestFadeOut() }"),
+          "S331 no answer: a start stopped before it returned plays nothing until its stop runs")
+    let unansweredSync = unansweredPart("AppDelegate+Outputs.swift", "func syncLocalOutputs(")
+    let unansweredCheck = unansweredPart("AppDelegate+Outputs.swift", "private func checkStartWaits() {")
+    // covers: S331
+    check(unansweredSync.contains("startWait.attached(uid, nowS: now)") && unansweredSync.contains("self?.checkStartWaits()")
+            && unansweredCheck.contains("subtracting(engine.startedOutputUIDs)")
+            && unansweredCheck.contains("text.outputLost(") && unansweredCheck.contains("goneNotices.refusedLost(uid)")
+            && !unansweredCheck.contains("enabledLocal =") && !unansweredCheck.contains("engine.detach")
+            && !unansweredCheck.contains("setGain"),
+          "S331 no answer: the host looks 30 s after each start and only posts the notice; the speaker stays on and its start goes on waiting")
+    // covers: S331
+    check(unansweredPart("AppDelegate.swift", "private func handleEngineEvents() {")
+            .contains("engine.onOutputStarted = { [weak self] in self?.outputsStarted() }")
+            && unansweredPart("AppDelegate+Outputs.swift", "func outputsStarted() {").contains("clearNotices("),
+          "S331 no answer: a start that returns after all ends the notice")
 }
 
 // MARK: Capture start off the main thread (CaptureSupport.swift, ProcessTapCapture.swift)

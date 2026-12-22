@@ -145,10 +145,17 @@ struct OutputGoneNotices {
         shown.insert(uid)
     }
 
-    /// Output `uid` started, or its busy device left the list, and the sync clears its notice.
+    /// Output `uid` started, and the sync clears its notice.
     mutating func started(_ uid: String) {
         gone.remove(uid)
         shown.remove(uid)
+    }
+
+    /// The busy device of output `uid` left the list: the sync clears its
+    /// busy notice, and the disconnected one is due.
+    mutating func busyLeft(_ uid: String) {
+        shown.remove(uid)
+        gone.insert(uid)
     }
 
     /// `post`: the outputs whose notice is due now, still on and not listed.
@@ -165,6 +172,37 @@ struct OutputGoneNotices {
     mutating func stop() -> Set<String> {
         defer { gone = []; shown = [] }
         return shown
+    }
+}
+
+/// Local outputs whose device start hasn't returned (S331): each gets the
+/// disconnected notice once it has waited 30 s, and its start goes on
+/// waiting. Uptime. Main queue only.
+struct OutputStartWait {
+    private var sinceS: [String: Double] = [:]
+    /// The outputs whose notice went up.
+    private var told: Set<String> = []
+
+    mutating func attached(_ uid: String, nowS: Double) {
+        sinceS[uid] = nowS
+        told.remove(uid)
+    }
+
+    /// The outputs among `waiting`, attached and not started, whose notice is due now.
+    mutating func due(waiting: Set<String>, nowS: Double) -> Set<String> {
+        let due = waiting.filter { uid in
+            sinceS[uid].map { nowS - $0 >= OutputRefusalRetry.lostAfterS } ?? false
+        }
+        due.forEach { sinceS[$0] = nil }
+        told.formUnion(due)
+        return due
+    }
+
+    /// The outputs among `uids`, which play now, whose notice ends.
+    mutating func started(_ uids: Set<String>) -> Set<String> {
+        let ended = told.intersection(uids)
+        told.subtract(uids)
+        return ended
     }
 }
 
@@ -416,7 +454,8 @@ struct OutputRefusalRetry {
 
     /// Forgets the outputs switched off, and those whose device left the list,
     /// which S68 covers; listed again, a refusal starts its 30 s over. Returns
-    /// the busy ones whose device left the list: their busy notice ends.
+    /// the busy ones whose device left the list: their busy notice ends, and
+    /// `OutputGoneNotices.busyLeft` has the disconnected one follow.
     @discardableResult
     mutating func settle(enabled: Set<String>, listed: Set<String>) -> Set<String> {
         let unlistedBusy = Set(entries.filter { $0.value.busy && !listed.contains($0.key) }.keys)

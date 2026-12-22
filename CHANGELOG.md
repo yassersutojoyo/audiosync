@@ -90,8 +90,10 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows and Linux, streaming goes on when the input you stream is unplugged again within 5 seconds of coming back.
 - On Windows, an output that can't be opened after another app had it gets its notice again, instead of staying silent without one. On the Mac, so does an output that leaves the list right after it couldn't be opened, and the notice that another app is using an output goes away once streaming starts over.
 - On Windows and Linux, after a crash AudioSync puts your default output back also when another program was using the settings file at that moment. On Windows, the app you were streaming gets its output back too.
-- On the Mac, Calibrate waits until the last test sound has played out on every speaker, also one with a long delay and headphones that sit out, before it goes on or gives you the music back.
+- On the Mac, Calibrate waits until the last test sound has played out on every speaker, also one with a long delay and headphones that sit out, before it goes on or gives you the music back. While Calibrate All measures one AirPlay speaker, another one that is still connecting stays silent.
 - On Windows and Linux, Calibrate All waits long enough for a Google Cast speaker at its longest delay and ends as soon as you switch another speaker on, also while that one still connects. Calibrate Zone first shows which speakers sit out, as on the Mac.
+- On the Mac and Windows, unplugging a speaker that another app is using now tells you it was disconnected. Before, its notice just went away.
+- On the Mac, Windows and Linux, a speaker whose device never answers gets a notice after about 30 seconds instead of staying silent with nothing to tell you why. On the Mac, it also no longer keeps your other speakers from starting.
 - On the Mac, Windows and Linux, pressing Enter on the Web Remote's port without changing it no longer disconnects your phones and changes the code.
 - On Linux, the Web Remote shows your Wi-Fi or Ethernet address also while a VPN is on, and follows a new computer name right away.
 - On the Mac, a phone can no longer switch on a stereo pair or home theater group when none of its speakers can play, and the Web Remote no longer counts a phone whose pairing ran out after a year.

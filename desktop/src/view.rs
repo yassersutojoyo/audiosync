@@ -2823,6 +2823,10 @@ impl App {
         component.window().on_winit_window_event(move |_, event| {
             if let Some(input) = focus_input(event) {
                 with_app(&weak, |app| app.note_focus_input(input));
+                #[cfg(target_os = "linux")]
+                if kind == Titled::Main {
+                    crate::os::main_window_used();
+                }
             }
             if kind == Titled::Main {
                 let mut taken = false;

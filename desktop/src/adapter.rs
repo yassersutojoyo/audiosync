@@ -2159,7 +2159,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.chosen = picked;
         self.notices
             .clear(&[NoticeSubject::Source, NoticeSubject::Capture]);
-        // It said why the old source couldn't start; no speaker is still none.
+        // Why the old source couldn't start no longer matters; that no speaker is on still does.
         self.clear_if(NoticeSubject::Start, |message| {
             !matches!(message, NoticeMessage::NoSpeaker)
         });
