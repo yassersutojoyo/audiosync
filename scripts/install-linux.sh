@@ -17,7 +17,11 @@ KEY_SINCE=""
 API="https://api.github.com/repos/$REPO/releases/latest"
 ID=io.github.yassersutojoyo.audiosync
 BIN="$HOME/.local/bin"
-DATA="${XDG_DATA_HOME:-$HOME/.local/share}"
+# The XDG base directory rules: a path that isn't absolute counts as unset.
+case ${XDG_DATA_HOME:-} in
+  /*) DATA=$XDG_DATA_HOME ;;
+  *) DATA="$HOME/.local/share" ;;
+esac
 EXECUTABLE=audiosync
 
 say() { printf '%s\n' "$*"; }
@@ -83,17 +87,35 @@ machine_arch() {
 check_linux() {
   [ "$(uname -s)" = Linux ] || fail "this installer is for Linux only. The Mac uses scripts/install.sh, Windows scripts/install.ps1."
   local tool
-  for tool in curl sha256sum pgrep nohup; do
+  for tool in curl sha256sum pgrep nohup getconf; do
     command -v "$tool" >/dev/null || fail "$tool is missing."
   done
+  # getconf doesn't know this name on a system without glibc, such as Alpine.
+  local libc
+  libc=$(getconf GNU_LIBC_VERSION 2>/dev/null) || libc=""
+  version_at_least "${libc#glibc }" 2.39 \
+    || fail "AudioSync needs glibc 2.39 or later, which comes with Ubuntu 24.04, Debian 13, Fedora 40 and newer. Nothing was installed."
+}
+
+# Fails when <program> links a library this system lacks, in the words the
+# AppImage's own check at launch uses (desktop/linux/AppRun).
+check_libraries() {   # check_libraries <program>
+  local needs=""
+  case $(ldd "$1" 2>&1) in
+    *'libssl.so.3 => not found'*) needs="OpenSSL 3 (libssl.so.3)" ;;
+    *'libpipewire-0.3.so.0 => not found'*) needs="PipeWire 1.0 or later (libpipewire-0.3.so.0)" ;;
+  esac
+  [ -z "$needs" ] || fail "AudioSync needs $needs, which this system doesn't have. Nothing was installed."
 }
 
 # This user's processes started from the installed AppImage, which sets
-# APPIMAGE to its own path; a build run from elsewhere doesn't match.
+# APPIMAGE to its own path, links followed; a build run from elsewhere doesn't
+# match.
 installed_pids() {   # installed_pids <path>
-  local pid
+  local pid path
+  path=$(readlink -f "$1") || path=$1
   for pid in $(pgrep -u "$(id -u)" -x "$EXECUTABLE"); do
-    if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF "APPIMAGE=$1"; then
+    if tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | grep -qxF -e "APPIMAGE=$1" -e "APPIMAGE=$path"; then
       echo "$pid"
     fi
   done
@@ -112,6 +134,12 @@ quit_running() {   # quit_running <path>
     sleep 0.1
   done
   fail "AudioSync is still running after 10 s. Quit it from its tray icon and run this again."
+}
+
+# A path inside the quotes of a desktop entry's Exec key: a backslash before
+# ", `, $ and \, then the key file's own escape doubles each one, and %% for %.
+exec_quoted() {   # exec_quoted <path>
+  printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g' -e 's/%/%%/g'
 }
 
 main() {
@@ -176,7 +204,10 @@ main() {
   [ "$actual" = "$expected" ] || fail "the checksum of $appimage doesn't match SHA256SUMS.txt. Nothing was installed."
   chmod 755 "$tmp/$appimage"
 
-  # The AppImage's runtime unpacks its own icon, no FUSE needed.
+  # The AppImage's runtime unpacks its own files, no FUSE needed.
+  (cd "$tmp" && "./$appimage" --appimage-extract usr/bin/audiosync >/dev/null) \
+    || fail "couldn't take the program out of $appimage. Nothing was installed."
+  check_libraries "$tmp/squashfs-root/usr/bin/audiosync"
   (cd "$tmp" && "./$appimage" --appimage-extract "usr/share/icons/hicolor/256x256/apps/$ID.png" >/dev/null) \
     || fail "couldn't take the icon out of $appimage. Nothing was installed."
 
@@ -194,7 +225,7 @@ main() {
 Type=Application
 Name=AudioSync
 Comment=Play this computer's sound on AirPlay and Google Cast speakers and local outputs
-Exec="$dest"
+Exec="$(exec_quoted "$dest")"
 Icon=$ID
 Categories=AudioVideo;Audio;
 StartupWMClass=$ID

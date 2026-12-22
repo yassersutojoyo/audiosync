@@ -3,8 +3,8 @@
 //! tray-icon (over ksni) doesn't say when an icon can't show, so the
 //! session bus is asked first, on a worker thread with a time budget. The
 //! same thread then follows the watcher: a shown icon whose watcher stays
-//! gone hands over to the main window, and without an icon it looks again
-//! every few seconds and adds the icon once a host turns up.
+//! gone hands over to the main window until a host is back, and without an
+//! icon it looks again every few seconds and adds one once a host turns up.
 
 // tray.rs is built on tray-icon, a Windows and Linux dependency only.
 #[path = "../tray.rs"]
@@ -51,6 +51,8 @@ thread_local! {
 enum Report {
     /// The watcher of a shown icon stayed gone for the grace period.
     Lost,
+    /// A host is back after [`Report::Lost`].
+    Returned,
     /// A host registered while the app runs without an icon.
     HostAppeared,
 }
@@ -119,7 +121,12 @@ fn watch(answer: &mpsc::Sender<Result<Watcher, String>>, told: &mpsc::Receiver<b
         shown = told.recv();
     }
     if shown == Ok(true) {
-        follow_shown(&connection);
+        loop {
+            follow_shown(&connection);
+            report(Report::Lost);
+            wait_for_host(&connection);
+            report(Report::Returned);
+        }
     }
 }
 
@@ -141,13 +148,13 @@ fn ask(connection: &Connection) -> zbus::Result<Watcher> {
     })
 }
 
+/// Returns once the watcher of the shown icon counts as lost.
 fn follow_shown(connection: &Connection) {
     let mut loss = LossWatch::default();
     loop {
         thread::sleep(POLL_EVERY);
         let watcher = ask(connection).unwrap_or(Watcher::Missing);
         if loss.observe(watcher, Instant::now()) {
-            report(Report::Lost);
             return;
         }
     }
@@ -178,6 +185,13 @@ fn report(report: Report) {
                     app.set_tray_available(false);
                     app.hide_flyout();
                     app.show_main();
+                }
+            }
+            // ksni registers the icon with the new watcher by itself.
+            Report::Returned => {
+                log.log(|| "tray icon: shown".to_owned());
+                if let Some(app) = app.upgrade() {
+                    app.set_tray_available(true);
                 }
             }
             Report::HostAppeared => {

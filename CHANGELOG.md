@@ -71,6 +71,12 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 - On the Mac, Windows and Linux, the curve25519-dalek library is updated to 5.1.0, which clears advisory RUSTSEC-2026-0620. AudioSync never used the affected code, so nothing changes in how it works.
 - On the Mac, Windows and Linux, the serde_json library is updated to 1.0.157, which clears advisories RUSTSEC-2026-0649 and RUSTSEC-2026-0650. AudioSync doesn't turn on the feature they concern, so nothing changes in how it works.
+- On Linux, when AudioSync can't start because the system is too old, OpenSSL 3 is missing or PipeWire isn't running, a desktop notification says so, also when you open it from the app menu. The install script looks for an old system and missing libraries before it installs anything.
+- On Linux, the `.deb` and `.rpm` now bring the X11 libraries AudioSync needs, so it also opens on a system that didn't have them yet.
+- On Linux, removing the `.deb` or `.rpm` while AudioSync streams asks it to quit first, so every output gets its own volume back.
+- On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back.
+- On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
+- On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
 
 ## [0.9.4] - 2026-11-25
 
