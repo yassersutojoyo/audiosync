@@ -330,6 +330,10 @@ fn txt_keys_are_case_insensitive_and_values_forgiving() {
     assert_eq!(raop.sample_rate, Some(44_100));
     assert_eq!(raop.encryption, None);
     assert_eq!(raop.password, Some(true));
+    assert_eq!(
+        raop.traced, "et: 0,x; ek: -; cn: 0,1,2; tp: UDP, TCP; am: -; vs: -; sf: -; pw: no value",
+        "the debug log shows them as advertised (P267)"
+    );
 }
 
 // covers: P12

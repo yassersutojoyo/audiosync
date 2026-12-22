@@ -1494,6 +1494,7 @@ impl Driver {
             SessionEvent::Warning(warning) => {
                 self.emit_speaker(key, SpeakerEvent::Warning(warning))
             }
+            SessionEvent::Trace(line) => self.emit_speaker(key, SpeakerEvent::Trace(line)),
             SessionEvent::Flushed { .. } => self.flush_answered(key, now),
             SessionEvent::Recording {
                 first_seq,
@@ -2194,8 +2195,12 @@ impl Driver {
                 attempt,
                 cause,
                 own_network,
+                why,
                 ..
             } => {
+                if attempt == active.attempt {
+                    active.session.trace_connect_failed(&why, now);
+                }
                 if attempt == active.attempt && own_network {
                     active.session.handle_own_network_error(now, cause);
                 } else if attempt == active.attempt {
@@ -2216,7 +2221,7 @@ impl Driver {
                 if attempt == active.attempt && by_peer {
                     active.session.handle_connection_closed(now);
                 } else if attempt == active.attempt {
-                    active.session.handle_connection_failed();
+                    active.session.handle_connection_failed(now);
                 }
             }
             IoEvent::Control { bytes, .. } => {
@@ -2767,6 +2772,10 @@ impl Driver {
         config.software_volume = software_volume;
         config.software_mute = software_mute;
         config.metadata = device.metadata_support();
+        config.trace = options.trace;
+        let record = raop
+            .filter(|_| options.trace)
+            .map(|txt| format!("record [{}]", txt.traced));
         if device.needs_auth_setup() {
             // A fresh X25519 public key whose secret is thrown away; the
             // answer is discarded either way (P60).
@@ -2789,6 +2798,9 @@ impl Driver {
         self.sessions.insert(session_key, key.clone());
         self.remote_open(key, remote, now);
         self.emit_speaker(key, SpeakerEvent::Path(ProtocolPath::AirPlay1));
+        if let Some(line) = record {
+            self.emit_speaker(key, SpeakerEvent::Trace(line));
+        }
         self.report_connecting(key);
     }
 
@@ -4619,6 +4631,46 @@ mod tests {
         assert_eq!(relist_kitchen(&mut driver, &key, 5001, before), None);
         driver.run_timers(retry_at);
         assert_eq!(driver.next_output(&key), Some(connect_kitchen(5001)));
+    }
+
+    // Windows takes about 2 s to report a refused connect, the Mac and
+    // Linux none.
+    // covers: P268
+    #[test]
+    fn a_speaker_that_closed_in_setup_and_starts_again_is_tried_within_5_s_of_being_back() {
+        use crate::error::UnreachableCause;
+
+        let mut closed = SessionError::new(ErrorKind::Lost);
+        closed.detail = Some("connection closed");
+        let mut refused = SessionError::new(ErrorKind::Unreachable);
+        refused.unreachable = Some(UnreachableCause::Refused);
+        for refusal in [Duration::ZERO, Duration::from_secs(2)] {
+            for away in [21, 30, 38].map(Duration::from_secs) {
+                let now = Instant::now();
+                let (mut driver, key) = kitchen_driver(now);
+                let mut fail = |error: &SessionError, at: Instant| {
+                    driver.on_failed(&key, error.clone(), at);
+                    let Phase::Waiting(retry_at) = driver.speakers[&key].phase else {
+                        panic!("not retried");
+                    };
+                    driver.run_timers(retry_at);
+                    assert_eq!(driver.next_output(&key), Some(connect_kitchen(5000)));
+                    retry_at
+                };
+                let second = fail(&closed, now);
+                assert_eq!(second - now, Duration::from_secs(1));
+                let back = second + away;
+                let mut tried = fail(&closed, second);
+                while tried < back {
+                    tried = fail(&refused, tried + refusal);
+                }
+                assert!(
+                    tried - back <= Duration::from_secs(5) + refusal,
+                    "away {away:?}, refused after {refusal:?}: tried {:?} after it was back",
+                    tried - back
+                );
+            }
+        }
     }
 
     // A host that stops polling: what waits stays within the bound, and

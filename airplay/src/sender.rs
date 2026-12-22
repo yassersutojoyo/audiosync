@@ -313,8 +313,8 @@ pub struct SpeakerOptions {
     /// The timing entry the host keeps for this receiver from an earlier
     /// launch (P217).
     pub timing: Option<TimingMemory>,
-    /// The host keeps a debug log: an AirPlay 2 session reports
-    /// [`SpeakerEvent::Trace`] lines and reads the receiver's volume once.
+    /// The host keeps a debug log: a session reports [`SpeakerEvent::Trace`]
+    /// lines (P267), and an AirPlay 2 one reads the receiver's volume once.
     pub trace: bool,
     /// A sync check: [`SpeakerEvent::Trace`] lines with the speaker's first
     /// packet and, on the AirPlay 1 path, what each sync packet states, about
