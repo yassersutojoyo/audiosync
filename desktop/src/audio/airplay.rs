@@ -4700,20 +4700,19 @@ impl AirPlaySpeakers {
         let in_attempt =
             self.password_attempts.contains(target) && !self.gone_targets.contains(target);
         let pair = self.store.homekit(member).is_some();
-        // Reset, it pairs again with the password typed this run, once in
-        // the attempt (P235).
-        let pairs_again = in_attempt
-            && pair
+        // Reset, it turned its pairing down and not the password typed this
+        // run, which stays to pair it again, once in an attempt (S223, P235).
+        let password_stands = pair
             && reason == UserReason::PairingRequired
             && self.passwords.contains_key(member)
-            && !self.paired_in_attempt.contains(member);
-        let turned_down = !pairs_again
+            && !(in_attempt && self.paired_in_attempt.contains(member));
+        let turned_down = !password_stands
             && (self.passwords.remove(member).is_some() || reason == UserReason::WrongPassword);
         if in_attempt && let Some(added) = self.added.remove(target) {
             added.remove(self.link.as_mut());
             self.forget_reported(target, &added);
             self.target_missing.remove(target);
-            if !pairs_again {
+            if !password_stands {
                 self.queue_password_ask(member, turned_down, pair, Some(target));
             } else if let Err(problem) = self.start_pairing(member) {
                 self.turn_off(target, problem, events);
@@ -9019,8 +9018,8 @@ pub mod tests {
         );
         assert_eq!(
             airplay.set_enabled(&id, true),
-            Err(AirPlayProblem::NeedsPassword),
-            "it asks for a password from then on"
+            Ok(()),
+            "its listing asks for none, so it joins again"
         );
     }
 
@@ -10037,6 +10036,35 @@ pub mod tests {
         assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
         assert!(airplay.submit_password(&id, "hunter2"));
         assert_eq!(fake.take_calls(), joined_with(&id, "hunter2"));
+    }
+
+    // covers: S223
+    #[test]
+    fn a_speaker_whose_password_was_never_announced_joins_once_its_owner_removed_it() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        airplay.poll();
+        airplay.set_streaming(true);
+        airplay.set_enabled(&id, true).unwrap();
+        airplay.begin_attempt(&id);
+        fake.fail(&kitchen, ErrorKind::PasswordRequired);
+        airplay.poll();
+        fake.take_calls();
+        fake.change(&kitchen);
+        airplay.poll();
+        assert!(airplay.password_prompt().is_some());
+        assert!(fake.take_calls().is_empty(), "it waits for its prompt");
+
+        airplay.cancel_password(&id);
+        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
+        let calls = fake.take_calls();
+        assert!(
+            calls.iter().any(|call| matches!(call, Call::Add { .. })),
+            "{calls:?}"
+        );
     }
 
     // covers: S223
@@ -12683,20 +12711,20 @@ pub mod tests {
         airplay.poll();
 
         // Turned down again with no switch-on of the user's: the pair goes
-        // off, and switching it on asks for Right's password.
+        // off. Right's listing asks for no password, so the pair switched on
+        // joins, and Right asks for its password again.
         fake.fail(&right, ErrorKind::WrongPassword);
         let events = airplay.poll();
         assert!(events.contains(&BackendEvent::AirPlayMemberNeedsPassword {
             id: PAIR.to_owned(),
             member_id: id_of(&right),
         }));
-        assert_eq!(
-            airplay.set_enabled(PAIR, true),
-            Err(AirPlayProblem::NeedsPassword)
-        );
-        airplay.ask_password(PAIR).expect("the prompt opens");
+        assert_eq!(airplay.set_enabled(PAIR, true), Ok(()));
+        airplay.begin_attempt(PAIR);
+        fake.fail(&right, ErrorKind::PasswordRequired);
+        airplay.poll();
         let prompt = airplay.password_prompt().expect("a prompt");
-        assert_eq!(prompt.name, "Right");
+        assert_eq!((prompt.name.as_str(), prompt.wrong), ("Right", false));
         airplay.cancel_password(&id_of(&right));
         assert!(airplay.enabled_ids().is_empty());
         assert_eq!(airplay.password_prompt(), None);

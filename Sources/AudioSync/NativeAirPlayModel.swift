@@ -1154,10 +1154,12 @@ struct NativeAirPlayModel {
             stages[id] = .pairing(afterWrongPin: false)
             return .startPairing(id)
         }
-        let typed = passwords.remove(id) != nil
         guard attempts.contains(target) else {
+            // Its stored pairing turned down, the password it holds stays (S223).
+            if problem != .pairingRequired || !keepsCredentials(id) { passwords.remove(id) }
             return .turnOff(NativeAirPlayID.app(target), .memberNeedsPassword(id))
         }
+        let typed = passwords.remove(id) != nil
         promptTargets[id] = target
         return ask(id, .askingPassword(wrong: typed || problem == .wrongPassword))
     }

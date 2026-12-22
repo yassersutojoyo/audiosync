@@ -20808,8 +20808,9 @@ mod tests {
         adapter.cancel_password(&ap(&right));
         assert_eq!(format!("{:?}", state_of(&adapter, id)), "Off");
 
-        // Right is known to ask now, so the prompt opens before any session.
+        // Right's listing asks for no password, so the pair joins first.
         adapter.set_speaker_enabled(id, true);
+        fake.fail(&right, ErrorKind::PasswordRequired);
         adapter.poll();
         assert!(adapter.snapshot().password_prompt.is_some());
         assert_eq!(
