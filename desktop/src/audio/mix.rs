@@ -567,7 +567,8 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// When the first frame of a stream that joins at `now` is due: where the lane
-    /// furthest behind, which it starts level with, has reached, to stay in step (S386).
+    /// furthest behind, which it starts level with, has reached, to stay in step, but at
+    /// most [`MAX_LAG_FRAMES`] ago, or its first fill would silence that lane (S386).
     fn joins_at(&self, now: u64) -> u64 {
         self.slots
             .iter()
@@ -575,7 +576,8 @@ impl<S: LaneStream> MixLanes<S> {
             .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
             .min_by_key(|(lane, _)| lane.len)
             .map_or(now, |(lane, end)| {
-                end + lane.owed as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE)
+                let hns = |frames: usize| frames as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE);
+                (end + hns(lane.owed)).max(now.saturating_sub(hns(MAX_LAG_FRAMES)))
             })
     }
 
