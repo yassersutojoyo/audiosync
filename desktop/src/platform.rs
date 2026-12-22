@@ -1154,9 +1154,16 @@ unsafe extern "system" fn session_end_procedure(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, WM_ENDSESSION, WM_QUERYENDSESSION,
+        DefWindowProcW, WM_CLOSE, WM_ENDSESSION, WM_QUERYENDSESSION,
     };
 
+    // Windows' default would destroy this window and leave the app running.
+    if message == WM_CLOSE {
+        if let Some(quit) = CONSOLE_QUIT.get() {
+            quit();
+        }
+        return LRESULT(0);
+    }
     if message == WM_QUERYENDSESSION {
         SESSION_QUERY.with(|slot| {
             if let Some(query) = slot.borrow().as_ref() {
@@ -1179,7 +1186,8 @@ unsafe extern "system" fn session_end_procedure(
 
 /// Runs `quit` when a Ctrl-C or Ctrl-Break reaches the process (S414), from
 /// a thread Windows starts for it, and keeps the process running so the
-/// quit steps can follow. A second one ends the process at once.
+/// quit steps can follow. A second one ends the process at once. A close
+/// request to [`on_session_end`]'s window runs it too (S519).
 #[cfg(windows)]
 pub fn on_console_quit(quit: fn()) {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;

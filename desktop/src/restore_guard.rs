@@ -713,4 +713,186 @@ mod tests {
         assert_eq!(asked(SIGN_IN_ARG), Some(Command::SignIn));
         assert_eq!(asked(RESTORE_ARG), Some(Command::Restore));
     }
+
+    /// The value of a Pascal string expression up to its comma: literals,
+    /// `#$` characters and the variable `Exe`.
+    fn pascal(text: &str, exe: &str) -> String {
+        let (mut value, mut rest) = (String::new(), text);
+        loop {
+            if let Some(after) = rest.strip_prefix('\'') {
+                let (literal, tail) = after.split_once('\'').expect("the literal ends");
+                value.push_str(literal);
+                if tail.starts_with('\'') {
+                    value.push('\'');
+                }
+                rest = tail;
+            } else if let Some(after) = rest.strip_prefix("#$") {
+                let code = u32::from_str_radix(&after[..4], 16).expect("a character");
+                value.push(char::from_u32(code).expect("a character"));
+                rest = &after[4..];
+            } else if let Some(tail) = rest.strip_prefix("Exe") {
+                value.push_str(exe);
+                rest = tail;
+            } else if rest.starts_with(',') {
+                return value;
+            } else {
+                rest = &rest[1..];
+            }
+        }
+    }
+
+    /// What the uninstaller passes to PowerShell for a copy at `exe`.
+    fn stop_command(exe: &str) -> String {
+        let script = include_str!("../installer/audiosync.iss");
+        let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
+        let mut quoted = exe.to_owned();
+        for call in step.split("StringChangeEx(Exe, ").skip(1) {
+            let (from, to) = call.split_once(", ").unwrap();
+            quoted = quoted.replace(&pascal(&format!("{from},"), ""), &pascal(to, ""));
+        }
+        let call = step.split_once(r"\powershell.exe'),").unwrap().1;
+        pascal(call, &quoted)
+    }
+
+    const STAND_IN: &str = r#"
+using System;
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+class StandIn : Form {
+    [DllImport("user32.dll")]
+    static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
+    static string role;
+    static void Say(string what) {
+        File.WriteAllText(Path.ChangeExtension(Application.ExecutablePath, what), what);
+    }
+    protected override void WndProc(ref Message m) {
+        if (m.Msg != 0x10) { base.WndProc(ref m); return; }
+        if (role == "quits") { Say("quit"); Environment.Exit(0); }
+    }
+    static void Main(string[] args) {
+        role = args[0];
+        string ready = Path.ChangeExtension(Application.ExecutablePath, "ready");
+        if (role == "--ask-to-quit") {
+            string[] app = File.ReadAllText(ready).Split(' ');
+            if (Array.IndexOf(args, app[0]) > 0) PostMessage(new IntPtr(long.Parse(app[1])), 0x10, IntPtr.Zero, IntPtr.Zero);
+            return;
+        }
+        int parent;
+        if (int.TryParse(role, out parent)) {
+            try { Process.GetProcessById(parent).WaitForExit(); } catch (ArgumentException) { }
+            Thread.Sleep(1000);
+            Say("restored");
+            return;
+        }
+        string id = Process.GetCurrentProcess().Id + " " + new StandIn().Handle.ToInt64();
+        File.WriteAllText(ready + ".new", id);
+        File.Move(ready + ".new", ready);
+        Application.Run();
+    }
+}"#;
+
+    /// Stand-ins for AudioSync in a folder of their own.
+    struct Copies {
+        exe: PathBuf,
+        running: Vec<Child>,
+    }
+
+    impl Drop for Copies {
+        fn drop(&mut self) {
+            for copy in &mut self.running {
+                let _ = copy.kill();
+                let _ = copy.wait();
+            }
+        }
+    }
+
+    impl Copies {
+        fn new(folder: &str) -> Copies {
+            let dir = crate::updater::tests::test_dir(folder);
+            let source = dir.join("stand_in.cs");
+            std::fs::write(&source, STAND_IN).unwrap();
+            let exe = dir.join("audiosync.exe");
+            let compiled = std::process::Command::new("powershell.exe")
+                .args(["-NoProfile", "-NonInteractive", "-Command"])
+                .arg(
+                    "Add-Type -Path $env:STAND_IN_SOURCE -OutputAssembly $env:STAND_IN_EXE \
+                     -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms",
+                )
+                .env("STAND_IN_SOURCE", &source)
+                .env("STAND_IN_EXE", &exe)
+                .output()
+                .expect("PowerShell starts");
+            assert!(exe.exists(), "{compiled:?}");
+            Copies {
+                exe,
+                running: Vec::new(),
+            }
+        }
+
+        fn start(&mut self, role: &str) -> u32 {
+            let copy = std::process::Command::new(&self.exe)
+                .arg(role)
+                .spawn()
+                .expect("the stand-in starts");
+            let id = copy.id();
+            self.running.push(copy);
+            id
+        }
+
+        /// A stand-in for AudioSync itself, once it can be asked to quit.
+        fn start_app(&mut self, role: &str) -> u32 {
+            let id = self.start(role);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !self.said("ready") {
+                assert!(Instant::now() < deadline, "the stand-in has no window");
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            id
+        }
+
+        fn said(&self, what: &str) -> bool {
+            self.exe.with_extension(what).exists()
+        }
+
+        fn uninstall(&mut self) {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("powershell.exe")
+                .raw_arg(stop_command(&self.exe.to_string_lossy()))
+                .output()
+                .expect("PowerShell starts");
+            for copy in &mut self.running {
+                assert!(copy.try_wait().unwrap().is_some(), "a copy still runs");
+            }
+        }
+    }
+
+    // covers: S519
+    #[test]
+    fn the_uninstaller_asks_the_running_copy_to_quit() {
+        let mut copies = Copies::new("uninstall-asks");
+        copies.start_app("quits");
+        copies.uninstall();
+        assert!(copies.said("quit"), "it was ended without being asked");
+    }
+
+    // covers: S519, S474
+    #[test]
+    fn a_copy_that_wont_quit_leaves_its_guard_the_time_to_restore() {
+        let mut copies = Copies::new("uninstall-guard");
+        let app = copies.start_app("refuses");
+        copies.start(&app.to_string());
+        copies.uninstall();
+        assert!(copies.said("restored"), "the guard was ended first");
+    }
+
+    // covers: S519
+    #[test]
+    fn the_uninstaller_stops_a_copy_in_a_folder_with_curly_apostrophes() {
+        let mut copies = Copies::new("uninstall-O\u{2019}Brien\u{2018}\u{201a}\u{201b}'s");
+        copies.start_app("quits");
+        copies.uninstall();
+    }
 }
