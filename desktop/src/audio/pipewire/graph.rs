@@ -1282,6 +1282,20 @@ mod tests {
         assert_eq!(capture(&graph), BTreeSet::from([1]));
     }
 
+    // S473: the default stayed a real sink (the move to AudioSync's own sink
+    // failed, or that sink went), so no target moves the call off it, and
+    // the default output's monitor would carry the call to the speakers.
+    // covers: S485
+    #[test]
+    fn a_call_that_stays_in_a_real_default_sink_is_not_captured_through_its_monitor() {
+        let (mut graph, processes) = monitored_graph();
+        sink(&mut graph, 5, &[("node.name", OWN_SINK)]);
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+    }
+
     /// Adds playback stream `stream`, with `extra` properties, linked into
     /// sink `into`.
     fn played_into(graph: &mut Graph, stream: u32, into: u32, extra: &[(&str, &str)]) {
