@@ -15,7 +15,6 @@
 //! - [`format`]: the format asked for and the check of the one agreed.
 //! - [`graph`]: the outputs, inputs, app streams and links PipeWire has.
 //! - [`procfs`]: the running processes, from `/proc`.
-//! - [`pull`]: the frames each output buffer gets, and an output stall.
 //! - [`timing`]: where each captured buffer falls in time.
 
 pub mod format;
@@ -27,8 +26,6 @@ mod microphone;
 #[cfg(target_os = "linux")]
 mod playback;
 pub mod procfs;
-#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-pub mod pull;
 #[cfg(target_os = "linux")]
 mod registry;
 #[cfg(all(test, target_os = "linux"))]
@@ -42,7 +39,7 @@ pub mod timing;
 pub use driver::open;
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(unused_imports))]
-pub use registry::{on_new_recording, on_outputs_changed, on_volume_change};
+pub use registry::{on_outputs_changed, on_volume_change};
 
 /// The core's object ID, `PW_ID_CORE`.
 #[cfg(target_os = "linux")]
@@ -103,7 +100,7 @@ mod driver {
         own_pid: u32,
         registry: Registry,
         /// The streams pointed at the recorded sink for a call (S487).
-        targeted: std::collections::BTreeMap<String, String>,
+        targeted: std::collections::BTreeSet<String>,
         power: sleep::SleepWatch,
     }
 
@@ -166,18 +163,11 @@ mod driver {
             true
         }
 
-        // A capture stream that starts recording a source wakes the check
-        // for calls, as Windows' session notice does (S514).
-        fn new_audio_sessions(&mut self) -> bool {
-            self.registry.take_new_recording()
-        }
-
         fn target_streams(&mut self, pids: &[u32], sink: Option<&str>) {
             let (Ok(graph), Ok(processes)) = (self.registry.graph(), self.snapshot()) else {
                 return;
             };
-            let sink = sink.map(|name| graph.target_name(name));
-            for node in graph.to_target(&mut self.targeted, pids, &processes, sink) {
+            for node in graph.to_target(&mut self.targeted, pids, &processes, sink.is_some()) {
                 self.registry.target(node, sink);
             }
         }
@@ -219,7 +209,6 @@ mod driver {
                 muted: volume.muted,
                 mute_known: true,
                 lowest_db: position_db(1.0),
-                hands_free: volume.hands_free,
             })
         }
 
@@ -331,7 +320,7 @@ mod driver {
         Ok(Controller::with_driver(PipeWireDriver {
             own_pid: std::process::id(),
             registry: Registry::start()?,
-            targeted: std::collections::BTreeMap::new(),
+            targeted: std::collections::BTreeSet::new(),
             power: sleep::start(),
         }))
     }

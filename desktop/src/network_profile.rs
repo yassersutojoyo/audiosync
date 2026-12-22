@@ -28,8 +28,7 @@ pub fn suggests_private(connected: &[Category]) -> bool {
     connected.contains(&Category::Public)
 }
 
-/// Where the profiles come from: Windows, or a fake in the tests. Linux has
-/// none, only the address and the name.
+/// Where the profiles come from: Windows, or a fake in the tests.
 pub trait ProfileSource: Send + Sync {
     /// The categories of the networks this PC is connected to; `None` when
     /// Windows didn't answer.
@@ -38,12 +37,6 @@ pub trait ProfileSource: Send + Sync {
     /// The address the web remote window shows (S428); none from a fake
     /// that doesn't give one.
     fn lan_address(&self) -> Option<Ipv4Addr> {
-        None
-    }
-
-    /// The name another program on this computer announces it under, as
-    /// `<name>.local` (S428); none where the computer's own name is it.
-    fn local_name(&self) -> Option<String> {
         None
     }
 }
@@ -93,7 +86,6 @@ impl PublicNetworkWarning {
 pub struct Watch {
     readings: mpsc::Receiver<Option<Vec<Category>>>,
     address: Arc<Mutex<Option<Ipv4Addr>>>,
-    local_name: Arc<Mutex<Option<String>>>,
     _stop: mpsc::Sender<()>,
 }
 
@@ -103,8 +95,6 @@ impl Watch {
         let (stop, stopped) = mpsc::channel::<()>();
         let address = Arc::new(Mutex::new(None));
         let read_address = Arc::clone(&address);
-        let local_name = Arc::new(Mutex::new(None));
-        let read_name = Arc::clone(&local_name);
         // The thread isn't joined: a reading may take a moment, and it ends
         // by itself at its next send or wait once this value is gone. Without
         // the thread no reading comes, and the warning never shows.
@@ -114,8 +104,6 @@ impl Watch {
                 loop {
                     let lan_address = source.lan_address();
                     *read_address.lock().unwrap_or_else(|e| e.into_inner()) = lan_address;
-                    let name = source.local_name();
-                    *read_name.lock().unwrap_or_else(|e| e.into_inner()) = name;
                     if reading_sender.send(source.connected()).is_err() {
                         return;
                     }
@@ -127,7 +115,6 @@ impl Watch {
         Watch {
             readings,
             address,
-            local_name,
             _stop: stop,
         }
     }
@@ -141,55 +128,6 @@ impl Watch {
     pub fn lan_address(&self) -> Option<Ipv4Addr> {
         *self.address.lock().unwrap_or_else(|e| e.into_inner())
     }
-
-    /// The newest [`ProfileSource::local_name`] the thread read.
-    pub fn local_name(&self) -> Option<String> {
-        self.local_name
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-    }
-}
-
-/// Linux's address at home and the name Avahi announces.
-#[cfg(target_os = "linux")]
-#[cfg_attr(test, allow(dead_code))]
-pub struct HomeNetwork;
-
-#[cfg(target_os = "linux")]
-impl ProfileSource for HomeNetwork {
-    fn connected(&self) -> Option<Vec<Category>> {
-        Some(Vec::new())
-    }
-
-    fn lan_address(&self) -> Option<Ipv4Addr> {
-        crate::remote::lan_address()
-    }
-
-    fn local_name(&self) -> Option<String> {
-        let bus = zbus::blocking::connection::Builder::system()
-            .and_then(|builder| builder.method_timeout(Duration::from_secs(2)).build())
-            .ok()?;
-        avahi_host_name(&bus)
-    }
-}
-
-/// The host name Avahi announces. The question goes to the program that owns
-/// Avahi's name, since one sent to the name would start an Avahi that is off.
-#[cfg(target_os = "linux")]
-fn avahi_host_name(bus: &zbus::blocking::Connection) -> Option<String> {
-    let owner = zbus::blocking::fdo::DBusProxy::new(bus)
-        .ok()?
-        .get_name_owner("org.freedesktop.Avahi".try_into().ok()?)
-        .ok()?;
-    let reply = bus.call_method(
-        Some(owner),
-        "/",
-        Some("org.freedesktop.Avahi.Server"),
-        "GetHostName",
-        &(),
-    );
-    reply.ok()?.body().deserialize().ok()
 }
 
 /// Windows' Network List Manager.
@@ -293,38 +231,6 @@ mod tests {
         fn connected(&self) -> Option<Vec<Category>> {
             self.0.lock().unwrap().clone()
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    struct FakeAvahi;
-
-    #[cfg(target_os = "linux")]
-    #[zbus::interface(name = "org.freedesktop.Avahi.Server")]
-    impl FakeAvahi {
-        fn get_host_name(&self) -> String {
-            "kitchen-2".to_owned()
-        }
-    }
-
-    // On the session bus of dbus-run-session, where no real Avahi is.
-    // covers: S428
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn the_name_avahi_announces_is_read_and_none_without_avahi() {
-        let session = || {
-            zbus::blocking::connection::Builder::session()
-                .expect("a session bus: run the tests under dbus-run-session")
-        };
-        let bus = session().build().expect("connected");
-        assert_eq!(avahi_host_name(&bus), None);
-        let _avahi = session()
-            .name("org.freedesktop.Avahi")
-            .unwrap()
-            .serve_at("/", FakeAvahi)
-            .unwrap()
-            .build()
-            .expect("the fake Avahi is on the bus");
-        assert_eq!(avahi_host_name(&bus).as_deref(), Some("kitchen-2"));
     }
 
     // covers: S390
