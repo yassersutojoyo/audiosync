@@ -437,6 +437,10 @@ pub struct CastSession {
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
+    /// The first `PLAYING`, on `clock`.
+    first_played: Option<Instant>,
+    /// The session has had 60 s of healthy play: no `ERROR` ends it (C86).
+    healthy_minute: bool,
     /// When the latest unrequested `FINISHED` arrived, on `clock` (C86).
     last_finished: Option<Instant>,
     finished_window: Duration,
@@ -623,6 +627,8 @@ impl CastSession {
             lag_doublings: 0,
             lag_reload_held: None,
             error_recovered: None,
+            first_played: None,
+            healthy_minute: false,
             last_finished: None,
             finished_window: FINISHED_WINDOW,
             lag_rule: LagRule::default(),
@@ -1170,6 +1176,7 @@ impl CastSession {
         let stats = self.server.stats();
         self.playing = true;
         self.paused = false;
+        self.first_played.get_or_insert((self.clock)());
         self.load_sent_frames = stats.frames_sent;
         self.load_dropped_frames = stats.frames_dropped;
         self.load_underrun_frames = stats.underrun_frames;
@@ -1245,10 +1252,13 @@ impl CastSession {
             Event::PlaybackEnded(PlaybackEnd::Replaced) => self.end(SessionEnd::TakenOver),
             Event::PlaybackEnded(PlaybackEnd::Error(reason)) => {
                 let now = (self.clock)();
-                if self
+                let healthy =
+                    |at: Instant| now.saturating_duration_since(at) >= ReconnectPacer::HEALTHY;
+                self.healthy_minute |= self
                     .error_recovered
-                    .is_some_and(|at| now.saturating_duration_since(at) < ReconnectPacer::HEALTHY)
-                {
+                    .or(self.first_played)
+                    .is_some_and(healthy);
+                if !self.healthy_minute && self.error_recovered.is_some_and(|at| !healthy(at)) {
                     let reason = reason.unwrap_or(IdleReason::Error);
                     self.end(SessionEnd::Failed(MediaError::Idle(reason).into()));
                 } else {
