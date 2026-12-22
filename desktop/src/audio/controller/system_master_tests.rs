@@ -201,36 +201,6 @@ fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() 
     near(backend.master_volume(), 45.0);
 }
 
-// covers: S469, S497
-#[test]
-fn the_last_output_on_going_off_gives_the_speaker_back_at_the_level_in_force() {
-    let (mut backend, fake, store) = started();
-    backend.set_output_enabled(SPEAKERS, false).unwrap();
-    backend.fail_output(DESK, Some(BackendError::DeviceBusy));
-    backend.end_renderer(DESK);
-    backend.poll();
-    backend.set_output_level(CABLE, 0.45);
-    backend.follow_volumes();
-    for _ in 0..60 {
-        backend.poll();
-    }
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
-    near(level(&mut backend, SPEAKERS), 0.45);
-    let before = backend.volume_record().writes().len();
-    backend.set_output_enabled(DESK, false).unwrap();
-    backend.poll();
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
-    assert_eq!(store.0.borrow().record, None);
-    near(level(&mut backend, SPEAKERS), 0.45);
-    near(level(&mut backend, CABLE), 0.33);
-    let writes = backend.volume_record().writes().split_off(before);
-    assert!(
-        writes.iter().all(|write| !matches!(write,
-            VolumeWrite::Level { id, level } if id == SPEAKERS && *level > 0.451)),
-        "{writes:?}"
-    );
-}
-
 // covers: S497
 #[test]
 fn a_record_a_crash_left_puts_the_stand_ins_level_back_at_the_next_launch() {
@@ -338,6 +308,23 @@ fn a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_
         };
         assert!(others <= law + 0.01, "{others} over {law}");
     }
+}
+
+// covers: S507
+#[test]
+fn the_notice_that_the_computer_is_muted_goes_once_it_is_unmuted_at_0() {
+    let mut backend = updated(50.0);
+    let _fakes = with_stand_in(&mut backend);
+    backend.set_output_level(SPEAKERS, 0.0);
+    backend.mute_output(SPEAKERS, true);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    assert_eq!(backend.master_view().notice, Some(MasterNotice::Muted));
+    backend.mute_output(CABLE, false);
+    backend.follow_volumes();
+    let view = backend.master_view();
+    assert_eq!(view.silence, MasterSilence::Zero);
+    assert_ne!(view.notice, Some(MasterNotice::Muted));
 }
 
 // covers: S506

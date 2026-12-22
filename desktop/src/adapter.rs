@@ -18604,6 +18604,27 @@ mod tests {
         assert!(!adapter.cast_taken_over(from));
     }
 
+    /// As on the Mac, what was said about a device added by address goes with
+    /// it to the ID a browse found it under, so its sound clears it.
+    // covers: S341, C18
+    #[test]
+    fn a_cast_notice_moves_to_the_id_a_browse_found_and_goes_once_it_plays() {
+        let (mut adapter, _fake) = cast_adapter();
+        let address = cc_address("192.0.2.31");
+        let from = &address["cc:".len()..];
+        adapter.handle(BackendEvent::CastFailed {
+            id: from.to_owned(),
+            problem: CastProblem::NotResponding,
+        });
+        assert_eq!(messages(&adapter).len(), 1);
+        adapter.handle(BackendEvent::CastIdentified {
+            from: from.to_owned(),
+            to: DEN.to_owned(),
+        });
+        adapter.handle(BackendEvent::CastPlaying { id: DEN.to_owned() });
+        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
+    }
+
     // covers: S341
     #[test]
     fn identifying_a_speaker_again_writes_no_settings() {

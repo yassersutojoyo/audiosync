@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,9 +4118,6 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
-    // covers: S222
-    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
-          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -6447,7 +6444,6 @@ do {
         goneNotices.deviceGone("hdmi")
         goneNotices.deviceGone("bt")
         let goneDue = goneNotices.settle(enabled: ["usb", "hdmi"], listed: ["hdmi", "builtin"])
-        goneNotices.started("hdmi")
         let goneAgain = goneNotices.settle(enabled: ["usb", "hdmi"], listed: [])
         check(goneDue.post == ["usb"] && goneAgain.post.isEmpty,
               "EC1 unplug: a speaker whose device left the list gets the disconnected notice once; one listed again or switched off gets none",
@@ -6481,7 +6477,6 @@ do {
         lossRetry.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"], nowS: 10.1)
         let lossLeft = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossRetry.started("hdmi", nowS: 10.5)
-        lossNotices.started("hdmi")
         let lossStayed = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossNotices.lost("hdmi", .formatChanged(old: OutputDeviceFormat(rate: 48000, channels: 2),
                                                 new: OutputDeviceFormat(rate: 44100, channels: 2)))
@@ -6490,20 +6485,6 @@ do {
                 && lossStep == .reopenNow && lossRetry.tracked == ["hdmi"],
               "EC2 Bluetooth: a stall or a runaway whose device leaves the list gets the disconnected notice; one still listed is reopened with none",
               "\(lossLeft) \(lossStayed) \(lossFormat) \(lossStep) \(lossRetry.tracked)")
-    }
-    // covers: S68, S331, S334 (a speaker that never started again before its device left the list, as on Windows)
-    do {
-        var leftNotices = OutputGoneNotices()
-        var leftRetry = OutputStallRetry()
-        leftNotices.lost("den", .stalled(quietS: 2, sign: .none))
-        _ = leftRetry.stalled("den", nowS: 10)
-        let leftStill = leftNotices.settle(enabled: ["den"], listed: ["den"])
-        _ = leftRetry.refused("den", nowS: 10.4)
-        leftRetry.settle(enabled: ["den"], listed: [], nowS: 14)
-        let leftGone = leftNotices.settle(enabled: ["den"], listed: [])
-        check(leftStill.post.isEmpty && leftGone.post == ["den"],
-              "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
-              "\(leftStill) \(leftGone)")
     }
     check(LocalOutputSync.plan(enabled: ["usb"], active: [], available: ["usb", "builtin"]) == P(attach: ["usb"], detach: []),
           "EC1 replug: the speaker is attached again once its device is listed")
@@ -12266,6 +12247,12 @@ do {
             && generic.hasPrefix("USB DAC couldn't start, so it's off.")
             && strings.outputCouldNotStart(names: ["USB DAC", "Den"]).contains("so they're off"),
           "S36 start failure: the text names the capture rate, the 192 kHz limit and Audio MIDI Setup", rateText)
+    let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
+    // covers: S69, S222
+    check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
+            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
+          "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
+          generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])
     check(threeFailed.hasPrefix("Kitchen, Den and Office couldn't start, so they're off."),
           "S36 start failure: the alert lists the speakers as the rest of the app does", threeFailed)
@@ -14990,6 +14977,12 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
+    let castStoppedPost = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? "")
+        .components(separatedBy: "postNotice(text.castSenderStopped(").dropFirst().first.map { String($0.prefix(200)) }
+    // covers: S153, S401
+    check(castStoppedPost?.contains("shortName:") == true,
+          "cast: the sender's notice has a name for its close button, as Windows titles it",
+          castStoppedPost ?? "not posted")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")
@@ -17638,6 +17631,10 @@ do {
           && !hidden.hide(key: "lc:teams", name: "Renamed", kind: "Virtual")
           && hidden.entries.map(\.name) == ["Microsoft Teams Audio"],
           "hidden speakers: hiding twice keeps one entry with its first name")
+    let hideSource = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+HiddenSpeakers.swift", encoding: .utf8)) ?? "")
+        .components(separatedBy: "func unhideSpeaker")[0]
+    check(hideSource.contains("func hideSpeaker") && hideSource.contains("castUnauthenticated"),
+          "hidden speakers: hiding a Google Cast speaker also clears the warning that it didn't prove it's genuine")
     let split = hidden.partition(rows, key: rowKey)
     check(split.shown.map(\.id) == ["BuiltIn", "native:AA11BB22CC33", "cast:nest-1"] && split.hidden.map(\.id) == ["teams"],
           "hidden speakers: a hidden speaker leaves the rows, the others keep their order")

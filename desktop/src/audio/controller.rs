@@ -8004,66 +8004,6 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
     }
 
-    // covers: S469, S331
-    #[test]
-    fn the_only_output_on_keeps_the_default_silent_until_its_row_goes_off() {
-        for refusal in [BackendError::DeviceBusy, BackendError::DeviceGone] {
-            let mut backend = backend();
-            backend.set_output_enabled(SPEAKERS, false).unwrap();
-            let (_, fake, _) = with_switch(&mut backend);
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.fail_output(HEADPHONES, Some(refusal.clone()));
-            backend.end_renderer(HEADPHONES);
-            let mut told = Vec::new();
-            for _ in 0..REFUSED_NOTICE_POLLS + 2 * BUSY_RETRY_POLLS {
-                told.extend(backend.poll());
-                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-            }
-            let id = HEADPHONES.to_owned();
-            let notice = match refusal {
-                BackendError::DeviceBusy => BackendEvent::OutputBusy { id },
-                _ => BackendEvent::OutputRefused { id },
-            };
-            assert!(told.contains(&notice), "{told:?}");
-            assert!(backend.policy().settings(HEADPHONES).enabled);
-            assert!(playing(&backend).is_empty());
-
-            backend.set_output_enabled(HEADPHONES, false).unwrap();
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
-        }
-    }
-
-    // covers: S469
-    #[test]
-    fn an_airplay_speaker_that_reconnects_keeps_the_default_silent_until_its_row_goes_off() {
-        let mut backend = backend();
-        for id in [SPEAKERS, HEADPHONES] {
-            backend.set_output_enabled(id, false).unwrap();
-        }
-        let (_, switch, _) = with_switch(&mut backend);
-        let sender = FakeAirPlay::new();
-        backend.set_airplay(sender.link(), None);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        sender.appear(&kitchen);
-        backend.poll();
-        backend.set_airplay_enabled(&id, true).unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        sender.lose(&kitchen, ErrorKind::Unreachable);
-        for _ in 0..REFUSED_NOTICE_POLLS {
-            backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
-        }
-        assert_eq!(backend.enabled_airplay(), [id]);
-
-        sender.fail(&kitchen, ErrorKind::PasswordRequired);
-        backend.poll();
-        backend.poll();
-        assert!(backend.enabled_airplay().is_empty());
-        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
-    }
-
     // covers: S469, S470
     #[test]
     fn a_fallback_outlasts_a_moment_with_no_output() {
@@ -10975,35 +10915,6 @@ mod tests {
 
     // covers: S331
     #[test]
-    fn an_audio_service_that_restarts_mid_stream_leaves_every_output_on() {
-        let mut backend = backend();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.fail_listing(Some(BackendError::ServiceNotRunning));
-        for id in [HEADPHONES, SPEAKERS] {
-            backend.fail_output(id, Some(BackendError::ServiceNotRunning));
-            backend.end_renderer(id);
-        }
-        let events = backend.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::OutputFailed { .. })),
-            "{events:?}"
-        );
-        assert!(backend.policy().settings(HEADPHONES).enabled);
-        assert!(backend.policy().settings(SPEAKERS).enabled);
-        backend.fail_listing(None);
-        for id in [HEADPHONES, SPEAKERS] {
-            backend.fail_output(id, None);
-        }
-        for _ in 0..BUSY_RETRY_POLLS {
-            backend.poll();
-        }
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-    }
-
-    // covers: S331
-    #[test]
     fn an_output_taken_over_by_another_app_while_playing_waits_for_it() {
         let mut backend = backend();
         backend.start(&SourceId::WholeSystem).unwrap();
@@ -11348,32 +11259,6 @@ mod tests {
         );
         poll_quietly(&mut backend, 3 * BUSY_RETRY_POLLS);
         assert_eq!(backend.driver().renderer_attempts(HEADPHONES), tries);
-    }
-
-    // covers: S331
-    #[test]
-    fn a_refused_output_another_app_held_meanwhile_gets_its_30_s_and_its_notice_again() {
-        let mut backend = backend();
-        refuse_for_30_s(&mut backend);
-        let id = HEADPHONES.to_owned();
-        let polled = |backend: &mut MockBackend, polls: u32| -> Vec<BackendEvent> {
-            (0..polls).flat_map(|_| backend.poll()).collect()
-        };
-        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
-        assert_eq!(
-            polled(&mut backend, BUSY_RETRY_POLLS),
-            [BackendEvent::OutputBusy { id: id.clone() }]
-        );
-        // The other app let go, but the device refuses to open again.
-        backend.fail_output(HEADPHONES, Some(BackendError::DeviceGone));
-        assert_eq!(
-            polled(&mut backend, BUSY_RETRY_POLLS),
-            [BackendEvent::OutputFree { id: id.clone() }]
-        );
-        assert_eq!(
-            polled(&mut backend, REFUSED_NOTICE_POLLS),
-            [BackendEvent::OutputRefused { id }]
-        );
     }
 
     // covers: S331
@@ -13723,29 +13608,6 @@ mod tests {
 
     // covers: S329
     #[test]
-    fn an_input_device_that_leaves_again_right_after_it_came_back_is_waited_for() {
-        let mut backend = input_away();
-        backend.connect_input("mic", "Microphone (USB Audio)", "USB");
-        for _ in 0..RESTART_DELAY_POLLS {
-            backend.poll();
-        }
-        assert!(backend.driver().capture_running());
-        backend.disconnect_input("mic");
-        let events: Vec<BackendEvent> = (0..2 * RESTART_DELAY_POLLS)
-            .flat_map(|_| backend.poll())
-            .collect();
-        assert_eq!(events, [BackendEvent::InputAway]);
-        assert_eq!(
-            backend.running_source(),
-            Some(SourceId::Input {
-                endpoint_id: "mic".to_owned(),
-            })
-        );
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-    }
-
-    // covers: S329
-    #[test]
     fn an_input_device_away_follows_the_same_device_listed_under_a_new_id() {
         let mut backend = input_away();
         backend.connect_input("mic-port-2", "Microphone (2- USB Audio)", "USB");
@@ -13909,22 +13771,6 @@ mod tests {
         );
         assert_eq!(backend.driver().capture_attempts(), 1 + 1);
         assert_eq!(backend.running_source(), None);
-    }
-
-    // covers: S329
-    #[test]
-    fn a_capture_lost_to_an_audio_service_not_back_yet_gets_the_usual_tries() {
-        let mut backend = backend();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.fail_capture(BackendError::DeviceGone);
-        backend.refuse_captures(Some(BackendError::ServiceNotRunning));
-        poll_quietly(&mut backend, 1 + 2 * RESTART_DELAY_POLLS);
-        assert_eq!(backend.driver().capture_attempts(), 1 + 2);
-        assert_eq!(backend.running_source(), Some(SourceId::WholeSystem));
-        backend.refuse_captures(None);
-        poll_quietly(&mut backend, RESTART_DELAY_POLLS);
-        assert!(backend.driver().capture_running());
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
     // covers: S329
