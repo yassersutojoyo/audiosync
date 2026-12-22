@@ -91,8 +91,8 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::capture::{
     Activation, AppNames, CaptureAttempt, CaptureGlitches, CaptureTarget, Feeds, LoopbackMode,
     NameReader, SampleType, SystemRoute, decide_apps_capture, decide_capture,
-    decide_except_capture, describe_pair, input_sources, name_apps, playing_endpoints, running_app,
-    source_list, system_route,
+    decide_except_capture, describe_pair, input_sources, name_apps, playing_endpoints, relays,
+    running_app, source_list, system_route,
 };
 use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
@@ -161,6 +161,10 @@ const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
 /// Seconds after which an app that listens to a microphone and never played
 /// is a recorder to the capture, not a call about to sound (S480).
 pub(super) const LISTENS_ONLY_AFTER: f64 = 60.0;
+
+/// Seconds a call left out has to be gone from the endpoint captured before
+/// that is heard again: longer than its old stream sounds on (S480).
+const CALL_GONE_AFTER: f64 = 0.25;
 
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
@@ -1187,6 +1191,10 @@ pub struct Controller<D: Driver> {
     /// When each app left out was first found listening, by executable, on
     /// the clock `calls_clock` starts; infinite once it played (S480).
     listened_since: BTreeMap<String, f64>,
+    /// The endpoint captured that each app left out last played on, and when
+    /// it was first found gone from there, on the same clock; infinite while
+    /// it is there (S480).
+    calls_there: BTreeMap<String, (String, f64)>,
     /// The endpoints as listed for a running call, until the outputs change
     /// (S509).
     call_outputs: Option<Vec<Candidate>>,
@@ -1457,6 +1465,7 @@ impl<D: Driver> Controller<D> {
             calls_sent: false,
             calls_default: None,
             listened_since: BTreeMap::new(),
+            calls_there: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
             app_said: Vec::new(),
@@ -2350,6 +2359,11 @@ impl<D: Driver> Controller<D> {
         }
         for exe in acted {
             self.call_listeners.acted(&exe, now);
+            // It may be gone from there at the first look (S480).
+            if let Some(silent) = silent.as_ref().filter(|_| on_silent.contains(&exe)) {
+                let there = (silent.clone(), f64::INFINITY);
+                self.calls_there.insert(exe, there);
+            }
         }
         for (exe, said, why) in refused {
             if !self.calls_refused.contains(&exe) {
@@ -5928,7 +5942,8 @@ impl<D: Driver> Controller<D> {
     /// `endpoints`, with an app left out that plays nowhere, or that was sent
     /// to an output and may follow the default again (S486), counted on the
     /// one captured, since its call may sound there any moment; one that only
-    /// ever listened counts for [`LISTENS_ONLY_AFTER`] (S480).
+    /// ever listened counts for [`LISTENS_ONLY_AFTER`], and one that played
+    /// there for [`CALL_GONE_AFTER`] more (S480).
     fn with_awaited_calls(
         &mut self,
         endpoints: &[EndpointAudio],
@@ -5948,6 +5963,27 @@ impl<D: Driver> Controller<D> {
                 *since = f64::INFINITY;
             }
         }
+        let named = self.system_endpoint.as_deref();
+        let captured = endpoints
+            .iter()
+            .find(|endpoint| endpoint.is_captured(named));
+        if let Some(captured) = captured {
+            let relays = relays(endpoints, processes);
+            let there = |pid: u32| captured.active_pids.contains(&pid) && !relays.contains(&pid);
+            for exe in self.call_listeners.left_out() {
+                if processes.running(exe).any(there) {
+                    let since = (captured.id.clone(), f64::INFINITY);
+                    self.calls_there.insert(exe.to_owned(), since);
+                } else if plays(exe)
+                    && let Some((_, gone)) = self.calls_there.get_mut(exe)
+                {
+                    *gone = gone.min(now);
+                }
+            }
+            let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
+            self.calls_there
+                .retain(|exe, (id, _)| *id == captured.id && left_out(exe));
+        }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
         awaited.retain(|pid| {
@@ -5955,7 +5991,9 @@ impl<D: Driver> Controller<D> {
                 let exe = &entry.executable;
                 let since = self.listened_since.get(exe);
                 let new = since.is_some_and(|since| now - since < LISTENS_ONLY_AFTER);
-                sent || !plays(exe) && new
+                let there = self.calls_there.get(exe);
+                let sounds = there.is_some_and(|(_, gone)| now - gone < CALL_GONE_AFTER);
+                sent || sounds || !plays(exe) && new
             })
         });
         let mut counted = endpoints.to_vec();
@@ -5963,7 +6001,6 @@ impl<D: Driver> Controller<D> {
         for endpoint in &mut counted {
             endpoint.active_pids.retain(|pid| !awaited.contains(pid));
         }
-        let named = self.system_endpoint.as_deref();
         let mut captured = counted.iter_mut();
         if let Some(endpoint) = captured.find(|endpoint| endpoint.is_captured(named)) {
             endpoint.active_pids.extend(awaited);
@@ -9449,6 +9486,8 @@ mod tests {
         call_was_never_captured(&backend, before);
         // On another output the music needs no streams of its own.
         backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.check_routing_now();
+        backend.calls_clock -= Duration::from_millis(250);
         backend.check_routing_now();
         assert_eq!(backend.driver().capture_players(), None);
     }

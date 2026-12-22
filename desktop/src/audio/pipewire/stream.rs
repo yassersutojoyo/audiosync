@@ -46,7 +46,7 @@ use super::timing::{self, PacketClock};
 use crate::audio::backend::BackendError;
 use crate::audio::capture::{CaptureAttempt, CaptureConverter, Feeds, GapFill};
 use crate::audio::capture::{CaptureTarget, LoopbackMode, StreamFormat};
-use crate::audio::controller::{CaptureHandle, CaptureState, LISTENS_ONLY_AFTER};
+use crate::audio::controller::{CaptureHandle, CaptureState};
 use crate::audio::process::ProcessTable;
 
 /// How long a capture may take to connect before it counts as
@@ -1121,15 +1121,13 @@ impl Linker {
 
     fn relink(&mut self, processes: &ProcessTable) {
         let capture = self.stream.node_id();
-        let now = Instant::now();
-        let mut awaited = self.left_out.clone();
-        awaited.retain(|&pid| {
-            processes.get(pid).is_some_and(|app| {
-                let since = self.listened_since.entry(app.executable.clone());
-                now.duration_since(*since.or_insert(now)).as_secs_f64() < LISTENS_ONLY_AFTER
-            })
-        });
         let (graph, filter) = (&self.graph, &self.filter);
+        let awaited = graph.awaited_calls(
+            &self.left_out,
+            &mut self.listened_since,
+            Instant::now(),
+            processes,
+        );
         let whole_system = matches!(filter, Filter::Except(_));
         let wanted = graph.capture_links_leaving_out(
             capture,
