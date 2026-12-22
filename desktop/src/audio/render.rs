@@ -222,6 +222,8 @@ pub enum StallSign {
     /// The render loop panicked (a bug), which takes the stall's retries so
     /// a loop that panics each time isn't reopened every poll.
     Panicked,
+    /// PipeWire stopped asking a streaming output for frames (S513).
+    NoPull,
 }
 
 /// An output stream that stopped taking frames (S326): for how long, and
@@ -236,8 +238,11 @@ pub struct Stall {
 /// controller to log once the stream is released.
 #[derive(Debug, Default)]
 #[cfg_attr(
-    all(not(windows), not(test)),
-    allow(dead_code, reason = "only the WASAPI render loop watches for stalls")
+    all(not(windows), not(target_os = "linux"), not(test)),
+    allow(
+        dead_code,
+        reason = "only the WASAPI and PipeWire outputs watch for stalls"
+    )
 )]
 pub struct StallSlot {
     span_ms: AtomicU64,
@@ -246,8 +251,11 @@ pub struct StallSlot {
 }
 
 #[cfg_attr(
-    all(not(windows), not(test)),
-    allow(dead_code, reason = "only the WASAPI render loop watches for stalls")
+    all(not(windows), not(target_os = "linux"), not(test)),
+    allow(
+        dead_code,
+        reason = "only the WASAPI and PipeWire outputs watch for stalls"
+    )
 )]
 impl StallSlot {
     /// Keeps `stall`. Never allocates, locks or blocks.
@@ -258,6 +266,7 @@ impl StallSlot {
             StallSign::FullPadding => 1,
             StallSign::FrozenClock => 2,
             StallSign::Panicked => 3,
+            StallSign::NoPull => 4,
         };
         self.sign.store(sign, Ordering::Release);
     }
@@ -268,6 +277,7 @@ impl StallSlot {
             1 => StallSign::FullPadding,
             2 => StallSign::FrozenClock,
             3 => StallSign::Panicked,
+            4 => StallSign::NoPull,
             _ => return None,
         };
         Some(Stall {
