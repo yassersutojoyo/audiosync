@@ -138,6 +138,8 @@ struct Shared {
     graph: Mutex<Graph>,
     synced: AtomicBool,
     outputs_changed: AtomicBool,
+    /// A capture stream started recording a source (S514).
+    new_recording: AtomicBool,
     failed: AtomicBool,
     watched: Mutex<BTreeSet<String>>,
     volume_changes: Mutex<BTreeSet<String>>,
@@ -159,6 +161,27 @@ impl Shared {
 }
 
 static WAKE: OnceLock<fn()> = OnceLock::new();
+
+static RECORDING_WAKE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `wake` called on the graph thread when a capture stream starts
+/// recording a source and none was waiting to be taken (S514). The first
+/// call wins.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_new_recording(wake: fn()) {
+    let _ = RECORDING_WAKE.set(wake);
+}
+
+/// Marks a capture stream that started recording a source in `graph`,
+/// and wakes the controller for it (S514).
+fn note_recording(shared: &Shared, graph: &mut Graph) {
+    if graph.take_new_recording()
+        && !shared.new_recording.swap(true, Ordering::AcqRel)
+        && let Some(wake) = RECORDING_WAKE.get()
+    {
+        wake();
+    }
+}
 
 /// Has `wake` called on the graph thread when the outputs or the default one
 /// change and no change was waiting to be taken (S473). The first call wins.
@@ -195,8 +218,9 @@ enum Command {
         change: Change,
         reply: mpsc::Sender<Result<(), BackendError>>,
     },
+    /// `None` clears the configured default sink.
     SetDefault {
-        sink: String,
+        sink: Option<String>,
         reply: mpsc::Sender<Result<(), BackendError>>,
     },
     Target {
@@ -282,6 +306,10 @@ impl Registry {
         self.shared.outputs_changed.swap(false, Ordering::AcqRel)
     }
 
+    pub fn take_new_recording(&self) -> bool {
+        self.shared.new_recording.swap(false, Ordering::AcqRel)
+    }
+
     pub fn watch(&self, id: &str) {
         locked(&self.shared.watched).insert(id.to_owned());
     }
@@ -304,9 +332,7 @@ impl Registry {
     }
 
     pub fn volume(&self, id: &str) -> Result<EndpointVolume, BackendError> {
-        let graph = self.graph()?;
-        let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
-        node.volume.ok_or(BackendError::NotResponding)
+        self.graph()?.volume(id)
     }
 
     pub fn loudest(&self, id: &str) -> Result<f32, BackendError> {
@@ -404,9 +430,30 @@ impl SinkDefaults {
 
     fn configured(&self) -> Result<Option<String>, String> {
         let graph = self.graph()?;
-        Ok(locked(&self.shared.configured_sink)
-            .clone()
-            .or(graph.default_sink))
+        let name = locked(&self.shared.configured_sink).clone();
+        let name = name.or_else(|| graph.default_sink.clone());
+        Ok(name.map(|name| graph.listed_name(name)))
+    }
+
+    /// Writes the configured default sink, or clears it with `None`, and
+    /// waits up to [`DEFAULT_READ_BACK`] until `done` holds of the default.
+    fn write(&self, sink: Option<&str>, done: impl Fn(Option<&str>) -> bool) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
+        self.commands
+            .send(Command::SetDefault {
+                sink: sink.map(str::to_owned),
+                reply,
+            })
+            .map_err(|_| BackendError::ServiceNotRunning.to_string())?;
+        answer
+            .recv_timeout(SYNC_TIMEOUT)
+            .map_err(|_| BackendError::NotResponding.to_string())?
+            .map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + DEFAULT_READ_BACK;
+        while !done(self.configured()?.as_deref()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
     }
 }
 
@@ -419,22 +466,16 @@ impl DefaultEndpoints for SinkDefaults {
         if self.configured()?.as_deref() == Some(id) {
             return Ok(());
         }
-        let (reply, answer) = mpsc::channel();
-        self.commands
-            .send(Command::SetDefault {
-                sink: id.to_owned(),
-                reply,
-            })
-            .map_err(|_| BackendError::ServiceNotRunning.to_string())?;
-        answer
-            .recv_timeout(SYNC_TIMEOUT)
-            .map_err(|_| BackendError::NotResponding.to_string())?
-            .map_err(|error| error.to_string())?;
-        let deadline = std::time::Instant::now() + DEFAULT_READ_BACK;
-        while self.configured()?.as_deref() != Some(id) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Ok(())
+        self.write(Some(id), |now| now == Some(id))
+    }
+
+    fn is_configured(&mut self) -> Option<bool> {
+        Some(locked(&self.shared.configured_sink).is_some())
+    }
+
+    /// Done once the session manager uses another sink than the own one.
+    fn clear_default(&mut self) -> Result<(), String> {
+        self.write(None, |now| now != Some(OWN_SINK))
     }
 
     /// Every listed sink, each other virtual one counted as listened to
@@ -471,6 +512,10 @@ impl DefaultEndpoints for SinkDefaults {
             });
         }
         Ok(candidates)
+    }
+
+    fn call_output(&mut self, _listed: &[Candidate]) -> Option<String> {
+        self.graph().ok()?.call_sink()
     }
 }
 
@@ -588,7 +633,7 @@ fn serve(
             Command::SetDefault { sink, reply } => {
                 let written = match session.try_borrow().as_deref() {
                     Ok(Some(held)) if !held.lost.get() => {
-                        set_default(&held.defaults.borrow(), &sink)
+                        set_default(&held.defaults.borrow(), sink.as_deref())
                     }
                     _ => Err(BackendError::ServiceNotRunning),
                 };
@@ -655,7 +700,11 @@ fn connect(
                 };
                 let props = owned(props);
                 let class = props.get("media.class").cloned().unwrap_or_default();
-                if locked(&shared.graph).add(global.id, kind, props) {
+                let mut graph = locked(&shared.graph);
+                let outputs = graph.add(global.id, kind, props);
+                note_recording(&shared, &mut graph);
+                drop(graph);
+                if outputs {
                     shared.note_outputs();
                 }
                 if kind == Kind::Client {
@@ -904,19 +953,19 @@ fn bind_node(
             move |info| {
                 let running = matches!(info.state(), NodeState::Running);
                 let mut graph = locked(&shared.graph);
-                if let Some(node) = graph.nodes.get_mut(&id) {
+                if let Some(node) = graph.nodes.get_mut(&id)
+                    && node.running != running
+                {
                     node.running = running;
-                    // An info event without the PROPS flag carries no properties.
-                    if output
-                        && info.change_mask().contains(NodeChangeMask::PROPS)
-                        && let Some(props) = info.props()
-                    {
-                        let props = owned(props);
-                        if node.props != props {
-                            node.props = props;
-                            shared.note_outputs();
-                        }
-                    }
+                    note_recording(&shared, &mut graph);
+                }
+                // An info event without the PROPS flag carries no properties.
+                if output
+                    && info.change_mask().contains(NodeChangeMask::PROPS)
+                    && let Some(props) = info.props()
+                    && graph.described(id, owned(props))
+                {
+                    shared.note_outputs();
                 }
             }
         })
@@ -956,6 +1005,7 @@ fn bind_node(
                             _ => EndpointVolume {
                                 muted,
                                 level: previous.map_or(1.0, |volume| volume.level),
+                                hands_free: false,
                             },
                         };
                         node.volume = Some(volume);
@@ -1009,20 +1059,20 @@ fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
 }
 
 /// Makes `sink` the configured default sink through the bound `default`
-/// metadata.
+/// metadata, or with `None` clears it.
 fn set_default(
     defaults: &Slot<(Metadata, MetadataListener)>,
-    sink: &str,
+    sink: Option<&str>,
 ) -> Result<(), BackendError> {
     let Some((_, (metadata, _))) = &defaults.held else {
         return Err(BackendError::NotResponding);
     };
-    let value = serde_json::json!({ "name": sink }).to_string();
+    let value = sink.map(|sink| serde_json::json!({ "name": sink }).to_string());
     metadata.set_property(
         pw::core::PW_ID_CORE,
         "default.configured.audio.sink",
-        Some("Spa:String:JSON"),
-        Some(&value),
+        value.as_ref().map(|_| "Spa:String:JSON"),
+        value.as_deref(),
     );
     Ok(())
 }

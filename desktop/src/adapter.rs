@@ -783,7 +783,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// variable that asked for it, no speaker is switched on by itself in
     /// this run and nothing is saved.
     pub fn launched(
-        audio: A,
+        mut audio: A,
         clock: fn() -> String,
         log: DebugLog,
         read: (Settings, settings::Loaded),
@@ -791,6 +791,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         skip_auto_connect: Option<&'static str>,
     ) -> AudioAdapter<A> {
         let (saved, loaded) = read;
+        // A file freed since the restore read it gets no later read (S212).
+        audio.restore_after_late_read();
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -1374,6 +1376,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
                  replace those changed since launch"
             )
         });
+        // Before the file's choices can start a stream.
+        self.audio.restore_after_late_read();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -2122,6 +2126,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.chosen = picked;
         self.notices
             .clear(&[NoticeSubject::Source, NoticeSubject::Capture]);
+        // It said why the old source couldn't start; no speaker is still none.
+        self.clear_if(NoticeSubject::Start, |message| {
+            !matches!(message, NoticeMessage::NoSpeaker)
+        });
         // A start ends the running session by itself and keeps the AirPlay
         // speakers in the stream, restarting only their timeline (S141); a
         // stop would tear them down and connect them again.
@@ -2590,6 +2598,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         if on {
             self.notices.clear(&[NoticeSubject::Cast(id.to_owned())]);
+        } else {
+            self.clear_if(NoticeSubject::Cast(id.to_owned()), plays_anyway);
         }
         match self.audio.set_cast_enabled(id, on) {
             Err(problem) => self.cast_cant_play(id, problem),
@@ -2654,6 +2664,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             SpeakerKey::Cast(id) => {
                 if on {
                     self.notices.clear(&[NoticeSubject::Cast(id.clone())]);
+                } else {
+                    self.clear_if(NoticeSubject::Cast(id.clone()), plays_anyway);
                 }
                 match self.audio.set_cast_enabled(id, on) {
                     Err(problem) => self.cast_cant_play(id, problem),
@@ -3621,6 +3633,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
         if self.taken_over_cast.remove(from) {
             self.taken_over_cast.insert(to.to_owned());
+        }
+        let said = NoticeSubject::Cast(from.to_owned());
+        if let Some(posted) = self.notices.get(&said).cloned() {
+            self.notices.clear(&[said]);
+            self.notices
+                .post(NoticeSubject::Cast(to.to_owned()), posted);
         }
         let (from_key, to_key) = (cast_key(from), cast_key(to));
         if !self.key_kept(&from_key) {
@@ -4757,15 +4775,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             BackendEvent::CastIdentified { from, to } => self.cast_identified(&from, &to),
             BackendEvent::CastPlaying { id } => {
                 // The warning of C131 comes just before playing and shows once.
-                self.clear_if(NoticeSubject::Cast(id), |message| {
-                    !matches!(
-                        message,
-                        NoticeMessage::CastCantPlay {
-                            problem: ui_model::CastProblem::Unauthenticated,
-                            ..
-                        }
-                    )
-                });
+                self.clear_if(NoticeSubject::Cast(id), |message| !plays_anyway(message));
                 self.note_speakers();
             }
             BackendEvent::CastFailed { id, problem } => self.cast_cant_play(&id, problem),
@@ -6463,6 +6473,23 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         let Some(zone) = self.zones.get(id).cloned() else {
             return;
         };
+        let measured = MeasuredZone {
+            id: zone.id.clone(),
+            members: zone.members.clone(),
+        };
+        // The first click lists the members that sit out, so one can be
+        // included anyway first (CalibrateAllFlow.previewsLeftOut).
+        let shown = self.calibrate_all.zone.as_ref().map(|zone| &zone.id);
+        if !self.calibrate_all.shown || shown != Some(&zone.id) {
+            self.close_calibrate_all();
+            self.calibrate_all.shown = true;
+            let state = self.calibrate_all_state();
+            let mut left_out = state.left_out.iter();
+            if left_out.any(|left| zone.members.contains(&speaker_key(&left.id))) {
+                self.calibrate_all.zone = Some(measured);
+                return;
+            }
+        }
         let scope = self.zone_scope(&zone);
         self.log.log(|| {
             format!(
@@ -6479,10 +6506,6 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             clock::now_ns(),
             self.log.clone(),
         );
-        let measured = MeasuredZone {
-            id: zone.id,
-            members: zone.members,
-        };
         self.calibrate_all_started(started, Some(measured));
     }
 
@@ -6782,6 +6805,18 @@ fn speaker_subject(endpoint_id: &str) -> NoticeSubject {
 /// What a notice about one AirPlay speaker is about.
 fn airplay_subject(id: &str) -> NoticeSubject {
     NoticeSubject::Speaker(SpeakerKey::AirPlay(id.to_owned()))
+}
+
+/// Whether `message` warns that a Google Cast speaker didn't prove it's
+/// genuine and plays anyway (C131).
+fn plays_anyway(message: &NoticeMessage) -> bool {
+    matches!(
+        message,
+        NoticeMessage::CastCantPlay {
+            problem: ui_model::CastProblem::Unauthenticated,
+            ..
+        }
+    )
 }
 
 fn sender_subject(notice: SenderNotice) -> NoticeSubject {
@@ -12804,6 +12839,73 @@ mod tests {
         assert_eq!(state_of(&adapter, &ap(&kitchen)), SpeakerState::Playing);
     }
 
+    /// Kitchen on in zone "Lounge", streaming, then taken by another sender.
+    fn taken_in_a_zone() -> (AudioAdapter<MockBackend>, FakeAirPlay, Device) {
+        let (mut adapter, fake, kitchen, _) = airplay_adapter();
+        adapter.set_speaker_enabled(&ap(&kitchen), true);
+        fake.state(&kitchen, AirPlayState::Playing);
+        adapter.poll();
+        adapter.add_zone("Lounge", &[ap(&kitchen)]);
+        fake.push(SenderEvent::Speaker {
+            key: kitchen.key.clone(),
+            event: audiosync_airplay::sender::SpeakerEvent::Takeover(
+                audiosync_airplay::takeover::TakeoverReport::Taken { group: None },
+            ),
+        });
+        adapter.poll();
+        adapter.poll();
+        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken);
+        (adapter, fake, kitchen)
+    }
+
+    // covers: S482
+    #[test]
+    fn a_zone_click_picks_its_taken_airplay_member_again() {
+        let (mut adapter, fake, kitchen) = taken_in_a_zone();
+        adapter.set_running(false);
+        fake.take_calls();
+        adapter.toggle_zone("zone:1");
+        adapter.poll();
+        adapter.poll();
+        assert!(adapter.snapshot().running);
+        let added = fake
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, Call::Add { id, .. } if *id == id_of(&kitchen)));
+        assert!(added, "the click starts it again");
+        assert_ne!(
+            state_of(&adapter, &ap(&kitchen)),
+            SpeakerState::Waiting(ui_model::Waiting::Taken)
+        );
+    }
+
+    // Only the user's click picks it again (S482): not auto-connect when it
+    // appears again, nor a wake.
+    // covers: S482
+    #[test]
+    fn neither_auto_connect_nor_a_wake_picks_a_taken_airplay_speaker_again() {
+        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
+        let (mut adapter, fake, kitchen) = taken_in_a_zone();
+        adapter.set_auto_connect(&ap(&kitchen), true);
+        fake.gone(&kitchen);
+        adapter.poll();
+        fake.appear(&kitchen);
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "auto-connect");
+        adapter
+            .audio_mut()
+            .notify_power(crate::audio::controller::PowerNotice::Suspend);
+        adapter.poll();
+        adapter
+            .audio_mut()
+            .notify_power(crate::audio::controller::PowerNotice::Resume);
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "a wake");
+    }
+
     // Mac sitting 29 Oct: a receiver killed mid-stream sat plain on, with no
     // notice, for over a minute.
     // covers: S222
@@ -14199,6 +14301,39 @@ mod tests {
         assert!(messages(&adapter).is_empty());
         assert!(adapter.snapshot().running, "streaming goes on");
         assert_eq!(captures(&adapter).len(), 2, "with no capture restart");
+    }
+
+    // covers: S163
+    #[test]
+    fn another_source_clears_the_notice_that_the_old_one_isnt_connected() {
+        let mut adapter = adapter();
+        adapter
+            .audio
+            .connect_input(MIC, "Microphone (USB Audio)", "USB");
+        adapter.refresh_sources();
+        adapter.select_source(&mic());
+        adapter.audio.disconnect_input(MIC);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_running(true);
+        assert!(!adapter.snapshot().running);
+        assert_eq!(
+            messages(&adapter),
+            [NoticeMessage::InputNotConnected {
+                source: "Microphone (USB Audio)".to_owned()
+            }]
+        );
+        adapter.select_source("system");
+        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
+    }
+
+    // covers: S163
+    #[test]
+    fn another_source_keeps_the_notice_that_no_speaker_is_on() {
+        let mut adapter = adapter();
+        assert!(!adapter.start_session(StartOrigin::AutoConnect));
+        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
+        adapter.select_source(&player());
+        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
     }
 
     // covers: S344
@@ -17628,6 +17763,79 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // A crash left Windows' default on the silent endpoint and its record
+    // in a settings file another program held at the next launch. The
+    // launch's restore failed on the held file and is never tried again,
+    // and the late read applies everything but the record, so the default
+    // stays on the silent endpoint and the next save drops the record.
+    // Fails today: both roles still name the cable.
+    // covers: S212, S469
+    #[test]
+    fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let (mut adapter, dir, path) = launch_with_settings_held("adapter-settings-held-record");
+        let held = dir.join("held");
+        let mut users = SettingsFile::at(held.clone()).load().0;
+        users.default_output = Some(switch_fakes::the_record());
+        std::fs::write(&held, users.to_json()).expect("written");
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
+        let store = settings::DefaultRecordFile(Some(path.clone()));
+        adapter
+            .audio_mut()
+            .set_default_switch(Box::new(fake.clone()), Box::new(store));
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(&held, &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let back = Some(switch_fakes::SPEAKERS.to_owned());
+        assert_eq!(fake.0.borrow().console, back);
+        assert_eq!(fake.0.borrow().multimedia, back);
+        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S212, S469
+    #[test]
+    fn a_restore_record_held_only_at_the_launchs_first_read_puts_the_default_back() {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let dir = test_dir("adapter-settings-held-first-read");
+        let path = dir.join(settings::FILE_NAME);
+        std::fs::create_dir(&path).expect("the folder is made");
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
+        let mut audio = launch_audio();
+        let store = settings::DefaultRecordFile(Some(path.clone()));
+        audio.set_default_switch(Box::new(fake.clone()), Box::new(store));
+        // The other program lets go before the settings are read.
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        let users = Settings {
+            default_output: Some(switch_fakes::the_record()),
+            ..Settings::default()
+        };
+        std::fs::write(&path, users.to_json()).expect("written");
+        let mut adapter = launch(audio, &path);
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let back = Some(switch_fakes::SPEAKERS.to_owned());
+        assert_eq!(fake.0.borrow().console, back);
+        assert_eq!(fake.0.borrow().multimedia, back);
+        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S212, S493
     #[test]
     fn a_late_read_never_moves_or_unmutes_the_computers_volume() {
@@ -18604,6 +18812,27 @@ mod tests {
         assert!(!adapter.cast_taken_over(from));
     }
 
+    /// As on the Mac, what was said about a device added by address goes with
+    /// it to the ID a browse found it under, so its sound clears it.
+    // covers: S341, C18
+    #[test]
+    fn a_cast_notice_moves_to_the_id_a_browse_found_and_goes_once_it_plays() {
+        let (mut adapter, _fake) = cast_adapter();
+        let address = cc_address("192.0.2.31");
+        let from = &address["cc:".len()..];
+        adapter.handle(BackendEvent::CastFailed {
+            id: from.to_owned(),
+            problem: CastProblem::NotResponding,
+        });
+        assert_eq!(messages(&adapter).len(), 1);
+        adapter.handle(BackendEvent::CastIdentified {
+            from: from.to_owned(),
+            to: DEN.to_owned(),
+        });
+        adapter.handle(BackendEvent::CastPlaying { id: DEN.to_owned() });
+        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
+    }
+
     // covers: S341
     #[test]
     fn identifying_a_speaker_again_writes_no_settings() {
@@ -18827,6 +19056,57 @@ mod tests {
         let level = *fake.state().volumes.last().expect("a Cast volume");
         assert!((level - 0.3).abs() < 1e-9, "{level}");
         assert_eq!(speaker_of(&adapter, &cc(CAST_KITCHEN)).volume, 30.0);
+    }
+
+    // covers: S252
+    #[test]
+    fn a_recall_gives_a_muted_cast_speaker_its_level_and_keeps_the_mute() {
+        let reports = |adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast, level, muted| {
+            fake.report(HostEvent::Session {
+                attempt: AttemptId(1),
+                device: cast_device(CAST_KITCHEN),
+                event: SessionEvent::Volume(
+                    audiosync_cast::status::DeviceVolume {
+                        level,
+                        has_level: true,
+                        muted,
+                        ..Default::default()
+                    },
+                    false,
+                ),
+            });
+            adapter.poll();
+        };
+        for (case, on_before, ours) in [
+            ("on the device", true, false),
+            ("on the device while it was off", false, false),
+            ("in AudioSync", true, true),
+        ] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.restore(Settings {
+                speaker_presets: vec![saved_preset(&[(cc(CAST_KITCHEN), Some(30.0))])],
+                ..Settings::default()
+            });
+            if on_before {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+                reports(&mut adapter, &fake, 0.8, !ours);
+            }
+            if ours {
+                adapter.set_speaker_muted(&cc(CAST_KITCHEN), true);
+            }
+            adapter.recall_preset("preset:1");
+            if !on_before {
+                reports(&mut adapter, &fake, 0.8, true);
+            }
+            let level = *fake.state().volumes.last().expect("a Cast volume");
+            assert!((level - 0.3).abs() < 1e-9, "muted {case}: {level}");
+            reports(&mut adapter, &fake, 0.3, true);
+            let row = speaker_of(&adapter, &cc(CAST_KITCHEN));
+            assert_eq!(row.volume, 30.0, "muted {case}");
+            assert!(row.cast.unwrap().muted, "muted {case}: stays muted");
+            let unmutes = fake.state().mutes.contains(&false);
+            assert!(!unmutes, "muted {case}: no unmute is sent");
+        }
     }
 
     // covers: S251
@@ -19219,43 +19499,6 @@ mod tests {
         assert_eq!(fake.state().volumes, [0.5]);
     }
 
-    // covers: S286, S339
-    #[test]
-    fn a_cast_group_that_goes_off_when_its_session_stops_unlisted_is_named_in_its_notice() {
-        let (mut adapter, fake) = cast_adapter();
-        fake.announce(CAST_ATTIC, "Attic", 32_123);
-        adapter.poll();
-        adapter.set_speaker_enabled(&cc(CAST_ATTIC), true);
-        fake.withdraw(CAST_ATTIC, "Attic");
-        adapter.poll();
-        adapter.set_running(false);
-        adapter.poll();
-        assert!(
-            messages(&adapter).contains(&cast_cant_play("Attic", UiCastProblem::NotResponding)),
-            "{:?}",
-            messages(&adapter)
-        );
-    }
-
-    // covers: S286, S339
-    #[test]
-    fn a_cast_group_that_leaves_the_list_along_with_another_speaker_is_named_in_its_notice() {
-        let (mut adapter, fake) = cast_adapter();
-        fake.announce(CAST_ATTIC, "Attic", 32_123);
-        adapter.poll();
-        adapter.set_speaker_enabled(&cc(CAST_ATTIC), true);
-        adapter.set_running(false);
-        adapter.poll();
-        fake.withdraw(CAST_LIVING, "Living Room");
-        fake.withdraw(CAST_ATTIC, "Attic");
-        adapter.poll();
-        assert!(
-            messages(&adapter).contains(&cast_cant_play("Attic", UiCastProblem::NotResponding)),
-            "{:?}",
-            messages(&adapter)
-        );
-    }
-
     // covers: C2
     #[test]
     fn a_second_cast_speaker_is_refused_with_a_notice() {
@@ -19351,6 +19594,43 @@ mod tests {
             adapter.snapshot().calibrate_all.zone.is_none(),
             "with the zone gone, a whole run"
         );
+    }
+
+    // covers: S235, S255
+    #[test]
+    fn a_zone_with_a_member_that_sits_out_opens_its_sheet_before_any_sweep() {
+        let headphones = || crate::audio::outputs::DeviceTraits {
+            form_factor: Some(3),
+            enumerator: Some("BTHENUM".to_owned()),
+            vb_cable: false,
+        };
+        let mut adapter = zone_adapter(&["bluetooth", "tv"]);
+        adapter.audio.set_output_traits("bluetooth", headphones());
+        for id in ["builtin", "bluetooth", "tv"] {
+            turn_on(&mut adapter, id);
+        }
+        let endings = adapter.snapshot().calibrate_all.endings;
+        adapter.start_calibrate_zone("zone:1");
+        let state = adapter.snapshot().calibrate_all;
+        assert_eq!(state.phase, AllPhase::Idle, "nothing was tried yet");
+        assert_eq!(state.endings, endings);
+        assert!(state.shown);
+        assert_eq!(state.zone.expect("the zone's sheet").name, "Downstairs");
+
+        adapter.start_calibrate_all();
+        let state = adapter.snapshot().calibrate_all;
+        assert_eq!(state.endings, endings + 1, "the sheet's button runs it");
+        assert_eq!(state.zone.expect("still the zone's").name, "Downstairs");
+
+        // Sitting out in another zone, it is no reason to wait.
+        let mut adapter = zone_adapter(&["tv"]);
+        adapter.audio.set_output_traits("bluetooth", headphones());
+        for id in ["builtin", "bluetooth", "tv"] {
+            turn_on(&mut adapter, id);
+        }
+        let endings = adapter.snapshot().calibrate_all.endings;
+        adapter.start_calibrate_zone("zone:1");
+        assert_eq!(adapter.snapshot().calibrate_all.endings, endings + 1);
     }
 
     // covers: S255
@@ -20020,6 +20300,33 @@ mod tests {
             .gain;
         let first_gain = adapter.audio.driver().start_gains().last().cloned();
         assert_eq!(first_gain, Some((HEADPHONES.to_owned(), preset_gain)));
+    }
+
+    // covers: S252
+    #[test]
+    fn a_recall_never_unmutes_an_output_muted_in_the_system() {
+        use crate::audio::mock::VolumeWrite;
+        for on_before in [false, true] {
+            let mut adapter = adapter();
+            adapter.restore(Settings {
+                speaker_presets: vec![saved_preset(&[(key(HEADPHONES), Some(20.0))])],
+                ..Settings::default()
+            });
+            adapter.poll();
+            if on_before {
+                turn_on(&mut adapter, HEADPHONES);
+            }
+            adapter.audio_mut().mute_output(HEADPHONES, true);
+            adapter.poll();
+            adapter.recall_preset("preset:1");
+            adapter.poll();
+            assert_eq!(speaker_of(&adapter, &key(HEADPHONES)).volume, 20.0);
+            let writes = adapter.audio_mut().volume_record().writes();
+            let unmutes = writes
+                .iter()
+                .any(|write| matches!(write, VolumeWrite::Unmute { .. }));
+            assert!(!unmutes, "on before {on_before}: {writes:?}");
+        }
     }
 
     // covers: S252, S253
@@ -21239,6 +21546,45 @@ mod tests {
             "{:?}",
             messages(&adapter)
         );
+    }
+
+    // covers: C131
+    #[test]
+    fn the_unauthenticated_warning_ends_when_its_speaker_is_switched_off_any_way() {
+        type SwitchOff = fn(&mut AudioAdapter<MockBackend>);
+        let ways: [(&str, SwitchOff); 3] = [
+            ("its switch", |adapter| {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
+            }),
+            ("its zone", |adapter| adapter.toggle_zone("zone:1")),
+            ("a preset", |adapter| {
+                adapter.recall_preset("preset:1");
+            }),
+        ];
+        for (way, switch_off) in ways {
+            let (mut adapter, _fake) = cast_adapter();
+            adapter.restore(Settings {
+                speaker_zones: vec![zone(vec![cc(CAST_KITCHEN)])],
+                speaker_presets: vec![saved_preset(&[(key(SPEAKERS), None)])],
+                ..Settings::default()
+            });
+            adapter.poll();
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter.handle(BackendEvent::CastUnauthenticated {
+                id: CAST_KITCHEN.to_owned(),
+            });
+            let warned = cast_cant_play("Kitchen", UiCastProblem::Unauthenticated);
+            assert_eq!(messages(&adapter), [warned], "{way}: warned");
+            switch_off(&mut adapter);
+            let state = adapter.snapshot();
+            assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled, "{way}");
+            assert!(
+                messages(&adapter).is_empty(),
+                "{way}: {:?}",
+                messages(&adapter)
+            );
+        }
     }
 
     // covers: S246, S252, S266, C43

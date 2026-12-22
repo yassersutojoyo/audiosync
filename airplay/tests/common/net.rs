@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -97,6 +97,57 @@ fn port_free(port: u16) -> bool {
     }
 }
 
+/// A request that ends an old speaker's program, which something on the
+/// speaker then starts again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiesOn {
+    /// An ANNOUNCE without an RSA-encrypted key and its IV; no answer.
+    PlainAnnounce,
+    /// The same ANNOUNCE, answered with 200 first.
+    PlainAnnounceAnswered,
+    /// An OPTIONS without an `Apple-Challenge`, answered first.
+    UnchallengedOptions,
+    /// An ANNOUNCE whose `User-Agent`, `o=` or `s=` names another sender
+    /// than iTunes; no answer.
+    UnknownSender,
+    /// An ANNOUNCE without an `a=fmtp` line, as one of PCM is; no answer.
+    AnnounceWithoutFmtp,
+    /// A `POST /auth-setup`; no answer.
+    AuthSetup,
+}
+
+impl DiesOn {
+    fn is(self, request: &Request) -> bool {
+        let announce = request.method == Method::Announce;
+        let body = String::from_utf8_lossy(&request.body);
+        match self {
+            DiesOn::PlainAnnounce | DiesOn::PlainAnnounceAnswered => {
+                announce && !(body.contains("a=rsaaeskey:") && body.contains("a=aesiv:"))
+            }
+            DiesOn::UnchallengedOptions => {
+                request.method == Method::Options
+                    && request.headers.get("Apple-Challenge").is_none()
+            }
+            DiesOn::UnknownSender => {
+                let agent = request.headers.get("User-Agent").unwrap_or("");
+                announce
+                    && !(agent.starts_with("iTunes/")
+                        && body.contains("o=iTunes ")
+                        && body.contains("s=iTunes"))
+            }
+            DiesOn::AnnounceWithoutFmtp => announce && !body.contains("a=fmtp:"),
+            DiesOn::AuthSetup => request.uri == "/auth-setup",
+        }
+    }
+
+    fn answers_first(self) -> bool {
+        matches!(
+            self,
+            DiesOn::PlainAnnounceAnswered | DiesOn::UnchallengedOptions
+        )
+    }
+}
+
 /// How the receiver behaves; changeable while it runs.
 #[derive(Debug, Clone)]
 pub struct Behavior {
@@ -137,6 +188,13 @@ pub struct Behavior {
     /// The body of a 200 to `GET /info`, which then answers nothing else
     /// on that connection.
     pub info: Option<Vec<u8>>,
+    /// Closes the connection on this request.
+    pub dies_on: Option<DiesOn>,
+    /// Once it died this many times, its RTSP port is closed for this long
+    /// and then listens again.
+    pub away_after: Option<(usize, Duration)>,
+    /// The `Server` header of every answer.
+    pub server: Option<String>,
 }
 
 impl Default for Behavior {
@@ -156,6 +214,9 @@ impl Default for Behavior {
             public: None,
             answer_delay: HashMap::new(),
             info: None,
+            dies_on: None,
+            away_after: None,
+            server: None,
         }
     }
 }
@@ -242,6 +303,8 @@ struct Shared {
     udp_closed: AtomicBool,
     /// Bumped by `kill`: the connection being served closes.
     generation: AtomicU64,
+    /// How often a request ended it (`Behavior::dies_on`).
+    deaths: AtomicUsize,
     sender: Mutex<Option<SenderPorts>>,
     audio_port: u16,
     control_port: u16,
@@ -318,6 +381,7 @@ impl NetReceiver {
             stop: AtomicBool::new(false),
             udp_closed: AtomicBool::new(false),
             generation: AtomicU64::new(0),
+            deaths: AtomicUsize::new(0),
             sender: Mutex::new(None),
             audio_port: audio.local_addr()?.port(),
             control_port: control.local_addr()?.port(),
@@ -423,9 +487,21 @@ impl Drop for NetReceiver {
     }
 }
 
-fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
+fn accept_loop(shared: Arc<Shared>, mut listener: TcpListener) {
     let mut connections = Vec::new();
+    let mut away = lock(&shared.behavior).away_after;
     while !shared.stop.load(Ordering::SeqCst) {
+        if let Some((deaths, time)) = away
+            && shared.deaths.load(Ordering::SeqCst) >= deaths
+        {
+            away = None;
+            let address = listener.local_addr().expect("the listener's address");
+            drop(listener);
+            match listen_again(&shared, address, time) {
+                Some(again) => listener = again,
+                None => break,
+            }
+        }
         match listener.accept() {
             Ok((stream, peer)) => {
                 lock(&shared.log).connections.push(Instant::now());
@@ -450,6 +526,21 @@ fn accept_loop(shared: Arc<Shared>, listener: TcpListener) {
     }
 }
 
+/// Listens on `address` again after `time`; `None` once the receiver stops.
+fn listen_again(shared: &Shared, address: SocketAddr, time: Duration) -> Option<TcpListener> {
+    let back = Instant::now() + time;
+    while !shared.stop.load(Ordering::SeqCst) {
+        if Instant::now() >= back
+            && let Ok(listener) = TcpListener::bind(address)
+            && listener.set_nonblocking(true).is_ok()
+        {
+            return Some(listener);
+        }
+        thread::sleep(POLL);
+    }
+    None
+}
+
 /// Serves one RTSP connection until the sender closes it, `kill` or stop.
 fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
     let generation = shared.generation.load(Ordering::SeqCst);
@@ -465,6 +556,9 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
         if let Some(public) = &behavior.public {
             fake.public = Some(public.clone());
         }
+        if let Some(server) = &behavior.server {
+            fake.server = Some(server.clone());
+        }
     }
     fake.transport = format!(
         "RTP/AVP/UDP;unicast;mode=record;server_port={};control_port={};timing_port={}",
@@ -472,6 +566,7 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
     );
     let deaf_after = lock(&shared.behavior).deaf_after.clone();
     let close_after = lock(&shared.behavior).close_after.clone();
+    let dies_on = lock(&shared.behavior).dies_on;
     let mut deaf = false;
     let mut parser = Parser::new();
     let mut buf = [0u8; 8192];
@@ -500,6 +595,14 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
                         .push((Instant::now(), request.clone()));
                     if request.method == Method::Setup {
                         on_setup(&shared, &request, peer);
+                    }
+                    if let Some(death) = dies_on.filter(|dies_on| dies_on.is(&request)) {
+                        if death.answers_first() {
+                            let _ = stream.write_all(&fake.feed(&request.encode()));
+                        }
+                        shared.deaths.fetch_add(1, Ordering::SeqCst);
+                        let _ = stream.shutdown(std::net::Shutdown::Both);
+                        return closed(&shared);
                     }
                     let info = lock(&shared.behavior).info.clone();
                     let answer = match info {

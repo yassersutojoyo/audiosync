@@ -26,7 +26,7 @@ use crate::error::{ConnectError, EndReason, LaunchError};
 use crate::framing::{FrameReader, encode_frame};
 use crate::group::MultizoneMessage;
 use crate::ids::RequestIds;
-use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
+use crate::media::{LoadRequest, MediaError, VolumeError};
 use crate::status::{AppSession, DeviceVolume, ReceiverStatus};
 
 /// TCP connect and TLS handshake limit per address.
@@ -812,37 +812,6 @@ impl CastClient {
                     Some((_, Event::Loaded { media_session_id })) => Ok(media_session_id),
                     Some((_, Event::LoadFailed(error))) => Err(error),
                     _ => unreachable!("position matched a load result"),
-                };
-            }
-            if let Some(reason) = self.end_reason() {
-                return Err(MediaError::Ended(reason));
-            }
-            if self.deselected() {
-                return Err(MediaError::Ended(EndReason::Stopped));
-            }
-            self.step(READ_SLICE);
-        }
-    }
-
-    /// See [`Channel::disown_app`].
-    pub fn disown_app(&mut self) {
-        self.channel.disown_app();
-    }
-
-    /// The running app's media sessions (C81); [`MediaError::Timeout`] when
-    /// it does not answer.
-    pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
-        let since = self.next_event;
-        self.channel.probe_media(Instant::now())?;
-        loop {
-            let found = self
-                .events
-                .iter()
-                .position(|(seq, event)| *seq >= since && matches!(event, Event::MediaProbed(_)));
-            if let Some(index) = found {
-                return match self.events.remove(index) {
-                    Some((_, Event::MediaProbed(Some(sessions)))) => Ok(sessions),
-                    _ => Err(MediaError::Timeout),
                 };
             }
             if let Some(reason) = self.end_reason() {

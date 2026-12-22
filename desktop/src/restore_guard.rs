@@ -530,6 +530,7 @@ mod tests {
             multimedia: "speakers".to_owned(),
             silent: "cable".to_owned(),
             stand_in: None,
+            configured: None,
         }
     }
 

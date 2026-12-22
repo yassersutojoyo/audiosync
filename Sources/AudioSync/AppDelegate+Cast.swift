@@ -177,7 +177,10 @@ extension AppDelegate {
             castSender = nil
             // Its speakers left the list, so what was said about them no longer holds.
             clearNotices(Notice.castSubjects(in: appModel.notices))
-            if let name { postNotice(text.castSenderStopped(speaker: name), subject: Notice.castSender) }
+            if let name {
+                let notice = Notice.castStopped(speaker: name, text)
+                postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
+            }
         case .waiting(let id):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
                            + "started again after a sleep, else waiting for sound")
@@ -215,6 +218,7 @@ extension AppDelegate {
     /// Makes the sender's one session match the model: it runs while the
     /// device that is on is listed and streaming is on.
     func syncCast() {
+        clearNotices(Notice.castWarningsDone(in: appModel.notices, on: castModel.enabled))
         guard let sender = castSender else { return }
         nameCastSelection(to: sender)
         switch castModel.plan(streaming: engine.isRunning) {
@@ -435,7 +439,7 @@ extension AppDelegate {
                                     systemName: text.deviceName(device.name),
                                     cast: CastRow(status: castModel.status(of: id), muted: volume?.muted ?? false,
                                                   volumeFixed: volume?.fixed ?? false,
-                                                  group: castModel.groupMembers(of: id, name: castName),
+                                                  group: castModel.groupMembers(of: id, name: castMemberName),
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
@@ -450,6 +454,13 @@ extension AppDelegate {
 
     private func shownCastName(_ id: String, listedAs listed: String) -> String {
         speakerNames.shown(key: CastID.key(id), system: text.deviceName(listed))
+    }
+
+    /// A group member as its row shows it: the listed device's name, the
+    /// user's when renamed, else the name the group gives it (C95).
+    private func castMemberName(_ member: CastMember) -> String {
+        if !member.id.isEmpty, castModel.devices[member.id] != nil { return castName(member.id) }
+        return member.name
     }
 
     private func castLabel(_ id: String) -> String {

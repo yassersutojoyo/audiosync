@@ -567,6 +567,12 @@ double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
 void asc_eq_set_makeup_gain(AscEqualizer *eq, double factor);
 
 /*
+ * Control thread: whether the capture hands over sums of several streams,
+ * every frame of which the limiter then covers, from the next block (S492).
+ */
+void asc_eq_set_summed(AscEqualizer *eq, bool summed);
+
+/*
  * The make-up factor for a tap, given the channels of the default output's
  * first output stream (0 when unreadable), whether it is a stacked
  * multi-output device and macOS's major version (S490). A non-NULL path gets
@@ -2553,7 +2559,7 @@ typedef struct AscCastDevice {
  * it or its destroy.
  */
 typedef struct AscCastMember {
-    const char *id;   /* its device id, written as AscCastDevice.id, listed or not; "" when it has none that reads */
+    const char *id;   /* the listed device it is, as AscCastDevice.id; "" when none matches: show the name alone */
     const char *name; /* the name the group gives it, "" when none */
 } AscCastMember;
 
