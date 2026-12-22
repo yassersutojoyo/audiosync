@@ -43,10 +43,6 @@ pub struct Record {
     /// (S495); none where it couldn't be read and in older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stand_in: Option<StandInVolume>,
-    /// Whether the default before the switch was configured or only in use,
-    /// on Linux (S477); none on Windows and in older files.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configured: Option<bool>,
 }
 
 /// An endpoint's own slider position, 0 to 1, and mute.
@@ -105,25 +101,8 @@ pub trait DefaultEndpoints: Send {
     fn default_id(&mut self, role: Role) -> Result<Option<String>, String>;
     /// Makes `id` the role's default.
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String>;
-    /// Whether the default is configured or only in use, where the system
-    /// tells the two apart (PipeWire, S477).
-    fn is_configured(&mut self) -> Option<bool> {
-        None
-    }
-    /// Clears the configured default, so the system picks one by itself.
-    fn clear_default(&mut self) -> Result<(), String> {
-        Err("there is no configured default to clear".to_owned())
-    }
     /// The active render endpoints.
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String>;
-    /// Where a call goes once the recorded default left `listed`: the
-    /// endpoint holding Windows' communications role (S509).
-    fn call_output(&mut self, listed: &[Candidate]) -> Option<String> {
-        listed
-            .iter()
-            .find(|candidate| candidate.communications)
-            .map(|candidate| candidate.id.clone())
-    }
 }
 
 /// Where the restore record lives: the settings file.
@@ -159,8 +138,6 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
-    /// The launch couldn't read the store, so a record may wait in it.
-    unread: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -237,25 +214,10 @@ fn moved(endpoints: &mut dyn DefaultEndpoints, id: &str, role: Role) -> Result<(
     }
 }
 
-/// Clears the configured default; an error when `silent` stays the default,
-/// as a session manager that remembers it from before could have it.
-fn cleared(endpoints: &mut dyn DefaultEndpoints, silent: &str, role: Role) -> Result<(), String> {
-    endpoints.clear_default()?;
-    match endpoints.default_id(role)? {
-        Some(now) if now == silent => Err(format!("the default still reads {now}")),
-        _ => Ok(()),
-    }
-}
-
 impl DefaultSwitch {
     /// The record the settings file holds, for the adapter's own saves.
     pub fn record(&self) -> Option<&Record> {
         self.on_disk.as_ref()
-    }
-
-    /// Whether the launch's restore couldn't read the store (S212).
-    pub fn unread(&self) -> bool {
-        self.unread
     }
 
     /// Whether the default output gets no copy now (S470).
@@ -326,39 +288,20 @@ impl DefaultSwitch {
     fn save(&mut self, store: &mut dyn RecordStore, record: Option<&Record>) -> Result<(), String> {
         store.save(record)?;
         self.on_disk = record.cloned();
-        // What the store held before is gone.
-        self.unread = false;
         Ok(())
     }
 
-    /// At launch, or once a store the launch couldn't read reads (S212):
-    /// restores what a record on disk says. A stream may run by then.
+    /// At launch, before streaming: restores what a record on disk says.
     pub fn restore_at_launch(
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
     ) -> Vec<String> {
-        // The record there is this stream's own.
-        if self.switched() {
-            return Vec::new();
-        }
-        let loaded = store.load();
-        self.unread = loaded.is_err();
-        match loaded {
+        match store.load() {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());
                 let mut lines = vec!["default output: a restore record is on disk".to_owned()];
-                // The stream found the default already moved, so the recorded
-                // output plays its copy: put back when the stream ends.
-                if self.state == State::NotNeeded
-                    && endpoints
-                        .default_id(Role::Console)
-                        .is_ok_and(|id| id.as_ref() == Some(&record.silent))
-                {
-                    self.state = State::Switched(record);
-                    return lines;
-                }
                 lines.extend(self.put_back(endpoints, store, &record, false));
                 lines
             }
@@ -410,14 +353,12 @@ impl DefaultSwitch {
             )));
         };
         let mut previous = Vec::new();
-        let mut configured = endpoints.is_configured();
         for role in ROLES {
             match endpoints.default_id(role) {
                 // A role a failed restore left on the silent endpoint keeps
                 // the default the record on disk has for it.
                 Ok(Some(id)) => match &self.on_disk {
                     Some(kept) if id == kept.silent => {
-                        configured = kept.configured;
                         previous.push(kept.previous(role).to_owned())
                     }
                     _ => previous.push(id),
@@ -449,7 +390,6 @@ impl DefaultSwitch {
             console: previous.pop().unwrap_or_default(),
             silent,
             stand_in,
-            configured,
         };
         self.save(store, Some(&record)).map_err(|error| {
             not_moved(format!("the restore record couldn't be written: {error}"))
@@ -463,7 +403,16 @@ impl DefaultSwitch {
         }
         if let Err(error) = moved(endpoints, &record.silent, Role::Multimedia) {
             let mut lines = not_moved(format!("the Multimedia role didn't move: {error}"));
-            lines.extend(self.put_back(endpoints, store, &record, false));
+            match moved(endpoints, &record.console, Role::Console) {
+                Ok(()) => {
+                    self.owe(&record);
+                    lines.extend(self.drop_record(store));
+                }
+                Err(error) => lines.push(format!(
+                    "default output: the Console role couldn't be put back, the record stays \
+                     for the next launch: {error}"
+                )),
+            }
             return Err(lines);
         }
         let line = format!(
@@ -570,36 +519,10 @@ impl DefaultSwitch {
         }
     }
 
-    /// Where an app left out for a call is pinned (S486, S509, S511): the
-    /// recorded default while it is among `listed`, the active endpoints, or
-    /// they can't be listed, else the endpoints' call output unless that is
-    /// the silent endpoint, else what a restore would take.
-    pub fn call_target(
-        &self,
-        endpoints: &mut dyn DefaultEndpoints,
-        listed: Option<&[Candidate]>,
-    ) -> Option<String> {
-        let record = self.record()?;
-        let Some(listed) = listed else {
-            return Some(record.console.clone());
-        };
-        if listed
-            .iter()
-            .any(|candidate| candidate.id == record.console)
-        {
-            return Some(record.console.clone());
-        }
-        endpoints
-            .call_output(listed)
-            .filter(|id| *id != record.silent)
-            .or_else(|| reference(listed))
-    }
-
     /// Sets each role still on the silent endpoint back to its recorded
     /// default (every role with `every_role`), the reference output (else
     /// the smallest real one) standing in for one that is no longer active,
-    /// then deletes the record unless a role failed or was left. A default
-    /// that was only in use is cleared instead.
+    /// then deletes the record unless a role failed or was left.
     fn put_back(
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
@@ -609,11 +532,20 @@ impl DefaultSwitch {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let listed = endpoints.endpoints().ok();
-        let reference = listed.as_deref().and_then(reference);
+        let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
+            listed.as_ref().and_then(|listed| {
+                listed
+                    .iter()
+                    .filter(|candidate| kept(candidate.kind))
+                    .map(|candidate| candidate.id.clone())
+                    .min()
+            })
+        };
+        let reference = smallest(&|kind| kind == OutputKind::BuiltIn)
+            .or_else(|| smallest(&|kind| kind != OutputKind::Virtual));
         let mut failed = false;
         for role in ROLES {
-            // On Linux only the user or AudioSync changes the configured default.
-            if !every_role || record.configured.is_some() {
+            if !every_role {
                 match endpoints.default_id(role) {
                     Ok(Some(id)) if id == record.silent => {}
                     // Already back, as when putting back the role before it moved this one.
@@ -635,19 +567,6 @@ impl DefaultSwitch {
                         ));
                         continue;
                     }
-                }
-            }
-            if record.configured == Some(false) {
-                match cleared(endpoints, &record.silent, role) {
-                    Ok(()) => {
-                        lines.push(format!(
-                            "default output: {role:?} cleared, none was configured before"
-                        ));
-                        continue;
-                    }
-                    Err(error) => lines.push(format!(
-                        "default output: {role:?} couldn't be cleared: {error}"
-                    )),
                 }
             }
             let previous = record.previous(role);
@@ -686,20 +605,6 @@ impl DefaultSwitch {
     }
 }
 
-/// The output a restore takes for a recorded default no longer active: the
-/// smallest built-in one, else the smallest real one.
-fn reference(listed: &[Candidate]) -> Option<String> {
-    let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
-        listed
-            .iter()
-            .filter(|candidate| kept(candidate.kind))
-            .map(|candidate| candidate.id.clone())
-            .min()
-    };
-    smallest(&|kind| kind == OutputKind::BuiltIn)
-        .or_else(|| smallest(&|kind| kind != OutputKind::Virtual))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -726,8 +631,6 @@ pub(crate) mod tests {
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
-        /// How often the endpoints were listed.
-        pub(crate) listings: usize,
     }
 
     impl Fake {
@@ -749,7 +652,6 @@ pub(crate) mod tests {
                 refuse: None,
                 ignored: false,
                 broken: false,
-                listings: 0,
             }
         }
 
@@ -781,7 +683,6 @@ pub(crate) mod tests {
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
-            self.listings += 1;
             Ok(self.endpoints.clone())
         }
     }
@@ -790,8 +691,6 @@ pub(crate) mod tests {
         calls: Calls,
         pub(crate) record: Option<Record>,
         fails: bool,
-        /// Another program holds the file, so it can't be read.
-        pub(crate) held: bool,
     }
 
     impl Store {
@@ -800,16 +699,12 @@ pub(crate) mod tests {
                 calls: Arc::clone(calls),
                 record: None,
                 fails: false,
-                held: false,
             }
         }
     }
 
     impl RecordStore for Store {
         fn load(&mut self) -> Result<Option<Record>, String> {
-            if self.held {
-                return Err("another program holds it".to_owned());
-            }
             Ok(self.record.clone())
         }
 
@@ -906,7 +801,6 @@ pub(crate) mod tests {
             multimedia: SPEAKERS.to_owned(),
             silent: CABLE.to_owned(),
             stand_in: None,
-            configured: None,
         }
     }
 
@@ -939,27 +833,6 @@ pub(crate) mod tests {
         assert_eq!(*calls.borrow(), ["write record".to_owned()]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
-    }
-
-    // covers: S509
-    #[test]
-    fn a_call_goes_to_the_communications_output_once_the_original_left() {
-        let (_, mut fake, mut store) = world();
-        let switch = switched(&mut fake, &mut store);
-        let target = |fake: &mut Fake| {
-            let listed = fake.endpoints.clone();
-            switch.call_target(fake, Some(&listed))
-        };
-        assert_eq!(target(&mut fake).as_deref(), Some(SPEAKERS));
-        fake.endpoints.retain(|endpoint| endpoint.id != SPEAKERS);
-        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
-        fake.endpoints.push(candidate(PHONE, OutputKind::Bluetooth));
-        fake.endpoints[2].communications = true;
-        assert_eq!(target(&mut fake).as_deref(), Some(PHONE));
-        // A role on the silent endpoint names no output for the call.
-        fake.endpoints[2].communications = false;
-        fake.endpoints[1].communications = true;
-        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
     }
 
     // covers: S469
@@ -1000,212 +873,6 @@ pub(crate) mod tests {
         let mut switch = DefaultSwitch::default();
         switch.restore_at_launch(&mut fake, &mut store);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-        assert_eq!(store.record, None);
-    }
-
-    const LAPTOP: &str = "alsa_output.laptop";
-    const DESK: &str = "alsa_output.desk";
-    const HEADPHONES: &str = "bluez_output.headphones";
-    const OWN_SINK: &str = "audiosync-silent";
-
-    /// PipeWire's `default` metadata with a session manager that uses the
-    /// configured sink while it is there, else the one of the highest
-    /// priority (S477).
-    struct Metadata {
-        sinks: Vec<(&'static str, u32)>,
-        configured: Option<String>,
-        /// The sink configured before that the session manager still prefers
-        /// with none configured.
-        remembered: Option<&'static str>,
-        refuses: bool,
-    }
-
-    impl Metadata {
-        fn new(configured: Option<&str>) -> Metadata {
-            Metadata {
-                sinks: vec![(LAPTOP, 1000), (DESK, 900), (OWN_SINK, 0)],
-                configured: configured.map(str::to_owned),
-                remembered: None,
-                refuses: false,
-            }
-        }
-
-        fn in_use(&self) -> Option<&str> {
-            let preferred = self.configured.as_deref().or(self.remembered);
-            let by_priority = self.sinks.iter().max_by_key(|(_, priority)| *priority);
-            self.sinks
-                .iter()
-                .find(|(name, _)| Some(*name) == preferred)
-                .or(by_priority)
-                .map(|(name, _)| *name)
-        }
-
-        fn unplug(&mut self, sink: &str) {
-            self.sinks.retain(|(name, _)| *name != sink);
-        }
-
-        fn write(&mut self, sink: Option<&str>) -> Result<(), String> {
-            if self.refuses {
-                return Err("PipeWire doesn't answer".to_owned());
-            }
-            self.configured = sink.map(str::to_owned);
-            Ok(())
-        }
-    }
-
-    impl DefaultEndpoints for Metadata {
-        fn default_id(&mut self, _role: Role) -> Result<Option<String>, String> {
-            let in_use = self.in_use().map(str::to_owned);
-            Ok(self.configured.clone().or(in_use))
-        }
-
-        fn set_default(&mut self, id: &str, _role: Role) -> Result<(), String> {
-            self.write(Some(id))
-        }
-
-        fn is_configured(&mut self) -> Option<bool> {
-            Some(self.configured.is_some())
-        }
-
-        fn clear_default(&mut self) -> Result<(), String> {
-            self.write(None)
-        }
-
-        fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
-            let kind = |name: &str| match name {
-                OWN_SINK => OutputKind::Virtual,
-                _ => OutputKind::BuiltIn,
-            };
-            let listed = self.sinks.iter();
-            Ok(listed
-                .map(|(name, _)| candidate(name, kind(name)))
-                .collect())
-        }
-    }
-
-    /// The whole system streams with the own sink as the default.
-    fn streaming(metadata: &mut Metadata, store: &mut Store) -> DefaultSwitch {
-        let mut switch = DefaultSwitch::default();
-        switch.engage(metadata, store, &mut NoMirror, &[LAPTOP]);
-        assert_eq!(metadata.in_use(), Some(OWN_SINK));
-        switch
-    }
-
-    /// Nothing is configured, the laptop's speakers are in use, and
-    /// headphones connected now become the default.
-    fn assert_left_to_the_session_manager(metadata: &mut Metadata, store: &Store) {
-        assert_eq!(metadata.configured, None);
-        assert_eq!(store.record, None);
-        assert_eq!(metadata.in_use(), Some(LAPTOP));
-        metadata.sinks.push((HEADPHONES, 2000));
-        assert_eq!(metadata.in_use(), Some(HEADPHONES));
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_at_a_stop_a_quit_and_a_logout() {
-        for still_streaming in [false, true] {
-            let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-            let mut switch = streaming(&mut metadata, &mut store);
-            switch.restore(&mut metadata, &mut store, still_streaming);
-            assert_left_to_the_session_manager(&mut metadata, &store);
-        }
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_at_the_launch_after_a_crash() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        drop(streaming(&mut metadata, &mut store));
-        assert_eq!(metadata.configured.as_deref(), Some(OWN_SINK));
-        DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_when_the_own_sink_goes() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.unplug(OWN_SINK);
-        switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_stream_after_a_failed_restore_still_clears_a_default_never_configured() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.refuses = true;
-        switch.restore(&mut metadata, &mut store, false);
-        assert!(store.record.is_some(), "the record stays");
-        metadata.refuses = false;
-        switch.engage(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // A session manager that goes back to a sink configured before the last
-    // one would leave every app on the own sink, where nobody listens.
-    // covers: S469, S477
-    #[test]
-    fn a_clear_that_leaves_the_own_sink_in_use_sets_the_recorded_one() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.remembered = Some(OWN_SINK);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_eq!(metadata.in_use(), Some(LAPTOP));
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_configured_default_is_set_back() {
-        let (mut metadata, mut store) = (Metadata::new(Some(DESK)), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_eq!(metadata.configured.as_deref(), Some(DESK));
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_sink_picked_while_streaming_stays_the_configured_one() {
-        for found in [None, Some(DESK)] {
-            // The laptop's is the one in use before, now picked by hand.
-            for picked in [LAPTOP, DESK] {
-                for own_sink_gone in [false, true] {
-                    let mut store = Store::new(&Calls::default());
-                    let mut metadata = Metadata::new(found);
-                    let mut switch = streaming(&mut metadata, &mut store);
-                    metadata.configured = Some(picked.to_owned());
-                    if own_sink_gone {
-                        metadata.unplug(OWN_SINK);
-                    }
-                    switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-                    switch.restore(&mut metadata, &mut store, false);
-                    assert_eq!(
-                        metadata.configured.as_deref(),
-                        Some(picked),
-                        "found {found:?}, own sink gone: {own_sink_gone}"
-                    );
-                    assert_eq!(store.record, None);
-                }
-            }
-        }
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_record_without_configured_or_in_use_sets_its_sink() {
-        let mut metadata = Metadata::new(Some(OWN_SINK));
-        let mut store = Store::new(&Calls::default());
-        let record =
-            format!(r#"{{"console":"{LAPTOP}","multimedia":"{LAPTOP}","silent":"{OWN_SINK}"}}"#);
-        store.record = Some(serde_json::from_str(&record).expect("an older version's record"));
-        DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
-        assert_eq!(metadata.configured.as_deref(), Some(LAPTOP));
         assert_eq!(store.record, None);
     }
 

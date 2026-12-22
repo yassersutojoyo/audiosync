@@ -1954,7 +1954,6 @@ mod tests {
             volume: Some(EndpointVolume {
                 muted: false,
                 level: 1.0,
-                hands_free: false,
             }),
             active_pids: active_pids.to_vec(),
             silent_pids: Vec::new(),

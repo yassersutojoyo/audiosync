@@ -27,8 +27,6 @@ pub struct MasterReading {
     pub mute_known: bool,
     /// The lowest level above position 0, in dB.
     pub lowest_db: f64,
-    /// [`EndpointVolume::hands_free`](crate::audio::routing::EndpointVolume::hands_free).
-    pub hands_free: bool,
 }
 
 /// The default output the user hears.
@@ -222,31 +220,6 @@ impl SystemMaster {
         self.check_soon();
     }
 
-    /// Output `from` is listed under the new ID `to` (S384): its fold and its
-    /// unmute levels follow it. Its place as the last default output doesn't,
-    /// since the new port's level isn't the user's (S506).
-    pub(super) fn moved(&mut self, from: &str, to: &str) {
-        if let Some(stored) = &mut self.stored
-            && stored.folded.remove(from)
-        {
-            stored.folded.insert(to.to_owned());
-        }
-        let port = format!("{from}/");
-        let keys: Vec<String> = self
-            .unmute
-            .outputs
-            .keys()
-            .filter(|key| *key == from || key.starts_with(&port))
-            .cloned()
-            .collect();
-        for key in keys {
-            if let Some(level) = self.unmute.outputs.remove(&key) {
-                let rest = &key[from.len()..];
-                self.unmute.outputs.insert(format!("{to}{rest}"), level);
-            }
-        }
-    }
-
     fn kept(&self) -> SavedMaster {
         self.stored.clone().unwrap_or_default().saved()
     }
@@ -289,12 +262,6 @@ impl SystemMaster {
             && (!stored.silent || live.master.held || !live.is_silent())
         {
             stored.position = live.master.level.position;
-            stored.db = live
-                .master
-                .level
-                .db
-                .is_finite()
-                .then_some(live.master.level.db);
             stored.fold_unread = false;
         }
     }
@@ -378,7 +345,7 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
 
 impl<D: Driver> Controller<D> {
     /// The default output the user hears, and the stand-in in its place.
-    pub(super) fn heard_output(&mut self) -> Option<(String, Option<String>)> {
+    fn heard_output(&mut self) -> Option<(String, Option<String>)> {
         if let Some((speaker, silent)) = self.default_switch.pair() {
             return Some((speaker.to_owned(), Some(silent.to_owned())));
         }
@@ -548,15 +515,6 @@ impl<D: Driver> Controller<D> {
         Ok(reading)
     }
 
-    /// Output `id`'s reading, unless it is the level the system gave a headset
-    /// for a call, which is no move of the user's (S512).
-    fn read_move(&mut self, id: &str, muted: bool) -> Option<MasterReading> {
-        let reading = self.read_master(id, muted).ok()?;
-        let state = &self.system_master;
-        let written = state.asked.is_some() && !state.awaits_other_than(reading.level.position);
-        (!reading.hands_free || written).then_some(reading)
-    }
-
     /// Nothing streams: the master only shows the system volume. `first`: the
     /// stored level is from before this launch.
     fn master_rests(
@@ -581,7 +539,7 @@ impl<D: Driver> Controller<D> {
         let mut moved = false;
         if first
             && let (Before::Same(saved), Ok(now)) = (before, &reading)
-            && saved.moved_to(now.level)
+            && (saved.position - now.level.position).abs() > POSITION_SLACK
             && !folded(saved, now.level.db)
             && now.mute_known
             && let Some(stored) = &mut state.stored
@@ -672,11 +630,6 @@ impl<D: Driver> Controller<D> {
     /// The arrival of S502 and S506 on a readable output: the fold's one
     /// write, the row, the offset and the notice.
     fn settle(&mut self, heard: &Heard, found: MasterReading) -> Result<Live, BackendError> {
-        // A headset's call level is the system's own, and a row folded into
-        // it would stay full on the stereo sink (S512).
-        if found.hands_free {
-            return Err(BackendError::UnsupportedFormat);
-        }
         let output = &heard.output;
         if let Some(live) = self.resume_fold(heard, found) {
             return Ok(live);
@@ -733,7 +686,7 @@ impl<D: Driver> Controller<D> {
     /// The writes to the stand-in that may still show from the last session.
     fn mirror_so_far(&self) -> Mirror {
         let live = self.system_master.live.as_ref();
-        live.map(|live| live.mirror.clone()).unwrap_or_default()
+        live.map(|live| live.mirror).unwrap_or_default()
     }
 
     /// Waits for the fold's write unless it showed: where a write shows at
@@ -1043,7 +996,7 @@ impl<D: Driver> Controller<D> {
         if written.is_err() {
             return false;
         }
-        let mut echo = std::mem::take(&mut self.system_master.echo);
+        let mut echo = self.system_master.echo;
         self.note_write(&mut echo, device_volume(shown), position, muted);
         let at = self.driver.awake_clock();
         let state = &mut self.system_master;
@@ -1056,7 +1009,7 @@ impl<D: Driver> Controller<D> {
             at_rest: !live.heard.streaming,
             at,
         });
-        if let Some(reading) = self.read_move(&output, muted) {
+        if let Ok(reading) = self.read_master(&output, muted) {
             self.heard_reads(live, reading);
         }
         true
@@ -1184,7 +1137,7 @@ impl<D: Driver> Controller<D> {
         if live.heard.output != id || live.master.model != MasterModel::SystemVolume {
             return false;
         }
-        let Some(reading) = self.read_move(id, live.still_muted) else {
+        let Ok(reading) = self.read_master(id, live.still_muted) else {
             return false;
         };
         let mirrored = live.heard.stand_in.is_some();
@@ -1349,7 +1302,7 @@ impl<D: Driver> Controller<D> {
         }
         if (asked || fold.is_some())
             && live.master.model == MasterModel::SystemVolume
-            && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
+            && let Ok(reading) = self.read_master(&live.heard.output, live.still_muted)
         {
             match fold {
                 Some(fold) if !fold.closed && fold.arrival.found != reading.level => {
@@ -1467,7 +1420,7 @@ impl<D: Driver> Controller<D> {
     /// the others keep the gain in `kept`, and nothing is written to it.
     fn port_arrives(&mut self, live: &mut Live, kept: SavedMaster) -> bool {
         let output = live.heard.output.clone();
-        let Some(reading) = self.read_move(&output, live.still_muted) else {
+        let Ok(reading) = self.read_master(&output, live.still_muted) else {
             return false;
         };
         let state = &mut self.system_master;
@@ -1532,6 +1485,12 @@ impl<D: Driver> Controller<D> {
         {
             stored.silent = false;
         }
+        if !master.muted
+            && master.level.position > 0.0
+            && matches!(state.notice, Some(MasterNotice::Muted | MasterNotice::Zero))
+        {
+            state.notice = None;
+        }
         if live.heard.streaming {
             let output = live.heard.output.clone();
             let gains = Master {
@@ -1544,15 +1503,6 @@ impl<D: Driver> Controller<D> {
             self.policy
                 .set_driven(Some((output, position(gains.default_output))));
             self.set_others_master(position(gains.others));
-        }
-        let silence = self.system_master_view().silence;
-        let gone = match self.system_master.notice {
-            Some(MasterNotice::Muted) => silence != MasterSilence::Muted,
-            Some(MasterNotice::Zero) => silence != MasterSilence::Zero,
-            _ => false,
-        };
-        if gone {
-            self.system_master.notice = None;
         }
         self.tell_master();
     }
@@ -1651,7 +1601,7 @@ impl<D: Driver> Controller<D> {
         let Some(live) = &self.system_master.live else {
             return;
         };
-        if live.master.model != MasterModel::SystemVolume || self.system_master.drives(id) {
+        if live.master.model == MasterModel::InAppMaster || self.system_master.drives(id) {
             return;
         }
         // At 0 the last gain the others were heard with counts (S506).
