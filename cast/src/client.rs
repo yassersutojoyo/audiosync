@@ -802,7 +802,8 @@ impl CastClient {
     /// (C46, C49, C50). `PLAYING` is reported later as [`Event::Playing`].
     pub fn load(&mut self, request: &LoadRequest) -> Result<i64, MediaError> {
         let since = self.next_event;
-        self.channel.load(Instant::now(), request)?;
+        let sent = self.channel.load(Instant::now(), request);
+        sent.map_err(|error| self.end_or(error))?;
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Loaded { .. } | Event::LoadFailed(_))
@@ -824,6 +825,12 @@ impl CastClient {
         }
     }
 
+    /// The end of the channel, which one that ended since the launch reports
+    /// as [`MediaError::NotRunning`], so the recovery goes on (C81).
+    fn end_or(&self, error: MediaError) -> MediaError {
+        self.end_reason().map_or(error, MediaError::Ended)
+    }
+
     /// See [`Channel::disown_app`].
     pub fn disown_app(&mut self) {
         self.channel.disown_app();
@@ -833,7 +840,8 @@ impl CastClient {
     /// it does not answer.
     pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
         let since = self.next_event;
-        self.channel.probe_media(Instant::now())?;
+        let sent = self.channel.probe_media(Instant::now());
+        sent.map_err(|error| self.end_or(error))?;
         loop {
             let found = self
                 .events
