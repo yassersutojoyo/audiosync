@@ -6718,7 +6718,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
         } else if result.is_ok()
-            && let Some(on) = cast.enabled_id()
+            && let Some(on) = self.cast_enabled()
         {
             // A pick, of the one already on too, is the user's switch, as on the Mac.
             self.on_demand.switched_on(on);

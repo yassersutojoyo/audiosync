@@ -1,4 +1,5 @@
 import AppKit
+import CAudioSyncCore
 import SwiftUI
 
 // Speaker presets in the windows, the menus and the panel (S259 to S269).
