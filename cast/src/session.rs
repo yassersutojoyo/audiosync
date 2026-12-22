@@ -1420,6 +1420,11 @@ impl CastSession {
                     SessionError::Media(MediaError::Ended(next))
                     | SessionError::Launch(LaunchError::Ended(next)),
                 ) if !matches!(next, EndReason::AppClosed | EndReason::Stopped) => reason = next,
+                // A receiver that just restarted may leave a launch or load unanswered (C81).
+                Err(
+                    SessionError::Launch(LaunchError::Timeout)
+                    | SessionError::Media(MediaError::Timeout),
+                ) => {}
                 Err(error) => return self.end(SessionEnd::Failed(error)),
             }
         }
