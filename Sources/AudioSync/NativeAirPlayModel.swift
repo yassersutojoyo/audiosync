@@ -1304,7 +1304,10 @@ struct NativeAirPlayModel {
     }
 
     /// The user's zone click picked `receiver` again (S482).
-    mutating func picked(_ receiver: String) {}
+    mutating func picked(_ receiver: String) {
+        letGo.remove(receiver)
+        taken.remove(receiver)
+    }
 
     /// The app added a speaker to the sender.
     mutating func added(_ id: String) { states[id] = .connecting }

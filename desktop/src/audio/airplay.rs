@@ -1288,6 +1288,9 @@ pub struct AirPlaySpeakers {
     pause: ExplicitPause,
     /// The clock the remote decisions count on.
     created_at: Instant,
+    /// The sleeps [`Instant`] counted, which the standby rule leaves out
+    /// (P262).
+    slept: Duration,
     /// Each speaker's run toward the standby hint, by speaker ID (P262).
     standby: BTreeMap<String, Standby>,
     /// The two marks each speaker stores, by speaker ID (P263).
@@ -1365,6 +1368,7 @@ impl AirPlaySpeakers {
             remote_controls: Vec::new(),
             pause: ExplicitPause::default(),
             created_at: Instant::now(),
+            slept: Duration::ZERO,
             standby: BTreeMap::new(),
             standby_marks: BTreeMap::new(),
             log,
@@ -1913,7 +1917,8 @@ impl AirPlaySpeakers {
     }
 
     fn standby_seconds(&self, now: Instant) -> f64 {
-        now.saturating_duration_since(self.created_at).as_secs_f64()
+        let awake = now.saturating_duration_since(self.created_at);
+        awake.saturating_sub(self.slept).as_secs_f64()
     }
 
     /// Counts a state or an error of `id` toward the standby rule (P262).
@@ -3521,6 +3526,16 @@ impl AirPlaySpeakers {
         }
     }
 
+    /// The user picked row `id` again: one the core let go starts as a new
+    /// session, not as a take-back (S482).
+    pub fn picked(&mut self, id: &str) {
+        if self.let_go.remove(id) {
+            self.log
+                .log(|| format!("AirPlay speaker {} picked again", self.label(id)));
+            self.reconcile();
+        }
+    }
+
     /// The sender's takeover reports since the last call, by row and the
     /// receiver that closed: a pair's member or the row itself (P249).
     pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
@@ -3544,7 +3559,7 @@ impl AirPlaySpeakers {
     /// counts a sleep on Windows only: the speakers held back while it slept
     /// join (S412).
     pub fn woke(&mut self, slept: Duration) {
-        let _ = slept;
+        self.slept += slept;
         if std::mem::take(&mut self.asleep) {
             for id in std::mem::take(&mut self.changed_asleep) {
                 self.retake_records(&id);

@@ -4269,7 +4269,12 @@ impl<D: Driver> Controller<D> {
         // A sleep whose suspend notice went missing cancels them here.
         self.cancel_fresh_restarts_for_sleep();
         if let Some(airplay) = self.airplay.as_mut() {
-            airplay.woke(Duration::ZERO);
+            // Windows' Instant counts the sleep; Linux's stands still.
+            airplay.woke(if cfg!(windows) {
+                asleep
+            } else {
+                Duration::ZERO
+            });
         }
         if let Some(cast) = self.cast.as_mut() {
             cast.set_asleep(false);
@@ -6109,6 +6114,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
             airplay.set_let_go(id, false);
+        } else if result.is_ok() {
+            // A pick, of one already on too, is the user's switch, as on the Mac.
+            airplay.picked(id);
+            self.on_demand.switched_on(id.to_owned());
         }
         self.sync_airplay_rule();
         result

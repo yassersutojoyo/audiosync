@@ -4085,6 +4085,10 @@ do {
     // covers: S482
     check(zonePick.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"] && zonePick.taken.isEmpty,
           "native airplay: a let-go speaker still on that the user's zone click picks again joins", "\(zonePick.letGo)")
+    // covers: S482, S266
+    check([StartOrigin.user, .remote, PresetRecallSource.app.origin, PresetRecallSource.phone.origin].allSatisfy(\.picksAgain)
+            && !StartOrigin.automatic.picksAgain,
+          "native airplay: a zone click, on the phone too, and a preset recall pick a taken speaker again, auto-connect never does")
 
     // covers: S222
     check(model.apply(.state(id: "A1", .connecting, retryMs: nil)) == nil
