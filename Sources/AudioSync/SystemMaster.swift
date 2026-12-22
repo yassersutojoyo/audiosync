@@ -779,7 +779,10 @@ final class SystemMaster {
         folds += 1
         let arriving = Fold(id: folds, output: output, arrival: arrival, asked: asked, wanted: wanted,
                             found: left?.found ?? found, last: last, before: before)
-        guard asked.writes else { return settle(arriving, nil) }
+        // One with nothing to write, as at volume 0, waits too: the others' gain counts from the volume it has then.
+        let waits = !silencing && left == nil && before > 0 && !arrival.folded
+            && (update || arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_CHANGED))
+        guard asked.writes || waits else { return settle(arriving, nil) }
         held = last?.silent ?? false
         guard silencing || left != nil else {
             waiting = arriving

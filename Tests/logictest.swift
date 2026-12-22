@@ -21475,6 +21475,8 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var notices: [MasterNotice] = []
+        /// How often the app was told to give every speaker its gain again.
+        var gainPushes = 0
         var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
@@ -21497,6 +21499,7 @@ do {
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
             host.save = { [unowned self] in self.kept = $0 }
             host.notice = { [unowned self] in self.notices.append($0) }
+            host.changed = { [unowned self] in self.gainPushes += 1 }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
         }()
@@ -21584,7 +21587,7 @@ do {
         check(mac.volumeWrites == 0 && app.rows["built-in"] == 60 && app.notices.isEmpty && near(app.master.shown, 80),
               "system master: a start with every speaker off leaves the Mac's volume and the row alone",
               "\(app.master.shown) \(app.rows)")
-        check(near(app.others, 27) && near(app.loudness(of: "built-in"), 27 * 0.6),
+        check(near(app.others, 27),
               "system master: until then a speaker joins at the gain it had before the update", "\(app.others)")
         app.master.stop()
         let next = app.relaunched()
@@ -21615,6 +21618,24 @@ do {
         check(near(app.others, 27) && app.rows["built-in"] == 100,
               "system master: with the volume up again, the first speaker joins at the gain it had before the update",
               "\(app.others) \(app.rows)")
+    }
+    // covers: S162 (the default output's own row, with a volume of its own and without one)
+    for (output, level) in [(speakers, 100.0), (hdmi, 30)] {
+        let app = FakeApp(macWith(0.9), rows: ["built-in": 100, "hdmi": 60], inApp: 50)
+        app.master.start(output, silenced: false)
+        check(app.loudness(of: output.uid) == 0 && app.others == 50,
+              "system master: while the Mac plays on \(output.uid) itself, AudioSync's copy is silent there and only there",
+              "\(app.loudness(of: output.uid)) \(app.others)")
+        var pushes = app.gainPushes
+        app.master.silences(true)
+        check(near(app.loudness(of: output.uid), level) && app.gainPushes > pushes,
+              "system master: once the tap mutes the Mac's own sound, the copy on \(output.uid) comes in",
+              "\(app.loudness(of: output.uid))")
+        pushes = app.gainPushes
+        app.master.silences(false)
+        app.master.silences(false)
+        check(app.loudness(of: output.uid) == 0 && app.gainPushes == pushes + 1,
+              "system master: and it goes again, told once, when the Mac's own sound comes back", "\(app.gainPushes - pushes)")
     }
     // covers: S502, S506 (another default output while the Mac's own sound plays again)
     do {
