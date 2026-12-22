@@ -225,6 +225,18 @@ struct AppSettings: Equatable {
     /// The migration to offsets ran (S179).
     var localDelaysMigrated = false
 
+    /// The keys of the speakers these settings name; `seenLocal`: the outputs listed before.
+    func namedSpeakers(seenLocal: Set<String>) -> Set<String> {
+        var named = autoConnect.union(speakerNames.custom.keys)
+        for id in enabledAirPlay { named.insert(SpeakerKey.make(id: id, airplay: true)) }
+        for uid in enabledLocal.union(seenLocal).union(systemVolumesRemembered.keys) {
+            named.insert(SpeakerKey.make(id: uid, airplay: false))
+        }
+        named.formUnion(zones.flatMap(\.members) + groups.flatMap(\.members))
+        named.formUnion(presets.flatMap(\.members).map(\.key) + hiddenSpeakers.entries.map(\.key))
+        return named
+    }
+
     /// The settings a launch starts from. `holdingSpeakersOff` (a debug launch
     /// without auto-connect, `LaunchAutoConnect`) leaves every speaker off,
     /// whatever was saved as on.

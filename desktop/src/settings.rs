@@ -960,6 +960,10 @@ pub struct Settings {
     /// in a file from before it was.
     #[serde(default, deserialize_with = "master_or_fresh")]
     pub system_master: Option<StoredMaster>,
+    /// The speakers that aren't new (spec S503), by key; none in a file from
+    /// before they were kept.
+    #[serde(default, deserialize_with = "or_default")]
+    pub met_speakers: Option<BTreeSet<String>>,
     /// The fields this build doesn't know, written back as read so a newer
     /// build's settings survive a downgrade or a restored copy (S212).
     #[serde(flatten)]
@@ -1141,6 +1145,7 @@ impl Default for Settings {
             app_output: None,
             local_volumes: LocalVolumes::default(),
             system_master: Some(StoredMaster::default()),
+            met_speakers: Some(BTreeSet::new()),
             other_fields: BTreeMap::new(),
         }
     }
@@ -1483,9 +1488,33 @@ impl Settings {
             app_output: self.app_output,
             local_volumes: self.local_volumes.clamped(),
             system_master: self.system_master.map(StoredMaster::clamped),
+            met_speakers: self.met_speakers.map(|met| {
+                met.into_iter()
+                    .filter(|key| usable_key(key))
+                    .take(MAX_ENTRIES)
+                    .collect()
+            }),
             // Capped as every list is, so a damaged file's thousands of stray keys aren't carried on.
             other_fields: self.other_fields.into_iter().take(MAX_ENTRIES).collect(),
         }
+    }
+
+    /// The speakers these settings hold anything for. One that was off at row
+    /// 60 has no entry of its own in a file from before `met_speakers` (S503).
+    pub fn named_speakers(&self) -> BTreeSet<String> {
+        let zones = self.speaker_zones.iter().flat_map(|zone| &zone.members);
+        let presets = self.speaker_presets.iter().flat_map(|p| &p.members);
+        let played = self.local_volumes.remembered.keys();
+        self.auto_connect
+            .iter()
+            .chain(self.speaker_names.keys())
+            .chain(self.hidden_speakers.iter().map(|entry| &entry.key))
+            .chain(self.groups.iter().flat_map(|group| &group.members))
+            .chain(zones)
+            .chain(presets.map(|member| &member.key))
+            .cloned()
+            .chain(played.map(|id| SpeakerKey::Local(id.clone()).to_string()))
+            .collect()
     }
 
     /// The one-time move of the groups to zones (spec S248): without the
@@ -1696,6 +1725,7 @@ fn unreadable_fields(text: &str) -> Vec<String> {
         ("app_output", reads::<Option<AppRecord>>),
         ("local_volumes", reads::<LocalVolumes>),
         ("system_master", reads::<Option<StoredMaster>>),
+        ("met_speakers", reads::<Option<BTreeSet<String>>>),
     ];
     let Ok(Value::Object(stored)) = serde_json::from_str::<Value>(text) else {
         return Vec::new();
@@ -2326,6 +2356,10 @@ mod tests {
                 folded: BTreeSet::from(["cx".to_owned()]),
                 notice_shown: true,
             }),
+            met_speakers: Some(BTreeSet::from([
+                "ap:AA:BB:CC:DD:EE:FF".to_owned(),
+                "lc:{0.0.0.00000000}.{speakers}".to_owned(),
+            ])),
             other_fields: BTreeMap::new(),
         }
     }
@@ -2835,6 +2869,7 @@ mod tests {
             app_output,
             local_volumes,
             system_master,
+            met_speakers,
             release_when_quiet,
             release_minutes,
             other_fields: _,
@@ -2885,6 +2920,7 @@ mod tests {
         assert_ne!(app_output, default.app_output);
         assert_ne!(local_volumes, default.local_volumes);
         assert_ne!(system_master, default.system_master);
+        assert_ne!(met_speakers, default.met_speakers);
         assert_ne!(release_when_quiet, default.release_when_quiet);
         assert_ne!(release_minutes, default.release_minutes);
     }

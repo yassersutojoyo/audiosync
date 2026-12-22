@@ -399,10 +399,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
         masterMemoryAtLaunch = masterMemory
         let metBefore = store.metSpeakers
-        var known = saved.autoConnect.union(saved.speakerNames.custom.keys)
-        for id in saved.enabledAirPlay { known.insert(SpeakerKey.make(id: id, airplay: true)) }
-        for uid in saved.enabledLocal.union(store.seenLocalOutputs ?? []) { known.insert(SpeakerKey.make(id: uid, airplay: false)) }
-        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall, known: known)
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall,
+                                  known: saved.namedSpeakers(seenLocal: store.seenLocalOutputs ?? []))
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes

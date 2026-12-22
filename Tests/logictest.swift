@@ -14761,6 +14761,18 @@ do {
     check(rekeyed.enabled == kitchen && rekeyed.savedOn == nil,
           "cast: a speaker saved as on by its address turns on when a browse finds its ID (C112)")
     // covers: C112
+    var hiddenOffline = CastModel()
+    hiddenOffline.savedOn = kitchen
+    hiddenOffline.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen", offline: true), offsetMs: nil))
+    castStore.save(cast: kitchen)
+    let beforeHide = hiddenOffline
+    let wasOnAtHide = hiddenOffline.turnOff(kitchen)   // what Hide Speaker does
+    castStore.save(cast: hiddenOffline, was: beforeHide)
+    hiddenOffline.apply(.changed(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: nil))
+    // covers: C112
+    check(!wasOnAtHide && hiddenOffline.enabled == nil && castStore.load().enabledCast == nil,
+          "cast: a speaker saved as on and switched off while offline stays off once it is online (C112)")
+    // covers: C112
     var standby = CastModel()
     standby.savedOn = kitchen
     standby.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen", offline: true), offsetMs: nil))
@@ -17143,6 +17155,18 @@ do {
             && dropped.foundIDs.isEmpty && dropped.senderID(of: realID) == realID,
           "cast: removing an address listed under a saved id forgets the id, and a change the sender queued "
             + "before the removal doesn't bring the row back")
+    var removedOffline = CastModel()
+    removedOffline.savedOn = manualID
+    removedOffline.addedManually(manualID, address: lounge)
+    removedOffline.apply(.appeared(CastDevice(id: manualID, name: "", offline: true, manual: true), offsetMs: nil))
+    stored.values[AppSettings.Keys.enabledCast] = manualID
+    let beforeOfflineRemove = removedOffline
+    let offlineAddress = removedOffline.removeManual(manualID)
+    store.save(cast: removedOffline, was: beforeOfflineRemove)
+    removedOffline.apply(.appeared(CastDevice(id: realID, name: "Lounge"), offsetMs: nil, former: manualID))
+    // covers: C18, C112
+    check(offlineAddress == lounge && removedOffline.enabled == nil && stored.values[AppSettings.Keys.enabledCast] == nil,
+          "cast: a speaker saved as on and removed while offline stays off when it is listed again")
     // covers: S341
     var copiedOffset = CastModel()
     copiedOffset.foundIDs = [lounge.text: realID]
@@ -22741,6 +22765,20 @@ do {
               "new speakers: one first listed in a later launch is new")
         later.moved("airplay:c", to: "airplay:d")
         check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
+        // covers: S515
+        var absent = AppSettings()
+        absent.zones = [SpeakerZone(id: "z1", name: "Den", members: ["ap:zoned"], volume: 50)]
+        absent.presets = [SpeakerPreset(id: "p1", name: "Evening", members: [.init(key: "ap:preset", volume: nil)],
+                                        zones: [], master: nil, gains: [])]
+        absent.groups = [SpeakerGroup(id: "g1", name: "Room", members: ["ap:grouped"])]
+        absent.hiddenSpeakers.hide(key: "ap:hidden", name: "Attic", kind: "AirPlay")
+        absent.systemVolumesRemembered = ["tv": 0.4]
+        var returned = MetSpeakers(stored: nil, fresh: false, known: absent.namedSpeakers(seenLocal: []))
+        let takenAsNew = ["ap:zoned", "ap:preset", "ap:grouped", "ap:hidden", "lc:tv"]
+            .filter { returned.switchedOn($0, hasRow: false) }
+        check(takenAsNew.isEmpty,
+              "new speakers: one absent at the first launch after the update keeps its 60 when a zone, a preset, a group, "
+                + "the hidden list or the remembered volumes name it (taken as new: \(takenAsNew))")
     }
 
     // covers: S493 (what the window and the panel say about the master)

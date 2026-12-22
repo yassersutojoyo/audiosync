@@ -1390,6 +1390,13 @@ pub trait AudioBackend {
     /// The stored levels of [`AudioBackend::local_volumes`], at launch.
     fn set_local_volumes(&mut self, _stored: super::local_volume::LocalVolumes) {}
 
+    /// The keys of the speakers that aren't new (S503): those met, and those
+    /// with settings of their own.
+    fn met_speakers(&self) -> BTreeSet<String>;
+
+    /// Speakers met before, by key: S503's first row is not for them.
+    fn meet_speakers(&mut self, keys: BTreeSet<String>);
+
     /// Puts Windows' default output back as Windows asks to end the
     /// session; a stream of the whole system runs on without the switch
     /// (S469, S470).

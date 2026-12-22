@@ -614,7 +614,10 @@ impl<D: Driver> Controller<D> {
 
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        if !self.policy.has_settings(id) || self.held_out().iter().any(|held| held == id) {
+        // One that was off at row 60 at launch has no settings, but its level is remembered.
+        let played = self.local_volumes.stored.remembered.contains_key(id);
+        let heard = played || self.policy.has_settings(id);
+        if !heard || self.held_out().iter().any(|held| held == id) {
             return None;
         }
         let chosen = self.policy.enabled_ids();
