@@ -5095,6 +5095,24 @@ do {
               "airplay latency: a pair member that leaves discovery keeps its R_s until the pair leaves the sender",
               "\(String(describing: memberKept))")
 
+        // A pair made an Apple TV's default output while it plays: its members' records name the home theater group.
+        var regrouped = NativeAirPlayModel()
+        for member in ["L1", "R1"] {
+            regrouped.apply(.appeared(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                     reason: nil, hints: [], target: "pair:5f0c")))
+        }
+        regrouped.added("pair:5f0c")
+        regrouped.receiverLatency.report("L1", us: 220_000)
+        for member in ["L1", "R1"] {
+            regrouped.apply(.changed(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                    reason: nil, hints: [], target: "theater:9f00")))
+        }
+        let stillPlayedBy = regrouped.sessions(of: "pair:5f0c")
+        // covers: P176, S280, S284
+        check(stillPlayedBy == ["L1", "R1"] && regrouped.receiverLatency.estimateMs(of: stillPlayedBy) == 220,
+              "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater",
+              "\(stillPlayedBy) \(regrouped.receiverLatency.estimateMs(of: stillPlayedBy))")
+
         var estimate = NativeReceiverLatency()
         estimate.report("A1", us: 220_000)
         let one = estimate.updateEstimate(rows: [["A1"]], canChange: true)
