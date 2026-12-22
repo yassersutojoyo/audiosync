@@ -1189,10 +1189,8 @@ pub struct Controller<D: Driver> {
     calls_refused: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
-    /// Whether a call left out was sent to an output, and the default as first
-    /// read after its return, beside which it stays there (S486, S487).
+    /// Whether a call left out was sent to an output (S486, S487).
     calls_sent: bool,
-    calls_default: Option<String>,
     /// When each app left out was first found listening, by executable, on
     /// the clock `calls_clock` starts; infinite once it played as it listened
     /// (S480).
@@ -1469,7 +1467,6 @@ impl<D: Driver> Controller<D> {
             calls_refused: Vec::new(),
             calls_released: Vec::new(),
             calls_sent: false,
-            calls_default: None,
             listened_since: BTreeMap::new(),
             calls_there: BTreeMap::new(),
             call_outputs: None,
@@ -2150,11 +2147,8 @@ impl<D: Driver> Controller<D> {
             }
             _ => None,
         };
-        if !returned || self.calls_default.is_none() {
-            self.calls_default.clone_from(&default);
-        }
         // As without AudioSync, a call then follows the default.
-        let picked_another = default.is_some() && default != self.calls_default;
+        let picked_another = default.is_some_and(|default| self.default_switch.picked(&default));
         // A pin the rule no longer holds (an earlier run's, or one whose app
         // quit before it rejoined) is put back once the app runs.
         let leftover: Vec<String> = self

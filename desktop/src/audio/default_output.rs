@@ -157,6 +157,9 @@ enum State {
 pub struct DefaultSwitch {
     state: State,
     on_disk: Option<Record>,
+    /// The Console default as the last put-back left it, `None` when it had
+    /// been moved before (S486, S487).
+    left_on: Option<String>,
     /// AudioSync is installing VB-CABLE, whose endpoints Windows may make
     /// the default until the install sets them back (VC41).
     installing: bool,
@@ -608,6 +611,12 @@ impl DefaultSwitch {
             .or_else(|| reference(listed))
     }
 
+    /// Whether the user picked the default `now` since the switch ended, or
+    /// ended it with that pick (S486, S487).
+    pub fn picked(&self, now: &str) -> bool {
+        self.left_on.as_deref() != Some(now)
+    }
+
     /// Sets each role still on the silent endpoint back to its recorded
     /// default (every role with `every_role`), the reference output (else
     /// the smallest real one) standing in for one that is no longer active,
@@ -624,6 +633,7 @@ impl DefaultSwitch {
         let listed = endpoints.endpoints().ok();
         let reference = listed.as_deref().and_then(reference);
         let mut failed = false;
+        let mut moved_before = false;
         for role in ROLES {
             // On Linux only the user or AudioSync changes the configured default.
             if !every_role || record.configured.is_some() {
@@ -635,6 +645,7 @@ impl DefaultSwitch {
                         continue;
                     }
                     Ok(_) => {
+                        moved_before |= role == Role::Console;
                         lines.push(format!(
                             "default output: {role:?} left as it is, it isn't on the silent \
                              endpoint"
@@ -689,6 +700,8 @@ impl DefaultSwitch {
                 }
             }
         }
+        let now = endpoints.default_id(Role::Console).ok().flatten();
+        self.left_on = now.filter(|_| !moved_before);
         if failed {
             lines.push("default output: the restore record stays for the next launch".to_owned());
         } else {
@@ -736,6 +749,9 @@ pub(crate) mod tests {
         /// The communications default, which nothing may change.
         communications: String,
         pub(crate) refuse: Option<Role>,
+        /// As on Linux with no configured default: the output the system
+        /// takes by itself.
+        pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
@@ -760,6 +776,7 @@ pub(crate) mod tests {
                 multimedia: Some(SPEAKERS.to_owned()),
                 communications: HEADSET.to_owned(),
                 refuse: None,
+                by_itself: None,
                 ignored: false,
                 broken: false,
                 listings: 0,
@@ -790,6 +807,16 @@ pub(crate) mod tests {
             if !self.ignored {
                 *self.slot(role) = Some(id.to_owned());
             }
+            Ok(())
+        }
+
+        fn is_configured(&mut self) -> Option<bool> {
+            self.by_itself.is_some().then_some(false)
+        }
+
+        fn clear_default(&mut self) -> Result<(), String> {
+            self.console.clone_from(&self.by_itself);
+            self.multimedia.clone_from(&self.by_itself);
             Ok(())
         }
 
@@ -866,6 +893,14 @@ pub(crate) mod tests {
 
         fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
             self.0.borrow_mut().set_default(id, role)
+        }
+
+        fn is_configured(&mut self) -> Option<bool> {
+            self.0.borrow_mut().is_configured()
+        }
+
+        fn clear_default(&mut self) -> Result<(), String> {
+            self.0.borrow_mut().clear_default()
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
