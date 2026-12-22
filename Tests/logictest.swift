@@ -22806,7 +22806,7 @@ do {
         firstRowApp.master.start(hdmi)
         check(firstRowApp.master.firstRow(of: "usb") == nil && firstRowApp.master.firstRow(of: nil) == nil
                 && firstRowApp.rows["hdmi"] == nil && AppSettings.defaultVolume == 60,
-              "system master: under the in-app master at \(Int(firstRowInApp)) a new speaker and a fresh install's default output keep row 60",
+              "system master: under the in-app master at \(Int(firstRowInApp)) a new local or AirPlay speaker gets no first row and a fresh install's default output keeps row 60",
               "\(firstRowApp.rows)")
     }
 }
