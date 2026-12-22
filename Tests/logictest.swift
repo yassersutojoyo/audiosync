@@ -997,6 +997,21 @@ do {
     sessionList.forget()
     check(uids(sessionList.list(all, showVirtual: false, keep: [])) == ["builtin", "usb"],
           "devices: Show Virtual Devices changing forgets the virtual devices listed this session")
+    do {
+        let den = SpeakerZone(id: "z1", name: "Den", members: ["lc:meeting", "ap:auto"], volume: 100)
+        let evening = SpeakerPreset(id: "p1", name: "Evening",
+                                    members: [.init(key: "lc:loopback", volume: 40), .init(key: "ap:auto", volume: 60)],
+                                    zones: [], master: nil, gains: Array(repeating: 0, count: 10))
+        // covers: S151
+        check(SpeakerKey.chosenOutputs(on: ["usb"], autoConnect: ["lc:multi", "ap:auto"], zones: [den], presets: [])
+                == ["usb", "multi", "meeting"],
+              "devices: an output that is on, set to auto-connect or in a zone counts as chosen")
+        let presetOnly = SpeakerKey.chosenOutputs(on: [], autoConnect: [], zones: [], presets: [evening])
+        // covers: S151
+        check(uids(AudioDevices.listed(all, showVirtual: false, keep: presetOnly)) == ["builtin", "loopback", "usb"],
+              "devices: a virtual output only a preset holds is listed after a relaunch, and one nobody chose stays hidden",
+              "\(presetOnly)")
+    }
     check(AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 1)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 0)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceNameKey: "Multi-Output Device"]),
@@ -20982,10 +20997,6 @@ do {
     check(callExcluded == [7, 31, 32],
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
-    // covers: S514
-    let callInputs = CallListenerWatch.inputsToWatch(listed: [12, 7, 12, 30], own: 7)
-    check(callInputs == [12, 30],
-          "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []

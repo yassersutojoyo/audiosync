@@ -44,12 +44,6 @@ final class CallListenerWatch {
         Set([own] + leftOut.compactMap { pid_t($0) }.flatMap(processesOf)).sorted()
     }
 
-    /// The process objects whose running-input flag wakes the poll (S514):
-    /// every listed one but AudioSync's own, once each.
-    static func inputsToWatch(listed: [AudioObjectID], own: AudioObjectID) -> [AudioObjectID] {
-        Set(listed).subtracting([own]).sorted()
-    }
-
     /// The set whose in-place change was last refused, so a retry doesn't log it again.
     private var refused: [AudioObjectID]?
 

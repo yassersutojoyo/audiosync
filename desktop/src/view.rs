@@ -1000,10 +1000,9 @@ fn deliver_volume_change() {
     }
 }
 
-/// Runs on Windows' audio session thread or PipeWire's graph thread: hands
-/// the new session to the UI thread, which holds out the outputs the app
-/// plays on (S470) and leaves a call out (S486, S514).
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+/// Runs on Windows' audio session thread: hands the new session to the UI
+/// thread, which holds out the outputs the app plays on (S470).
+#[cfg(all(windows, not(test)))]
 fn deliver_new_session() {
     let _ = slint::invoke_from_event_loop(|| {
         NOTIFIED_APP.with(|app| {
@@ -1567,7 +1566,6 @@ impl App {
         {
             crate::audio::pipewire::on_volume_change(deliver_volume_change);
             crate::audio::pipewire::on_outputs_changed(deliver_output_change);
-            crate::audio::pipewire::on_new_recording(deliver_new_session);
         }
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main
@@ -17483,6 +17481,34 @@ pub(crate) mod tests {
         listed.note(&state, false);
         assert!(listed.lists(&zoned, false), "a zone member keeps its row");
         assert!(listed.lists(&auto, false), "auto-connect keeps its row");
+    }
+
+    // covers: S151
+    #[test]
+    fn a_virtual_output_only_a_preset_holds_is_listed_after_a_restart() {
+        let mut state = MockBackend::new().snapshot();
+        let mut held = state.speaker("local:desk").unwrap().clone();
+        held.kind = ui_model::SpeakerKind::Virtual;
+        held.enabled = false;
+        held.auto_connect = false;
+        held.id = "local:cable".into();
+        let mut nobodys = held.clone();
+        nobodys.id = "local:other".into();
+        state.speakers = vec![held.clone(), nobodys.clone()];
+        state.presets = vec![ui_model::PresetItem {
+            id: "preset:1".into(),
+            name: "Evening".into(),
+            current: false,
+            members: vec![held.id.clone()],
+            master: None,
+        }];
+        let mut listed = ListedVirtual::default();
+        listed.note(&state, false);
+        assert!(listed.lists(&held, false), "a preset member keeps its row");
+        assert!(
+            !listed.lists(&nobodys, false),
+            "one nobody chose stays hidden"
+        );
     }
 
     /// Every opening of the flyout plays its rise, not only the first: the
