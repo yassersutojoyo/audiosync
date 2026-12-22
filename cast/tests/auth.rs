@@ -869,6 +869,7 @@ struct NewKey {
 /// Plays on Kitchen, whose address another key answers at from the next
 /// connection on, by the book's clock for 118 s already, and runs the session
 /// until that is settled.
+#[allow(clippy::result_large_err)]
 fn play_past_a_new_key(device: &FakeDevice, records: GroupRecords) -> NewKey {
     let old = KeyPin([3; 32]);
     let new = device_pin(wire_chain());
