@@ -419,6 +419,65 @@ fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
 
+// covers: C81, C104
+#[test]
+fn a_tv_that_fades_itself_up_while_it_loads_is_set_back_at_every_step() {
+    let mut player = Player::start(Behavior {
+        on_load: OnLoad::NeverPlay,
+        load_script: vec![OnLoad::Play],
+        ..Behavior::default()
+    });
+    let (log, commands) = (Arc::clone(&player.device.log), player.device.commands());
+    let tv = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        let count = |wanted: &str| {
+            let kinds = received(&log);
+            kinds.iter().filter(|(kind, _)| kind == wanted).count()
+        };
+        while count("LOAD") < 2 {
+            assert!(Instant::now() < until, "no second LOAD");
+            thread::sleep(Duration::from_millis(5));
+        }
+        thread::sleep(Duration::from_millis(300));
+        // It reads nothing from the first of these steps until a while after the
+        // second, which it so reports with the level sent back still on its way.
+        for command in [
+            Command::SetVolume(0.6, false),
+            report(0.6),
+            Command::Pause(Duration::from_millis(200)),
+            Command::SetVolume(0.8, false),
+            report(0.8),
+            Command::Pause(Duration::from_millis(200)),
+        ] {
+            let _ = commands.send(command);
+        }
+        thread::sleep(Duration::from_millis(800));
+        let set_back = count("SET_VOLUME");
+        let _ = commands.send(Command::SetVolume(1.0, false));
+        let _ = commands.send(report(1.0));
+        thread::sleep(Duration::from_millis(500));
+        let last_step_stays = count("SET_VOLUME") == set_back;
+        let playing = media_status("transport-2", 0, 2, "PLAYING", None);
+        let _ = commands.send(Command::Send(playing));
+        (set_back, last_step_stays)
+    });
+    let (seen, sent) = player.come_back(0.4, false, true);
+    let (set_back, last_step_stays) = tv.join().expect("the TV");
+    let shown: Vec<f64> = seen
+        .iter()
+        .filter_map(|event| match event {
+            SessionEvent::Volume(volume, _) if volume.level > 0.4 => Some(volume.level),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        set_back > 0 && !last_step_stays && shown.is_empty(),
+        "set back {set_back} times, plays at 1.0: {last_step_stays}, shown: {shown:?}, {sent:?}"
+    );
+    assert_eq!(player.plays_at(), (0.4, false));
+    player.stop();
+}
+
 // covers: C68, C81
 #[test]
 fn a_tv_back_louder_with_a_fixed_volume_shows_its_own_level() {

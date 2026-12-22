@@ -24,7 +24,7 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{AppSession, DeviceVolume, LostVolume, answers_volume};
+use crate::status::{AppSession, ControlType, DeviceVolume, LostVolume, answers_volume};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -1386,6 +1386,12 @@ impl CastSession {
                 if status.volume.has_level
                     && let Some(check) = self.relaunch_check
                 {
+                    if let RelaunchCheck::Settled { cap, .. } = check
+                        && answers_volume(cap, &status.volume)
+                    {
+                        // The device took the cap, whatever it has said since.
+                        self.relaunch_check = Some(RelaunchCheck::Settled { cap, sent: false });
+                    }
                     // Until its level is settled, a status says what the device
                     // came back with (C81).
                     let latest = self.client.status();
@@ -1399,8 +1405,10 @@ impl CastSession {
                     if let RelaunchCheck::Settled { cap, sent } = check
                         && !self.playing
                     {
-                        let louder =
-                            status.volume.level > cap && !answers_volume(cap, &status.volume);
+                        // A fixed volume takes no level (C68).
+                        let louder = status.volume.control_type != ControlType::Fixed
+                            && status.volume.level > cap
+                            && !answers_volume(cap, &status.volume);
                         if louder && !sent {
                             // Nobody turned it up: nothing has played yet.
                             self.in_force = Some((cap, false));
@@ -1603,11 +1611,18 @@ impl CastSession {
                         .is_some()
                 });
             let result = if self.client.resume(&self.app) {
+                // A relaunched app that has not played yet is held to its level
+                // until it does, which only a LOAD waits for (C81).
+                let held = self.relaunch_check.is_some();
+                let plays = |media: &MediaStatus| media.player_state == PlayerState::Playing;
                 match self.own_media(self.media_session_id) {
-                    Ok(media) if reload || media.is_empty() => self
-                        .load_until_playing()
-                        .map(|()| false)
-                        .map_err(SessionError::from),
+                    Ok(media)
+                        if reload || media.is_empty() || (held && !media.iter().any(plays)) =>
+                    {
+                        self.load_until_playing()
+                            .map(|()| false)
+                            .map_err(SessionError::from)
+                    }
                     Ok(media) => {
                         let rebuffering =
                             self.stall_since.is_some() || self.start_up_stall.is_some();
