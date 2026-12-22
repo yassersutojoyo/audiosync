@@ -2,7 +2,7 @@
 //! check that a download is an AppImage for this arch.
 
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::appcast::Arch;
 use super::version::Version;
@@ -17,6 +17,16 @@ pub fn appimage_path(appimage: Option<OsString>) -> Option<(PathBuf, String)> {
     }
     let name = path.file_name()?.to_str()?.to_owned();
     Some((path.parent()?.to_path_buf(), name))
+}
+
+/// The AppImage this copy updates, from the runtime's `APPIMAGE` and
+/// `APPDIR` and this program's own path.
+pub fn own_appimage(
+    appimage: Option<OsString>,
+    _appdir: Option<&Path>,
+    _exe: Option<&Path>,
+) -> Option<(PathBuf, String)> {
+    appimage_path(appimage)
 }
 
 /// Whether `bytes` is a 64-bit little-endian ELF for `arch` that carries
@@ -114,6 +124,28 @@ pub mod tests {
                 "{unusable:?}"
             );
         }
+    }
+
+    // covers: S424
+    #[test]
+    fn a_copy_started_from_another_apps_appimage_never_updates_that_file() {
+        let own = |mount: &str, exe: &str| {
+            own_appimage(
+                Some(OsString::from("/home/me/Apps/Some.AppImage")),
+                Some(Path::new(mount)),
+                Some(Path::new(exe)),
+            )
+        };
+        assert_eq!(
+            own(
+                "/tmp/.mount_AudioSAbc123",
+                "/tmp/.mount_AudioSAbc123/usr/bin/audiosync"
+            ),
+            Some((PathBuf::from("/home/me/Apps"), "Some.AppImage".to_owned()))
+        );
+        // The .deb's copy, started from the terminal of an editor's AppImage,
+        // which hands its variables down.
+        assert_eq!(own("/tmp/.mount_EditorXyz789", "/usr/bin/audiosync"), None);
     }
 
     // covers: S424

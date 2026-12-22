@@ -4,7 +4,7 @@
 //! move Windows to the software renderer instead of starting again forever.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::launch_at_login::BACKGROUND_FLAG;
@@ -113,6 +113,11 @@ pub fn after_loss<A: AsRef<std::ffi::OsStr>>(args: impl IntoIterator<Item = A>) 
         .any(|arg| arg.as_ref() == std::ffi::OsStr::new(AFTER_LOSS))
 }
 
+/// The program the new copy starts, from what the system calls this one.
+pub fn relaunch_exe(current_exe: PathBuf) -> PathBuf {
+    current_exe
+}
+
 /// The new copy's arguments: this launch's `args` (without the exe), less an
 /// earlier restart's markers and the background flag, which comes back when
 /// the main window was hidden, then the markers naming process `own`.
@@ -141,9 +146,10 @@ pub fn relaunch_args(
 mod tests {
     use super::{
         AFTER_LOSS, BACKGROUND_FLAG, FAKE_REPEAT_AFTER, MARKER, Outcome, after_loop_error,
-        after_loss, count_loss, fake_loss_after, relaunch_args,
+        after_loss, count_loss, fake_loss_after, relaunch_args, relaunch_exe,
     };
     use std::ffi::OsString;
+    use std::path::PathBuf;
     use std::time::Duration;
 
     #[test]
@@ -213,6 +219,18 @@ mod tests {
         assert!(after_loss(["audiosync.exe", AFTER_LOSS, MARKER, "7"]));
         assert!(!after_loss(["audiosync.exe"]));
         assert!(!after_loss([AFTER_LOSS]));
+    }
+
+    // Linux names a running program whose file a package upgrade replaced this
+    // way; the new version sits at the same path without the suffix.
+    #[test]
+    fn a_copy_whose_package_was_upgraded_starts_the_new_one_in_its_place() {
+        for current in ["/usr/bin/audiosync", "/usr/bin/audiosync (deleted)"] {
+            assert_eq!(
+                relaunch_exe(PathBuf::from(current)),
+                PathBuf::from("/usr/bin/audiosync")
+            );
+        }
     }
 
     #[test]

@@ -121,7 +121,8 @@ fi
 
 # scripts/install-linux.sh, on any host: a fake uname says Linux, fake
 # pgrep lists $FAKE_PIDS only when asked for this user's audiosync processes,
-# and HOME is a fresh folder per run.
+# fake getconf and ldd name $FAKE_GLIBC as the C library, and HOME is a fresh
+# folder per run.
 mkdir -p "$tmp/linuxbin"
 cat > "$tmp/linuxbin/uname" <<'EOF'
 #!/bin/bash
@@ -131,6 +132,15 @@ cat > "$tmp/linuxbin/pgrep" <<'EOF'
 #!/bin/bash
 [ "$*" = "-u $(id -u) -x audiosync" ] && [ -n "${FAKE_PIDS:-}" ] || exit 1
 printf '%s\n' $FAKE_PIDS
+EOF
+cat > "$tmp/linuxbin/getconf" <<'EOF'
+#!/bin/bash
+[ "${1:-}" = GNU_LIBC_VERSION ] || exit 1
+echo "glibc ${FAKE_GLIBC:-2.39}"
+EOF
+cat > "$tmp/linuxbin/ldd" <<'EOF'
+#!/bin/bash
+echo "ldd (GNU libc) ${FAKE_GLIBC:-2.39}"
 EOF
 if ! command -v sha256sum >/dev/null; then
   printf '#!/bin/bash\nshasum -a 256 "$@"\n' > "$tmp/linuxbin/sha256sum"
@@ -228,6 +238,9 @@ if [ -r "/proc/$$/environ" ]; then
 else
   echo "  SKIP  linux: running copies (no /proc here)"
 fi
+
+# The program needs glibc 2.39 (linux.yml's GLIBC_FLOOR); Ubuntu 22.04 has 2.35.
+FAKE_GLIBC=2.35 expect_linux_fail "linux: refuses a glibc older than 2.39" '2\.39' 0.9.0
 
 # A stand-in key and KEY_SINCE (no real key): a release from KEY_SINCE on without
 # SHA256SUMS.txt.sig is refused, an older one installs on its checksum.

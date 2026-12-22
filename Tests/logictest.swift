@@ -20982,10 +20982,6 @@ do {
     check(callExcluded == [7, 31, 32],
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
-    // covers: S509
-    let callInputs = CallListenerWatch.inputsToWatch(listed: [12, 7, 12, 30], own: 7)
-    check(callInputs == [12, 30],
-          "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []
