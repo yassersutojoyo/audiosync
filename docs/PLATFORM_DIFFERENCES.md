@@ -44,6 +44,13 @@ An app can take an output for itself alone. AudioSync keeps that speaker switche
 - **Mac:** the notice shows only when the output is taken before AudioSync starts playing to it. Taken in the middle of a stream, it counts as a speaker that stopped playing: it stays on and is tried again every 10 seconds, with no notice.
 - **Linux:** PipeWire shares an output between apps and never tells AudioSync that one holds it, so this notice doesn't come up. An output PipeWire can't open is tried again and gets the disconnected notice after 30 seconds.
 
+## A speaker that can't start with a preset
+
+When you choose a preset and a speaker it switches on turns out not to work, you get a notice on all three. Where it says so differs.
+
+- **Windows and Linux:** for the first 30 seconds the speaker is added to the preset's own notice, as its name followed by "(Couldn't start)". These still get a notice of their own: an AirPlay speaker that needs a password, a PIN, a code again or AirPlay 2, that didn't accept its pairing or that can't get its timing, and a Google Cast speaker another app took over or that didn't prove it's genuine.
+- **Mac:** every speaker that can't start gets a notice of its own. The preset's notice only names speakers that were left off from the start, such as one that isn't found.
+
 ## Now Playing
 
 - **Mac:** macOS doesn't let apps read its system-wide Now Playing info, so AudioSync talks to Spotify and Music directly, and macOS asks once whether AudioSync may control each of them. Every other player (YouTube in Safari or Chrome, for example) comes through the bundled mediaremote-adapter, which runs under the system's own `/usr/bin/perl`; it shows only the player macOS calls now playing, and only when Spotify and Music aren't playing. The card shows the transport buttons that player reports, so a YouTube video has Play/Pause but no Next. When the adapter is missing or fails, the card shows Spotify and Music only. These rules live in the Mac app, since Windows and Linux read every player from the system already.
