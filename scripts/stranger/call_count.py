@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The verdict on rows 12k and 12j of system_volume_proof.py, from the rows.txt files under the folders given.
+"""The verdict on rows 12k, 12j and 12-mic-first to 12-call-back-new-default of system_volume_proof.py, from the
+rows.txt files under the folders given.
 
   call_count.py DIR...
   call_count.py --self-test
@@ -10,6 +11,12 @@ every one played on A, the computer's own output, and each speaker lost no
 more music a call than A does without AudioSync. Lost is all the music over
 20 dB down, not the longest hole alone; dipped, over 6 dB down, is printed
 beside it, as is row 12j: apps that start as the capture thread stands still.
+
+It fails too when one call of the other rows was heard on R, one caller wasn't
+on the output it belongs on, too few were counted, or an app that only listens
+costs the music more than it should. A call or a change counts while R plays
+the music, or a caller there wouldn't show. Row 12-mic-first-late is a known
+rest: it is printed and never passes or fails.
 """
 
 import collections
@@ -24,6 +31,18 @@ KINDS = ("first", "later", "later-playing", "late-5s", "late-60s")
 CALLS = 90
 # Of the 6 s from when its sound is asked for; Chrome's connection takes up to half a second.
 PLAYED = 4000
+# The ways a caller could still reach R, and the calls (mic-first) or changes in calls each needs at least; a full run
+# has 96, 100, 150, 100 and 30.
+WAYS = {"mic-first": 60, "call-first-speaker": 50, "call-new-default": 90, "call-own-speakers": 50, "call-back-new-default": 20}
+WAY = re.compile(rf"^(ROW|CHANGE) row=12-({'|'.join(WAYS)}|mic-first-late|mic-only-first|mic-only-second)-(\d+) ")
+# In ms: how much of the music R plays beside a call that counts and beside a change that counts, and of a call's 4 s its
+# own output does.
+BESIDE_A_CALL, BESIDE_A_CHANGE, CALLER = 2000, 100, 2000
+# How soon the caller is on a new default output once the only speaker dropped, in ms; else before the next change.
+FOLLOWS = 1000
+# Sessions of an app that only listens: at most two holes of about 13 ms, which read 7 to 10, in the first minute. Music
+# that never came is no hole but counts as lost; recorded music ran up to 16 ms off the clock in 226 s.
+MICROPHONES, HOLES, HOLE_MS, LOST_MS = 5, 2, 20, 100
 
 
 def median(values):
@@ -31,6 +50,8 @@ def median(values):
 
 
 def share(values):
+    if not values:
+        return "none measured"
     return f"{sum(v > 0 for v in values)}/{len(values)}, median {median(values):.0f} ms, longest {max(values):.0f} ms"
 
 
@@ -38,8 +59,58 @@ def each(values):
     return sum(values) / len(values)
 
 
+def numbers(rows, key):
+    return [value for _, values in rows if (value := float(values[key])) == value]
+
+
+def ways(rows, changes):
+    """Prints what the ways a caller could still reach R came to; whether all hold, and what doesn't."""
+    passed, bad = True, []
+    for way, needed in WAYS.items():
+        calls, first = rows[way], way == "mic-first"
+        counts, beside, after = (calls, BESIDE_A_CALL, "a_call_from_ms") if first else (changes[way], BESIDE_A_CHANGE, "caller_after_ms")
+        counted = sum(float(values["r_played_ms"]) >= beside for _, values in counts)
+        limit = FOLLOWS if way == "call-back-new-default" else float("inf")
+        lost = [(where, values) for where, values in counts
+                if (float(values["a_call_ms"]) < CALLER if first else not float(values[after]) <= limit)]
+        heard = [(where, values) for where, values in calls if float(values["r_call_ms"]) > 0]
+        print(f"WAY {way}: {len(calls)} calls, {counted} of {len(counts)} {'calls' if first else 'changes'} counted, {needed} needed\n"
+              f"  heard on R {share(numbers(calls, 'r_call_ms'))}\n"
+              f"  caller not on the output it belongs on {len(lost)}/{len(counts)}, the last one there after "
+              f"{max(numbers(counts, after), default=float('nan')):.0f} ms\n"
+              f"  music lost on R as the call began {share(numbers(calls, 'start_lost_ms'))}"
+              + ("" if first else f"; at a change {share(numbers(counts, 'r_lost_ms'))}"))
+        passed &= counted >= needed and not heard and not lost
+        bad += [f"  {way}, {where}: R plays {values['r_call_ms']} ms of the call from {values['r_call_from_ms']} ms"
+                for where, values in heard]
+        bad += [f"  {way}, {where}, {values.get('what', 'first sound')}: the caller on its output after {values[after]} ms, R plays "
+                f"{values['r_call_ms']} ms of it" for where, values in counts
+                if (where, values) in lost or not first and float(values["r_call_ms"]) > 0]
+    late = rows["mic-first-late"]
+    counted = sum(float(values["r_played_ms"]) >= BESIDE_A_CALL for _, values in late)
+    print(f"KNOWN REST mic-first-late, neither a pass nor a fail: {counted} of {len(late)} calls counted\n"
+          f"  heard on R {share(numbers(late, 'r_call_ms'))}")
+    for which, most in (("first", HOLES), ("second", 0)):
+        opened = rows[f"mic-only-{which}"]
+        counted = [(where, values) for where, values in opened
+                   if min(float(values["a_played_ms"]), float(values["r_played_ms"])) >= 0.9 * float(values["measured_ms"])]
+        print(f"WAY mic-only, {which} microphone: {len(counted)} of {len(opened)} counted, {MICROPHONES} needed")
+        passed &= len(counted) >= MICROPHONES
+        for name in "ar":
+            holes, later, longest, lost = (numbers(counted, f"{name}_{key}")
+                                           for key in ("holes", "holes_later", "longest_ms", "lost_ms"))
+            print(f"  holes in the music on {name.upper()}: at most {max(holes, default=0):.0f} in the first minute, "
+                  f"{sum(later):.0f} later, longest {max(longest, default=0):.1f} ms; lost at most {max(lost, default=0):.0f} ms")
+            over = [where for (where, _), *found in zip(counted, holes, later, longest, lost)
+                    if found[0] > most or found[1] or found[2] > HOLE_MS or found[3] > LOST_MS]
+            passed &= not over
+            bad += [f"  mic-only, {which} microphone, {where}: the music on {name.upper()} loses more than it may" for where in over]
+    return passed, bad
+
+
 def main(folders):
     calls, stalls, unmeasured = collections.defaultdict(list), collections.defaultdict(list), []
+    rows, changes = collections.defaultdict(list), collections.defaultdict(list)
     for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             values = dict(part.split("=", 1) for part in line.split() if "=" in part)
@@ -47,6 +118,9 @@ def main(folders):
                 unmeasured.append(f"{path.parent.name}: {line[4:]}")
             elif STALL.match(line):
                 stalls[round(float(values["stalled_ms"]), -1) > 0].append(values)
+            elif found := WAY.match(line):
+                kept = rows if found[1] == "ROW" else changes
+                kept[found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
             elif found := ROW.match(line):
                 calls[found[1], found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
     passed, bad = True, []
@@ -78,6 +152,9 @@ def main(folders):
                 for where, values in ours
                 if float(values["r_call_ms"]) > 0 or float(values["a_call_ms"]) < PLAYED
                 or max(float(values["r_lost_ms"]), float(values["a_lost_ms"])) > usual]
+    held, broken = ways(rows, changes)
+    passed &= held
+    bad += broken
     if bad:
         print("\n".join(["Calls with AudioSync that broke a rule:", *bad]))
     for still, starts in sorted(stalls.items()):
@@ -94,21 +171,41 @@ def main(folders):
 def self_test():
     """One set of rows that passes and, per rule, one that breaks it alone."""
     def verdict(change=lambda kind, side, n: {}, calls=CALLS):
+        """`change` gives what differs in a row, or None for a row that isn't there."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
+                def row(start, kind, side, n, **values):
+                    if (differs := change(kind, side, n)) is not None:
+                        values |= differs
+                        out.write(f"{start} at=00:00:00.000Z " + " ".join(f"{key}={value}" for key, value in values.items()) + "\n")
+
                 for kind in KINDS:
                     for side in ("with", "without"):
                         for n in range(calls):
-                            values = {"at": "00:00:00.000Z", "a_call_ms": 5600, "a_lost_ms": 0, "a_dipped_ms": 0, "a_gap_ms": 0}
+                            values = {"a_call_ms": 5600, "a_lost_ms": 0, "a_dipped_ms": 0, "a_gap_ms": 0}
                             if side == "with":
                                 values |= {"r_call_ms": 0, "r_call_from_ms": "nan", "r_lost_ms": 0, "r_dipped_ms": 0, "r_gap_ms": 0}
-                            values |= change(kind, side, n)
-                            out.write(f"ROW row=12k-{kind}-{side}-audiosync-{n} system=windows verdict=REPORT "
-                                      + " ".join(f"{key}={value}" for key, value in values.items()) + "\n")
+                            row(f"ROW row=12k-{kind}-{side}-audiosync-{n}", kind, side, n, **values)
+                for way, needed in WAYS.items():
+                    for n in range(needed if way == "mic-first" else needed // 10):
+                        played = {"a_call_ms": 3900, "a_call_from_ms": 90, "r_played_ms": 3900} if way == "mic-first" else {}
+                        row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, **played)
+                    for n in range(0 if way == "mic-first" else needed):
+                        row(f"CHANGE row=12-{way}-{n // 10}", way, "change", n, what="default-to-C", caller_after_ms=200, r_call_ms=0,
+                            r_played_ms=1900, r_lost_ms=30)
+                for n in range(MICROPHONES):
+                    row(f"ROW row=12-mic-first-late-{n}", "mic-first-late", "call", n, r_call_ms=60, r_played_ms=3900)
+                    for which, holes in (("first", HOLES), ("second", 0)):
+                        row(f"ROW row=12-mic-only-{which}-{n}", "mic-only", which, n, measured_ms=1000, a_played_ms=1000, r_played_ms=1000,
+                            a_holes=0, a_holes_later=0, a_longest_ms=0, a_lost_ms=0,
+                            r_holes=holes, r_holes_later=0, r_longest_ms=10.2, r_lost_ms=20)
             return main([folder]) == 0
 
-    def once(kind, side, **values):
-        return lambda k, s, n: values if (k, s, n) == (kind, side, 7) else {}
+    def once(kind, side, nth=7, **values):
+        return lambda k, s, n: values if (k, s, n) == (kind, side, nth) else {}
+
+    def without(kind, *sides):
+        return lambda k, s, n: None if k == kind and s in sides else {}
 
     cases = [("all clean", verdict(), True),
              ("one call heard on R", verdict(once("late-60s", "with", r_call_ms=20)), False),
@@ -116,8 +213,27 @@ def self_test():
              ("a call never played without AudioSync", verdict(once("first", "without", a_call_ms=0)), False),
              ("music lost on R", verdict(once("later-playing", "with", r_lost_ms=10)), False),
              ("music lost on A", verdict(once("first", "with", a_lost_ms=30)), False),
-             ("as much lost without AudioSync", verdict(lambda k, s, n: {"a_lost_ms": 10} | ({"r_lost_ms": 10} if s == "with" else {})), True),
-             ("a call short", verdict(calls=CALLS - 1), False)]
+             ("as much lost without AudioSync",
+              verdict(lambda k, s, n: {"a_lost_ms": 10} | ({"r_lost_ms": 10} if s == "with" else {}) if k in KINDS else {}), True),
+             ("a call short", verdict(calls=CALLS - 1), False),
+             ("the known rest heard on R for longer", verdict(once("mic-first-late", "call", 2, r_call_ms=500)), True),
+             ("the known rest not measured", verdict(without("mic-first-late", "call")), True),
+             ("a caller late on a new default", verdict(once("call-new-default", "change", caller_after_ms=1500)), True),
+             ("a caller late once the only speaker dropped", verdict(once("call-back-new-default", "change", caller_after_ms=1500)), False),
+             ("a third hole for an app that only listens", verdict(once("mic-only", "first", 2, r_holes=HOLES + 1)), False),
+             ("a hole after the first minute", verdict(once("mic-only", "first", 2, r_holes_later=1)), False),
+             ("a long hole", verdict(once("mic-only", "first", 2, a_longest_ms=90)), False),
+             ("music that never came", verdict(once("mic-only", "second", 2, r_lost_ms=300)), False),
+             ("a hole for the second microphone", verdict(once("mic-only", "second", 2, r_holes=1)), False),
+             ("a microphone short", verdict(once("mic-only", "second", 2, r_played_ms=0)), False),
+             ("no app that only listens", verdict(without("mic-only", "first", "second")), False)]
+    for way in WAYS:
+        side = "call" if way == "mic-first" else "change"
+        cases += [(f"one call of {way} heard on R", verdict(once(way, "call", 1, r_call_ms=10)), False),
+                  (f"one caller of {way} never on its output",
+                   verdict(once(way, side, a_call_ms=0, a_call_from_ms="nan", caller_after_ms="nan")), False),
+                  (f"one of {way} with no music on R", verdict(once(way, side, r_played_ms=0)), False),
+                  (f"no {way}", verdict(without(way, "call", "change")), False)]
     wrong = [name for name, got, wanted in cases if got != wanted]
     print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
     return 1 if wrong else 0

@@ -12,9 +12,13 @@ name: System volume proof
 # with AudioSync and 96 without it, on that ref's build (v0.9.4: the released
 # installer, whose Skia archive the cache no longer holds): what of a call the
 # AirPlay receiver plays, and all the music each speaker loses. One more runner
-# starts apps as the capture thread stands still (row 12j). Row 12k needs
+# starts apps as the capture thread stands still (row 12j), and six more run the
+# ways a caller could still reach the receiver (rows 12-mic-first to
+# 12-call-back-new-default), two of them with VB-CABLE's second output as C:
+# with a second test card most runners are lost. Rows 12k and 12- need
 # real_apps. Leave new_rules off: the count job is the verdict (call_count.py).
-# With rows too, one runner measures those instead; 12k1,12j1 is one round of each.
+# With rows too, one runner measures those instead: 12k1,12j1 or 12-each is one round
+# of each, too few for the count to pass.
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
 #
@@ -212,14 +216,17 @@ jobs:
         # The AirPlay receiver is the second speaker. C, an output AudioSync doesn't play on, is
         # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
-        # A count has a runner to spare: 15 of its 16 give 90 calls of each kind.
+        # A count has a runner to spare: 15 of its 16 give 90 calls of each kind, and 2 of the 3 of 12-mic-first its 60.
         include: >-
-          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1}}]', inputs.rows) || inputs.hole_count && '[
+          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
           {"rows":"12k","take":1,"cards":1},{"rows":"12k","take":2,"cards":1},{"rows":"12k","take":3,"cards":1},{"rows":"12k","take":4,"cards":1},
           {"rows":"12k","take":5,"cards":1},{"rows":"12k","take":6,"cards":1},{"rows":"12k","take":7,"cards":1},{"rows":"12k","take":8,"cards":1},
           {"rows":"12k","take":9,"cards":1},{"rows":"12k","take":10,"cards":1},{"rows":"12k","take":11,"cards":1},{"rows":"12k","take":12,"cards":1},
           {"rows":"12k","take":13,"cards":1},{"rows":"12k","take":14,"cards":1},{"rows":"12k","take":15,"cards":1},{"rows":"12k","take":16,"cards":1},
-          {"rows":"12j","take":1,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          {"rows":"12j","take":1,"cards":1},{"rows":"12-mic-first","take":1,"cards":1},{"rows":"12-mic-first","take":2,"cards":1},
+          {"rows":"12-mic-first","take":3,"cards":1},{"rows":"12-mic-only,12-mic-first-late","take":1,"cards":1,"cable":true},
+          {"rows":"12-call-first-speaker,12-call-own-speakers","take":1,"cards":1},
+          {"rows":"12-call-new-default,12-call-back-new-default","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[

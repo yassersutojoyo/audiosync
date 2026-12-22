@@ -29,7 +29,10 @@ microphone and an equalizer as the default output. Row 14, Windows only: A turne
 output and back while it is captured; row 14a with one or two apps as the source. Rows 12k and 12j,
 Windows with REAL_APPS only, are counted by call_count.py: 12k what of each call the receiver plays and all the
 music each speaker loses, with AudioSync and without it; 12j an app that starts in a call as AudioSync's capture
-thread stands still. 12k1 and 12j1 are one session of each. Without --new-rules a row only
+thread stands still. 12k1 and 12j1 are one session of each. The rows 12-mic-first to 12-call-back-new-default, also
+counted there, are the ways a caller could still reach the receiver: an app that opens its microphone before any
+sound of its own, one that never plays, and an output or a speaker changed during the call; 12-each is one session
+of every one. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -94,6 +97,18 @@ ROUND_TRIPS = 5
 # The player is mpv (its path in MPV) and the call one in Chrome, in place of this script's stand-ins.
 REAL_APPS = os.environ.get("REAL_APPS") == "true"
 now = time.perf_counter
+# An app counts as out of its call 3 s after AudioSync last saw its microphone open, which it looks at every 0.5 s.
+MUTED_AT_MOST = 2.4
+
+
+def until(seconds, step):
+    """Whether `step` came to hold within so many seconds."""
+    end = now() + seconds
+    while now() < end:
+        if step():
+            return True
+        time.sleep(0.02)
+    return False
 
 
 def clock():
@@ -154,10 +169,12 @@ class Recording:
     def second(self, start, end):
         return [db for at, db in list(self.seconds) if start <= at < end]
 
-    def call_heard(self, start, end):
-        """When the call was heard: a lone block is a click in the music, which holds every frequency."""
+    def call_heard(self, start, end, lone=False):
+        """When the call was heard: a lone block is a click in the music, which holds every frequency, unless `lone` blocks
+        count too."""
         found = [(at, call > CALL_HEARD) for at, _, call in list(self.tones) if start <= at < end]
-        return [at for i, (at, on) in enumerate(found) if on and any(near for _, near in found[max(0, i - 1):i] + found[i + 1:i + 2])]
+        return [at for i, (at, on) in enumerate(found)
+                if on and (lone or any(near for _, near in found[max(0, i - 1):i] + found[i + 1:i + 2]))]
 
     def call_level(self, start, end):
         return statistics.median([call for at, _, call in list(self.tones) if start <= at < end] or [SILENT])
@@ -177,6 +194,22 @@ class Recording:
         # The receiver's come in bursts on a busy runner: what came up to 0.4 s after the end is late, not lost.
         missing = min(1000 * (end + late - start) - 10 * len(self.music(start, end + late)) for late in (0, 0.1, 0.2, 0.3, 0.4))
         return 10 * sum(music < steady - under for music in levels) + (round(missing) if missing > 50 else 0)
+
+    def music_played(self, start, end):
+        """The music loud enough that the call beside it would count as heard, in ms."""
+        return 10 * sum(music > CALL_HEARD for music in self.music(start, end))
+
+    def holes(self, start, end, steady):
+        """Each hole in the music as (when, the ms of music it took): a change of what is captured, 5 ms out and 5 ms in with
+        3 ms between, takes 7 to 10."""
+        found, begun, gone = [], None, 0.0
+        for at, music in [*((at, music) for at, music, _ in list(self.tones) if start <= at < end), (end, steady)]:
+            if music < steady - 1:
+                begun, gone = begun or at, gone + 10 * (1 - 10 ** ((music - steady) / 20))
+            elif begun:
+                found += [(begun, gone)] if gone >= 5 else []
+                begun, gone = None, 0.0
+        return found
 
     def gap_start(self, start, end, steady):
         """When the music first fell over 20 dB under its steady level."""
@@ -310,7 +343,7 @@ def call_wave():
 
 CALL_PAGE = """<!doctype html><title>Call</title><audio id=far></audio><script>
 const say = text => fetch('/said', {method: 'POST', body: text});
-const context = new AudioContext();
+let context = location.hash === '#silent' ? null : new AudioContext();
 let mic = null, meter = null, far = null;
 const gathered = pc => new Promise(done => {
   const check = () => pc.iceGatheringState === 'complete' && done();
@@ -320,6 +353,7 @@ const gathered = pc => new Promise(done => {
 async function act(word) {
   if (word === 'mic on' && !mic) {
     mic = await navigator.mediaDevices.getUserMedia({audio: true});
+    if (!context) return say('mic open');
     const analyser = context.createAnalyser(), samples = new Float32Array(analyser.fftSize);
     context.createMediaStreamSource(mic).connect(analyser);
     say('mic open');
@@ -352,19 +386,29 @@ async function act(word) {
     await one.setRemoteDescription(two.localDescription);
     far = {one, two, tone};
     say('tone open');
+  } else if (word === 'first sound' && !far) {
+    // The page's first sound at all, at its full level from the first frame.
+    context = new AudioContext();
+    const tone = context.createOscillator(), gain = context.createGain();
+    tone.frequency.value = CALL_HZ;
+    gain.gain.value = TONE_PEAK;
+    tone.connect(gain).connect(context.destination);
+    tone.start();
+    far = {tone};
+    say('tone open');
   } else if (word.startsWith('pitch ') && far) {
     far.tone.frequency.value = Number(word.slice(6));
   } else if (word === 'tone off' && far) {
     far.tone.stop();
-    far.one.close();
-    far.two.close();
+    far.one?.close();
+    far.two?.close();
     document.getElementById('far').srcObject = null;
     far = null;
     say('tone closed');
   }
 }
 (async () => {
-  await context.resume();
+  await context?.resume();
   say('ready');
   for (;;) {
     const word = await (await fetch('/word')).text();
@@ -374,9 +418,10 @@ async function act(word) {
 </script>""".replace("CALL_HZ", str(CALL_HZ)).replace("TONE_PEAK", str(TONE_PEAK))
 
 
-def real_call_app():
+def real_call_app(silent):
     """A call in Chrome, its microphone at the default settings, switched by the stand-in's words on standard input
-    and printing its lines; the page fetches the words from a server on loopback."""
+    and printing its lines; the page fetches the words from a server on loopback. A `silent` one opens no output
+    before its first sound."""
     words = queue.Queue()
 
     class Page(http.server.BaseHTTPRequestHandler):
@@ -410,7 +455,7 @@ def real_call_app():
                                 "--no-default-browser-check", "--use-fake-ui-for-media-stream",
                                 "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling",
                                 "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
-                                f"--app=http://127.0.0.1:{server.server_port}/"],
+                                f"--app=http://127.0.0.1:{server.server_port}/{'#silent' if silent else ''}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     for word in map(str.strip, sys.stdin):
         words.put(word)
@@ -494,10 +539,9 @@ class Host:
     def start_receiver(self):
         if not self.options.receiver:
             return
-        log = open(os.path.join(self.options.work, f"receiver-{self.options.rows}.log"), "wb")
-        receiver = subprocess.Popen(self.options.receiver, shell=True, stdout=subprocess.PIPE, stderr=log)
-        self.recordings["R"] = Recording("R")
-        threading.Thread(target=record_pipe, args=(self.recordings["R"], receiver.stdout, 44100, "h"),
+        log = open(os.path.join(self.options.work, f"receiver-{self.options.rows}.log"), "ab")
+        self.receiver = subprocess.Popen(self.options.receiver, shell=True, stdout=subprocess.PIPE, stderr=log)
+        threading.Thread(target=record_pipe, args=(self.recordings.setdefault("R", Recording("R")), self.receiver.stdout, 44100, "h"),
                          daemon=True).start()
 
     def played(self, name, seconds=2.0):
@@ -526,9 +570,9 @@ class Host:
     def call_python(self):
         return sys.executable
 
-    def open_call_app(self):
+    def open_call_app(self, silent=False):
         self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper",
-                                          "realcall" if REAL_APPS else "call", self.ids.get("B", "")],
+                                          ("realcall-silent" if silent else "realcall") if REAL_APPS else "call", self.ids.get("B", "")],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         # What the call app says, kept with when it came, so a row can tell when its microphone heard sound.
         self.call_said = said = []
@@ -624,6 +668,11 @@ class Host:
     def speaker(self, name):
         speakers = (self.state() or {}).get("speakers", [])
         return next((s for s in speakers if name in s["name"] and s.get("available")), None)
+
+    def turn(self, part, on):
+        """The switch of the speaker with this in its name or its ID, moved as a paired phone moves it."""
+        speaker = next(s for s in self.state()["speakers"] if part in s["name"] or part in s["id"])
+        self.remote.call("POST", "/api/speakers/" + urllib.parse.quote(speaker["id"], safe=""), {"on": on})
 
     def quit(self):
         """Streaming off first, so every restore record is settled."""
@@ -1050,8 +1099,8 @@ def make_windows():
 
         if kind == "call":
             run_call_app(mic=call_mic, tone=call_tone)
-        if kind == "realcall":
-            real_call_app()
+        if kind.startswith("realcall"):
+            real_call_app(kind.endswith("silent"))
         if kind == "relay":
             relay(sink, app)
         if kind == "middle":
@@ -1158,18 +1207,23 @@ def make_windows():
             self.play_again()
 
         def start_recorders(self):
-            if not self.recorders:
-                self.recorders = [(name, start_recorder(self.recordings[name], sink))
-                                  for name, sink in self.ids.items()]
+            self.recorders += [(name, start_recorder(self.recordings[name], sink)) for name, sink in self.ids.items()
+                               if name not in dict(self.recorders)]
 
         def record(self, recording, sink):
             return start_recorder(recording, sink)
 
-        def stop_recorders(self):
-            for _, process in self.recorders:
-                process.kill()
-                process.wait(10)
-            self.recorders = []
+        def stop_recorders(self, names="ABC"):
+            for name, process in self.recorders:
+                if name in names:
+                    process.kill()
+                    process.wait(10)
+            self.recorders = [(name, process) for name, process in self.recorders if name not in names]
+
+        def drop_receiver(self):
+            """The receiver ends in the middle of the stream. Its container stays, whose processes this machine sees as its own."""
+            subprocess.run(["taskkill", "/IM", "stranger_rx.exe", "/F"], capture_output=True, check=True, timeout=30)
+            self.receiver.wait(20)
 
         def play_again(self, wanted="play"):
             if REAL_APPS and (not self.player or self.player.poll() is not None):
@@ -1626,10 +1680,11 @@ class Proof:
         """The speakers that aren't the default output."""
         return [name.lower() for name in self.names if name != "A"]
 
-    def set_up(self, volume, mute=False, master=100, row=100):
+    def set_up(self, volume, mute=False, master=100, row=100, own=True):
+        """`own` is whether the computer's own output is on in AudioSync."""
         host = self.host
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": master,
-                    "outputs": {host.ids[n]: {"enabled": True, "volume": row, "delay_ms": 0} for n in "AB" if n in host.ids}})
+                    "outputs": {host.ids[n]: {"enabled": own, "volume": row, "delay_ms": 0} for n in "AB" if n in host.ids}})
         host.start_recorders()
         for name, level in (("A", volume), ("B", 1.0), ("C", 0.4)):
             if name not in host.ids:
@@ -2070,14 +2125,14 @@ class Proof:
     def comes_back_at_20(self):
         self.comes_back(0.2)
 
-    def start_for_a_call(self, prepare=lambda: None):
+    def start_for_a_call(self, prepare=lambda: None, own=True, silent=False):
         """AudioSync streaming the whole system, the call app open with nothing on, and each speaker's music level."""
         host = self.host
         self.round += 1
-        self.set_up(0.7)
+        self.set_up(0.7, own=own)
         prepare()
         host.launch()
-        host.open_call_app()
+        host.open_call_app(silent)
         time.sleep(3)
         return {name: statistics.median(host.recordings[name].music(now() - 2, now()) or [SILENT]) for name in self.names}
 
@@ -2437,6 +2492,222 @@ class Proof:
 
     def calls_without_audiosync(self):
         self.counted_calls(False, *CALL_KINDS)
+
+    def routes_told(self):
+        """The app's log lines on what is captured, on the call, on the default output and on the receiver."""
+        words = (" whole system: ", " call: ", " app output: ", " default output: ", f'AirPlay speaker "{RECEIVER}"')
+        with open(self.host.log, encoding="utf-8", errors="replace") as log:
+            return [line[:300].rstrip() for line in log if any(word in line for word in words)]
+
+    def tell_routes(self, said):
+        print("app log: " + "\napp log: ".join(self.routes_told()[said:]), flush=True)
+
+    def begin_call(self):
+        """Into a call whose sound goes on without a pause until `end_call`."""
+        host, self.changes = self.host, []
+        began, at, said = now(), clock(), len(self.routes_told())
+        self.ongoing = began, said, {"at": at, "mic_ms": self.in_a_call()}
+        host.tell_call("tone on")
+        time.sleep(3)
+
+    def in_a_call(self):
+        opened = self.host.open_mic()
+        if math.isnan(opened):
+            raise RuntimeError("the call's microphone did not open within 30 s")
+        return opened
+
+    def changed(self, what="", output="A"):
+        """What is about to change in the call and the output the caller belongs on from then; with nothing, the last
+        change ends here."""
+        if self.changes:
+            self.changes[-1][-1] = min(self.changes[-1][-1], now())
+        if what:
+            self.changes.append([now(), clock(), what, output, math.inf])
+
+    def end_call(self, kind, steady, closed=math.inf, **steps):
+        """Hangs up: a line for each change up to the next one, the call's row, and what AudioSync's log says of it."""
+        host, receiver, row = self.host, self.host.recordings["R"], f"12-{kind}-{self.round}"
+        self.changed()
+        host.tell_call("tone off")
+        host.tell_call("mic off")
+        time.sleep(3)
+        began, said, told = self.ongoing
+        end = min(closed, now() - 0.5)
+        for n, (at, when, what, output, following) in enumerate(self.changes, 1):
+            following = min(following, closed)
+            caller = host.recordings[output].call_heard(at, following)
+            self.line(f"CHANGE row={row} n={n} what={what} at={when} caller_on={output} "
+                      f"caller_after_ms={1000 * (caller[0] - at) if caller else math.nan:.0f} caller_ms={10 * len(caller)} "
+                      f"r_call_ms={10 * len(receiver.call_heard(at, following))} r_played_ms={receiver.music_played(at, following)} "
+                      f"r_lost_ms={receiver.music_lost(at, following, steady)} r_gap_ms={receiver.music_gap(at, following, steady)}")
+        heard, first = receiver.call_heard(began, end), self.changes[0][0] if self.changes else end
+        # The receiver isn't on yet as some of these calls begin.
+        on = receiver.music_played(began - 1, began) > 0
+        steps = told | steps | {
+            "changes": len(self.changes), "r_music": steady, "r_call_ms": 10 * len(heard),
+            "r_call_from_ms": 1000 * (heard[0] - began) if heard else math.nan,
+            "start_lost_ms": receiver.music_lost(began, first, steady) if on else math.nan,
+            "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
+        self.row(row, [("r_call_not_heard", not heard)], **steps)
+        self.tell_routes(said)
+
+    def first_sound(self, kind, silent_for):
+        """A call in an app that made no sound before in this run of AudioSync: its microphone, then its first sound
+        `silent_for` seconds later. Of that every block counts, a lone one too."""
+        host, receiver = self.host, self.host.recordings["R"]
+        steady = self.start_for_a_call(lambda: host.stop_recorders("C"), silent=True)["R"]
+        began, at, said = now(), clock(), len(self.routes_told())
+        opened = self.in_a_call()
+        time.sleep(silent_for)
+        sounds = now()
+        host.tell_call("first sound")
+        time.sleep(4)
+        closed = now()
+        host.tell_call("tone off")
+        host.tell_call("mic off")
+        time.sleep(3)
+        end = now() - 0.5
+        caller, heard = host.recordings["A"].call_heard(sounds, closed), receiver.call_heard(sounds, end, lone=True)
+        self.row(f"12-{kind}-{self.round}", [("r_call_not_heard", not heard)], at=at, mic_ms=opened, a_call_ms=10 * len(caller),
+                 a_call_from_ms=1000 * (caller[0] - sounds) if caller else math.nan, r_music=steady, r_call_ms=10 * len(heard),
+                 r_call_from_ms=1000 * (heard[0] - sounds) if heard else math.nan, r_played_ms=receiver.music_played(sounds, closed),
+                 start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady))
+        self.tell_routes(said)
+
+    def microphone_first(self):
+        self.first_sound("mic-first", 1)
+
+    def microphone_first_late(self):
+        self.first_sound("mic-first-late", 70)
+
+    def microphone_alone(self):
+        """An app that only listens, for 90 s and then again for 20 s, and each hole in the music meanwhile. C's recorder runs
+        throughout: an app on the cable's other output keeps the default on A, so its own move makes no hole."""
+        host = self.host
+        if "C" not in host.ids:
+            raise RuntimeError("this row needs the cable's 16-channel output as C")
+        steady = self.start_for_a_call(silent=True)
+        for which, seconds in (("first", 90), ("second", 20)):
+            began, at, said = now(), clock(), len(self.routes_told())
+            steps = {"at": at, "mic_ms": self.in_a_call()}
+            # AudioSync counts it as a call for 60 s and looks again every 3 s.
+            minute = now() + 65
+            time.sleep(seconds)
+            host.tell_call("mic off")
+            time.sleep(8)
+            end = now() - 0.5
+            for name, level in steady.items():
+                recording, key = host.recordings[name], name.lower()
+                holes = recording.holes(began, end, level)
+                steps |= {f"{key}_holes": sum(when < minute for when, _ in holes),
+                          f"{key}_holes_later": sum(when >= minute for when, _ in holes),
+                          f"{key}_longest_ms": max((ms for _, ms in holes), default=0.0),
+                          f"{key}_lost_ms": recording.music_lost(began, end, level),
+                          f"{key}_played_ms": recording.music_played(began, end)}
+            self.row(f"12-mic-only-{which}-{self.round}", [], **steps, measured_ms=1000 * (end - began))
+            self.tell_routes(said)
+
+    def call_as_the_first_speaker_comes_on(self):
+        """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
+        runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
+        caller's is muted for that move, too briefly for the app to count as out of its call; open again, it takes the
+        default back."""
+        host, a = self.host, self.host.ids["A"]
+        steady = self.start_for_a_call(lambda: host.stop_recorders("C"), own=False)["R"]
+        host.turn(RECEIVER, False)
+        time.sleep(2)
+        self.begin_call()
+        closed = math.inf
+        for _ in range(5):
+            # With no speaker on, the computer plays by itself and its output is captured.
+            host.stream(True)
+            time.sleep(1)
+            host.turn(RECEIVER, True)
+            muted = now()
+            host.tell_call("mic off")
+            moved = until(MUTED_AT_MOST - 0.5, lambda: host.default() != a)
+            if moved:
+                self.changed("first-speaker-heard")
+                time.sleep(min(0.5, max(0, muted + MUTED_AT_MOST - 0.3 - now())))
+            self.in_a_call()
+            if now() - muted > MUTED_AT_MOST:
+                closed = muted + MUTED_AT_MOST
+                break
+            if moved and until(4, lambda: host.default() == a):
+                self.changed("microphone-open-again")
+            time.sleep(2)
+            self.changed()
+            host.turn(RECEIVER, False)
+            time.sleep(0.5)
+        self.end_call("call-first-speaker", steady, closed)
+
+    def call_as_the_computers_own_output_is_ticked(self):
+        """The computer's own output switched on in a call while it still plays by itself, as the receiver starts, and off
+        again. Later it would start no copy here: the default stays on it through a call on this runner."""
+        host = self.host
+        steady = self.start_for_a_call(lambda: host.stop_recorders("C"), own=False)["R"]
+        host.turn(RECEIVER, False)
+        time.sleep(2)
+        self.begin_call()
+
+        def plays():
+            return sum(line.endswith(": playing") for line in self.routes_told())
+
+        for _ in range(5):
+            host.stream(True)
+            time.sleep(1)
+            before = plays()
+            host.turn(RECEIVER, True)
+            if not until(10, lambda: plays() > before):
+                raise RuntimeError("the receiver did not play within 10 s")
+            for what, on in (("own-output-on", True), ("own-output-off", False)):
+                self.changed(what)
+                host.turn(host.ids["A"], on)
+                time.sleep(2)
+            self.changed()
+            host.turn(RECEIVER, False)
+            time.sleep(0.5)
+        self.end_call("call-own-speakers", steady)
+
+    def call_through_new_defaults(self):
+        """The default output changed ten times under a call that follows it, 2 s apart."""
+        host = self.host
+        steady = self.start_for_a_call(lambda: host.set_volume(host.ids["C"], 0.7))["R"]
+        self.begin_call()
+        for name in "CA" * 5:
+            self.changed(f"default-to-{name}", name)
+            host.set_default(host.ids[name])
+            time.sleep(2)
+        self.end_call("call-new-default", steady)
+
+    def call_after_the_only_speaker_dropped(self):
+        """A call AudioSync sent to the computer's output, the only speaker dropping out of it, then another default
+        output; the speaker comes back, and the default changes twice more."""
+        host, receiver = self.host, self.host.recordings["R"]
+        steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_volume(host.ids["C"], 0.7)), own=False)["R"]
+        self.begin_call()
+        # Only now: before the call its recorder would keep the default off the cable, and the call would be sent nowhere.
+        host.start_recorders()
+        time.sleep(4)
+        if host.default() != host.ids["A"]:
+            raise RuntimeError("the default output is not the computer's own during the call")
+        self.changed("only-speaker-dropped")
+        host.drop_receiver()
+        time.sleep(3)
+        self.changed("default-to-C-with-no-speaker", "C")
+        host.set_default(host.ids["C"])
+        time.sleep(3)
+        started = now()
+        host.start_receiver()
+        if not until(60, lambda: receiver.music_played(now() - 1, now()) >= 500):
+            raise RuntimeError("the receiver did not play again within 60 s")
+        back = 1000 * (now() - started)
+        time.sleep(3)
+        for name in "AC":
+            self.changed(f"default-to-{name}", name)
+            host.set_default(host.ids[name])
+            time.sleep(2)
+        self.end_call("call-back-new-default", steady, receiver_back_ms=back)
 
     def apps_after_a_stall(self):
         """Apps that start in a call, which has AudioSync capture each app by a stream of its own, as the capture thread
@@ -3070,6 +3341,12 @@ class Proof:
         if self.only_receiver:
             self.names = ["R"]
         counted = [[self.calls_from_the_start], [self.call_sound_5_s_late], [self.call_sound_60_s_late], [self.calls_without_audiosync]]
+        # The ways a caller could still reach the receiver, and how many sessions of each a full count has.
+        ways = {"12-mic-first": (32, self.microphone_first), "12-mic-first-late": (8, self.microphone_first_late),
+                "12-mic-only": (6, self.microphone_alone), "12-call-first-speaker": (10, self.call_as_the_first_speaker_comes_on),
+                "12-call-own-speakers": (10, self.call_as_the_computers_own_output_is_ticked),
+                "12-call-new-default": (15, self.call_through_new_defaults),
+                "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped)}
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
@@ -3096,6 +3373,8 @@ class Proof:
                  "12k1": counted,
                  "12j": [[self.apps_after_a_stall]] * 12,
                  "12j1": [[self.apps_after_a_stall]],
+                 **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
+                 "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
