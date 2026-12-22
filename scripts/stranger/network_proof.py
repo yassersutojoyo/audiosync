@@ -411,6 +411,8 @@ def run(work, binaries, row):
             start = since[receiver.kind]
             seconds = rig.wait_heard(receiver, start, TOLD_S if action == "nothing" else 0.0)
             loud = receiver.loud(start)
+            if seconds is not None and action == "his click":
+                seconds = max(seconds, loud[0][0] - start)
             after = rig.levels()[receiver.kind]
             now = rig.row_of(receiver) or {}
             had = before.get(receiver.kind, (None, None))

@@ -203,6 +203,8 @@ pub struct Behavior {
     pub away_after: Option<(usize, Duration)>,
     /// The `Server` header of every answer.
     pub server: Option<String>,
+    /// The body of every GET_PARAMETER answer, read per request.
+    pub volume_answer: Option<String>,
 }
 
 impl Default for Behavior {
@@ -225,6 +227,7 @@ impl Default for Behavior {
             dies_on: None,
             away_after: None,
             server: None,
+            volume_answer: None,
         }
     }
 }
@@ -612,6 +615,9 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
                         shared.deaths.fetch_add(1, Ordering::SeqCst);
                         let _ = stream.shutdown(std::net::Shutdown::Both);
                         return closed(&shared);
+                    }
+                    if let Some(answer) = lock(&shared.behavior).volume_answer.clone() {
+                        fake.volume_answer = answer;
                     }
                     let info = lock(&shared.behavior).info.clone();
                     let answer = match info {

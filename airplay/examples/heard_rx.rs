@@ -85,6 +85,7 @@ fn main() {
                 }
                 if let Some(set) = volume_of(&request) {
                     volume = set;
+                    receiver.behavior().volume_answer = Some(format!("volume: {set:.6}\r\n"));
                     println!("volume {} {volume}", unix_ms());
                 }
             }
