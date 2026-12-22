@@ -501,9 +501,7 @@ enum Stage {
     },
     /// Ended; a cut-off sweep plays out on the speaker heard before the
     /// others are heard again.
-    Settling {
-        until_ns: u64,
-    },
+    Settling,
     Over,
 }
 
@@ -551,9 +549,9 @@ pub struct AllRun {
     /// The input of the first recording, or the sheet's for a Measure
     /// Again: every later recording needs it (S232).
     first_microphone: Option<MicrophoneId>,
-    /// Every speaker on the last sweep's path has played it by then, so
-    /// none of them may be heard again before.
-    clear_ns: u64,
+    /// The last sweep's row and when it entered that speaker's path, at
+    /// the latest.
+    last_sweep: Option<(usize, u64)>,
     progress: Progress,
     /// A change seen while the estimate ran, applied once it is back.
     pending_end: Option<EndReason>,
@@ -847,7 +845,7 @@ impl AllRun {
             source: lineup.source.clone(),
             hold_backs_ms,
             first_microphone,
-            clear_ns: 0,
+            last_sweep: None,
             progress: Progress::Preparing,
             pending_end: None,
             finished: None,
@@ -924,8 +922,9 @@ impl AllRun {
     fn advance(&mut self, rig: &mut dyn AllRig, now_ns: u64) {
         match &self.stage {
             Stage::Over => return,
-            Stage::Settling { until_ns } => {
-                if rig.lineup().session != Some(self.session) || now_ns >= *until_ns {
+            Stage::Settling => {
+                let lineup = rig.lineup();
+                if lineup.session != Some(self.session) || now_ns >= self.clear_ns(&lineup) {
                     self.give_back(rig);
                 }
                 return;
@@ -958,7 +957,7 @@ impl AllRun {
                 if mic.first_frame_ns().is_some() && now_ns >= since_ns + ns(WARM_UP_S) {
                     self.tap.play();
                     // Until it starts, the latest it may start counts.
-                    self.clear_ns = now_ns + ns(SIGNAL_WAIT_S) + self.played_out_ns(step.row);
+                    self.last_sweep = Some((step.row, now_ns + ns(SIGNAL_WAIT_S)));
                     self.stage = Stage::Playing {
                         step,
                         mic,
@@ -990,7 +989,7 @@ impl AllRun {
                         };
                         return self.fail(rig, Failure::NoMicrophone, now_ns);
                     };
-                    self.clear_ns = played + self.played_out_ns(step.row);
+                    self.last_sweep = Some((step.row, played));
                     let seconds = step.window_frames as f64 / f64::from(self.rate);
                     self.stage = Stage::Recording {
                         step,
@@ -1117,13 +1116,12 @@ impl AllRun {
     }
 
     fn next_step(&mut self, rig: &mut dyn AllRig, now_ns: u64) {
+        let clear_ns = self.clear_ns(&rig.lineup());
         match self.run.as_ref().and_then(Run::step) {
             // A speaker on the last sweep's path that plays it later than
             // the one measured would play it into this recording.
-            Some(_) if now_ns < self.clear_ns => {
-                self.stage = Stage::Quiet {
-                    until_ns: self.clear_ns,
-                };
+            Some(_) if now_ns < clear_ns => {
+                self.stage = Stage::Quiet { until_ns: clear_ns };
             }
             Some(step) => self.begin(rig, step, now_ns),
             None => self.end(rig, None, None, now_ns),
@@ -1244,32 +1242,36 @@ impl AllRun {
             });
         }
         self.finished = Some(Finished { sheet, failure });
-        let same_session = rig.lineup().session == Some(self.session);
+        let lineup = rig.lineup();
+        let same_session = lineup.session == Some(self.session);
         if sweeping.is_some() {
             self.tap.fade_out_signal();
         }
-        if same_session && now_ns < self.clear_ns {
-            self.stage = Stage::Settling {
-                until_ns: self.clear_ns,
-            };
+        if same_session && now_ns < self.clear_ns(&lineup) {
+            self.stage = Stage::Settling;
         } else {
             self.give_back(rig);
         }
     }
 
-    /// How long after a sweep enters row `row`'s path every speaker on that
-    /// path has played it: the AirPlay speakers share one feed, each after
-    /// its own delay, and the local outputs share the ring.
-    fn played_out_ns(&self, row: usize) -> u64 {
+    /// When every speaker on the last sweep's path has played it, one
+    /// switched on since included, so any of them may be heard again: the
+    /// AirPlay speakers share one feed, each after its own delay, and the
+    /// local outputs share the ring.
+    fn clear_ns(&self, lineup: &Lineup) -> u64 {
+        let Some((row, sent_ns)) = self.last_sweep else {
+            return 0;
+        };
         let route = self.members[row].route();
         let latency_ms = self
             .members
             .iter()
             .chain(&self.silenced)
+            .chain(&lineup.members)
             .filter(|member| member.route() == route)
             .map(|member| member.latency_ms)
             .fold(0.0, f64::max);
-        ns(latency_ms / 1000.0 + SIGNAL_SECONDS)
+        sent_ns + ns(latency_ms / 1000.0 + SIGNAL_SECONDS)
     }
 
     /// Every speaker heard again, the music fading back in and the signal
