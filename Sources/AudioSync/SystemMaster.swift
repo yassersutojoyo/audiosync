@@ -617,10 +617,11 @@ final class SystemMaster {
             wrote = write(mute: true, device)
         } else {
             if source == .mute, level == 0, asc_master_unmute_keeps(now.position * 100, true) { heard(now.position * 100) }
-            if now.muted, level > 0 { wrote = write(mute: false, device) }
             let levels = channelLevels(level / 100)
             asked = levels.reduce(0, +) / Double(max(1, levels.count))
+            // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
             if write(levels, device) { wrote = true } else { asked = nil }
+            if wrote, now.muted, level > 0 { _ = write(mute: false, device) }
         }
         // A press of mute is no move that ends the held silence.
         wroteByUser(now, endsHold: wrote && (level > 0 || source != .mute))
