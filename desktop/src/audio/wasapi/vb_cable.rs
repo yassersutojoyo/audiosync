@@ -139,7 +139,9 @@ pub fn cable_present() -> bool {
 /// this exe; 0 when VB-CABLE was added. The folder stays only while a cable
 /// device exists, so the uninstaller removes no cable it didn't add (VC53).
 pub fn add_for_installer() -> i32 {
-    let log = crate::debug_log::DebugLog::appending_from_env();
+    // Elevated, so it writes no debug log: the user's own %TEMP% may redirect the write.
+    // SAFETY: this process has no other thread yet.
+    unsafe { std::env::remove_var(crate::debug_log::ENV_VAR) };
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -152,16 +154,13 @@ pub fn add_for_installer() -> i32 {
         data_folder: beside.clone(),
         kept: kept_file(),
     };
-    let result = crate::audio::silent_output::install(&platform, &mut |line| log.log(|| line));
-    log.log(|| format!("silent output: the installer's step: {result:?}"));
+    let result = crate::audio::silent_output::install(&platform, &mut |_| {});
     if let Some(folder) = beside.map(|beside| beside.join(FOLDER_NAME))
         && folder.exists()
         && !cable_present()
     {
-        let removed = std::fs::remove_dir_all(&folder);
-        log.log(|| format!("silent output: {} removed: {removed:?}", folder.display()));
+        let _ = std::fs::remove_dir_all(&folder);
     }
-    log.flush(crate::LOG_FLUSH_AT_EXIT);
     i32::from(result.is_err())
 }
 
