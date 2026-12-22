@@ -18192,6 +18192,32 @@ do {
           "own output: the tap lets through what it captures while the own output plays, and mutes it while it is silent")
 }
 
+// The app follows OwnOutput. AppDelegate and the live tap aren't in this suite, so their text is read.
+do {
+    func ownBody(_ file: String, _ head: String) -> String {
+        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
+            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
+    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
+                         "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
+        .compactMap { ownStart.range(of: $0)?.lowerBound }
+    // covers: S162
+    check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
+          "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
+    // covers: S162, S328
+    check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
+            && ownBody("AppDelegate+Outputs.swift", "func syncLocalOutputs(").contains("followOwnOutput()"),
+          "own output: every change of what is on, listed or playing is looked at")
+    let ownTapChange = ownBody("ProcessTapCapture.swift", "var silencesSource = true {")
+    // covers: S13
+    check(ownTapChange.contains("inPlace: false") && !ownTapChange.contains("updateTap("),
+          "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it")
+    // covers: S13
+    check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
+          "own output: a tap moved to other processes stays as silent as it was")
+}
+
 // MARK: Streaming with no speaker on, This Mac on at first install
 do {
     // covers: S162

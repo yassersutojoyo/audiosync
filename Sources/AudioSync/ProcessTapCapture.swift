@@ -903,12 +903,12 @@ final class SourceCapture {
                                 own: AudioProcesses.processObject(for: getpid()))
     }
 
-    /// Every tap AudioSync makes: it mutes what it taps, and only
+    /// Every tap AudioSync makes: `silent`, it mutes what it taps, and only
     /// AudioSync's own process sees it.
-    static func configureTap(_ setup: CATapDescription) {
+    static func configureTap(_ setup: CATapDescription, silent: Bool = true) {
         setup.name = "AudioSync Capture"
         setup.isPrivate = true
-        setup.muteBehavior = .muted
+        setup.muteBehavior = silent ? .muted : .unmuted
     }
 }
 
