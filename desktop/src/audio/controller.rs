@@ -986,8 +986,8 @@ struct RoutingState {
     /// How the whole system is captured besides process loopback (S480);
     /// `None` while process loopback alone is heard.
     route: Option<SystemRoute>,
-    /// The endpoint the capture is leaving for a local output there, which
-    /// starts once it has left.
+    /// The endpoint the capture is leaving, for a local output there or, in
+    /// a call, for another endpoint: a copy starts there once it has left.
     leaving: Option<String>,
     /// The endpoints apps played on, with their processes, when process
     /// loopback was last kept for them, for the log.
@@ -5776,14 +5776,17 @@ impl<D: Driver> Controller<D> {
             && activation.mode == LoopbackMode::ExcludeTree
         {
             let mut local = rendered.clone();
-            local.extend(self.routing.leaving.clone());
+            if self.routing.route.is_none() {
+                local.extend(self.routing.leaving.clone());
+            }
+            let left_out = self.left_out_pids(&processes);
             let route = system_route(
                 &endpoints,
                 activation.target_pid,
                 &processes,
                 &local,
                 self.system_endpoint.as_deref(),
-                &self.left_out_pids(&processes),
+                &left_out,
             );
             // A loopback of AudioSync's own copy would come back as an echo, so
             // the endpoint captured so far stays (S480).
@@ -5798,6 +5801,10 @@ impl<D: Driver> Controller<D> {
                 let endpoint = taken.cloned()?;
                 Some(SystemRoute { endpoint, ..route })
             });
+            // Windows lists no default for a moment as one goes, and process
+            // loopback alone would carry the call meanwhile (S485).
+            let stays = !left_out.is_empty() && !endpoints.iter().any(|it| it.is_default);
+            let route = route.or_else(|| self.routing.route.clone().filter(|_| stays));
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
                     .map(|endpoint| format!("{} {:?}", endpoint.name, endpoint.active_pids))
@@ -5896,9 +5903,14 @@ impl<D: Driver> Controller<D> {
                 },
                 None => "whole system: captured by process loopback without AudioSync".to_owned(),
             });
-            // No copy starts there until the capture has left it.
+            // No copy starts there until the capture has left it; in a call it
+            // hears the old endpoint until the new one's loopback is open.
             let old = self.routing.route.take().map(|old| old.endpoint);
-            self.routing.leaving = old.filter(|_| route.is_none());
+            let in_call = !self.routing.left_out.is_empty();
+            self.routing.leaving = old.filter(|old| {
+                let new = route.as_ref().map(|route| &route.endpoint);
+                new.is_none_or(|new| in_call && new != old)
+            });
             self.routing.route = route;
         }
     }
@@ -9117,6 +9129,26 @@ mod tests {
         assert_eq!(
             backend.driver().capture_routes().last(),
             Some(&Some(TV.to_owned()))
+        );
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    // covers: S470, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_stays_out_as_the_default_and_a_copy_trade_outputs() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        backend.set_default_output(HEADPHONES);
+        backend.move_session(PLAYER_PID, SPEAKERS, HEADPHONES);
+        backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.follow_outputs();
+        backend.poll();
+        assert_eq!(playing(&backend), [SPEAKERS]);
+        call_was_never_captured(&backend, before);
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&Some(HEADPHONES.to_owned()))
         );
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
     }

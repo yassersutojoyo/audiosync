@@ -73,7 +73,7 @@ use crate::audio::capture::{
     SystemRoute, fold_attempts, pair_attempts,
 };
 use crate::audio::controller::{CaptureHandle, CaptureState};
-use crate::audio::mix::{LaneInput, LaneStream, MixLanes, MixPlan, Opened, as_bytes};
+use crate::audio::mix::{LaneInput, LaneStream, Leave, MixLanes, MixPlan, Opened, as_bytes};
 use crate::audio::mix::{VolumeUndo, stereo_levels};
 use crate::audio::outputs::RenderFormat;
 use crate::audio::outputs::{HNS_PER_MS, is_hands_free};
@@ -227,10 +227,15 @@ impl CaptureHandle for LoopbackCapture {
     }
 
     fn left_route(&self) -> bool {
-        self.mix
-            .as_ref()
-            .filter(|mix| mix.own != 0)
-            .is_none_or(|mix| mix.settled.load(Ordering::Acquire) == mix.own)
+        let Some(mix) = self.mix.as_ref().filter(|mix| mix.own != 0) else {
+            return true;
+        };
+        let routed = mix.selected.load(Ordering::Acquire) == ALL_BUT_OWN
+            && mix.players.load(Ordering::Acquire) == 0;
+        match mix.endpoint_heard.load(Ordering::Acquire) {
+            0 => true,
+            heard => routed && self.mix_pids.contains(&heard),
+        }
     }
 
     fn glitches(&self) -> CaptureGlitches {
@@ -1466,8 +1471,8 @@ struct MixShare<S = LoopbackLane> {
     /// What the whole system is heard from: `own` alone, or every lane but
     /// it ([`ALL_BUT_OWN`]).
     selected: AtomicU32,
-    /// The value of `selected` the mix last played in full.
-    settled: AtomicU32,
+    /// The key of the endpoint loopback the mix plays, 0 with none.
+    endpoint_heard: AtomicU32,
     /// The speaker mask each process loopback is folded by, 0 without a
     /// fold, and whether those with another one than the default output's
     /// have to be opened again (S480). Locked as `endpoint` is.
@@ -1532,7 +1537,7 @@ impl<S> MixShare<S> {
         Ok(MixShare {
             own,
             selected: AtomicU32::new(if own == 0 { NOT_SELECTED } else { own }),
-            settled: AtomicU32::new(own),
+            endpoint_heard: AtomicU32::new(0),
             folds: Mutex::default(),
             reopen_own: AtomicBool::new(false),
             reopen_failed: AtomicBool::new(false),
@@ -1856,9 +1861,8 @@ fn mix_loop<S: MixStream>(
             &mut handed,
         );
         lanes.read(now, &mut sink, &mut handed).map_err(HRESULT)?;
-        if selected != NOT_SELECTED && lanes.settled() {
-            share.settled.store(selected, Ordering::Release);
-        }
+        let heard = lanes.heard(ENDPOINT_KEY).unwrap_or(0);
+        share.endpoint_heard.store(heard, Ordering::Release);
         let has = lanes.held(&mut after);
         if before[..had] != after[..has] {
             share.held.set(&after[..has]);
@@ -1874,8 +1878,10 @@ fn mix_loop<S: MixStream>(
 /// read) and `own_alone` ask for (S480), and lets go of every lane the plan
 /// `planned`, of version `seen`, no longer holds. The endpoint's apps' own
 /// streams are heard, as `on_players` keeps, once each one planned is in
-/// the mix, so none is missing from the switch on. Called on the mix's
-/// real-time thread.
+/// the mix, so none is missing from the switch on. While an app is left out,
+/// AudioSync's process loopback, which carries it, is never heard: the side
+/// heard stays until the streams planned are open, and is silent once it has
+/// none (S485). Called on the mix's real-time thread.
 fn select_side<S: LaneStream>(
     lanes: &mut MixLanes<S>,
     share: &MixShare<S>,
@@ -1885,20 +1891,36 @@ fn select_side<S: LaneStream>(
     handed: &mut impl FnMut(Box<Opened<S>>),
 ) {
     let from = share.players.load(Ordering::Acquire);
+    let left_out = selected == ALL_BUT_OWN && share.app_left_out.load(Ordering::Relaxed);
+    let opens = |lanes: &MixLanes<S>, kind: u32| {
+        let mut keys = planned.iter();
+        keys.any(|&key| key & kind != 0 && !lanes.holds(key))
+    };
     let was = *on_players;
     *on_players = from != 0
         && selected == ALL_BUT_OWN
-        && (*on_players
-            || from <= seen
-                && planned
-                    .iter()
-                    .all(|&key| key & PLAYER_KEY == 0 || lanes.holds(key)));
+        && (*on_players || from <= seen && !opens(lanes, PLAYER_KEY));
+    let mut leave = Leave::InTime;
+    if left_out && lanes.hears_alone() {
+        leave = Leave::Now;
+    } else if left_out && !*on_players {
+        // A plan with players none ask for is about to be replaced.
+        let players = from != 0 || planned.iter().any(|&key| key & PLAYER_KEY != 0);
+        if players || opens(lanes, ENDPOINT_KEY) {
+            leave = Leave::Hold;
+        }
+    }
+    lanes.leave(leave);
     if *on_players {
         // A call sounds meanwhile, so no pause is waited for.
         if !was {
             lanes.switch_at_once();
         }
         lanes.select(share.own, false, 0, ENDPOINT_KEY);
+    } else if left_out && !own_alone {
+        // With players asked for, the call plays on the endpoint.
+        let call = if from != 0 { ENDPOINT_KEY } else { 0 };
+        lanes.select(share.own, false, 0, call | PLAYER_KEY);
     } else if selected != NOT_SELECTED {
         lanes.select(
             share.own,
@@ -1907,7 +1929,8 @@ fn select_side<S: LaneStream>(
             PLAYER_KEY,
         );
     }
-    lanes.retire_unless(|pid| planned.contains(&pid), handed);
+    let stays = |pid: u32| leave == Leave::Hold && pid & ENDPOINT_KEY != 0;
+    lanes.retire_unless(|pid| planned.contains(&pid) || stays(pid), handed);
 }
 
 /// Hands `lane`, which the mix let go, to the opener through `retired`;

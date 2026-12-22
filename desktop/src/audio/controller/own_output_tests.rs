@@ -569,6 +569,44 @@ fn a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays
     }
 }
 
+/// The music's own streams carry it from the click on, wherever the call
+/// plays, and the copy starts only once they are what is heard.
+// covers: S162, S480, S485
+#[cfg(windows)]
+#[test]
+fn a_call_is_never_captured_as_the_computers_own_speakers_are_switched_on() {
+    for call_on in [SPEAKERS, DESK] {
+        let mut world = World::new();
+        let _apps = world.with_call_app();
+        let backend = &mut world.backend;
+        backend.add_app(PLAYER_PID, "player.exe");
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.move_session(CALL_PID, SPEAKERS, call_on);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        let before = backend.driver().capture_routes().len();
+        backend.driver().hold_capture_move(true);
+        backend.set_output_enabled(SPEAKERS, true).unwrap();
+        backend.poll();
+        assert!(backend.playing_ids().is_empty(), "{call_on}");
+        backend.driver().hold_capture_move(false);
+        backend.poll();
+        assert_eq!(backend.playing_ids(), [SPEAKERS]);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        world.has_given_way();
+        let backend = &mut world.backend;
+        backend.set_default_output(CABLE);
+        backend.move_session(PLAYER_PID, SPEAKERS, CABLE);
+        backend.poll();
+        let routes = backend.driver().capture_routes();
+        assert!(!routes[before..].contains(&None), "{call_on}: {routes:?}");
+        assert_eq!(routes.last(), Some(&Some(CABLE.to_owned())));
+        assert_eq!(backend.driver().capture_players(), None);
+    }
+}
+
 // covers: S162, S485, S486
 #[test]
 fn a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved() {
