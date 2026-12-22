@@ -198,6 +198,9 @@ pub struct AppRedirect {
     record: Option<AppRecord>,
     /// The launch couldn't read the store, so a record may wait in it.
     unread: bool,
+    /// Apps of a record taken over by [`Self::adopt`], until each reads the
+    /// endpoint it was moved to: the user may have moved one since.
+    taken_over: Vec<String>,
 }
 
 impl AppRedirect {
@@ -217,8 +220,26 @@ impl AppRedirect {
         if self.unread {
             self.record = store.load()?;
             self.unread = false;
+            let recorded = self
+                .record
+                .iter()
+                .flat_map(|r| r.apps.iter().chain(&r.calls));
+            self.taken_over = recorded.map(|app| app.exe.clone()).collect();
         }
         Ok(())
+    }
+
+    /// Whether `process`'s app was taken over and no longer has `target` for
+    /// every role; one that can't be read yet is asked again.
+    fn left(&mut self, endpoints: &mut dyn AppEndpoints, process: &Process, target: &str) -> bool {
+        if !self.taken_over.contains(&process.exe) {
+            return false;
+        }
+        let reads = ROLES.map(|role| endpoints.app_default(process.pid, role));
+        if reads.iter().all(|now| now.as_deref() == Ok(target)) {
+            self.taken_over.retain(|exe| *exe != process.exe);
+        }
+        reads.iter().flatten().any(|now| now != target)
     }
 
     /// Moves every app in `processes` not moved yet to `silent_endpoint`,
@@ -262,7 +283,7 @@ impl AppRedirect {
                 .calls
                 .iter()
                 .any(|app| app.exe == exe && app.moved_to(&record.original) == target)
-        })
+        }) && !self.taken_over.iter().any(|app| app == exe)
     }
 
     /// The first endpoint an app was moved to that isn't `silent` (S471).
@@ -333,7 +354,9 @@ impl AppRedirect {
                 // back from there, then moved to this stream's endpoint.
                 let app = apps[at].clone();
                 let was = app.moved_to(&shared);
-                if was == target || put_back(endpoints, &app, was, processes, &mut lines) {
+                if (was == target && !self.left(endpoints, process, was))
+                    || put_back(endpoints, &app, was, processes, &mut lines)
+                {
                     continue;
                 }
                 record.list(list).1.remove(at);

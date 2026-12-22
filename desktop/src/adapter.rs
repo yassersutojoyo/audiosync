@@ -17705,6 +17705,71 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // covers: S212, S469, S471
+    #[test]
+    fn a_save_keeps_the_restore_records_no_restore_could_read_yet() {
+        use crate::audio::app_output::tests as app_fakes;
+        use crate::audio::app_output::{AppRecord, Previous, render_interface};
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let dir = test_dir("adapter-records-unread");
+        let path = dir.join(settings::FILE_NAME);
+        let silent = render_interface(switch_fakes::CABLE);
+        let users = Settings {
+            default_output: Some(switch_fakes::the_record()),
+            app_output: Some(AppRecord {
+                silent: silent.clone(),
+                apps: vec![Previous {
+                    recorded: 1,
+                    exe: "player.exe".into(),
+                    path: String::new(),
+                    console: String::new(),
+                    multimedia: String::new(),
+                    target: silent,
+                }],
+                ..AppRecord::default()
+            }),
+            ..Settings::default()
+        };
+        std::fs::write(&path, users.to_json()).expect("written");
+        // Another program holds the file at every read but the settings' own.
+        let calls = switch_fakes::Calls::default();
+        let mut switch_store = switch_fakes::Store::new(&calls);
+        switch_store.record = users.default_output.clone();
+        switch_store.held = true;
+        let switch_store = switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_store)));
+        let app_store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls: app_fakes::Calls::default(),
+            record: users.app_output.clone(),
+            failing: true,
+        })));
+        let player = [app_fakes::process(PLAYER_PID, "player.exe")];
+        let mut audio = launch_audio();
+        audio.set_default_switch(
+            Box::new(switch_fakes::Fake::new(&calls)),
+            Box::new(switch_store.clone()),
+        );
+        audio.set_app_output(
+            Box::new(app_fakes::Fake::new(&app_fakes::Calls::default(), &player)),
+            Box::new(app_store.clone()),
+        );
+        let mut adapter = launch(audio, &path);
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let on_disk = SettingsFile::at(path.clone()).load().0;
+        assert_eq!(on_disk.outputs[SPEAKERS].volume, 40.0, "saved");
+        assert_eq!(on_disk.default_output, users.default_output);
+        assert_eq!(on_disk.app_output, users.app_output);
+        switch_store.0.borrow_mut().held = false;
+        app_store.0.borrow_mut().failing = false;
+        adapter.audio_mut().restore_after_late_read();
+        adapter.poll();
+        let on_disk = SettingsFile::at(path).load().0;
+        assert_eq!(on_disk.default_output, None);
+        assert_eq!(on_disk.app_output, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     // covers: S212, S493
     #[test]
     fn a_late_read_never_moves_or_unmutes_the_computers_volume() {

@@ -5821,14 +5821,17 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         if self.app_redirect.unread() {
             let app_streams = matches!(self.running_source(), Some(SourceId::App { .. }));
-            // Put back, the app would be heard twice until the next check.
-            let adopted = app_streams
-                && self
-                    .app_output
-                    .as_mut()
-                    .is_some_and(|(_, store)| self.app_redirect.adopt(store.as_mut()).is_ok());
-            if !adopted {
-                self.restore_apps_at_launch();
+            match self.app_output.as_mut() {
+                // Put back, the app would be heard twice until the next check.
+                Some((_, store)) if app_streams => {
+                    if let Err(error) = self.app_redirect.adopt(store.as_mut()) {
+                        self.log.log(|| {
+                            format!("app output: the restore record couldn't be read: {error}")
+                        });
+                    }
+                    self.app_checked = None;
+                }
+                _ => self.restore_apps_at_launch(),
             }
         }
     }
