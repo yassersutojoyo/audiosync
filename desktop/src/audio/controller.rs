@@ -6343,11 +6343,18 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn stored_master(&self) -> Option<StoredMaster> {
-        let stored = self.system_master.stored()?;
+        let mut stored = self.system_master.stored()?;
+        if let Some(fold) = self.late_fold() {
+            stored.keep_through(&fold);
+        }
         Some(StoredMaster {
             in_app: Some(self.master_for_older()),
             ..stored
         })
+    }
+
+    fn fold_on_its_way(&self) -> Option<RowFold> {
+        self.late_fold()
     }
 
     fn take_row_folds(&mut self) -> Vec<RowFold> {

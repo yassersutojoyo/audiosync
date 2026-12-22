@@ -22145,8 +22145,8 @@ do {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
-            host.foldPresets = { [unowned self] uid, fold in
-                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
+            host.foldPresets = { [unowned self] uid, fold, moved in
+                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
             }
             host.foldPresetsWhole = { [unowned self] in
                 self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }

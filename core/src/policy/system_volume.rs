@@ -390,6 +390,22 @@ impl Arrival {
         })
     }
 
+    /// The output's row once its volume reads `now`, with the row at `row` and
+    /// the volume at `last` until then (S502). One the user set since goes on
+    /// from there by what the volume moved, and nobody hears a difference.
+    pub fn moved_row(&self, row: f64, last: Level, now: Level) -> f64 {
+        let given = |level| self.settle(Some(level)).and_then(|settled| settled.row);
+        if given(last) == Some(row) {
+            return given(now).unwrap_or(row);
+        }
+        let fell_db = last.db - now.db;
+        if last.is_zero() || now.is_zero() || fell_db == 0.0 || !fell_db.is_finite() {
+            row
+        } else {
+            master_for_gain(position_db(row) + fell_db)
+        }
+    }
+
     /// The row a preset keeps for this output, `row` before (S516): above it
     /// by what the fold took out of the output's volume, as read back, and as
     /// it was at volume 0 or one with no level.

@@ -312,6 +312,21 @@ pub extern "C" fn asc_master_settle(
     })
 }
 
+/// [`Arrival::moved_row`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_moved_row(
+    from: AscMasterArrival,
+    row: f64,
+    last: AscMasterLevel,
+    now: AscMasterLevel,
+) -> f64 {
+    guard(row, || {
+        arrival(from).map_or(row, |arrival| {
+            arrival.moved_row(row, last.into(), now.into())
+        })
+    })
+}
+
 /// [`Arrival::preset_row`]; `wrote` as in [`asc_master_settle`].
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_preset_row(
@@ -509,6 +524,11 @@ mod tests {
         assert!(settled.row > update().row);
         assert_eq!(row(update().row), settled.row);
         assert_eq!(row(0.0), 0.0);
+        let found = update().found;
+        let given = asc_master_settle(update(), true, found).row;
+        let moved = |row| asc_master_moved_row(update(), row, found, read_back);
+        assert_eq!(moved(given), settled.row);
+        assert!(moved(given / 2.0) > given / 2.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
             position: 0.0,

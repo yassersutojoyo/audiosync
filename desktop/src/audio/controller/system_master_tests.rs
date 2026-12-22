@@ -1511,6 +1511,37 @@ fn a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes() 
     assert!((33.0..35.0).contains(&row), "at {row}");
 }
 
+// covers: S502, S500
+#[test]
+fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {
+    for stand_in in [false, true] {
+        for to in [60.0, 50.0, 35.0] {
+            let mut backend = updated(50.0);
+            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let (own, others) = (speakers_db(&mut backend), gain_db(&backend, DESK));
+            near(backend.master_volume(), 70.0);
+            let moved = position_db(to) - position_db(70.0);
+            if stand_in {
+                backend.apply_late_writes_to(CABLE);
+                backend.set_output_level(CABLE, (to / 100.0) as f32);
+                backend.follow_volumes();
+            } else {
+                backend.set_master_volume(to);
+            }
+            near(gain_db(&backend, DESK), others);
+            all_show(&mut backend);
+            let case = format!("stand-in {stand_in}, to {to}");
+            assert!((backend.master_volume() - to).abs() < 0.6, "{case}");
+            let now = gain_db(&backend, DESK) - others;
+            assert!((now - moved).abs() < 0.8, "{case}: the others by {now}");
+            let now = speakers_db(&mut backend) - own;
+            assert!((now - moved).abs() < 0.8, "{case}: the speakers by {now}");
+        }
+    }
+}
+
 // covers: S496, S506
 #[test]
 fn our_own_late_write_ends_no_wait_of_the_others() {
@@ -2843,6 +2874,7 @@ impl Walk {
             1 | 2 => {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
+                self.moves_on(to);
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 self.wanted = (to, false);
                 self.silent = false;
@@ -2852,6 +2884,7 @@ impl Walk {
                 let to = self.apart(id, to);
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
+                self.moves_on(to);
                 self.backend.set_output_level(id, to);
                 self.wanted = volume(&mut self.backend, id);
                 self.silent = false;
@@ -3269,6 +3302,18 @@ impl Walk {
         }
         if id == self.default {
             self.folding = None;
+        }
+    }
+
+    /// The user moves the volume before the fold shows: the others go on from
+    /// the level the slider showed.
+    fn moves_on(&mut self, to: f32) {
+        let found = level(&mut self.backend, self.default) as f32;
+        let shown = (self.backend.master_volume() / 100.0) as f32;
+        let at_found = |at: f32| (at - found).abs() < ROUNDED;
+        if self.folding.is_some() && at_found(shown) && !at_found(to) {
+            self.folding = None;
+            self.arrives(None);
         }
     }
 

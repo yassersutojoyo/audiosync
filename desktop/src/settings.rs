@@ -2157,6 +2157,7 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         settings = settings
             .with_zones_migrated()
             .with_presets_migrated()
+            .with_left_zones_read()
             .with_presets_folded();
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
@@ -4489,6 +4490,7 @@ mod tests {
             output: "speakers".to_owned(),
             arrival,
             read_back: Some(Level { position: 0.4, db }),
+            own: (80.0, 100.0),
         }
     }
 
