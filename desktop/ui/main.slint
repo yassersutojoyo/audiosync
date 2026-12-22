@@ -1153,6 +1153,7 @@ component PresetListRow inherits Rectangle {
                                 capture-key-pressed(event) => {
                                     if event.text == Key.Escape {
                                         root.rename-done = true;
+                                        focus.focus();
                                         root.rename-ended();
                                         return accept;
                                     }
@@ -1173,6 +1174,7 @@ component PresetListRow inherits Rectangle {
                                     }
                                     accepted(text) => {
                                         root.rename-done = true;
+                                        focus.focus();
                                         root.renamed(text);
                                     }
                                     changed has-focus => {

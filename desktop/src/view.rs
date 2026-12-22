@@ -26816,6 +26816,47 @@ pub(crate) mod tests {
         }
     }
 
+    /// A speaker's status can clear while its info button has the focus (the
+    /// television unmuted it): the row keeps the focus, so the Menu key still
+    /// opens this speaker's menu.
+    // covers: S519
+    #[test]
+    fn a_row_keeps_the_focus_when_its_status_clears_under_it() {
+        use i_slint_backend_testing::ElementHandle;
+        let muted = |muted: bool| {
+            let mut backend = cast_backend(false);
+            let mut attic = backend.snapshot().speaker("cc:attic").unwrap().clone();
+            attic.cast.as_mut().unwrap().muted = muted;
+            backend.retain_speakers(|speaker| speaker.id != "cc:attic");
+            backend.add_speaker(attic);
+            backend
+        };
+        let app = main_window_over(muted(true));
+        let window = app.main.window();
+        app.main.set_focus_speaker_part(RowPart::Toggle);
+        app.main.set_focus_speaker_id("cc:attic".into());
+        draw_frames();
+        tab(window, 1);
+        press(window, " ");
+        assert_eq!(
+            app.main.global::<StatusPop>().get_id(),
+            "cc:attic",
+            "the info button has the focus"
+        );
+
+        app.backend.replace(Box::new(muted(false)));
+        app.refresh();
+        draw_frames();
+        assert_eq!(row_of(&app, "cc:attic").status, "", "the status cleared");
+        press(window, Key::Menu);
+        assert!(
+            ElementHandle::find_by_accessible_label(&app.main, &app.strings().get_rename_speaker())
+                .next()
+                .is_some(),
+            "the row's menu opened"
+        );
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a
