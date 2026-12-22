@@ -194,6 +194,11 @@ fn swap_one(
     }
     let earlier = remove_if_there(files, &pair.bak);
     logged(log, format!("2: remove an earlier {name}.bak"), earlier).map_err(in_use)?;
+    // A virus scan holds a file just written or first read. The folder has no
+    // exe from step 3 to step 4, so the scan is waited out here.
+    let free = holds(files, &pair.new, source).and_then(|()| files.rename(&pair.new, &pair.new));
+    logged(log, format!("2: check that {name}.new can be moved"), free)
+        .map_err(|error| step_4_error("wait for a scan", error))?;
     match files.rename(&pair.live, &pair.bak) {
         Ok(()) => {
             log.push((format!("3: rename {name} to {name}.bak"), 0));
@@ -208,6 +213,7 @@ fn swap_one(
             return Err(in_use(error));
         }
     }
+    let files = files.at_once().unwrap_or(files);
     let staged = holds(files, &pair.new, source);
     logged(
         log,

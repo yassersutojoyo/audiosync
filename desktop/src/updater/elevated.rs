@@ -24,10 +24,10 @@ pub const MARKER: &str = "--install-update-elevated";
 /// What Windows answers when the user declines the consent prompt.
 const DECLINED: i32 = 1223;
 
-/// Starts this exe elevated and waits for its exit code.
+/// Starts `exe` elevated and waits for its exit code.
 pub trait Elevate: Send + Sync {
     fn machine_dirs(&self) -> Vec<PathBuf>;
-    fn run(&self, args: &[OsString]) -> io::Result<u32>;
+    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<u32>;
 }
 
 /// Whether a swap refused in `install_dir` goes through one elevation
@@ -65,7 +65,7 @@ pub fn install(env: &Env, update: &Update, zip: &Path) -> Installed {
         OsStr::new(update.enclosure.signature.as_deref().unwrap_or("")),
     ]
     .map(OsStr::to_os_string);
-    let ran = env.elevate.run(&args);
+    let ran = std::env::current_exe().and_then(|exe| env.elevate.run(&exe, &args));
     env.log
         .log(|| format!("updater: the elevated swap ended ({ran:?})"));
     match ran {
@@ -292,7 +292,7 @@ impl Elevate for RunAs {
         program_folders()
     }
 
-    fn run(&self, args: &[OsString]) -> io::Result<u32> {
+    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<u32> {
         use std::os::windows::ffi::OsStrExt;
         use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
         use windows::Win32::System::Com::{
@@ -307,7 +307,7 @@ impl Elevate for RunAs {
         use windows::core::PCWSTR;
 
         let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
-        let exe = wide(std::env::current_exe()?.as_os_str());
+        let exe = wide(exe.as_os_str());
         let line = args
             .iter()
             .map(|arg| quoted(arg))
@@ -362,7 +362,7 @@ impl Elevate for Never {
         Vec::new()
     }
 
-    fn run(&self, _: &[OsString]) -> io::Result<u32> {
+    fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
@@ -381,7 +381,7 @@ pub mod tests {
             Vec::new()
         }
 
-        fn run(&self, _: &[OsString]) -> io::Result<u32> {
+        fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
             Err(io::Error::other("no elevation in this test"))
         }
     }
@@ -406,6 +406,16 @@ pub mod tests {
         ["Program Files", "Program Files (x86)"]
             .map(|folder| drive.join(folder))
             .to_vec()
+    }
+
+    #[cfg(windows)]
+    fn link_folder(link: &Path, folder: &Path) {
+        let made = std::process::Command::new("cmd.exe")
+            .args(["/c", "mklink", "/J"])
+            .args([link, folder])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
     }
 
     // covers: S457
@@ -444,13 +454,7 @@ pub mod tests {
     #[test]
     fn a_path_that_leaves_its_program_folder_never_elevates() {
         let drive = drive("leaves-program-folder");
-        let link = drive.join(r"Program Files\Link");
-        let made = std::process::Command::new("cmd.exe")
-            .args(["/c", "mklink", "/J"])
-            .args([&link, &drive.join("Profile")])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+        link_folder(&drive.join(r"Program Files\Link"), &drive.join("Profile"));
         for install in [
             r"Program Files\..\Profile\AudioSync",
             r"Program Files\Link\AudioSync",
@@ -569,7 +573,7 @@ pub mod tests {
             self.dirs.clone()
         }
 
-        fn run(&self, args: &[OsString]) -> io::Result<u32> {
+        fn run(&self, _: &Path, args: &[OsString]) -> io::Result<u32> {
             if self.declined {
                 return Err(io::Error::from_raw_os_error(DECLINED));
             }
@@ -633,6 +637,65 @@ pub mod tests {
         let (installed, exe) = install("elevated-one-user", &|_| Arc::new(NoElevate));
         assert_eq!(installed, Installed::ReadOnly);
         assert_eq!(exe, b"old exe");
+    }
+
+    /// Keeps the exe it was asked to start with admin rights, whose prompt
+    /// is declined.
+    #[cfg(windows)]
+    struct Asked {
+        machine: PathBuf,
+        exe: std::sync::Mutex<Option<PathBuf>>,
+    }
+
+    #[cfg(windows)]
+    impl Elevate for Asked {
+        fn machine_dirs(&self) -> Vec<PathBuf> {
+            vec![self.machine.clone()]
+        }
+
+        fn run(&self, exe: &Path, _: &[OsString]) -> io::Result<u32> {
+            *self.exe.lock().unwrap() = Some(exe.to_owned());
+            Err(io::Error::from_raw_os_error(DECLINED))
+        }
+    }
+
+    // covers: S457
+    #[cfg(windows)]
+    #[test]
+    fn the_exe_started_with_admin_rights_is_the_one_in_the_checked_folder() {
+        use crate::updater::flow::tests::{fixture, update_of};
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+
+        let mut f = fixture(
+            "elevated-link",
+            false,
+            Arc::new(Refusing),
+            DebugLog::default(),
+        );
+        // AudioSync started through a link the user's own programs can point
+        // elsewhere while the prompt is up.
+        let real = f.env.install_dir.canonicalize().unwrap();
+        let link = f.env.temp_root.with_file_name("link");
+        link_folder(&link, &f.env.install_dir);
+        f.env.install_dir = link;
+        let asked = Arc::new(Asked {
+            machine: real.parent().unwrap().to_owned(),
+            exe: Mutex::new(None),
+        });
+        f.env.elevate = asked.clone();
+        let update = update_of(&f.env);
+        let installed = flow::install(
+            &f.env,
+            &update,
+            &|_| {},
+            &AtomicBool::new(false),
+            &Mutex::new(false),
+        );
+        assert_eq!(installed, Installed::Cancelled);
+        let started = asked.exe.lock().unwrap().clone().unwrap();
+        let text = real.join(archive::EXE_NAME).to_string_lossy().into_owned();
+        assert_eq!(started, Path::new(text.trim_start_matches(r"\\?\")));
     }
 
     /// Refuses as [`Refusing`] does, the delete of a `.new` already there too.
@@ -815,7 +878,7 @@ pub mod tests {
             Vec::new()
         }
 
-        fn run(&self, _: &[OsString]) -> io::Result<u32> {
+        fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
             panic!("the elevated copy started");
         }
     }

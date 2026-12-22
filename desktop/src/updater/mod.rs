@@ -2155,9 +2155,9 @@ pub mod tests {
         assert_eq!(folder(&updater), old_folder());
     }
 
-    /// Real files, except that moving `audiosync.exe.new` into place meets
-    /// a sharing violation, as while Defender scans it: always, or with
-    /// `then_removed` once, after which Defender removes the exe moved in.
+    /// Real files, except that moving `audiosync.exe.new` meets a sharing
+    /// violation, as while Defender scans it: always, or with `then_removed`
+    /// once, after which Defender removes the exe moved into place.
     #[derive(Default)]
     struct ScannedNew {
         then_removed: bool,
@@ -2186,6 +2186,9 @@ pub mod tests {
                 return Err(std::io::Error::from_raw_os_error(32));
             }
             RealFiles.rename(from, to)?;
+            if from == to {
+                return Ok(());
+            }
             RealFiles.remove(to)
         }
         fn replace(&self, from: &Path, to: &Path) -> std::io::Result<()> {
@@ -2193,8 +2196,8 @@ pub mod tests {
         }
     }
 
-    /// Install Update over `files`, then a quit during step 4's
-    /// first retry wait; the updater and what the quit returned.
+    /// Install Update over `files`, then a quit during the swap's first
+    /// retry wait; the updater and what the quit returned.
     fn quit_during_swap(name: &str, files: ScannedNew) -> (Updater, bool) {
         let (entered_sender, entered) = mpsc::channel();
         let (release, gate) = mpsc::channel::<()>();
@@ -2215,7 +2218,7 @@ pub mod tests {
         updater.press(UpdaterButton::Download);
         entered
             .recv_timeout(std::time::Duration::from_secs(20))
-            .expect("step 4 waits to retry");
+            .expect("the swap waits to retry");
         drop(release);
         let changed = updater.at_quit();
         (updater, changed)
@@ -2223,12 +2226,12 @@ pub mod tests {
 
     // covers: S301, S315
     #[test]
-    fn a_quit_while_the_swap_retries_its_step_4_leaves_an_exe_in_place() {
+    fn a_quit_while_the_swap_waits_for_a_scan_leaves_an_exe_in_place() {
         let (updater, _) = quit_during_swap("quit-during-swap", ScannedNew::default());
         assert_eq!(
             std::fs::read(updater.env.install_dir.join(archive::EXE_NAME)).ok(),
             Some(b"old exe".to_vec()),
-            "the .bak is back before the quit goes on"
+            "the old exe is in place as the quit goes on"
         );
     }
 
