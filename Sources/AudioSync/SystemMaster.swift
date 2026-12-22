@@ -304,6 +304,8 @@ final class SystemMaster {
     /// with; nil for every AirPlay and Cast speaker.
     func position(for uid: String?) -> Double {
         let isDefault = uid != nil && uid == output?.uid
+        // Its own sound still plays there, and both together are up to 6 dB louder.
+        if isDefault, streaming, !silencing { return 0 }
         // Passed on as it is, so a master of 100 stays exactly 1.
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
         if let fold = fold ?? waiting {
@@ -477,9 +479,9 @@ final class SystemMaster {
 
     /// The session silences the default output's own sound from now on, or lets it play again.
     func silences(_ on: Bool) {
+        guard on != silencing else { return }
         silencing = on
-        guard on, waiting != nil else { return }
-        arrive()
+        if on, waiting != nil { arrive() }
         host.changed()
     }
 

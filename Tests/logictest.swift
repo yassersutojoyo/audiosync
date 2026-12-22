@@ -18259,6 +18259,12 @@ do {
             && ownBody("AppDelegate.swift", "private func handleEngineEvents() {").contains("systemMaster.silences(true)")
             && ownTapSteps.count == 2 && ownTapSteps == ownTapSteps.sorted(),
           "own output: the master's fold waits until a tap that mutes it is running")
+    let ownReopen = ownBody("ProcessTapCapture.swift", "func reopen(source:")
+    let ownReopenSteps = ["try start(source:", "if silencesSource { onSourceSilenced?() }"]
+        .compactMap { ownReopen.range(of: $0)?.lowerBound }
+    // covers: S162, S502
+    check(ownReopenSteps.count == 2 && ownReopenSteps == ownReopenSteps.sorted(),
+          "own output: a capture opened again says that its tap mutes, for a speaker heard while it was closed")
     // covers: S13
     check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
           "own output: a tap moved to other processes stays as silent as it was")
