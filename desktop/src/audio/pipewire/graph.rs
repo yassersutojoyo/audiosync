@@ -602,6 +602,17 @@ impl Graph {
         links.retain(|link| !streams.contains(&link.output_node));
     }
 
+    /// The streams of `pids`, which a call leaves out, that would reach the
+    /// capture through the default output's monitor. None while AudioSync's
+    /// own output is the default: they are moved out of it, and the monitor
+    /// stays so nothing else changes route (S487).
+    pub fn kept_from_monitor(&self, pids: &[u32], processes: &ProcessTable) -> Vec<u32> {
+        if self.default_sink.as_deref() == Some(OWN_SINK) {
+            return Vec::new();
+        }
+        self.streams_of(pids, processes)
+    }
+
     /// The default output's monitor into `capture`, while it holds none of
     /// AudioSync's streams: each of those plays into another output, or
     /// names one by `target.object` before it is linked. A taken stream

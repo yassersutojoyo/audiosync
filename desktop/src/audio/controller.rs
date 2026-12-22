@@ -1959,11 +1959,12 @@ impl<D: Driver> Controller<D> {
 
     /// Leaves an app listening to a microphone out of a whole-system stream
     /// while S469's switch holds, by pinning its output to the default the
-    /// switch recorded, or while S470's rule holds instead, where the capture
-    /// alone leaves it out, and puts it back when the core says it rejoins
-    /// (S485, S486).
+    /// switch recorded, or while S470's rule holds instead or the computer
+    /// still plays by itself (S162), where the capture alone leaves it out,
+    /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
-        let whole_system = (self.default_switch.switched()
+        let whole_system = (moves_default(self.running_source().as_ref())
+            || self.default_switch.switched()
             || self.default_switch.holds_out_default())
             && (self.app_output.is_some() || self.driver.targets_streams());
         let pinned = self
@@ -2951,6 +2952,9 @@ impl<D: Driver> Controller<D> {
         let source = self.running_source();
         self.sync_app_output(true);
         self.sync_default_output(moves_default(source.as_ref()));
+        // A call that followed the default goes back to its own output now,
+        // not at the next look at the calls.
+        self.sync_call_listeners();
         self.system_master.check_soon();
         self.sync_master(self.can_be_heard() || !self.retiring.is_empty());
         if self.held_out() != held_out {

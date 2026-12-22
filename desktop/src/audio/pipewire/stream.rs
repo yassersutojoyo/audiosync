@@ -1120,8 +1120,9 @@ impl Linker {
         let capture = self.stream.node_id();
         let (graph, filter) = (&self.graph, &self.filter);
         let whole_system = matches!(filter, Filter::Except(_));
+        let calls = graph.kept_from_monitor(&self.left_out, processes);
         let mut wanted = graph.capture_links(capture, whole_system, |id| {
-            filter.takes(graph.owner_pid(id, processes), processes)
+            filter.takes(graph.owner_pid(id, processes), processes) && !calls.contains(&id)
         });
         graph.leave_out(&mut wanted, &self.left_out, processes);
         let mut missing = false;

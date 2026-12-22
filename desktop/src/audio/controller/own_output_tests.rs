@@ -10,7 +10,7 @@ use audiosync_airplay::sender::SpeakerState;
 use audiosync_cast::host::{AttemptId, HostEvent};
 use audiosync_cast::session::SessionEvent;
 use audiosync_core::policy::call_listeners::HOLD;
-use audiosync_core::policy::system_volume::{first_network_row, position_db};
+use audiosync_core::policy::system_volume::{first_network_row, master_for_gain, position_db};
 
 use super::*;
 use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
@@ -23,6 +23,7 @@ use crate::audio::mock::MockBackend;
 use crate::audio::test_cells::SyncRefCell;
 
 const DESK: &str = "desk";
+const HEADSET: &str = "{0.0.0.00000000}.headset";
 const PLAYER_PID: u32 = 2000;
 const CALL_PID: u32 = 2100;
 /// The computer's volume before a speaker is on, and the old master.
@@ -142,6 +143,12 @@ impl World {
         self.backend.poll();
     }
 
+    /// The user moves the volume of output `id` in the system.
+    fn turns(&mut self, id: &str, level: f32) {
+        self.backend.set_output_level(id, level);
+        self.backend.follow_volumes();
+    }
+
     fn passes(&mut self, span: Duration) {
         self.backend.hold_ui_loop(span);
         self.backend.poll();
@@ -179,6 +186,13 @@ impl World {
         assert!(self.gains().iter().all(|gain| *gain > 0.0));
         near(self.backend.policy.master(), OLD_MASTER);
     }
+}
+
+/// The others' master once the computer was turned down from [`FOUND`] to
+/// `level`.
+fn lowered_to(level: f32) -> f64 {
+    let db = |level: f32| position_db(f64::from(level) * 100.0);
+    master_for_gain(position_db(OLD_MASTER) + db(level) - db(FOUND))
 }
 
 #[track_caller]
@@ -281,6 +295,9 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
             near(world.level().into(), FOUND.into());
             assert_eq!(world.backend.playing_ids(), [DESK]);
             assert!(world.gains()[0] > 0.0);
+            near(world.backend.policy.settings(SPEAKERS).volume, 60.0);
+            let stored = world.backend.stored_master().unwrap();
+            assert!(!stored.folded.contains(SPEAKERS));
         }
     }
 }
@@ -361,24 +378,72 @@ fn a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
 // covers: S502, S506
 #[test]
 fn a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from() {
+    for (moves, others) in [
+        ([0.7, 0.5], lowered_to(0.5)),
+        ([0.5, 0.2], lowered_to(0.2)),
+        ([0.2, 0.7], OLD_MASTER),
+        ([0.9, 0.9], OLD_MASTER),
+        ([0.9, 0.5], lowered_to(0.5)),
+    ] {
+        let mut world = World::new();
+        world.turn_den_on();
+        world.den_is(SpeakerState::Playing);
+        for level in moves {
+            world.turns(SPEAKERS, level);
+            world.plays_alone_at(level);
+        }
+        for (muted, others) in [(false, others), (true, 0.0), (false, others)] {
+            world.backend.mute_output(SPEAKERS, muted);
+            world.backend.follow_volumes();
+            near(world.backend.policy.master(), others);
+        }
+        world.passes(L);
+        assert_eq!(world.console().as_deref(), Some(CABLE));
+        near(world.backend.policy.master(), others);
+        // The computer's own fold counts from where it stands now.
+        let before =
+            position_db(f64::from(moves[1]) * 100.0) + position_db(OLD_MASTER) + position_db(60.0);
+        let now = position_db(f64::from(world.level()) * 100.0);
+        assert!(
+            now <= before + 0.01 && now > before - 0.76,
+            "{now} {before}"
+        );
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn a_new_default_while_the_fold_waits_brings_no_speaker_back_up() {
     let mut world = World::new();
+    world.backend.connect_output(HEADSET, "Headset");
+    world.backend.set_output_level(HEADSET, 0.9);
     world.turn_den_on();
     world.den_is(SpeakerState::Playing);
-    for (muted, others) in [(false, OLD_MASTER), (true, 0.0), (false, OLD_MASTER)] {
-        world.backend.set_output_level(SPEAKERS, 0.5);
-        world.backend.mute_output(SPEAKERS, muted);
-        world.backend.follow_volumes();
-        world.plays_alone_at(0.5);
-        near(world.backend.policy.master(), others);
+    world.turns(SPEAKERS, 0.5);
+    world.backend.set_default_output(HEADSET);
+    world.default.0.borrow_mut().console = Some(HEADSET.to_owned());
+    for _ in 0..2 {
+        world.backend.system_master.check_soon();
+        world.backend.poll();
     }
+    near(world.backend.policy.master(), lowered_to(0.5));
     world.passes(L);
-    world.has_given_way();
-    let before = position_db(50.0) + position_db(OLD_MASTER) + position_db(60.0);
-    let now = position_db(f64::from(world.level()) * 100.0);
-    assert!(
-        now <= before + 0.01 && now > before - 0.76,
-        "{now} {before}"
-    );
+    assert_eq!(world.console().as_deref(), Some(CABLE));
+    near(world.backend.policy.master(), lowered_to(0.5));
+}
+
+// covers: S502
+#[test]
+fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
+    let mut world = World::new();
+    world.turns(SPEAKERS, 0.0);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    near(world.backend.policy.master(), 0.0);
+    world.turns(SPEAKERS, FOUND);
+    near(world.backend.policy.master(), OLD_MASTER);
+    world.turns(SPEAKERS, 0.5);
+    near(world.backend.policy.master(), lowered_to(0.5));
 }
 
 // covers: S162, S471, S502

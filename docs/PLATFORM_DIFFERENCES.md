@@ -11,7 +11,7 @@ AudioSync is meant to behave the same on macOS, Windows and Linux. This page lis
 With every speaker off, all three let the computer play on by itself while AudioSync streams, until the first speaker you turn on is heard. For an AirPlay speaker that is when its delayed sound arrives. The computer does the same as soon as none of the speakers that are on can be heard, because you unplugged the only one, another app holds it or its connection is gone, until one is heard again. How it goes silent then differs:
 
 - **Mac:** AudioSync has macOS mute what it captures, so nothing moves.
-- **Windows and Linux:** AudioSync moves the default output, and the apps that play follow it with a gap of about a tenth of a second. An AirPlay speaker plays that gap too, once its delayed sound gets there, so you can hear one short skip shortly after it starts. AudioSync looks twice a second, so the computer can play on beside a network speaker for up to a second.
+- **Windows and Linux:** AudioSync moves the default output, and the apps that play follow it with a gap of about a tenth of a second. An AirPlay speaker plays that gap too, once its delayed sound gets there, so you can hear one short skip shortly after it starts. A call makes the same move and comes straight back, so the caller can have a gap as short as that. AudioSync looks twice a second, so the computer can play on beside a network speaker for up to a second.
 
 ## Switching the output while music plays
 
