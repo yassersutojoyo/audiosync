@@ -39,6 +39,12 @@ pub trait ProfileSource: Send + Sync {
     fn lan_address(&self) -> Option<Ipv4Addr> {
         None
     }
+
+    /// The name another program on this computer announces it under, as
+    /// `<name>.local` (S428); none where the computer's own name is it.
+    fn local_name(&self) -> Option<String> {
+        None
+    }
 }
 
 /// The warning while the web remote listens: whether a connected network is

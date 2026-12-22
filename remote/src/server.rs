@@ -904,6 +904,8 @@ impl RemoteServer {
         for connection in std::mem::take(&mut *lock(&self.shared.connections)) {
             let _ = connection.stream.shutdown(Shutdown::Both);
         }
+        // Last: a pairing not saved by now can't reach its phone either.
+        self.shared.device_file.close();
     }
 }
 

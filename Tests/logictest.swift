@@ -16765,6 +16765,10 @@ do {
     check(RemotePort.parse(" 8080 ") == 8080 && RemotePort.parse("80") == nil && RemotePort.parse("70000") == nil
             && RemotePort.parse("abc") == nil && RemotePort.stored(1e30) == nil && RemotePort.stored(7655.5) == nil,
           "web remote: a port from 1024 to 65535 is taken")
+    // covers: S379
+    check(RemotePort.toUse("8080", current: 8080, failed: false) == nil && RemotePort.toUse("8080", current: 8080, failed: true) == 8080
+            && RemotePort.toUse(" 8081 ", current: 8080, failed: false) == 8081 && RemotePort.toUse("80", current: 8080, failed: true) == nil,
+          "web remote: Use Port takes a port other than the one in use, or that one again after its start failed")
     // covers: S379 (the Mac's port field: Enter submits past the disabled Use Port button)
     let portSection = ((try? String(contentsOfFile: "Sources/AudioSync/WebRemoteWindow.swift", encoding: .utf8)) ?? "")
         .components(separatedBy: "func portSection(").dropFirst().first ?? ""
@@ -16810,6 +16814,14 @@ do {
             == ["http://kitchen.local:7655", "http://192.0.2.20:7655"]
             && RemoteAddresses(localHostName: nil, ipv4: "198.51.100.2").urls(port: 8000) == ["http://198.51.100.2:8000"],
           "web remote: the .local address comes first, the IP address second")
+    // covers: S428 (the Mac)
+    check(RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("en1", "192.0.2.21"), ("en0", "192.0.2.20")]) == "192.0.2.20"
+            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("bridge100", "192.0.2.30"), ("en5", "192.0.2.21")]) == "192.0.2.21"
+            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2")]) == nil,
+          "web remote: the IP address is Wi-Fi's or Ethernet's, never a VPN tunnel's or a bridge's")
+    check(RemoteAddresses.homeIPv4([("en0", "169.254." + "7.7"), ("en1", "192.0.2.21")]) == "192.0.2.21"
+            && RemoteAddresses.homeIPv4([("en0", "169.254." + "7.7")]) == nil,
+          "web remote: an address the Mac gave itself without a router isn't shown")
     check(t.webRemoteCodeLabel("042917") == "Pairing code 0 4 2 9 1 7",
           "web remote: VoiceOver reads the code digit by digit")
     // covers: S368 (the Mac host)
