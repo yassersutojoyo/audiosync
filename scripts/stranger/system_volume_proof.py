@@ -182,8 +182,13 @@ def music_order(blocks, before):
     return skipped, twice, max(level for level, _ in heard) - steady
 
 
+def needs_real_apps(rows):
+    """The rows that measure nothing with this script's own player and call app."""
+    return []
+
+
 def self_test():
-    """`music_order` on a second of music with one fault each."""
+    """`music_order` on a second of music with one fault each, and the rows that need the real apps."""
     second = array.array("h", [round(32767 * s) for s in music_second(44100) for _ in range(2)]).tobytes()
     fade = [i / 220 for i in range(220)]
 
@@ -222,7 +227,10 @@ def self_test():
              "10 ms of two copies": (order(by(50000, [2] * 441)), 0, 0, 5)}
     wrong = [f"{name} ({', '.join(f'{value:.1f}' for value in found)})" for name, (found, *wanted) in cases.items()
              if any(abs(value - want) > 1 for value, want in zip(found, wanted))]
-    print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
+    # A counted row with the stand-ins measured nothing, one refusal a session (run 51175730718).
+    rows = {"12-own-output": True, "12-mic-first": True, "12k1": True, "12j": True, "12": False, "12n": False, "6": False}
+    wrong += [f"row {row} with the stand-ins" for row, refused in rows.items() if bool(needs_real_apps(["8", row])) != refused]
+    print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases) + len(rows)} cases right"))
     return 1 if wrong else 0
 
 
