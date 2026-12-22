@@ -8393,7 +8393,7 @@ mod tests {
         session(&mut backend, true);
     }
 
-    // covers: S519, S472
+    // covers: S517, S472
     #[cfg(windows)]
     #[test]
     fn a_close_request_puts_back_the_level_of_a_second_local_output() {

@@ -138,7 +138,7 @@ struct SpeakerZone: Codable, Equatable {
             .filter { (before[$0] ?? noZoneVolume) != (after[$0] ?? noZoneVolume) }
     }
 
-    /// The speakers an edit took from one zone or none to another or none (S521).
+    /// The speakers an edit took from one zone or none to another or none (S518).
     static func moved(_ old: [SpeakerZone], _ new: [SpeakerZone]) -> [(key: String, from: SpeakerZone?, to: SpeakerZone?)] {
         func holder(_ key: String, _ zones: [SpeakerZone]) -> SpeakerZone? { zones.first { $0.members.contains(key) } }
         let before = old.flatMap(\.members)
@@ -149,7 +149,7 @@ struct SpeakerZone: Codable, Equatable {
     }
 
     /// The own volume that keeps speaker `key` at the level `heard` in a zone
-    /// at `zone`, or quieter: it stops at 100 (S521).
+    /// at `zone`, or quieter: it stops at 100 (S518).
     static func own(_ key: String, heard: Double, joining zone: Double) -> Double {
         let own = asc_zone_own_joining(heard, zone)
         // As the Cast model gives it back, so the preset still counts as the one that plays (S253).

@@ -491,7 +491,7 @@ double asc_airplay_device_level(double own_position, double zone_position);
 
 /* The own volume of a speaker heard at level `heard` once it is in a zone at
  * zone_position (100 for none): heard / k, at most 100 and never louder than
- * heard there; heard itself in a zone at 0 (S521). */
+ * heard there; heard itself in a zone at 0 (S518). */
 double asc_zone_own_joining(double heard, double zone_position);
 
 /* The whole number an AirPlay row shows for device level D: D rounded down. */

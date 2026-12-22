@@ -35,7 +35,7 @@ pub fn zone_volume(stored: f64) -> f64 {
     }
 }
 
-/// A speaker an edit took from one zone, or none, to another or none (S521).
+/// A speaker an edit took from one zone, or none, to another or none (S518).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ZoneMove<'a> {
     pub key: &'a str,
@@ -99,7 +99,7 @@ impl Zones {
     }
 
     /// The speakers an edit took from one zone or none to another or none
-    /// since `before` (S521).
+    /// since `before` (S518).
     pub fn moved_since<'a>(&'a self, before: &'a Zones) -> Vec<ZoneMove<'a>> {
         let members = |zones: &'a Zones| zones.list.iter().flat_map(|zone| &zone.members);
         let joined = members(self).filter(|key| before.zone_of(key).is_none());

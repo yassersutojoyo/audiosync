@@ -3191,7 +3191,7 @@ impl AirPlaySpeakers {
 
     /// [`AirPlaySpeakers::set_zones`], with the own volumes in `own` set in
     /// the same step: a speaker given one is sent its final level only, and
-    /// nothing when that is the level it has (S521).
+    /// nothing when that is the level it has (S518).
     pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<String, f64> = zones
             .into_iter()
@@ -12060,7 +12060,7 @@ pub mod tests {
         );
     }
 
-    // covers: S521, S290
+    // covers: S518, S290
     #[test]
     fn an_own_volume_set_with_the_zones_sends_one_level_or_none() {
         let fake = FakeAirPlay::new();

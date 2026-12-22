@@ -494,7 +494,7 @@ struct SettingsStore {
         return AppSettings.load(read)
     }
 
-    /// Takes the zones deleted before S521 out of the presets
+    /// Takes the zones deleted before S518 out of the presets
     /// (`readingLeftZones`), saved at once: the zones are stored apart, so a
     /// speaker's next zone could hide at the next launch that it left one.
     private func readLeftZones() {

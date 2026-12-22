@@ -31,7 +31,7 @@ extension AppDelegate {
     }
 
     /// The zones and the own volumes in `own`, by speaker key, in one step:
-    /// a speaker that plays gets one level, the final one (S252, S521).
+    /// a speaker that plays gets one level, the final one (S252, S518).
     func setZones(_ edited: [SpeakerZone], own: [String: Double]) {
         var native: [String: Double] = [:]
         var cast: [String: Double] = [:]

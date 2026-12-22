@@ -682,7 +682,7 @@ struct CastModel {
     }
 
     /// The level `id` is heard at through its zone at `zone`, both 0 to 100
-    /// (S521); nil while its own level isn't known.
+    /// (S518); nil while its own level isn't known.
     func levelHeard(_ id: String, zone: Double) -> Double? {
         if let held, held.id == id { return held.level * 100 }
         return ownLevel(of: id).map { asc_airplay_device_level($0 * 100, zone) }
@@ -1138,7 +1138,7 @@ struct CastModel {
     /// being in no zone (S249), with the own positions in `own`, as
     /// `setVolume` takes them, set in the same step. Returns the level to send
     /// to the device in a session: its final one, when its zone changed or
-    /// `own` gives it another level than it has (S252, S521); nil when none
+    /// `own` gives it another level than it has (S252, S518); nil when none
     /// runs, the device's own level isn't known yet or its volume is fixed.
     mutating func setZones(_ positions: [String: Double], own: [String: Double] = [:]) -> Double? {
         var new: [String: Double] = [:]

@@ -1307,7 +1307,7 @@ fn table() -> Vec<(&'static str, f64, f64)> {
 /// Slack for the arithmetic of a preset's Cast level.
 const SLACK: f64 = 1e-9;
 
-// covers: S521
+// covers: S518
 #[test]
 fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
     for (key, own, volume) in table() {
@@ -1369,7 +1369,7 @@ fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
             let left = deleted.recalled();
             assert!((left - heard).abs() < SLACK, "deleted: {case}: {left}");
 
-            // Before S521 only an own volume above 100 told that a speaker had left.
+            // Before S518 only an own volume above 100 told that a speaker had left.
             if own > 100.0 {
                 let mut older = saved.clone();
                 older.zones.remove_speaker(key);
@@ -1382,7 +1382,7 @@ fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
     }
 }
 
-// covers: S521
+// covers: S518
 #[test]
 fn a_speaker_put_back_in_its_zone_ten_times_keeps_its_row() {
     let mut house = House::saved("lc:desk", 50.0, 10.0, 100.0);
@@ -1398,7 +1398,7 @@ fn a_speaker_put_back_in_its_zone_ten_times_keeps_its_row() {
     assert!((house.stored_own() - 50.0).abs() < 1e-6);
 }
 
-// covers: S521
+// covers: S518
 #[test]
 fn a_speaker_joining_a_zone_takes_its_level_along_up_to_100() {
     assert_eq!(own_joining(5.0, 10.0), 50.0);
@@ -1421,7 +1421,7 @@ fn zone_ids(preset: &Preset) -> Vec<&str> {
     ids.filter(|&id| id != FOLDED_ZONE).collect()
 }
 
-// covers: S521
+// covers: S518
 #[test]
 fn a_zone_the_preset_doesnt_store_leaves_its_own_volumes_alone() {
     let members = [("ap:kitchen", Some(160.0)), ("cc:den", None)];
@@ -1439,7 +1439,7 @@ fn a_zone_the_preset_doesnt_store_leaves_its_own_volumes_alone() {
     assert_eq!(own_volumes(&preset), [Some(160.0), None]);
 }
 
-// covers: S251, S521
+// covers: S251, S518
 #[test]
 fn a_zone_deleted_before_goes_into_an_older_presets_own_volumes_once() {
     let mut house = House::saved("lc:desk", 50.0, 10.0, 100.0);
@@ -1470,7 +1470,7 @@ fn a_zone_deleted_before_goes_into_an_older_presets_own_volumes_once() {
     assert!(preset.zones.is_empty(), "{:?}", preset.zones);
 }
 
-// covers: S251, S521
+// covers: S251, S518
 #[test]
 fn a_speaker_that_left_a_zone_that_stays_is_read_at_it_when_another_is_gone() {
     let mut house = House::saved("ap:kitchen", 500.0, 10.0, 50.0);
@@ -1483,7 +1483,7 @@ fn a_speaker_that_left_a_zone_that_stays_is_read_at_it_when_another_is_gone() {
     assert_eq!(zone_ids(&house.preset), ["z1"]);
 }
 
-// covers: S251, S521
+// covers: S251, S518
 #[test]
 fn an_own_volume_above_100_is_read_at_the_lowest_zone_that_played() {
     // The porch is in no zone either, so nothing says which of the two was in z2.
@@ -1503,7 +1503,7 @@ fn an_own_volume_above_100_is_read_at_the_lowest_zone_that_played() {
     assert_eq!(house.recalled(), 0.0, "only it was in z1, which was at 0");
 }
 
-// covers: S251, S521
+// covers: S251, S518
 #[test]
 fn an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume() {
     let members = [
@@ -1529,7 +1529,7 @@ fn an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume() {
     assert_eq!(own_volumes(&alone), saved, "it played at 100 in no zone");
 }
 
-// covers: S516, S521
+// covers: S516, S518
 #[test]
 fn reading_the_left_zones_keeps_the_marks_of_a_fold() {
     let mut folded = old_preset(25.0);

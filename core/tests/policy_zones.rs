@@ -545,7 +545,7 @@ fn migrating_twice_changes_nothing() {
     assert_eq!(migrate(false, []), Some(Zones::default()));
 }
 
-// covers: S521
+// covers: S518
 #[test]
 fn an_edit_tells_which_speakers_went_from_which_zone_to_which() {
     let before = Zones::from_stored([

@@ -1511,7 +1511,7 @@ impl Settings {
         }
     }
 
-    /// The presets with what an edit of the zones before S521 left in them
+    /// The presets with what an edit of the zones before S518 left in them
     /// read as it played: see [`Preset::read_left_zones`]. It comes before
     /// [`Settings::with_presets_folded`], which counts the zones that are left.
     pub fn with_left_zones_read(mut self) -> Settings {
@@ -4495,7 +4495,7 @@ mod tests {
         }
     }
 
-    // covers: S502, S516, S521
+    // covers: S502, S516, S518
     #[test]
     fn a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left() {
         let path = test_dir("settings-fold-zone").join(FILE_NAME);
@@ -4617,7 +4617,7 @@ mod tests {
         assert_eq!(row, Some(40.0));
     }
 
-    // covers: S516, S521
+    // covers: S516, S518
     #[test]
     fn a_preset_with_the_marks_of_a_fold_loads_the_same_twice() {
         let zone = |id: &str, volume| SavedPresetZone {

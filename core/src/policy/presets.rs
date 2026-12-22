@@ -320,7 +320,7 @@ impl Preset {
 
     /// A speaker left or joined a zone: at the zone volumes stored here its
     /// own volume changes as the live one does, so a recall plays it as loud
-    /// as before or quieter (S521).
+    /// as before or quieter (S518).
     pub fn zone_changed(&mut self, moved: &ZoneMove<'_>) {
         let stored = |zone: Option<&Zone>| {
             let id = &zone?.id;
@@ -339,10 +339,10 @@ impl Preset {
         }
     }
 
-    /// At load, the stored zones that are deleted leave the preset (S521). It
+    /// At load, the stored zones that are deleted leave the preset (S518). It
     /// doesn't say who was in them, so their lowest volume goes into every
     /// member no other stored zone holds. An own volume above 100 was set in a
-    /// zone that played, maybe one that stays and was left before S521: it is
+    /// zone that played, maybe one that stays and was left before S518: it is
     /// read at the lowest such zone, unless only it can be from a deleted one.
     pub fn read_left_zones(&mut self, zones: &Zones) {
         let is_zone = |zone: &&PresetZone| !is_mark(&zone.id);
@@ -477,7 +477,7 @@ pub struct ZoneNow {
 }
 
 /// Speaker `key`'s own volume `own` after it went from a zone at `from` to
-/// one at `to` (S521). A Cast speaker's own level is kept from 0 to 1, so it
+/// one at `to` (S518). A Cast speaker's own level is kept from 0 to 1, so it
 /// is stored as it reads back: [`matches`] allows no difference.
 fn own_after(key: &str, own: f64, from: f64, to: f64) -> f64 {
     let own = own_joining(device_level(own, from), to);

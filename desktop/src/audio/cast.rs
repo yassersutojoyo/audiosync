@@ -1617,7 +1617,7 @@ impl CastSpeakers {
     /// [`CastSpeakers::set_zones`], with the own volumes in `own`, as
     /// [`CastSpeakers::set_volume`] takes them, set in the same step: the
     /// device in a session is sent its final level only, and nothing when
-    /// that is the level it has (S521).
+    /// that is the level it has (S518).
     pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<DeviceId, f64> = zones
             .into_iter()
@@ -1668,7 +1668,7 @@ impl CastSpeakers {
     }
 
     /// The level `id` is heard at through its zone at `zone`, both 0 to 100
-    /// (S521); `None` while its own level isn't known.
+    /// (S518); `None` while its own level isn't known.
     pub fn level_heard(&self, id: &str, zone: f64) -> Option<f64> {
         let device = DeviceId::parse(id)?;
         match self.held {

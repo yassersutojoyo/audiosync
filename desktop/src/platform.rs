@@ -1096,7 +1096,7 @@ unsafe extern "system" fn color_set_procedure(
 const SESSION_END_CLASS: windows::core::PCWSTR = windows::core::w!("AudioSyncSessionEnd");
 
 /// Asks AudioSync in the processes `ids` to quit, through the hidden window
-/// [`on_session_end`] made there (S519).
+/// [`on_session_end`] made there (S517).
 #[cfg(windows)]
 pub fn ask_to_quit(ids: &[u32]) {
     use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -1225,7 +1225,7 @@ unsafe extern "system" fn session_end_procedure(
 /// Runs `quit` when a Ctrl-C or Ctrl-Break reaches the process (S414), from
 /// a thread Windows starts for it, and keeps the process running so the
 /// quit steps can follow. A second one ends the process at once. A close
-/// request to [`on_session_end`]'s window runs it too (S519).
+/// request to [`on_session_end`]'s window runs it too (S517).
 #[cfg(windows)]
 pub fn on_console_quit(quit: fn()) {
     use windows::Win32::System::Console::SetConsoleCtrlHandler;
@@ -1659,7 +1659,7 @@ mod tests {
         assert!(!names_color_set(&[]));
     }
 
-    // covers: S519
+    // covers: S517
     #[cfg(windows)]
     #[test]
     fn a_process_asked_to_quit_gets_one_close_request() {

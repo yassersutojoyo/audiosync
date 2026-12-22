@@ -3480,7 +3480,7 @@ pub unsafe extern "C" fn asc_airplay_set_zone_volume(
 }
 
 /// Sets the zone position of speaker `id` as [`asc_airplay_set_zone_volume`]
-/// does and its own position in the same step (S252, S521): live, it gets
+/// does and its own position in the same step (S252, S518): live, it gets
 /// one level, the final one, and none when it has that level already. False,
 /// changing nothing, when the handle or `id` is null or a value isn't finite.
 ///
@@ -7048,7 +7048,7 @@ mod tests {
         }
     }
 
-    // covers: S252, S521
+    // covers: S252, S518
     #[test]
     fn a_zone_and_an_own_volume_set_together_give_the_speaker_one_level() {
         let mut handle = create_with(quiet);

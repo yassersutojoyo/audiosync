@@ -154,7 +154,7 @@ end;
 
 // The uninstaller has no Restart Manager step like CloseApplications, and a
 // running copy holds audiosync.exe. A copy that won't quit is ended before its
-// guard, which then puts the outputs back in the account that streamed (S519).
+// guard, which then puts the outputs back in the account that streamed (S517).
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Exe: String;

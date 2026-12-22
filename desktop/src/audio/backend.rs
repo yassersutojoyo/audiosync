@@ -1053,11 +1053,11 @@ pub trait AudioBackend {
     /// gain or level at once, as a master change gives them, and a member
     /// started later starts at it. The own volumes in `own` are set in the
     /// same step, so a speaker gets one level, the final one, and none when
-    /// its level stays (spec S252, S521).
+    /// its level stays (spec S252, S518).
     fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]);
 
     /// The level speaker `key`, on or off, is heard at through its zone, 0
-    /// to 100, which it keeps in another zone or none (spec S521). `None`
+    /// to 100, which it keeps in another zone or none (spec S518). `None`
     /// when it isn't known here.
     fn level_heard(&self, key: &SpeakerKey) -> Option<f64>;
 

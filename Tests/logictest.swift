@@ -943,7 +943,7 @@ do {
     stored.values[Keys.presets] = Data(#"{"id":"p1"}"#.utf8)
     check(store.load().presets.isEmpty, "presets: stored presets that aren't a list read as none")
 
-    // covers: S245, S521 (the Mac host: a deleted zone leaves the presets)
+    // covers: S245, S518 (the Mac host: a deleted zone leaves the presets)
     let twoZones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["lc:usb:out"], volume: 60),
                     SpeakerZone(id: "z2", name: "Den", members: ["cc:Group-7"], volume: 80)]
     let bothRooms = SpeakerPreset(id: "p5", name: "Both rooms",
@@ -9427,7 +9427,7 @@ do {
               "presets: a recall mutes and unmutes no speaker")
         let recallSteps = ["on: false", "stopSwitchedOff()", "setMasterVolume(", "setZones(zoned, own: own)", "on: true"]
             .compactMap { recallBody.range(of: $0)?.lowerBound }
-        // covers: S252, S521
+        // covers: S252, S518
         check(recallSteps.count == 5 && recallSteps == recallSteps.sorted() && !recallBody.contains("OwnVolume("),
               "presets: a recall stops the speakers it leaves out before a level moves, then sets the zones and own volumes in one step")
 
@@ -16045,7 +16045,7 @@ do {
           "zones: a Cast session's first status divides by the zone (C105)")
 }
 
-// MARK: Leaving a zone keeps the level heard (Zones.swift, Presets.swift, CastModel.swift, S521)
+// MARK: Leaving a zone keeps the level heard (Zones.swift, Presets.swift, CastModel.swift, S518)
 do {
     typealias Keys = AppSettings.Keys
     let downstairs = SpeakerZone(id: "z1", name: "Downstairs", members: ["lc:desk", "ap:kitchen"], volume: 10)
@@ -16056,7 +16056,7 @@ do {
     }
     var turnedDown = rooms
     turnedDown[0].volume = 5
-    // covers: S521
+    // covers: S518
     check(moves(ZoneEdit.removing("ap:kitchen", from: rooms)) == ["ap:kitchen z1 to none"]
             && moves(ZoneEdit.moving("lc:desk", to: "z2", in: rooms)) == ["lc:desk z1 to z2"]
             && moves(ZoneEdit.adding(id: "z3", name: "New", members: ["cc:den"], to: rooms)) == ["cc:den z2 to z3"]
@@ -16064,7 +16064,7 @@ do {
             && moves(ZoneEdit.moving("ap:attic", to: "z2", in: rooms)) == ["ap:attic none to z2"]
             && moves(turnedDown).isEmpty,
           "zones: an edit tells which speakers went from which zone to which")
-    // covers: S521
+    // covers: S518
     check(SpeakerZone.own("ap:kitchen", heard: 50, joining: 100) == 50 && SpeakerZone.own("lc:desk", heard: 5, joining: 10) == 50
             && SpeakerZone.own("lc:desk", heard: 50, joining: 10) == 100 && SpeakerZone.own("lc:desk", heard: 50, joining: 0) == 50,
           "zones: a speaker that leaves or joins a zone keeps the level heard, up to an own volume of 100")
@@ -16081,7 +16081,7 @@ do {
             }
         }
     }
-    // covers: S521
+    // covers: S518
     check(louder.isEmpty && lost.isEmpty,
           "zones: a speaker taken out of its zone and put back has its row back and is never louder", "\(louder) \(lost)")
 
@@ -16092,7 +16092,7 @@ do {
                                 .init(key: "cc:den", volume: den)],
                       zones: [.init(id: "z1", volume: 50), .init(id: "z2", volume: 20)], master: nil, gains: noGains)
     }
-    // covers: S521
+    // covers: S518
     check(evening(160, 40, nil).changingZone("ap:kitchen", from: "z1", to: nil) == evening(80, 40, nil)
             && evening(80, 40, nil).changingZone("lc:desk", from: nil, to: "z1") == evening(80, 80, nil)
             && evening(20, 40, nil).changingZone("ap:kitchen", from: "z1", to: "z2") == evening(50, 40, nil)
@@ -16114,7 +16114,7 @@ do {
         let atOnce = SpeakerPreset.following(rooms, to: withoutDownstairs, in: [party])
         let inTwoSteps = SpeakerPreset.following(kitchenTakenOut, to: withoutDownstairs,
                                                  in: SpeakerPreset.following(rooms, to: kitchenTakenOut, in: [party]))
-        // covers: S245, S521
+        // covers: S245, S518
         check(atOnce == [partyLeft] && inTwoSteps == [partyLeft],
               "presets: deleting a zone changes only its own speakers, one taken out before it no more",
               "the zone at \(stored): \(atOnce) \(inTwoSteps)")
@@ -16126,7 +16126,7 @@ do {
     let changeBody = zoneEditBody("changeZones"), deleteBody = zoneEditBody("deleteZone")
     let changeSteps = ["in SpeakerZone.moved(zones, edited)", "presets = SpeakerPreset.following(zones, to: edited, in: presets)",
                        "setZones(edited, own: own)"].compactMap { changeBody.range(of: $0)?.lowerBound }
-    // covers: S245, S521
+    // covers: S245, S518
     check(changeSteps.count == 3 && changeSteps == changeSteps.sorted()
             && deleteBody.contains("changeZones(zones.filter { $0.id != id })") && !zoneEdits.contains("readingLeftZones"),
           "zones: every edit, Delete Zone too, gives the presets and the speakers that left or joined their levels, then sets the zones once")
@@ -16139,19 +16139,19 @@ do {
     let zoneHolds = settings.load().presets
     settings.save(zones: ZoneEdit.removing("ap:kitchen", from: rooms))
     let kitchenOut = settings.load().presets
-    // covers: S251, S521
+    // covers: S251, S518
     check(zoneHolds == [evening(300, 40, 100)] && kitchenOut == [evening(60, 40, 100)],
           "presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker",
           "\(zoneHolds) \(kitchenOut)")
     var markedPreset = evening(40, 40, 100)
     markedPreset.zones += [.init(id: ASC_PRESET_FOLDED_ZONE, volume: 60), .init(id: ASC_PRESET_SYSTEM_VOLUME_ZONE, volume: 15)]
-    // covers: S516, S521
+    // covers: S516, S518
     check(markedPreset.readingLeftZones(ZoneEdit.removing("ap:kitchen", from: rooms)) == markedPreset
             && markedPreset.readingLeftZones([]).zones.map(\.id) == [ASC_PRESET_FOLDED_ZONE, ASC_PRESET_SYSTEM_VOLUME_ZONE],
           "presets: the marks of a fold are no deleted zones")
     settings.save(zones: ZoneEdit.removing("ap:kitchen", from: rooms))
     settings.save(presets: [markedPreset])
-    // covers: S516, S521
+    // covers: S516, S518
     check(settings.load().presets == [markedPreset] && settings.load().presets == [markedPreset],
           "presets: one with the marks of a fold loads the same twice")
     settings.save(presets: [evening(300, 40, 100)])
@@ -16160,15 +16160,15 @@ do {
     settings.save(zones: ZoneEdit.moving("lc:desk", to: "z2", in: [upstairs]))
     var upstairsOnly = evening(60, 20, 100)
     upstairsOnly.zones.removeFirst()
-    // covers: S251, S521
+    // covers: S251, S518
     check(zoneGone == [upstairsOnly] && settings.load().presets == [upstairsOnly],
           "presets: a deleted zone goes into the own volumes of the speakers no other stored zone holds, whatever zone they join later",
           "\(zoneGone)")
-    // The kitchen left z2 at 10 before S521, where it was heard at 50; then z1 was deleted.
+    // The kitchen left z2 at 10 before S518, where it was heard at 50; then z1 was deleted.
     let olderPreset = SpeakerPreset(id: "p2", name: "Older", members: [.init(key: "ap:kitchen", volume: 500)],
                                     zones: [.init(id: "z1", volume: 50), .init(id: "z2", volume: 10)], master: nil, gains: noGains)
     let olderRead = olderPreset.readingLeftZones([upstairs])
-    // covers: S251, S521
+    // covers: S251, S518
     check(olderRead.members == [.init(key: "ap:kitchen", volume: 50)] && olderRead.zones.map(\.id) == ["z2"],
           "presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone",
           "\(olderRead)")
@@ -16178,7 +16178,7 @@ do {
                       zones: [.init(id: "z1", volume: goneVolume), .init(id: "z2", volume: 10)], master: nil, gains: noGains)
             .readingLeftZones([upstairs]).members[0].volume
     }
-    // covers: S251, S521
+    // covers: S251, S518
     check(readKitchens == [15, 50],
           "presets: an own volume above 100 is read at the lowest zone that played, neither louder than heard nor silent",
           "\(readKitchens)")
@@ -16201,7 +16201,7 @@ do {
     var taken = playing(zone: 10, row: 50)
     let heard = taken.levelHeard(tv, zone: 10) ?? -1
     let levelSent = taken.setZones([:], own: [tv: heard])
-    // covers: S521
+    // covers: S518
     check(approx(heard, 50, 1e-9) && levelSent == nil && approx(taken.volume(of: tv), 50, 1e-9) && taken.rowVolume(of: tv) == 50,
           "zones: a playing Cast speaker that leaves its zone keeps its level and is sent none",
           "heard \(heard), sent \(String(describing: levelSent)), own \(taken.volume(of: tv))")
@@ -16209,20 +16209,20 @@ do {
     _ = idle.setVolume(tv, position: 500)
     let idleHeard = idle.levelHeard(tv, zone: 10) ?? -1
     let idleSent = idle.setZones([:], own: [tv: idleHeard])
-    // covers: S521
+    // covers: S518
     check(approx(idleHeard, 50, 1e-9) && idleSent == nil && approx(idle.volume(of: tv), 50, 1e-9)
             && listed(zone: 10).levelHeard(tv, zone: 10) == nil,
           "zones: a Cast speaker that is off leaves its zone at the level heard, and one whose own level isn't known has none")
     var joining = playing(zone: 100, row: 20)
     let joined = SpeakerZone.own(CastID.key(tv), heard: joining.levelHeard(tv, zone: 100) ?? -1, joining: 50)
     let joinSent = joining.setZones([tv: 50], own: [tv: joined])
-    // covers: S521
+    // covers: S518
     check(joinSent == nil && approx(joining.volume(of: tv), 40, 1e-9) && joining.rowVolume(of: tv) == 20,
           "zones: a playing Cast speaker that joins a zone keeps its level and is sent none",
           "sent \(String(describing: joinSent)), own \(joining.volume(of: tv))")
     var recalled = playing(zone: 10, row: 20)
     let oneLevel = recalled.setZones([tv: 50], own: [tv: 80]) ?? -1
-    // covers: S252, S521
+    // covers: S252, S518
     check(approx(oneLevel, 0.4, 1e-9) && recalled.setZones([tv: 50], own: [tv: 80]) == nil
             && approx(recalled.volume(of: tv), 80, 1e-9),
           "presets: a recall gives a playing Cast speaker one level, its zone's and its own in one step")

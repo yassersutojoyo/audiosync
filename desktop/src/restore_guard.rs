@@ -30,7 +30,7 @@ const GUARD_ARG: &str = "--restore-guard";
 const RESTORE_ARG: &str = "--restore-outputs";
 /// What the sign-in entry passes.
 const SIGN_IN_ARG: &str = "--restore-at-sign-in";
-/// Followed by the process IDs of the copies the uninstaller stops (S519).
+/// Followed by the process IDs of the copies the uninstaller stops (S517).
 const ASK_ARG: &str = "--ask-to-quit";
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
@@ -756,14 +756,14 @@ mod tests {
         assert_eq!(asked(RESTORE_ARG), Some(Command::Restore));
     }
 
-    // covers: S519
+    // covers: S517
     #[test]
     fn the_uninstaller_names_the_copies_it_asks_to_quit() {
         let asked = ["audiosync", "--ask-to-quit", "7", "41"].map(OsString::from);
         assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
     }
 
-    // covers: S474, S519
+    // covers: S474, S517
     #[test]
     fn neither_run_of_the_uninstaller_writes_the_debug_log() {
         let written = [
@@ -931,7 +931,7 @@ class StandIn : Form {
         }
     }
 
-    // covers: S519
+    // covers: S517
     #[test]
     fn the_uninstaller_asks_the_running_copy_to_quit() {
         let mut copies = Copies::new("uninstall-asks");
@@ -940,7 +940,7 @@ class StandIn : Form {
         assert!(copies.said("quit"), "it was ended without being asked");
     }
 
-    // covers: S519, S474
+    // covers: S517, S474
     #[test]
     fn a_copy_that_wont_quit_leaves_its_guard_the_time_to_restore() {
         let mut copies = Copies::new("uninstall-guard");
@@ -950,7 +950,7 @@ class StandIn : Form {
         assert!(copies.said("restored"), "the guard was ended first");
     }
 
-    // covers: S519
+    // covers: S517
     #[test]
     fn the_uninstaller_stops_a_copy_in_a_folder_with_curly_apostrophes() {
         let mut copies = Copies::new("uninstall-O\u{2019}Brien\u{2018}\u{201a}\u{201b}'s");
@@ -958,7 +958,7 @@ class StandIn : Form {
         copies.uninstall();
     }
 
-    // covers: S519
+    // covers: S517
     #[test]
     fn the_install_script_asks_a_running_copy_to_quit_and_stops_when_it_wont() {
         use windows::Win32::Foundation::HWND;

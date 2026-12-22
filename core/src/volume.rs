@@ -183,7 +183,7 @@ pub fn own_for_device_level(level: f64, zone_position: f64) -> Option<f64> {
 }
 
 /// The own volume of a speaker heard at `heard`, 0 to 100, that joins a zone
-/// (S521): heard ÷ k, at most 100 and never a level louder than `heard`; in
+/// (S518): heard ÷ k, at most 100 and never a level louder than `heard`; in
 /// a zone at 0 it stays. In no zone that is `heard` itself.
 pub fn own_joining(heard: f64, zone_position: f64) -> f64 {
     let Some(own) = own_for_device_level(heard, zone_position) else {

@@ -115,7 +115,7 @@ struct SpeakerPreset: Codable, Equatable {
 
     /// Speaker `key` left zone `from` for zone `to`, nil for none: at the zone
     /// volumes stored here its own volume changes as the live one does, so a
-    /// recall plays it as loud as before or quieter (S521).
+    /// recall plays it as loud as before or quieter (S518).
     func changingZone(_ key: String, from: String?, to: String?) -> SpeakerPreset {
         let left = zones.first { $0.id == from }?.volume
         let joined = zones.first { $0.id == to }?.volume
@@ -131,7 +131,7 @@ struct SpeakerPreset: Codable, Equatable {
     }
 
     /// `presets` after an edit of the zones `old` to `new`: each speaker that
-    /// left or joined one keeps its level, and a zone deleted leaves them (S521).
+    /// left or joined one keeps its level, and a zone deleted leaves them (S518).
     static func following(_ old: [SpeakerZone], to new: [SpeakerZone], in presets: [SpeakerPreset]) -> [SpeakerPreset] {
         let moved = SpeakerZone.moved(old, new)
         let deleted = Set(old.map(\.id)).subtracting(new.map(\.id))
@@ -144,10 +144,10 @@ struct SpeakerPreset: Codable, Equatable {
     }
 
     /// At load, the stored zones that aren't in `now`, the deleted ones, leave
-    /// the preset (S521). It doesn't say who was in them, so their lowest volume
+    /// the preset (S518). It doesn't say who was in them, so their lowest volume
     /// goes into every member no other stored zone holds. An own volume above
     /// 100 was set in a zone that played, maybe one that stays and was left
-    /// before S521: it is read at the lowest such zone, unless only it can be
+    /// before S518: it is read at the lowest such zone, unless only it can be
     /// from a deleted one.
     func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
         let marks: Set = [ASC_PRESET_FOLDED_ZONE, ASC_PRESET_SYSTEM_VOLUME_ZONE]   // no zones, so they stay (S516)

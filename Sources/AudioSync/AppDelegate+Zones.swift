@@ -330,7 +330,7 @@ extension AppDelegate {
 
     /// The user edited who is in which zone: a speaker that left or joined
     /// one gets the own volume that keeps the level heard, here and in the
-    /// presets (S521).
+    /// presets (S518).
     func changeZones(_ edited: [SpeakerZone]) {
         var own: [String: Double] = [:]
         for (key, from, to) in SpeakerZone.moved(zones, edited) {

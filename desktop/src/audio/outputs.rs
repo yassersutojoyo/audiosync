@@ -802,7 +802,7 @@ impl OutputPolicy {
     }
 
     /// The volume at which output `id`, in no zone, plays as it does through
-    /// its zone now (S521).
+    /// its zone now (S518).
     pub fn level_heard(&self, id: &str) -> f64 {
         device_level(self.settings(id).volume, self.zone(id))
     }

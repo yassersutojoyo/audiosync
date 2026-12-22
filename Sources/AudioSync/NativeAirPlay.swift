@@ -282,7 +282,7 @@ final class NativeAirPlay {
 
     /// The zone position (0 to 100) of every receiver in a zone, live; the
     /// rest are in no zone (S249). A receiver in `own` gets that own volume
-    /// in the same step: one level, the final one (S252, S521). Main queue.
+    /// in the same step: one level, the final one (S252, S518). Main queue.
     func setZones(_ zones: [String: Double], own: [String: Double] = [:]) {
         let moved = volumeEvents.sendingZones(zones)
         own.keys.forEach { volumeEvents.sending($0) }

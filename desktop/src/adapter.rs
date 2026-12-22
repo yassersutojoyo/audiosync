@@ -5456,7 +5456,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// Sends the zone volumes after an edit of the zones. Each speaker that
     /// left or joined one since `before` gets the own volume that keeps the
-    /// level heard, here and in the presets (S521).
+    /// level heard, here and in the presets (S518).
     fn push_moved_speakers(&mut self, before: &Zones) {
         let mut own = Vec::new();
         for moved in self.zones.moved_since(before) {
@@ -13882,7 +13882,7 @@ mod tests {
         assert_eq!(row.own_volume, Some(25.0));
     }
 
-    // covers: S290, S521
+    // covers: S290, S518
     #[test]
     fn a_speaker_out_of_its_zone_before_the_sender_starts_comes_on_as_it_was_heard() {
         let fake = FakeAirPlay::new();
@@ -20204,7 +20204,7 @@ mod tests {
             .collect()
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn an_airplay_speaker_that_leaves_its_zone_plays_on_as_it_was() {
         type Edit = fn(&mut AudioAdapter<MockBackend>, &str);
@@ -20227,7 +20227,7 @@ mod tests {
         }
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn a_speaker_moved_to_another_zone_is_never_louder_and_gets_one_level() {
         let cases: [(f64, &[f64], f64); 3] =
@@ -20243,7 +20243,7 @@ mod tests {
         }
     }
 
-    // covers: S521, S253
+    // covers: S518, S253
     #[test]
     fn a_speaker_taken_out_of_its_zone_and_put_back_has_its_row_back() {
         let (mut adapter, fake, kitchen) = airplay_in_a_low_zone();
@@ -20269,7 +20269,7 @@ mod tests {
         assert_eq!(adapter.current_preset(), Some(preset));
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn a_speaker_louder_than_a_zone_joins_it_at_100_and_plays_quieter() {
         let (mut adapter, fake, kitchen) = airplay_in_a_low_zone();
@@ -20280,7 +20280,7 @@ mod tests {
         assert_eq!((row.volume, row.own_volume), (10.0, Some(100.0)));
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn a_cast_speaker_and_an_output_that_join_a_zone_play_on_as_they_were() {
         let (mut adapter, fake) = cast_adapter();
@@ -20313,7 +20313,7 @@ mod tests {
         assert_eq!(speaker_of(&adapter, &cc(CAST_KITCHEN)).volume, 20.0);
     }
 
-    // covers: S521, S247
+    // covers: S518, S247
     #[test]
     fn a_pair_that_takes_its_members_place_in_a_zone_keeps_its_level() {
         use crate::audio::airplay::tests::stereo_pair;
@@ -20334,7 +20334,7 @@ mod tests {
         assert_eq!((row.volume, row.own_volume), (20.0, Some(40.0)));
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn a_cast_speaker_and_an_output_that_leave_their_zone_play_on_as_they_were() {
         let (mut adapter, fake) = cast_adapter();
@@ -20381,7 +20381,7 @@ mod tests {
         assert_eq!(fake.state().volumes.len(), sent);
     }
 
-    // covers: S521, S415
+    // covers: S518, S415
     #[test]
     fn a_level_set_on_a_speaker_in_a_zone_at_0_stays_when_it_leaves_the_zone() {
         let (mut adapter, fake) = cast_adapter();
@@ -20403,7 +20403,7 @@ mod tests {
         assert_eq!(speaker_of(&adapter, &cc(CAST_KITCHEN)).volume, 30.0);
     }
 
-    // covers: S521
+    // covers: S518
     #[test]
     fn a_zone_deleted_while_its_speakers_are_off_leaves_each_at_the_level_heard() {
         let (mut adapter, fake, kitchen) = airplay_in_a_low_zone();
@@ -20420,7 +20420,7 @@ mod tests {
         assert_eq!(levels_sent(&fake, &kitchen).last(), Some(&50.0));
     }
 
-    // covers: S521, S212
+    // covers: S518, S212
     #[test]
     fn a_speaker_not_on_the_network_is_saved_at_the_level_heard_when_its_zone_is_deleted() {
         let attic = device(3, "Attic", OPEN_TXT);
@@ -20843,7 +20843,7 @@ mod tests {
         assert_eq!(adapter.current_preset().as_deref(), Some("preset:1"));
     }
 
-    // covers: S252, S253, S521
+    // covers: S252, S253, S518
     #[test]
     fn a_recall_plays_a_speaker_whose_zone_is_gone_as_loud_as_when_it_was_saved() {
         for phone in [false, true] {
@@ -20865,7 +20865,7 @@ mod tests {
         }
     }
 
-    // covers: S245, S252, S521
+    // covers: S245, S252, S518
     #[test]
     fn a_speaker_taken_out_before_its_zone_is_deleted_recalls_as_loud_as_it_was() {
         let (mut adapter, fake, kitchen) = airplay_in_a_low_zone();
@@ -20881,7 +20881,7 @@ mod tests {
         assert!(zones.all(|zone| zone.id != "zone:1"));
     }
 
-    // covers: S245, S252, S521
+    // covers: S245, S252, S518
     #[test]
     fn deleting_a_zone_leaves_the_presets_other_speakers_as_loud_as_they_were() {
         for volume in [10.0, 0.0] {
@@ -20903,7 +20903,7 @@ mod tests {
         }
     }
 
-    // covers: S251, S252, S521
+    // covers: S251, S252, S518
     #[test]
     fn an_older_files_preset_plays_no_speaker_louder_once_its_zone_is_gone() {
         let (mut adapter, fake, kitchen, _) = airplay_adapter();
@@ -20927,7 +20927,7 @@ mod tests {
         assert_eq!(levels_sent(&fake, &kitchen), [50.0]);
     }
 
-    // covers: S251, S252, S521
+    // covers: S251, S252, S518
     #[test]
     fn an_older_files_preset_plays_a_speaker_at_the_zone_it_left_when_another_is_gone() {
         let (mut adapter, fake, kitchen, _) = airplay_adapter();
@@ -20955,7 +20955,7 @@ mod tests {
         assert_eq!(levels_sent(&fake, &kitchen), [50.0], "as it was heard");
     }
 
-    // covers: S251, S252, S521
+    // covers: S251, S252, S518
     #[test]
     fn a_zone_deleted_in_an_older_version_goes_into_its_presets_own_volumes_once() {
         let stored = |id: &str, volume| settings::SavedPresetZone {
@@ -20982,7 +20982,7 @@ mod tests {
         }
     }
 
-    // covers: S252, S521
+    // covers: S252, S518
     #[test]
     fn a_recall_sends_a_playing_cast_speaker_one_level() {
         let (mut adapter, fake) = cast_adapter();
@@ -21017,7 +21017,7 @@ mod tests {
         assert_eq!(adapter.current_preset().as_deref(), Some("preset:1"));
     }
 
-    // covers: S252, S521
+    // covers: S252, S518
     #[test]
     fn a_recall_sends_airplay_speakers_one_level_and_none_to_one_it_switches_off() {
         for in_preset in [true, false] {
@@ -21300,7 +21300,7 @@ mod tests {
         }
     }
 
-    // covers: S502, S516, S521
+    // covers: S502, S516, S518
     #[test]
     fn what_the_user_sets_before_the_fold_shows_stays_as_loud() {
         type Act = fn(&mut AudioAdapter<MockBackend>);

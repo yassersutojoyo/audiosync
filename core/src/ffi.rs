@@ -284,7 +284,7 @@ pub extern "C" fn asc_airplay_device_level(own_position: f64, zone_position: f64
 
 /// [`volume::own_joining`]: the own volume, 0 to 100, of a speaker heard at
 /// `heard` once it is in a zone at `zone_position` (100 for none), never
-/// louder than `heard` there; `heard` itself in a zone at 0 (S521).
+/// louder than `heard` there; `heard` itself in a zone at 0 (S518).
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_zone_own_joining(heard: f64, zone_position: f64) -> f64 {
     guard(0.0, || volume::own_joining(heard, zone_position))
