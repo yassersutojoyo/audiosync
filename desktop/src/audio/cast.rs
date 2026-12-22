@@ -5188,6 +5188,30 @@ pub mod tests {
 
     // covers: C18
     #[test]
+    fn a_host_name_plays_where_it_is_now_not_where_it_was_first_found() {
+        static LOOKUPS: AtomicUsize = AtomicUsize::new(0);
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_resolver(|_, port| {
+            let first = LOOKUPS.fetch_add(1, Ordering::SeqCst) == 0;
+            let last = if first { 40 } else { 41 };
+            Ok(SocketAddr::from(([192, 0, 2, last], port)))
+        });
+        cast.set_probe(|at| at == SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT)));
+        cast.add_address(address("speaker.local"));
+        let row_id = cast.speakers()[0].id.clone();
+        assert_eq!(cast.set_enabled(&row_id, true), Ok(()));
+        cast.set_streaming(true);
+        poll_until_started(&fake, &mut cast);
+        assert_eq!(
+            fake.state().targets,
+            [vec![SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT))]]
+        );
+        assert_eq!(cast.speakers().len(), 1);
+    }
+
+    // covers: C18
+    #[test]
     fn a_host_name_that_doesnt_resolve_stays_listed_until_removed() {
         let fake = FakeCast::default();
         let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());

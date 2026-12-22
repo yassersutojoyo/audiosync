@@ -608,9 +608,10 @@ impl DeviceList {
             let entry = &self.entries[index];
             let records = entry.device.as_ref().filter(|_| entry.online);
             self.entries[index].addresses = self.where_is(typed, records);
-        } else if !entry.is_group() {
-            entry.addresses.retain(|&known| known != address);
-            entry.addresses.insert(0, address);
+        } else if !entry.is_group()
+            && let Some(at) = entry.addresses.iter().position(|&known| known == address)
+        {
+            entry.addresses[..=at].rotate_right(1);
         }
     }
 
