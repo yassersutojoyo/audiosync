@@ -1084,7 +1084,13 @@ impl Limiter {
             self.slot = (self.slot + 1) % span;
             for (sample, x) in frame.iter_mut().zip(out) {
                 *sample = if out_wet {
-                    (f64::from(x) * gain).clamp(-1.0, 1.0) as f32
+                    let y = f64::from(x) * gain;
+                    // f64::clamp keeps NaN, which a driver may play as a full-scale burst.
+                    if y.is_nan() {
+                        0.0
+                    } else {
+                        y.clamp(-1.0, 1.0) as f32
+                    }
                 } else if gain == 1.0 {
                     x
                 } else {

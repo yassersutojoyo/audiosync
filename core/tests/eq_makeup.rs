@@ -311,3 +311,33 @@ fn summed_frames_over_full_scale_are_limited_and_the_rest_pass_bit_identical() {
     summed.set_summed(true);
     assert_eq!(run(&mut plain, 1000.0, 0.9), run(&mut summed, 1000.0, 0.9));
 }
+
+// covers: S492, S490, S26, S29
+#[test]
+fn a_sample_that_is_not_finite_reaches_the_speaker_finite_and_inside_full_scale() {
+    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        for path in ["summed, eq off", "made up, eq off", "eq on"] {
+            let (mut control, mut processor) = equalizer();
+            match path {
+                "summed, eq off" => processor.set_summed(true),
+                "made up, eq off" => control.set_makeup_gain(4.0),
+                _ => control.set_settings(EqSettings {
+                    enabled: true,
+                    preamp_db: 0.0,
+                    gains_db: [0.0; BAND_COUNT],
+                }),
+            }
+            let mut out = Vec::new();
+            for start in (0..4 * BLOCK).step_by(BLOCK) {
+                let mut block = sine(start, BLOCK, 1000.0, 0.1);
+                if start == 2 * BLOCK {
+                    block[200] = bad;
+                }
+                processor.process(&mut block);
+                out.extend_from_slice(&block);
+            }
+            let wrong = out.iter().position(|x| !x.is_finite() || x.abs() > 1.0);
+            assert_eq!(wrong, None, "{bad} on the path {path}");
+        }
+    }
+}
