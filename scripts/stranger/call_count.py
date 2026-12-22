@@ -2,7 +2,7 @@
 """The verdict on rows 12k, 12j and 12-mic-first to 12-call-back-new-default of system_volume_proof.py, from the
 rows.txt files under the folders given.
 
-  call_count.py DIR...
+  call_count.py [--linux] DIR...
   call_count.py --self-test
 
 Passes when, for every kind of call, at least 90 were measured with AudioSync
@@ -17,9 +17,15 @@ on the output it belongs on, too few were counted, or an app that only listens
 costs the music more than it should. A call or a change counts while R plays
 the music, or a caller there wouldn't show. Row 12-mic-first-late is a known
 rest: it is printed and never passes or fails.
+
+With --linux, the verdict on the rows 12-linux-*, by kind of call: FAIL when
+one call was heard on R at all or one caller wasn't on his output, else
+UNTESTED when too few were counted, none included. What the music lost on R is
+printed only, as these rows have no side without AudioSync.
 """
 
 import collections
+import math
 import pathlib
 import re
 import sys
@@ -43,6 +49,13 @@ FOLLOWS = 1000
 # Sessions of an app that only listens: at most two holes of about 13 ms, which read 7 to 10, in the first minute. Music
 # that never came is no hole but counts as lost; recorded music ran up to 16 ms off the clock in 226 s.
 MICROPHONES, HOLES, HOLE_MS, LOST_MS = 5, 2, 20, 100
+# Linux: how many calls of each kind are needed, and beside which of a call's changes R must play the music for it to count.
+LINUX = {"together": (90, "call-begins"), "mic-first": (20, "call-begins"), "running": (20, "speaker-heard"),
+         "new-default": (20, "call-begins", "default-to-C", "default-to-A"),
+         "output-left": (20, "call-begins", "output-left", "output-back"), "no-speaker": (20, "speaker-heard")}
+LINUX_ROW = re.compile(rf"^(ROW|CHANGE) row=(12-linux-({'|'.join(LINUX)})-\d+-\d+) ")
+# R's music beside each such change, of its 3 s or more, in ms.
+BESIDE_ON_LINUX = 2000
 
 
 def median(values):
@@ -61,6 +74,72 @@ def each(values):
 
 def numbers(rows, key):
     return [value for _, values in rows if (value := float(values[key])) == value]
+
+
+def lines(folders):
+    """Each line of the rows.txt files, with its folder's name and its values."""
+    for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
+        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+            yield path.parent.name, line, dict(part.split("=", 1) for part in line.split() if "=" in part)
+
+
+def off_his_output(change):
+    """Whether the caller was off the output he belongs on: late, gone for half of what was left, or on another one as well.
+    Chrome's first connection may take seconds, so the beginning of a call has no limit."""
+    after = float(change["caller_after_ms"])
+    return (not after <= (math.inf if change["what"] == "call-begins" else FOLLOWS)
+            or float(change["caller_ms"]) < (float(change["measured_ms"]) - after) / 2
+            or float(change["caller_elsewhere_after_1s_ms"]) > 0)
+
+
+def linux(folders):
+    """The verdict on the calls on Linux: PASS, FAIL or UNTESTED."""
+    kinds, unmeasured = {kind: collections.defaultdict(lambda: {"changes": []}) for kind in LINUX}, []
+    for where, line, values in lines(folders):
+        if " verdict=NOT_MEASURED " in line:
+            unmeasured.append(f"{where}: {line[4:]}")
+        elif found := LINUX_ROW.match(line):
+            call = kinds[found[3]][where, found[2]]
+            if found[1] == "ROW":
+                call["row"] = values
+            else:
+                call["changes"].append(values)
+    verdicts, bad = [], []
+    for kind, (needed, *beside) in LINUX.items():
+        calls = {name: call for name, call in kinds[kind].items() if "row" in call}
+        played = [{change["what"] for change in call["changes"] if float(change["r_played_ms"]) >= BESIDE_ON_LINUX}
+                  for call in calls.values()]
+        counted = sum(whats.issuperset(beside) for whats in played)
+        heard = {name: ms for name, call in calls.items() if (ms := float(call["row"]["r_call_ms"])) > 0}
+        lost = [(name, change) for name, call in calls.items() for change in call["changes"] if off_his_output(change)]
+        verdicts.append("FAIL" if heard or lost else "PASS" if counted >= needed else "UNTESTED")
+        print(f"CALLS {kind}: {verdicts[-1]}, {counted} of {len(calls)} calls counted, {needed} needed\n"
+              f"  heard on R {len(heard)}/{len(calls)}"
+              + (f", of these median {median(heard.values()):.0f} ms, longest {max(heard.values()):.0f} ms" if heard else ""))
+        for what in dict.fromkeys(change["what"] for call in calls.values() for change in call["changes"]):
+            changes = [change for call in calls.values() for change in call["changes"] if change["what"] == what]
+            after = [ms for change in changes if (ms := float(change["caller_after_ms"])) == ms]
+            print(f"  {what}: caller on {changes[0]['caller_on']} after "
+                  + (f"median {median(after):.0f} ms, longest {max(after):.0f} ms" if after else "no time at all")
+                  + f", not so in {sum(change is off for _, off in lost for change in changes)}/{len(changes)}"
+                  + (f"; music lost on R {share([float(change['r_lost_ms']) for change in changes])}" if what in beside else ""))
+        opened = [ms for call in calls.values() if (ms := float(call["row"]["start_lost_ms"])) == ms]
+        if opened and kind != "together":
+            print(f"  music lost on R from the microphone to the sound {share(opened)}")
+        bad += [f"  {take}, {name}, at {calls[take, name]['row']['at']}: R plays {ms:.0f} ms of the call from "
+                f"{calls[take, name]['row']['r_call_from_ms']} ms, its microphone open after {calls[take, name]['row']['mic_ms']} ms"
+                for (take, name), ms in heard.items()]
+        bad += [f"  {take}, {name}, {change['what']} at {change['at']}: the caller on {change['caller_on']} after "
+                f"{change['caller_after_ms']} ms for {change['caller_ms']} of {change['measured_ms']} ms, elsewhere "
+                f"{change['caller_elsewhere_ms']}, {change['caller_elsewhere_after_1s_ms']} ms of it later than 1 s"
+                for (take, name), change in lost]
+    if bad:
+        print("\n".join(["Calls that broke a rule:", *bad]))
+    if unmeasured:
+        print("\n".join(["NOT MEASURED:", *unmeasured]))
+    verdict = next(verdict for verdict in ("FAIL", "UNTESTED", "PASS") if verdict in verdicts)
+    print(verdict)
+    return verdict
 
 
 def ways(rows, changes):
@@ -111,18 +190,16 @@ def ways(rows, changes):
 def main(folders):
     calls, stalls, unmeasured = collections.defaultdict(list), collections.defaultdict(list), []
     rows, changes = collections.defaultdict(list), collections.defaultdict(list)
-    for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            values = dict(part.split("=", 1) for part in line.split() if "=" in part)
-            if " verdict=NOT_MEASURED " in line:
-                unmeasured.append(f"{path.parent.name}: {line[4:]}")
-            elif STALL.match(line):
-                stalls[round(float(values["stalled_ms"]), -1) > 0].append(values)
-            elif found := WAY.match(line):
-                kept = rows if found[1] == "ROW" else changes
-                kept[found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
-            elif found := ROW.match(line):
-                calls[found[1], found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
+    for where, line, values in lines(folders):
+        if " verdict=NOT_MEASURED " in line:
+            unmeasured.append(f"{where}: {line[4:]}")
+        elif STALL.match(line):
+            stalls[round(float(values["stalled_ms"]), -1) > 0].append(values)
+        elif found := WAY.match(line):
+            kept = rows if found[1] == "ROW" else changes
+            kept[found[2]].append((f"{where} session {found[3]} at {values['at']}", values))
+        elif found := ROW.match(line):
+            calls[found[1], found[2]].append((f"{where} session {found[3]} at {values['at']}", values))
     passed, bad = True, []
     for kind in KINDS:
         ours, alone = calls[kind, "with"], calls[kind, "without"]
@@ -166,6 +243,52 @@ def main(folders):
         print("\n".join(["NOT MEASURED:", *unmeasured]))
     print("PASS" if passed else "FAIL")
     return 0 if passed else 1
+
+
+def linux_cases():
+    """The Linux verdict on made-up rows: what each case differs in, the verdict and the one wanted."""
+    def verdict(change=lambda kind, what, n: {}, calls=lambda kind: LINUX[kind][0]):
+        """`change` gives what differs in a line, whose `what` is "row" for the call's own, or None for no such line."""
+        with tempfile.TemporaryDirectory() as folder:
+            with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
+                for kind, (_, *beside) in LINUX.items():
+                    begins = ["call-begins"] if "call-begins" not in beside else []
+                    for n in range(calls(kind)):
+                        for what in (*begins, *beside, "row"):
+                            values = {"at": "00:00:00.000Z", "r_call_ms": 0}
+                            if what == "row":
+                                values |= {"r_call_from_ms": "nan", "mic_ms": 120, "start_lost_ms": 0}
+                            else:
+                                values |= {"what": what, "caller_on": "C" if what in ("default-to-C", "output-left") else "A",
+                                           "caller_after_ms": 200, "caller_ms": 2800, "caller_elsewhere_ms": "C:30",
+                                           "caller_elsewhere_after_1s_ms": 0, "measured_ms": 3000,
+                                           "r_played_ms": 0 if what in begins else 3000, "r_lost_ms": 10}
+                            if (differs := change(kind, what, n)) is not None:
+                                start = "ROW" if what == "row" else "CHANGE"
+                                out.write(f"{start} row=12-linux-{kind}-{n % 5 + 1}-{n // 5 + 1} "
+                                          + " ".join(f"{key}={value}" for key, value in (values | differs).items()) + "\n")
+            return linux([folder])
+
+    def once(kind, what, **values):
+        return lambda *line: values if line == (kind, what, 7) else {}
+
+    cases = [("all clean", verdict(), "PASS"),
+             ("nothing measured", verdict(calls=lambda kind: 0), "UNTESTED"),
+             ("a slow connection", verdict(once("together", "call-begins", caller_after_ms=11000, caller_ms=3900, measured_ms=15000)), "PASS"),
+             ("a caller late on a new output", verdict(once("new-default", "default-to-C", caller_after_ms=1100, caller_ms=1900)), "FAIL"),
+             ("a caller nowhere once his output left",
+              verdict(once("output-left", "output-left", caller_after_ms="nan", caller_ms=0)), "FAIL"),
+             ("a caller also on the output before", verdict(once("new-default", "default-to-A", caller_elsewhere_after_1s_ms=20)), "FAIL"),
+             ("a caller lost once the speaker is heard", verdict(once("no-speaker", "speaker-heard", caller_ms=400)), "FAIL"),
+             ("a call heard on R and another kind not measured",
+              verdict(once("together", "row", r_call_ms=10), lambda kind: 0 if kind == "running" else LINUX[kind][0]), "FAIL"),
+             ("music lost on R", verdict(once("together", "call-begins", r_lost_ms=500)), "PASS")]
+    for kind, (needed, *beside) in LINUX.items():
+        cases += [(f"10 ms of one call of {kind} on R", verdict(once(kind, "row", r_call_ms=10, r_call_from_ms=300)), "FAIL"),
+                  (f"no {kind}", verdict(calls=lambda other: 0 if other == kind else LINUX[other][0]), "UNTESTED"),
+                  (f"one {kind} short", verdict(calls=lambda other: LINUX[other][0] - (other == kind)), "UNTESTED")]
+        cases += [(f"one {kind} with no music on R at {what}", verdict(once(kind, what, r_played_ms=0)), "UNTESTED") for what in beside]
+    return [(f"Linux: {name}", got, wanted) for name, got, wanted in cases]
 
 
 def self_test():
@@ -234,10 +357,13 @@ def self_test():
                    verdict(once(way, side, a_call_ms=0, a_call_from_ms="nan", caller_after_ms="nan")), False),
                   (f"one of {way} with no music on R", verdict(once(way, side, r_played_ms=0)), False),
                   (f"no {way}", verdict(without(way, "call", "change")), False)]
+    cases += linux_cases()
     wrong = [name for name, got, wanted in cases if got != wanted]
     print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
     return 1 if wrong else 0
 
 
 if __name__ == "__main__":
+    if sys.argv[1:2] == ["--linux"]:
+        sys.exit(0 if linux(sys.argv[2:]) == "PASS" else 1)
     sys.exit(self_test() if sys.argv[1:] == ["--self-test"] else main(sys.argv[1:]))

@@ -32,7 +32,10 @@ music each speaker loses, with AudioSync and without it; 12j an app that starts 
 thread stands still. 12k1 and 12j1 are one session of each. The rows 12-mic-first to 12-call-back-new-default, also
 counted there, are the ways a caller could still reach the receiver: an app that opens its microphone before any
 sound of its own, one that never plays, and an output or a speaker changed during the call; 12-each is one session
-of every one. Without --new-rules a row only
+of every one. The rows 12-linux-together to 12-linux-no-speaker, Linux with REAL_APPS only, are the calls
+call_count.py --linux counts: the microphone and the sound at once, the sound 1 to 20 s after the microphone, a call
+that runs as the stream starts, a new default output or an output that leaves during it, and no speaker on as it
+begins; 12-linux-each is one session of every one. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -368,10 +371,14 @@ async function act(word) {
     mic.getTracks().forEach(track => track.stop());
     mic = null;
     say('mic closed');
+  } else if (word === 'call on') {
+    await Promise.all([act('mic on'), act('tone on')]);
   } else if (word === 'tone on' && !far) {
-    // The far end's voice comes through a WebRTC connection to this page, as a call's does.
+    // The far end's voice comes through a WebRTC connection to this page, as a call's does. In a silent page it is made
+    // without an output, so the call's sound opens the page's first one.
     const one = new RTCPeerConnection(), two = new RTCPeerConnection();
-    const tone = context.createOscillator(), gain = context.createGain(), out = context.createMediaStreamDestination();
+    const maker = context ?? new AudioContext({sinkId: {type: 'none'}});
+    const tone = maker.createOscillator(), gain = maker.createGain(), out = maker.createMediaStreamDestination();
     tone.frequency.value = CALL_HZ;
     gain.gain.value = TONE_PEAK;
     tone.connect(gain).connect(out);
@@ -384,7 +391,7 @@ async function act(word) {
     await two.setLocalDescription();
     await gathered(two);
     await one.setRemoteDescription(two.localDescription);
-    far = {one, two, tone};
+    far = {one, two, tone, maker};
     say('tone open');
   } else if (word === 'first sound' && !far) {
     // The page's first sound at all, at its full level from the first frame.
@@ -403,6 +410,7 @@ async function act(word) {
     far.one?.close();
     far.two?.close();
     document.getElementById('far').srcObject = null;
+    if (far.maker && far.maker !== context) far.maker.close();
     far = null;
     say('tone closed');
   }
@@ -451,12 +459,16 @@ def real_call_app(silent):
     server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     chrome = os.environ.get("CHROME") or r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    # Linux: Chrome's audio sandbox opens a sound server outside /run/user only where PULSE_RUNTIME_PATH says, and its own
+    # address would be a name to look up first until the page has a microphone.
+    env = None if WINDOWS else dict(os.environ, PULSE_RUNTIME_PATH=os.path.join(os.environ["XDG_RUNTIME_DIR"], "pulse"))
+    linux = [] if WINDOWS else ["--disable-features=WebRtcHideLocalIpsWithMdns"]
     browser = subprocess.Popen([chrome, f"--user-data-dir={tempfile.mkdtemp(prefix='proof-chrome-')}", "--no-first-run",
                                 "--no-default-browser-check", "--use-fake-ui-for-media-stream",
                                 "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling",
-                                "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+                                "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows", *linux,
                                 f"--app=http://127.0.0.1:{server.server_port}/{'#silent' if silent else ''}"],
-                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
     for word in map(str.strip, sys.stdin):
         words.put(word)
     # Chrome's audio runs in a child process, which must go with the call.
@@ -592,11 +604,11 @@ class Host:
         self.call_app.stdin.write(words + "\n")
         self.call_app.stdin.flush()
 
-    def open_mic(self):
+    def open_mic(self, words="mic on"):
         """Into a call: the ms until its microphone was open, NaN when it was not after 30 s. Chrome's first took 11 s on a
         busy runner, and a sound asked for meanwhile is over before it starts."""
         told, started = len(self.call_said), now()
-        self.tell_call("mic on")
+        self.tell_call(words)
         while now() - started < 30:
             if any(": mic open at " in line for _, line in self.call_said[told:]):
                 return 1000 * (now() - started)
@@ -702,8 +714,7 @@ class Linux(Host):
         self.volume_recorded = not options.monitor_before_volume
         self.data = os.path.join(os.environ["XDG_DATA_HOME"], "audiosync")
         self.log = os.path.join(os.environ["XDG_STATE_HOME"], "audiosync", "debug.log")
-        for name, sink in self.ids.items():
-            self.record(self.recordings[name], sink)
+        self.recorders = {name: self.record(self.recordings[name], sink) for name, sink in self.ids.items()}
         self.tone = tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
         self.player = None
         cycle = array.array("h", [round(32767 * TONE_PEAK * math.sin(2 * math.pi * (i // 2) / 48))
@@ -721,7 +732,8 @@ class Linux(Host):
         if self.player:
             self.player.kill()
             self.player.wait(10)
-        self.player = subprocess.Popen(["pw-play", self.tone])
+        command = [os.environ["MPV"], "--no-config", "--no-video", "--no-terminal", "--volume=100"] if REAL_APPS else ["pw-play"]
+        self.player = subprocess.Popen([*command, self.tone])
 
     def save_state(self, why, tag="silent"):
         """The sound server's whole graph and links at a moment nothing played, or at a moment `tag` names."""
@@ -738,10 +750,40 @@ class Linux(Host):
             except (OSError, subprocess.TimeoutExpired) as error:
                 print(f"silent: {command[0]}: {error}", flush=True)
 
-    def node_states(self, *names):
+    def nodes(self):
+        """Each node's ID and info, by its name."""
         dump = json.loads(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
-        found = {info.get("props", {}).get("node.name"): info.get("state") for info in (o.get("info") or {} for o in dump)}
-        return [found.get(name) for name in names]
+        found = ((o["id"], o.get("info") or {}) for o in dump)
+        return {info.get("props", {}).get("node.name"): (id_, info) for id_, info in found}
+
+    def node_states(self, *names):
+        found = self.nodes()
+        return [found[name][1].get("state") if name in found else None for name in names]
+
+    def remove(self, sink):
+        subprocess.run(["pw-cli", "destroy", str(self.nodes()[sink][0])], check=True, capture_output=True, timeout=20)
+
+    def only_a_and_c(self):
+        """The rig's other outputs gone, so C is where a call goes once A left."""
+        for sink in [line.split()[1] for line in self.pactl("list", "short", "sinks").splitlines()]:
+            if sink not in self.ids.values():
+                self.remove(sink)
+
+    def unplug(self, name):
+        """The output leaves, as a headset switched off does."""
+        self.recorders[name].kill()
+        self.recorders[name].wait(10)
+        self.remove(self.ids[name])
+
+    def plug(self, name):
+        """The output back, as linux_system_volume.sh made it, and recorded again."""
+        sink = self.ids[name]
+        subprocess.run(["pw-cli", "create-node", "adapter", f"{{ factory.name=support.null-audio-sink node.name={sink} "
+                        f'node.description="{sink}" media.class=Audio/Sink object.linger=true monitor.channel-volumes=true '
+                        "audio.position=[FL FR] }"], check=True, capture_output=True, timeout=20)
+        if not until(5, lambda: sink in self.pactl("list", "short", "sinks")):
+            raise RuntimeError(f"{sink} did not come back")
+        self.recorders[name] = self.record(self.recordings[name], sink)
 
     def pactl(self, *words):
         return subprocess.run(["pactl", *words], check=True, capture_output=True, text=True, timeout=20).stdout.strip()
@@ -2510,8 +2552,8 @@ class Proof:
         host.tell_call("tone on")
         time.sleep(3)
 
-    def in_a_call(self):
-        opened = self.host.open_mic()
+    def in_a_call(self, words="mic on"):
+        opened = self.host.open_mic(words)
         if math.isnan(opened):
             raise RuntimeError("the call's microphone did not open within 30 s")
         return opened
@@ -2537,9 +2579,11 @@ class Proof:
             following = min(following, closed)
             caller = host.recordings[output].call_heard(at, following)
             elsewhere = [f"{name}:{10 * len(host.recordings[name].call_heard(at, following))}" for name in host.ids if name != output]
+            left = sum(10 * len(host.recordings[name].call_heard(at + 1, following)) for name in host.ids if name != output)
             self.line(f"CHANGE row={row} n={n} what={what} at={when} caller_on={output} "
                       f"caller_after_ms={1000 * (caller[0] - at) if caller else math.nan:.0f} caller_ms={10 * len(caller)} "
-                      f"caller_elsewhere_ms={'+'.join(elsewhere) or 'none'} "
+                      f"caller_elsewhere_ms={'+'.join(elsewhere) or 'none'} caller_elsewhere_after_1s_ms={left} "
+                      f"measured_ms={1000 * (following - at):.0f} "
                       f"r_call_ms={10 * len(receiver.call_heard(at, following))} r_played_ms={receiver.music_played(at, following)} "
                       f"r_lost_ms={receiver.music_lost(at, following, steady)} r_gap_ms={receiver.music_gap(at, following, steady)}")
         heard, first = receiver.call_heard(began, end), self.changes[0][0] if self.changes else end
@@ -2552,6 +2596,97 @@ class Proof:
             "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
         self.row(row, [("r_call_not_heard", not heard)], **steps)
         self.tell_routes(said)
+
+    def linux_calls(self, kind, silences, during=lambda: None, after=lambda: None, **start):
+        """One call after the other in an app that plays nothing but them: for each of `silences` the seconds from the open
+        microphone to the sound, or None with both asked for in the same moment, then what `during` changes."""
+        host = self.host
+        if not REAL_APPS:
+            raise RuntimeError("the call and the player are the real ones here: REAL_APPS=true")
+        steady = self.start_for_a_call(silent=True, **start)["R"]
+        if steady < SILENT_BELOW:
+            raise RuntimeError(f"the receiver has no music before the calls: {steady:.2f} dB")
+        after()
+        for n, silent_for in enumerate(silences, 1):
+            time.sleep(3)
+            self.changes, began, at, said = [], now(), clock(), len(self.routes_told())
+            if silent_for is None:
+                self.changed("call-begins")
+                opened = self.in_a_call("call on")
+            else:
+                opened = self.in_a_call()
+                time.sleep(silent_for)
+                self.changed("call-begins")
+                host.tell_call("tone on")
+            self.ongoing = began, said, {"at": at, "mic_ms": opened, "silent_for": silent_for or 0}
+            time.sleep(4)
+            during()
+            self.end_call(f"linux-{kind}-{n}", steady)
+            after()
+
+    def heard_on_the_receiver(self):
+        receiver = self.host.recordings["R"]
+        if not until(60, lambda: receiver.music_played(now() - 1, now()) >= 500):
+            raise RuntimeError("the receiver did not play within 60 s")
+        self.changed("speaker-heard")
+        time.sleep(4)
+
+    def linux_calls_at_once(self):
+        # AudioSync awaits a call app's first stream for 60 s from its first call; the last calls here come after that.
+        self.linux_calls("together", (None,) * 8)
+
+    def linux_calls_microphone_first(self):
+        self.linux_calls("mic-first", (1, 2, 5, 10, 20))
+
+    def linux_calls_already_running(self):
+        def during():
+            self.changed("streaming-on")
+            self.host.stream(True)
+            self.heard_on_the_receiver()
+
+        self.linux_calls("running", (0.3,) * 5, during, lambda: self.host.stream(False))
+
+    def linux_calls_through_new_defaults(self):
+        host = self.host
+
+        def during():
+            for name in "CA":
+                self.changed(f"default-to-{name}", name)
+                host.set_default(host.ids[name])
+                time.sleep(3)
+
+        self.linux_calls("new-default", (0.3,) * 5, during, prepare=lambda: host.set_volume(host.ids["C"], 0.7))
+
+    def linux_calls_as_an_output_leaves(self):
+        host = self.host
+
+        def prepare():
+            host.set_volume(host.ids["C"], 0.7)
+            host.only_a_and_c()
+
+        def during():
+            self.changed("output-left", "C")
+            host.unplug("A")
+            time.sleep(3)
+            self.changed("output-back")
+            host.plug("A")
+            time.sleep(3)
+
+        self.linux_calls("output-left", (0.3,) * 5, during, prepare=prepare)
+
+    def linux_calls_with_no_speaker_on(self):
+        """The call begins while the computer plays by itself; then the first speaker comes on."""
+        def during():
+            self.changed("speaker-on")
+            self.host.turn(RECEIVER, True)
+            self.heard_on_the_receiver()
+
+        def after():
+            self.host.turn(RECEIVER, False)
+            time.sleep(1)
+            self.host.stream(True)
+
+        self.linux_calls("no-speaker", (0.3,) * 5, during, after, own=False)
 
     def first_sound(self, kind, silent_for):
         """A call in an app that made no sound before in this run of AudioSync: its microphone, then its first sound
@@ -3349,6 +3484,11 @@ class Proof:
                 "12-call-own-speakers": (10, self.call_as_the_computers_own_output_is_ticked),
                 "12-call-new-default": (15, self.call_through_new_defaults),
                 "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped)}
+        linux = {"12-linux-together": self.linux_calls_at_once, "12-linux-mic-first": self.linux_calls_microphone_first,
+                 "12-linux-running": self.linux_calls_already_running,
+                 "12-linux-new-default": self.linux_calls_through_new_defaults,
+                 "12-linux-output-left": self.linux_calls_as_an_output_leaves,
+                 "12-linux-no-speaker": self.linux_calls_with_no_speaker_on}
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
@@ -3377,6 +3517,8 @@ class Proof:
                  "12j1": [[self.apps_after_a_stall]],
                  **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
                  "12-each": [[step] for _, step in ways.values()],
+                 **{row: [[step]] * 4 for row, step in linux.items()},
+                 "12-linux-each": [[step] for step in linux.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
@@ -3419,7 +3561,12 @@ def main():
         print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
         return 2
     if sys.argv[1:2] == ["--helper"]:
-        make_windows()[1](*sys.argv[2:]) if WINDOWS else linux_call_app(sys.argv[3])
+        if WINDOWS:
+            make_windows()[1](*sys.argv[2:])
+        elif sys.argv[2].startswith("realcall"):
+            real_call_app(sys.argv[2].endswith("silent"))
+        else:
+            linux_call_app(sys.argv[3])
     parser = argparse.ArgumentParser()
     for name in ("a", "app", "work"):
         parser.add_argument(f"--{name}", required=True)

@@ -99,6 +99,9 @@ status=0
 for row in ${rows//,/ }; do
   kind=proof monitor=()
   [[ "$row" != 4* ]] || { kind=plain monitor=(--monitor-before-volume); }
+  second=$kind-second
+  # The counted calls have the receiver as their second speaker, as on Windows.
+  [[ "$row" != 12-linux* ]] || second=
   if [ "$row" = 12f ] || [ "$row" = 12h ] || [ "$row" = 12q ]; then
     pipewire -c filter-chain.conf > "$work/filters.out" 2>&1 &
     pids+=($!)
@@ -110,11 +113,11 @@ for row in ${rows//,/ }; do
     # On failure the row itself says what is missing.
     timeout 20 pactl set-default-source proof-filtered-mic || true
   fi
-  timeout -k 10 900 python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$kind-second" \
+  timeout -k 10 "${ROW_SECONDS:-900}" python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$second" \
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1
   sudo pkill -f "$rx" || true
   # The player outlives its row and would play into the next one.
-  pkill -x pw-play || true
+  pkill -x 'pw-play|mpv' || true
 done
 exit "$status"

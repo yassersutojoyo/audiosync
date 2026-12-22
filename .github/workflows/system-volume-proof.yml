@@ -22,6 +22,13 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
 #
+# With hole_linux as well, the calls are counted on Linux instead, on that ref's package: eight runners measure 128
+# calls whose microphone and sound begin at once and 40 of each of five other kinds, the music in mpv and the call in
+# the image's Google Chrome (rows 12-linux-*). With rows too, one runner measures those; 12-linux-each is one session
+# of each kind, too few for the count to pass.
+#
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<ref to measure> -f hole_linux=true
+#
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
 # stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
@@ -47,13 +54,17 @@ on:
       hole_count:
         description: Ref whose build the calls are counted on (main, v0.9.4); empty for the rows above
         default: ''
+      hole_linux:
+        description: Count the calls on Linux instead of Windows, in mpv and Chrome
+        type: boolean
+        default: false
       real_apps:
         description: The music in mpv and the call in Chrome, in place of the stand-ins
         type: boolean
         default: false
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}-${{ inputs.hole_linux }}
   cancel-in-progress: true
 
 permissions:
@@ -142,7 +153,7 @@ jobs:
 
   hole-build:
     name: The installer of ${{ inputs.hole_count }}
-    if: inputs.hole_count
+    if: inputs.hole_count && !inputs.hole_linux
     runs-on: windows-latest
     timeout-minutes: 60
     defaults:
@@ -204,7 +215,7 @@ jobs:
   windows:
     name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
     needs: [hole-build]
-    if: ${{ !cancelled() && needs.hole-build.result != 'failure' }}
+    if: ${{ !cancelled() && needs.hole-build.result != 'failure' && !inputs.hole_linux }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
     timeout-minutes: 55
@@ -321,9 +332,126 @@ jobs:
           path: system-volume
           retention-days: 14
 
+  hole-build-linux:
+    name: The Linux package of ${{ inputs.hole_count }}
+    if: inputs.hole_count && inputs.hole_linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.hole_count }}
+          persist-credentials: false
+
+      # As stranger.yml builds it; v0.9.4 is the released package, with the stand-in built from its tag.
+      - name: Release build, the package and the stand-in tray host
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ inputs.hole_count == 'v0.9.4' }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cargo build --locked --release --example sni_watcher_stub
+          if [ "$RELEASED" = true ]; then
+            gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D ../dist
+            echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  ../dist/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+            exit 0
+          fi
+          cargo build --locked --release
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" \
+            "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hole-count-linux-package
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-calls:
+    name: Linux rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    needs: [hole-build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other.
+        include: >-
+          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}}]', inputs.rows) || '[
+          {"rows":"12-linux-together","take":1},{"rows":"12-linux-together","take":2},
+          {"rows":"12-linux-together","take":3},{"rows":"12-linux-together","take":4},
+          {"rows":"12-linux-mic-first,12-linux-running","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
+          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":1},
+          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":2}]') }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: hole-count-linux-package
+          path: pkg
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      # As the linux job measures, with Ubuntu's mpv (GPL-2.0-or-later) and the Google Chrome the image has.
+      - name: Measure
+        timeout-minutes: 50
+        env:
+          REAL_APPS: 'true'
+          MPV: mpv
+          CHROME: google-chrome
+          ROW_SECONDS: '1500'
+          CALL_ROWS: ${{ matrix.rows }}
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1 mpv
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          dpkg-query -W pipewire wireplumber mpv google-chrome-stable
+          # Read from the disk once, so the first player starts within the calibration.
+          mpv --version | head -1
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx "$CALL_ROWS"
+
+      - name: Rows in the summary
+        if: always()
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: system-volume-linux-${{ matrix.rows }}-${{ matrix.take }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.json
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
   hole-count:
     name: Calls counted, ${{ inputs.hole_count }}
-    needs: [windows]
+    needs: [windows, linux-calls]
     if: ${{ always() && inputs.hole_count }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -334,15 +462,17 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          pattern: system-volume-windows-12*
+          pattern: system-volume-*-12*
           path: takes
 
-      # The counter's verdict is the job's: red on FAIL, green on PASS.
+      # The counter's verdict is the job's: red on FAIL and on UNTESTED, green on PASS.
       - name: Count
+        env:
+          SYSTEM: ${{ inputs.hole_linux && '--linux' || '' }}
         run: |
           set -o pipefail
           python3 -I scripts/stranger/call_count.py --self-test > /dev/null
-          python3 -I scripts/stranger/call_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/stranger/call_count.py ${SYSTEM:+"$SYSTEM"} takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,
