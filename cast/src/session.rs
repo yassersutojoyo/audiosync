@@ -24,7 +24,7 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{AppSession, DeviceVolume};
+use crate::status::{AppSession, DeviceVolume, answers_volume};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -390,6 +390,9 @@ pub struct CastSession {
     /// A `LOAD` went out and its reply never came: the device may play a
     /// media session of it whose id the sender never learned (C81).
     load_unanswered: bool,
+    /// The volume before the outage, held against the first level a
+    /// relaunch in the recovery reports (C81).
+    relaunch_check: Option<DeviceVolume>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -598,6 +601,7 @@ impl CastSession {
             recovery_sink: None,
             recovering: false,
             load_unanswered: false,
+            relaunch_check: None,
             ended: false,
             last_volume: None,
             mute_asked: false,
@@ -1202,9 +1206,31 @@ impl CastSession {
         self.report(SessionEvent::Playing);
     }
 
+    /// C81: a relaunch's level above the one before the outage goes back to
+    /// it, and a mute that was on goes back on.
+    fn hold_relaunch_volume(&mut self, volume: &mut DeviceVolume, before: &DeviceVolume) {
+        if before.muted && !volume.muted && self.client.set_muted(true).is_ok() {
+            volume.muted = true;
+        }
+        if volume.level > before.level
+            && !answers_volume(before.level, volume)
+            && self
+                .client
+                .set_volume(new_volume_ask(), before.level)
+                .is_ok()
+        {
+            volume.level = before.level;
+        }
+    }
+
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::Status(status) => {
+            Event::Status(mut status) => {
+                if status.volume.has_level
+                    && let Some(before) = self.relaunch_check.take()
+                {
+                    self.hold_relaunch_volume(&mut status.volume, &before);
+                }
                 // The host shows a mute at once, so the device's next status wins even
                 // when it changed nothing, as when the device ignored the mute (C70).
                 let changed = self.last_volume.as_ref() != Some(&status.volume);
@@ -1410,6 +1436,7 @@ impl CastSession {
                 return self.end(SessionEnd::Failed(quiet));
             } else {
                 launch_unanswered = true;
+                self.relaunch_check = self.last_volume.clone();
                 match self.client.launch() {
                     Ok(app) => {
                         launch_unanswered = false;
