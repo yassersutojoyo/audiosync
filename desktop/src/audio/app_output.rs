@@ -321,6 +321,30 @@ impl AppRedirect {
         Some(lines)
     }
 
+    /// Whether neither role of `process`'s app reads one of the `audible`
+    /// outputs, so Windows plays it on the default: the output it was moved
+    /// to is gone, and the next [`Self::pin`] sets it again (S509).
+    pub fn lost(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        process: &Process,
+        audible: &[String],
+    ) -> bool {
+        let lost = ROLES.iter().all(|&role| {
+            endpoints
+                .app_default(process.pid, role)
+                .is_ok_and(|now| !audible.contains(&now))
+        });
+        let mut calls = self.record.iter().flat_map(|record| &record.calls);
+        if lost
+            && let Some(app) = calls.find(|app| app.runs_as(process))
+            && !self.unapplied.contains(&app.exe)
+        {
+            self.unapplied.push(app.exe.clone());
+        }
+        lost
+    }
+
     /// The first endpoint an app was moved to that isn't `silent` (S471).
     pub fn stale_silent(&self, silent: Option<&str>) -> Option<String> {
         let record = self.record.as_ref()?;

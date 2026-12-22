@@ -527,7 +527,8 @@ impl Graph {
 
     /// The playback streams of `pids` whose `target.object` must be set to
     /// `sink` or cleared to match, `targeted` holding the sink each was set
-    /// to (S487, S511).
+    /// to (S487, S511). One in AudioSync's own sink, where nobody hears it,
+    /// is set again: the user moved it to a sink that left.
     pub fn to_target(
         &self,
         targeted: &mut BTreeMap<String, String>,
@@ -540,11 +541,14 @@ impl Graph {
         let serial = |id: &u32| self.nodes.get(id)?.prop("object.serial");
         let live: BTreeSet<&str> = self.streams().filter_map(|id| serial(&id)).collect();
         targeted.retain(|key, _| live.contains(key.as_str()));
+        let own = self.named(OWN_SINK).map(|(id, _)| id);
+        let unheard = |id: u32| own.is_some_and(|own| self.linked_into(id, own));
         self.streams_of(pids, processes)
             .into_iter()
             .filter(|id| match (serial(id), sink) {
                 (Some(key), Some(sink)) => {
-                    targeted.insert(key.to_owned(), sink.to_owned()).as_deref() != Some(sink)
+                    let was = targeted.insert(key.to_owned(), sink.to_owned());
+                    was.as_deref() != Some(sink) || unheard(*id)
                 }
                 (Some(key), None) => targeted.remove(key).is_some(),
                 (None, _) => false,
@@ -1940,6 +1944,29 @@ mod tests {
         assert_eq!(point(Some("headset.sco")), vec![22]);
         assert_eq!(point(None), vec![22]);
         assert_eq!(point(None), Vec::<u32>::new());
+    }
+
+    // covers: S487, S511
+    #[test]
+    fn a_call_back_in_our_own_sink_is_pointed_again() {
+        let (mut graph, processes) = playing_graph();
+        let node = graph.nodes.get_mut(&22).unwrap();
+        node.props.insert("object.serial".into(), "220".into());
+        let mut targeted = BTreeMap::new();
+        assert_eq!(
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
+            vec![22]
+        );
+        // The user moved the call to a sink that left since, so the session
+        // manager links it to the default sink, ours, where nobody hears it.
+        sink(&mut graph, 2, &[("node.name", OWN_SINK)]);
+        for link in [5220, 5221] {
+            graph.links.get_mut(&link).unwrap().input_node = 2;
+        }
+        assert_eq!(
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
+            vec![22]
+        );
     }
 
     // covers: S511
