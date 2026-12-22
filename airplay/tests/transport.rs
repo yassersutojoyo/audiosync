@@ -1084,7 +1084,7 @@ fn the_host_can_move_the_sender_and_the_input_to_its_own_threads() {
     movable::<SenderEvent>();
 }
 
-// covers: P78
+// covers: P34, P78
 #[test]
 fn rtp_header_of_received_audio_carries_the_marker_first() {
     let _serial = serial();
@@ -1100,14 +1100,37 @@ fn rtp_header_of_received_audio_carries_the_marker_first() {
             .is_some()
     );
     assert!(wait_until(LONG, || receiver.log().audio.len() >= 10));
+    // A loaded runner restarts the timeline too, whenever it stalls (P143).
+    sender.restart_timeline();
+    let marked = |log: &Log| -> Vec<u16> {
+        let headers = log.audio.iter().map(|packet| packet.header);
+        headers.filter(|h| h.marker).map(|h| h.seq).collect()
+    };
+    // What RECORD and each FLUSH call the first packet after them (P34).
+    let named = |log: &Log| -> Vec<u16> {
+        let requests = log.requests.iter().map(|(_, request)| request);
+        requests
+            .filter(|request| matches!(request.method, Method::Record | Method::Flush))
+            .map(|request| {
+                let info = request.headers.get("RTP-Info").expect("RTP-Info");
+                let seq = info.split(';').find_map(|part| part.strip_prefix("seq="));
+                seq.and_then(|seq| seq.parse().ok()).expect("seq")
+            })
+            .collect()
+    };
+    // The audio doesn't wait for a restart's FLUSH, so either can come first.
+    let same = wait_until(LONG, || {
+        let log = receiver.log();
+        marked(&log).len() >= 2 && marked(&log) == named(&log)
+    });
     let log = receiver.log();
-    let headers: Vec<RtpHeader> = log.audio.iter().map(|p| p.header).collect();
+    assert!(same, "marked {:?}, named {:?}", marked(&log), named(&log));
+    let first = log.audio[0].header;
     let record = log.last("RECORD").expect("RECORD");
     let rtp_info = record.headers.get("RTP-Info").expect("RTP-Info").to_owned();
-    assert!(headers[0].marker, "the first packet after RECORD is marked");
-    assert!(headers[1..].iter().all(|h| !h.marker));
-    assert!(rtp_info.contains(&format!("seq={}", headers[0].seq)));
-    assert!(rtp_info.contains(&format!("rtptime={}", headers[0].timestamp)));
+    assert!(first.marker, "the first packet after RECORD is marked");
+    assert!(rtp_info.contains(&format!("seq={}", first.seq)));
+    assert!(rtp_info.contains(&format!("rtptime={}", first.timestamp)));
     drop(log);
     sender.shutdown();
 }

@@ -657,7 +657,7 @@ The crate's tests run against a fake receiver in the same process: an RTSP serve
 | ap2_audio_packet_seal, ap2_audio_reaches_the_receiver | P155, P156 | header, ciphertext, tag, nonce in that order, 36 bytes over the payload; additional data is header bytes 4 to 11; the trailer counter starts at 0 under each new `shk`, runs on across FLUSH, never repeats; a resend is byte-identical; a fake receiver opens every packet with the `shk` from SETUP |
 | ap2_a_pair_sends_every_member_the_same_full_stereo_audio | P178 | an AirPlay 2 stereo pair: each member opens its sealed packets with its own `shk`, and its ALAC frames decode to the host's stereo frames in order, the same frames on both members |
 | rtp_header_and_numbering | P78, P79, P75, P83 | 0x80 then 0xE0 or 0x60; 352 frames per packet; seq +1 and timestamp +352 per packet, both wrapping; audio to `server_port`, sync and resends to `control_port`, all from the control socket |
-| rtp_header_of_received_audio_carries_the_marker_first | P78 | over loopback only the first audio packet after RECORD carries the marker |
+| rtp_header_of_received_audio_carries_the_marker_first | P34, P78 | over loopback only the packets RECORD and each FLUSH name as the first carry the marker |
 | pcm_payload_big_endian_from_float_or_16_bit_input, the_feed_hands_44_1_khz_audio_to_the_sender | P72, P73, P76 | float input converted, clamped, NaN to 0, big-endian, 1408 bytes |
 | alac_frames_decode_back_with_a_decoder_set_up_from_the_fmtp_line, rtsp_sdp_pcm_and_alac | P77, P29 | 352-frame ALAC frames that a reference decoder set up from the fmtp line decodes back to the input |
 | shared_payload_many_speakers | P80, P3, P81 | one encode per packet for many sessions; headers differ per session |
