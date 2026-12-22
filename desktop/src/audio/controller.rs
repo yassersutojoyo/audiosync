@@ -3246,6 +3246,20 @@ impl<D: Driver> Controller<D> {
                 failures.push((endpoint.id, error));
             }
         }
+        // The capture couldn't leave a call out of the default output while
+        // AudioSync's copy played there (S480).
+        if !self.routing.left_out.is_empty()
+            && plan.detach.iter().any(|id| held_out.contains(id))
+            && self.driver.endpoint_audio().is_ok_and(|endpoints| {
+                let mut there = endpoints
+                    .iter()
+                    .filter(|endpoint| endpoint.is_default)
+                    .flat_map(|endpoint| &endpoint.active_pids);
+                there.any(|pid| self.routing.left_out.contains(pid))
+            })
+        {
+            self.check_routing_as(Instant::now(), false);
+        }
         self.power.awake = Some((self.driver.wall_clock(), self.driver.awake_clock()));
         failures
     }
@@ -8720,6 +8734,20 @@ mod tests {
         // Process loopback alone holds the call; the next check of where apps
         // play comes up to 500 ms later.
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.stop();
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_on_another_output_moves_no_capture_as_the_copy_stops() {
+        let mut backend = backend();
+        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES);
+        let routes = backend.driver().capture_routes();
+        backend.poll();
+        assert!(!backend.is_playing(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_routes(), routes);
         backend.stop();
     }
 
