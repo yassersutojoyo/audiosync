@@ -18,7 +18,9 @@ use audiosync_core::ring::is_supported_rate;
 
 use super::SESSION_RATE;
 use super::backend::BackendError;
-use super::capture::{CONVERT_CHUNK, GapFill, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode};
+use super::capture::{
+    CONVERT_CHUNK, GapFill, HNS_PER_SECOND, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode,
+};
 
 /// How far a lane may run ahead of the slowest one, 60 ms: more than a
 /// quiet loopback waits before its silence is filled (25 ms, then 10 ms
@@ -564,6 +566,19 @@ impl<S: LaneStream> MixLanes<S> {
         self.fading = false;
     }
 
+    /// When the first frame of a stream that joins at `now` is due: where the lane
+    /// furthest behind, which it starts level with, has reached, to stay in step (S386).
+    fn joins_at(&self, now: u64) -> u64 {
+        self.slots
+            .iter()
+            .zip(&self.mixer.lanes[1..])
+            .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
+            .min_by_key(|(lane, _)| lane.len)
+            .map_or(now, |(lane, end)| {
+                end + lane.owed as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE)
+            })
+    }
+
     /// Takes `opened` into the mix from `now` on, in a free lane that has
     /// handed on everything of the app that last held it; gives it back
     /// when no lane is free, or its app is in the mix already. The stream
@@ -588,7 +603,7 @@ impl<S: LaneStream> MixLanes<S> {
             // Streams set the pace from now on.
             self.mixer.close_lane(0);
         }
-        let gaps = GapFill::started(opened.rate, now);
+        let gaps = GapFill::started(opened.rate, self.joins_at(now));
         self.slots[index] = Some(Slot {
             opened,
             gaps,

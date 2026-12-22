@@ -5866,6 +5866,7 @@ S231 has no Windows test: Windows reads no device latency.
 | drift_between_clocks_stays_bounded_and_the_mix_keeps_real_time (`desktop/src/audio/mix.rs`) | S386 |
 | a_lane_that_never_delivers_keeps_pace_from_its_start_without_bursts (`desktop/src/audio/mix.rs`) | S386 |
 | lanes_join_level_with_the_slowest_and_a_closed_lane_no_longer_sets_the_pace (`desktop/src/audio/mix.rs`) | S386 |
+| streams_that_join_while_the_others_come_late_play_on_without_holes (`desktop/src/audio/mix.rs`) | S386, S480 |
 | a_mix_takes_apps_in_and_a_failing_stream_only_silences_its_lane (`desktop/src/audio/mix.rs`) | S386 |
 | a_stall_of_the_capture_thread_adds_no_delay (`desktop/src/audio/mix.rs`) | S386 |
 | a_free_lane_is_reused_only_once_it_handed_on_the_last_apps_audio (`desktop/src/audio/mix.rs`) | S386 |
