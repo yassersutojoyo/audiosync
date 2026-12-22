@@ -8881,6 +8881,136 @@ mod tests {
         backend.stop();
     }
 
+    /// A call app pinned to the original output, the speakers, with the
+    /// default-output seam's fake shared with the test (S486).
+    fn with_a_pinned_call(
+        backend: &mut MockBackend,
+    ) -> (
+        app_fakes::Shared<app_fakes::Fake>,
+        app_fakes::Shared<app_fakes::Store>,
+        switch_fakes::Shared<switch_fakes::Fake>,
+    ) {
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(backend);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(CALL_PID, "call.exe")];
+        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+            &calls, &known,
+        ))));
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        })));
+        backend.set_app_output(Box::new(apps.clone()), Box::new(store.clone()));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+        (apps, store, switch)
+    }
+
+    /// The speakers leave the active list, as the original output does when
+    /// a headset goes hands-free, and Windows sends the call to the default.
+    fn original_leaves(
+        backend: &mut MockBackend,
+        switch: &switch_fakes::Shared<switch_fakes::Fake>,
+    ) {
+        switch
+            .0
+            .borrow_mut()
+            .endpoints
+            .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
+        backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
+    }
+
+    // covers: S486, S509
+    #[test]
+    fn a_call_the_user_moved_keeps_that_output_when_its_pinned_output_leaves() {
+        let mut backend = backend();
+        let (apps, store, switch) = with_a_pinned_call(&mut backend);
+        let chosen = render_interface("{0.0.0.00000000}.chosen");
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("call.exe", role, &chosen);
+        }
+        original_leaves(&mut backend, &switch);
+        backend.poll();
+        backend.poll();
+        assert_eq!(call_output(&apps), chosen);
+        assert_eq!(apps.0.borrow().output("call.exe", Role::Multimedia), chosen);
+        assert_eq!(store.0.borrow().record, None);
+        backend.stop();
+        assert_eq!(call_output(&apps), chosen);
+    }
+
+    // covers: S509, S510
+    #[test]
+    fn a_call_whose_output_left_with_none_to_take_its_place_stays_in_the_stream() {
+        let mut backend = backend();
+        let (apps, _, switch) = with_a_pinned_call(&mut backend);
+        let headset = switch
+            .0
+            .borrow()
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.id == switch_fakes::HEADSET)
+            .cloned()
+            .unwrap();
+        switch
+            .0
+            .borrow_mut()
+            .endpoints
+            .retain(|endpoint| endpoint.id != switch_fakes::HEADSET);
+        original_leaves(&mut backend, &switch);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
+        backend.poll();
+        assert!(backend.calls_stayed.is_empty());
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        switch.0.borrow_mut().endpoints.push(headset);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // covers: S510
+    #[test]
+    fn a_pin_refused_again_and_again_writes_the_record_once() {
+        let mut backend = backend();
+        let (apps, store) = with_a_call_app(&mut backend);
+        apps.0.borrow_mut().failing = Some(Role::Console);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        let saves = || {
+            let store = store.0.borrow();
+            let calls = store.calls.borrow();
+            calls.iter().filter(|call| call.starts_with("save")).count()
+        };
+        backend.poll();
+        let first = saves();
+        for _ in 0..5 {
+            backend.calls_clock -= Duration::from_millis(500);
+            backend.poll();
+        }
+        assert_eq!(
+            saves(),
+            first,
+            "a repeated refusal writes the settings file again"
+        );
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        apps.0.borrow_mut().failing = None;
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert!(backend.calls_stayed.is_empty());
+        backend.stop();
+    }
+
     // covers: S486, S509
     #[test]
     fn a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active() {
