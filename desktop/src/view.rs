@@ -26910,6 +26910,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// A zone's last speaker can go off while the zone's volume has the focus
+    /// (from the tray panel or a phone): the header keeps the focus, so the
+    /// Menu key still opens this zone's menu.
+    // covers: S519
+    #[test]
+    fn a_zone_header_keeps_the_focus_when_its_volume_hides() {
+        use i_slint_backend_testing::ElementHandle;
+        let mut backend = MockBackend::new();
+        backend.add_zone("zone:den", "Den", &["local:desk"]);
+        backend.set_speaker_enabled("local:desk", true);
+        let app = main_window_over(backend);
+        let window = app.main.window();
+        app.main.set_focus_zone_part(RowPart::Volume);
+        app.main.set_focus_zone_id("zone:den".into());
+        draw_frames();
+        assert_eq!(
+            app.main_focus.borrow().zone,
+            Some(("zone:den".into(), RowPart::Volume))
+        );
+
+        app.update(|b| b.set_speaker_enabled("local:desk", false));
+        draw_frames();
+        press(window, Key::Menu);
+        assert!(
+            ElementHandle::find_by_accessible_label(&app.main, &app.strings().get_delete_zone())
+                .next()
+                .is_some(),
+            "the zone's menu opened"
+        );
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a

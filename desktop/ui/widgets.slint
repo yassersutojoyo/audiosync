@@ -4071,6 +4071,14 @@ export component SpeakerRow inherits Rectangle {
             root.sync-focused = false;
         }
     }
+    // The System slider goes with its panel, and the focus with it.
+    property <bool> system-focused;
+    property <bool> system-shown: root.item.system-volume >= 0 && root.item.system-open;
+    changed system-shown => {
+        if !self.system-shown && root.system-focused {
+            options.focus();
+        }
+    }
     // The status's info button goes the same way.
     property <bool> info-focused;
     changed has-info => {
@@ -4935,7 +4943,7 @@ export component SpeakerRow inherits Rectangle {
                 // The reference's panel: its Windows volume, no delay
                 // controls. The slider follows what Windows reports.
                 system-pane := FoldPane {
-                    open: root.item.system-volume >= 0 && root.item.system-open;
+                    open: root.system-shown;
 
                     if system-pane.shown: VerticalLayout {
                         padding-left: Fluent.name-inset - Fluent.row-padding-x;
@@ -4961,6 +4969,9 @@ export component SpeakerRow inherits Rectangle {
                                 height: parent.height;
                                 volume: max(root.item.system-volume, 0);
                                 label: Strings.system-volume-slider(root.item.name);
+                                changed slider-focused => {
+                                    root.system-focused = self.slider-focused;
+                                }
                                 changed(value) => {
                                     root.system-volume-changed(value);
                                 }
