@@ -16,7 +16,7 @@ use audiosync_airplay::error::{ErrorKind, UnsupportedReason};
 use audiosync_airplay::metadata::MetadataSupport;
 use audiosync_airplay::sdp::Codec;
 use audiosync_airplay::sender::ReceiverInfo;
-use audiosync_airplay::session::{AnnounceEnd, State};
+use audiosync_airplay::session::State;
 use common::{FakeReceiver, Link, config};
 
 const RAOP_NAME: &str = "00005E005301@Living Room";
@@ -330,10 +330,6 @@ fn txt_keys_are_case_insensitive_and_values_forgiving() {
     assert_eq!(raop.sample_rate, Some(44_100));
     assert_eq!(raop.encryption, None);
     assert_eq!(raop.password, Some(true));
-    assert_eq!(
-        raop.traced, "et: 0,x; ek: -; cn: 0,1,2; tp: UDP, TCP; am: -; vs: -; sf: -; pw: no value",
-        "the debug log shows them as advertised (P267)"
-    );
 }
 
 // covers: P12
@@ -1232,51 +1228,6 @@ fn rsa_only_and_other_unsupported_receivers_are_reported_without_connecting() {
         "AirPlay 2 only"
     );
     assert!(ErrorKind::Unsupported(UnsupportedReason::Codec).needs_user());
-}
-
-// covers: P59
-#[test]
-fn the_encrypted_form_gets_a_try_only_after_an_unanswered_plain_announce_and_settles_at_record() {
-    use AnnounceEnd::{Accepted, Closed, Recorded, Sent};
-    let device = raop_device(&["et=0,1"]);
-    // Each ANNOUNCE so far, encrypted or not, with its end, and whether the
-    // next one is encrypted.
-    let runs: [(&[(bool, AnnounceEnd)], bool); 12] = [
-        (&[], false),
-        (&[(false, Sent)], false),
-        (&[(false, Closed)], true),
-        (&[(false, Accepted), (false, Closed)], false),
-        (&[(false, Recorded), (false, Closed)], false),
-        (&[(false, Closed), (true, Sent)], false),
-        (&[(false, Closed), (true, Closed)], false),
-        (&[(false, Closed), (true, Accepted)], false),
-        (&[(false, Closed), (true, Recorded)], true),
-        (&[(false, Closed), (true, Recorded), (true, Closed)], true),
-        (&[(false, Closed), (true, Closed), (false, Closed)], true),
-        (
-            &[
-                (false, Closed),
-                (true, Accepted),
-                (false, Accepted),
-                (false, Closed),
-            ],
-            false,
-        ),
-    ];
-    for (ends, encrypted) in runs {
-        let mut directory = Directory::new();
-        for &(form, end) in ends {
-            directory.note_announce(&device.key, form, end);
-        }
-        assert_eq!(directory.encrypted_form(&device), encrypted, "{ends:?}");
-        for without in ["et=0", "et=0,3,4", "cn=1"] {
-            assert!(!directory.encrypted_form(&raop_device(&[without])));
-        }
-    }
-
-    let mut directory = Directory::new();
-    directory.note_announce(&DeviceKey::Id(DeviceId([0; 6])), false, Closed);
-    assert!(!directory.encrypted_form(&device), "another speaker's");
 }
 
 // covers: P137

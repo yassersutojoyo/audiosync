@@ -171,9 +171,7 @@ pub enum UserReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SessionError {
     pub kind: ErrorKind,
-    /// The RTSP method of the request it answers, if any; on the AirPlay 1
-    /// path, for a connection that ended, of the request it left unanswered
-    /// (P267).
+    /// The RTSP method of the request it answers, if any.
     pub method: Option<Method>,
     /// The RTSP status code, if a response caused it.
     pub status: Option<u16>,

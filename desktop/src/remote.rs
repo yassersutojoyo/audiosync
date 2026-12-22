@@ -654,45 +654,9 @@ fn route_address() -> Option<Ipv4Addr> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 fn up_adapters() -> Vec<Adapter> {
     Vec::new()
-}
-
-#[cfg(target_os = "linux")]
-fn up_adapters() -> Vec<Adapter> {
-    adapters_in(
-        std::path::Path::new("/sys/class/net"),
-        &audiosync_remote::net::up_ipv4(),
-    )
-}
-
-/// Linux's adapters, from the interfaces' names and `addresses` and what
-/// `sys` (`/sys/class/net`) says of each: a tunnel, a TAP device or a bridge
-/// has no `device` there, whatever its type.
-#[cfg(any(target_os = "linux", test))]
-fn adapters_in(sys: &std::path::Path, addresses: &[(String, Ipv4Addr)]) -> Vec<Adapter> {
-    (0..)
-        .zip(addresses)
-        .map(|(metric, (name, address))| {
-            let folder = sys.join(name);
-            // ARPHRD_ETHER, which Wi-Fi reports too.
-            let ethernet =
-                std::fs::read_to_string(folder.join("type")).is_ok_and(|kind| kind.trim() == "1");
-            let kind = if !ethernet || !folder.join("device").exists() {
-                AdapterKind::Other
-            } else if folder.join("phy80211").exists() {
-                AdapterKind::WiFi
-            } else {
-                AdapterKind::Ethernet
-            };
-            Adapter {
-                kind,
-                metric,
-                addresses: vec![*address],
-            }
-        })
-        .collect()
 }
 
 /// The adapters that are up, with their IPv4 addresses; none when Windows
@@ -2058,28 +2022,5 @@ pub(crate) mod tests {
         assert_eq!(choose_lan_address(&[], route), route);
         let public = Some(Ipv4Addr::new(198, 51, 100, 7));
         assert_eq!(choose_lan_address(&[], public), None);
-    }
-
-    // covers: S428
-    #[test]
-    fn linux_shows_the_wifi_address_not_a_vpn_tunnels() {
-        let sys = crate::debug_log::test_dir("remote-adapters");
-        for folder in ["wlan0/device", "wlan0/phy80211", "enp3s0/device", "tap0"] {
-            std::fs::create_dir_all(sys.join(folder)).expect("created");
-        }
-        for name in ["wlan0", "enp3s0", "tap0"] {
-            std::fs::write(sys.join(name).join("type"), "1\n").expect("written");
-        }
-        let tunnel = Ipv4Addr::new(10, 8, 0, 2);
-        let wifi = Ipv4Addr::new(192, 168, 1, 20);
-        let ethernet = Ipv4Addr::new(192, 168, 1, 30);
-        let mut addresses = vec![("tap0".to_owned(), tunnel), ("wlan0".to_owned(), wifi)];
-        let shown = |addresses: &[(String, Ipv4Addr)]| {
-            choose_lan_address(&adapters_in(&sys, addresses), Some(tunnel))
-        };
-        assert_eq!(shown(&addresses), Some(wifi));
-        addresses.push(("enp3s0".to_owned(), ethernet));
-        assert_eq!(shown(&addresses), Some(ethernet), "Ethernet before Wi-Fi");
-        assert_eq!(shown(&addresses[..1]), Some(tunnel), "nothing else to show");
     }
 }

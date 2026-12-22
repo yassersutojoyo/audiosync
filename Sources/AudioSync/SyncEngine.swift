@@ -47,15 +47,6 @@ final class StreamEngine {
         set { capture.onAppQuit = newValue }
     }
 
-    /// The Mac's own output went silent mid-session (`SourceCapture.onSourceSilenced`).
-    var onSourceSilenced: (() -> Void)? {
-        get { capture.onSourceSilenced }
-        set { capture.onSourceSilenced = newValue }
-    }
-
-    /// A local output's device started, so it is in `startedOutputUIDs` now.
-    var onOutputStarted: (() -> Void)?
-
     /// A local output's device went away (S68) or its render callback stopped
     /// (S334), with the output's UID and which. Its renderer is already
     /// halted and detached; the speaker stays on.
@@ -82,11 +73,6 @@ final class StreamEngine {
     var isStarting: Bool { starting }
 
     private let capture = SourceCapture()
-    /// Whether the capture keeps its source off the Mac's own output
-    /// (`OwnOutput`): a running session follows at once, the next starts so.
-    var silencesSource = true {
-        didSet { if isRunning { capture.silencesSource = silencesSource } }
-    }
     /// The running session's parts; nil while stopped or stopping.
     private var parts: EngineParts?
     /// Writes silence while the capture gives nothing, for the whole session,
@@ -178,9 +164,6 @@ final class StreamEngine {
     /// out on their way out aren't among them.
     var activeOutputUIDs: [String] { renderers.keys.sorted() }
 
-    /// Those of them whose device has started.
-    var startedOutputUIDs: [String] { renderers.filter { $0.value.startFinished }.keys.sorted() }
-
     /// The speakers whose start leads are held (S328), with the uptime each
     /// was lost at.
     var heldLeadTimes: [String: Double] { heldLeads.mapValues { $0.since } }
@@ -256,7 +239,6 @@ final class StreamEngine {
             DebugTrace.log("[AudioSync] session not started: \(StartError.coreUnavailable)")
             throw StartError.coreUnavailable
         }
-        capture.silencesSource = silencesSource
         guard let started else {
             starting = false   // the capture's start below halts a pending one
             try MainBlock.timed("the capture's start") {
@@ -739,7 +721,6 @@ final class StreamEngine {
             guard let self, let renderer else { return }
             self.handleOutputLost(uid, renderer, .formatChanged(old: old, new: new))
         }
-        renderer.onStarted = { [weak self] in self?.onOutputStarted?() }
         // A refusal that comes after the attach counts as a stall: the speaker stays on and reopens (S334, S458).
         renderer.onStartFailed = { [weak self, weak renderer] status in
             guard let self, let renderer else { return }

@@ -236,38 +236,6 @@ pub extern "C" fn asc_preset_master(model: u32, master: f64) -> f64 {
     })
 }
 
-/// [`presets::stays_off`] under a `MASTER_` code, NaN standing for none.
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_preset_stays_off(
-    model: u32,
-    master: f64,
-    held_at: f64,
-    has_row: bool,
-) -> bool {
-    guard(false, || {
-        presets::stays_off(
-            master_model(model),
-            optional(master),
-            optional(held_at),
-            has_row,
-        )
-    })
-}
-
-/// [`presets::folded_row`]
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_preset_folded_row(
-    network: bool,
-    row: f64,
-    zone: f64,
-    saved_at: f64,
-    old_master: f64,
-) -> f64 {
-    guard(0.0, || {
-        presets::folded_row(network, row, zone, saved_at, old_master)
-    })
-}
-
 /// The plan of a preset recall ([`presets::recall_plan`], S252): its
 /// `PRESET_RECALL_` code, with one `PRESET_STEP_` code and one set-volume
 /// flag per stored member, in preset order, and one switch-off flag per
@@ -455,14 +423,6 @@ mod tests {
             )
         };
         (action, steps, set, off)
-    }
-
-    // covers: S516
-    #[test]
-    fn an_old_presets_row_crosses_the_boundary() {
-        assert_eq!(asc_preset_folded_row(false, 40.0, 100.0, 25.0, 50.0), 20.0);
-        assert_eq!(asc_preset_folded_row(true, 40.0, 100.0, 0.0, 50.0), 0.0);
-        assert_eq!(asc_preset_folded_row(true, 40.0, 100.0, 50.0, 50.0), 40.0);
     }
 
     // covers: S252
@@ -682,14 +642,6 @@ mod tests {
         assert!(left_out.is_nan() && matches(2, left_out, &gains));
         assert_eq!(asc_preset_master(MASTER_IN_APP, 81.0), 81.0);
         assert!(asc_preset_master(MASTER_IN_APP, f64::NAN).is_nan());
-        assert!(asc_preset_stays_off(MASTER_SYSTEM_VOLUME, 0.0, 30.0, false));
-        assert!(!asc_preset_stays_off(MASTER_IN_APP, 0.0, 0.0, false));
-        assert!(!asc_preset_stays_off(
-            MASTER_SYSTEM_VOLUME,
-            f64::NAN,
-            f64::NAN,
-            false
-        ));
         assert!(!matches(2, 80.0, &other_gains));
         // SAFETY: null gains answer false without reading.
         let null = unsafe {
