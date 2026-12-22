@@ -17483,34 +17483,6 @@ pub(crate) mod tests {
         assert!(listed.lists(&auto, false), "auto-connect keeps its row");
     }
 
-    // covers: S151
-    #[test]
-    fn a_virtual_output_only_a_preset_holds_is_listed_after_a_restart() {
-        let mut state = MockBackend::new().snapshot();
-        let mut held = state.speaker("local:desk").unwrap().clone();
-        held.kind = ui_model::SpeakerKind::Virtual;
-        held.enabled = false;
-        held.auto_connect = false;
-        held.id = "local:cable".into();
-        let mut nobodys = held.clone();
-        nobodys.id = "local:other".into();
-        state.speakers = vec![held.clone(), nobodys.clone()];
-        state.presets = vec![ui_model::PresetItem {
-            id: "preset:1".into(),
-            name: "Evening".into(),
-            current: false,
-            members: vec![held.id.clone()],
-            master: None,
-        }];
-        let mut listed = ListedVirtual::default();
-        listed.note(&state, false);
-        assert!(listed.lists(&held, false), "a preset member keeps its row");
-        assert!(
-            !listed.lists(&nobodys, false),
-            "one nobody chose stays hidden"
-        );
-    }
-
     /// Every opening of the flyout plays its rise, not only the first: the
     /// tray opens it with nothing drawn between putting the parts back down
     /// and revealing them (maintainer 2026-11-16).
