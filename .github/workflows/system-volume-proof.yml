@@ -29,6 +29,9 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<ref to measure> -f hole_linux=true
 #
+# Rows other than 12 are no calls to count: with new_rules on, the row itself passes or fails the run
+# (rows=15, the default output nobody picked).
+#
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
 # stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
@@ -430,8 +433,9 @@ jobs:
           # Read from the disk once, so the first player starts within the calibration.
           mpv --version | head -1
           chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
           scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
-            airplay/target/release/examples/stranger_rx "$CALL_ROWS"
+            airplay/target/release/examples/stranger_rx "$CALL_ROWS" "$@"
 
       - name: Rows in the summary
         if: always()
@@ -452,7 +456,7 @@ jobs:
   hole-count:
     name: Calls counted, ${{ inputs.hole_count }}
     needs: [windows, linux-calls]
-    if: ${{ always() && inputs.hole_count }}
+    if: ${{ always() && inputs.hole_count && (!inputs.rows || contains(inputs.rows, '12')) }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
