@@ -12405,6 +12405,35 @@ mod tests {
         }
     }
 
+    // Left closes with no evidence while nothing plays, and one short sound
+    // follows inside its window: Left is started again only while Right plays
+    // that sound. With Right closed too, or dropped, the pair is let go.
+    // covers: P181, S482
+    #[test]
+    fn a_short_sound_starts_a_closed_member_again_only_while_its_partner_plays() {
+        let closed = SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver);
+        let dropped = SpeakerEvent::State(SpeakerState::Retrying { at: Instant::now() });
+        for right_event in [None, Some(closed), Some(dropped)] {
+            let (mut handle, pair_id, [left, right]) = pair_playing_music();
+            let mut at = inside(handle).created_at + Duration::from_secs(8);
+            feed_for(handle, &mut at, 10.0, 0.0);
+            take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+            if let Some(event) = right_event.clone() {
+                inside(handle).take_in(SenderEvent::Speaker { key: right, event });
+            }
+            feed_for(handle, &mut at, 0.3, 0.1);
+            take_over(handle, &left, TakeoverReport::NoEvidence);
+            let let_go = right_event.as_ref().map(|_| (pair_id, true));
+            assert_eq!(
+                demand_events(handle),
+                let_go.into_iter().collect::<Vec<_>>(),
+                "Right: {right_event:?}"
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
+    }
+
     // A pair taken back for fresh sound keeps its members' closes in memory,
     // as a single speaker's take-back does, so a Busy member is Taken; the
     // user's own switch on later is no take-back.
