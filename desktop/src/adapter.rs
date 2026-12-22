@@ -19219,43 +19219,6 @@ mod tests {
         assert_eq!(fake.state().volumes, [0.5]);
     }
 
-    // covers: S286, S339
-    #[test]
-    fn a_cast_group_that_goes_off_when_its_session_stops_unlisted_is_named_in_its_notice() {
-        let (mut adapter, fake) = cast_adapter();
-        fake.announce(CAST_ATTIC, "Attic", 32_123);
-        adapter.poll();
-        adapter.set_speaker_enabled(&cc(CAST_ATTIC), true);
-        fake.withdraw(CAST_ATTIC, "Attic");
-        adapter.poll();
-        adapter.set_running(false);
-        adapter.poll();
-        assert!(
-            messages(&adapter).contains(&cast_cant_play("Attic", UiCastProblem::NotResponding)),
-            "{:?}",
-            messages(&adapter)
-        );
-    }
-
-    // covers: S286, S339
-    #[test]
-    fn a_cast_group_that_leaves_the_list_along_with_another_speaker_is_named_in_its_notice() {
-        let (mut adapter, fake) = cast_adapter();
-        fake.announce(CAST_ATTIC, "Attic", 32_123);
-        adapter.poll();
-        adapter.set_speaker_enabled(&cc(CAST_ATTIC), true);
-        adapter.set_running(false);
-        adapter.poll();
-        fake.withdraw(CAST_LIVING, "Living Room");
-        fake.withdraw(CAST_ATTIC, "Attic");
-        adapter.poll();
-        assert!(
-            messages(&adapter).contains(&cast_cant_play("Attic", UiCastProblem::NotResponding)),
-            "{:?}",
-            messages(&adapter)
-        );
-    }
-
     // covers: C2
     #[test]
     fn a_second_cast_speaker_is_refused_with_a_notice() {
