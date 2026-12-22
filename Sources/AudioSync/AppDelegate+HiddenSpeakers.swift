@@ -18,7 +18,7 @@ extension AppDelegate {
             case .airplay:
                 if wasOn { setNativeAirPlayEnabled(speaker.id, false) } else { endNativeAttempt(speaker.id) }
             case .cast:
-                if wasOn { setCastEnabled(speaker.id, false) }
+                setCastEnabled(speaker.id, false)   // off too: it may be waiting to come back on (C112)
             default:
                 if wasOn { setLocalEnabled(speaker.id, false) }
             }

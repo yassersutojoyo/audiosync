@@ -6,15 +6,17 @@
 # as the tray host, the installed audiosync with AUDIOSYNC_DEBUG=1, the
 # receiver and the stand-in PC speaker switched on through the web remote, a
 # click train played to the default output while that output's monitor is
-# recorded, then quit,
-# uninstall, and the default output checked against the one found.
+# recorded, then an uninstall while it still streams: the app must have quit,
+# the second local output must be at the level it was found at, and the default
+# output is checked against the one found.
 #
 #   scripts/stranger/linux_session.sh <work folder> <sni_watcher_stub> <uninstall command...>
 #
 # Writes sink.wav and sink.stamps into the work folder for heard.py check,
 # and env.txt naming the environment. Exits 1 when the tray icon doesn't
-# register, the app stops or panics, the speaker can't be switched on, or
-# the default output changed.
+# register, the app stops or panics, the speaker can't be switched on, the
+# uninstall leaves the app running or the second output's level changed, or the
+# default output changed.
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -58,8 +60,10 @@ pipewire-pulse > "$work/pipewire-pulse.out" 2>&1 &
 pids+=($!)
 sleep 1
 pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=stranger-pc node.description=\"Stranger PC\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }" > /dev/null
+pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=stranger-desk node.description=\"Stranger Desk\" media.class=Audio/Sink object.linger=true audio.position=[FL FR] }" > /dev/null
 sleep 1
 pactl set-default-sink stranger-pc
+pactl set-sink-volume stranger-desk 40%
 before=$(pactl get-default-sink)
 echo "default output before: $before"
 
@@ -87,7 +91,7 @@ else
   echo "tray: icon shown and registered"
 fi
 
-if [ -n "$log" ] && python3 -I "$here/remote.py" "$log" "$port" "Stranger Receiver" "Stranger PC"; then
+if [ -n "$log" ] && python3 -I "$here/remote.py" "$log" "$port" "Stranger Receiver" "Stranger PC" "Stranger Desk"; then
   python3 -I "$here/heard.py" clicks "$work/clicks.wav" --seconds 45 --rate 48000
   parecord --raw --format=s16le --rate=48000 --channels=2 --latency-msec=20 -d stranger-pc.monitor \
     | python3 -I "$here/heard.py" record "$work/sink.wav" "$work/sink.stamps" --rate 48000 &
@@ -109,8 +113,21 @@ else
   echo "FAIL: the app stopped during the session" >&2
   status=1
 fi
-kill -TERM -- "-$app" 2>/dev/null || true
-sleep 3
+# Raised while it plays, so the app owes the level it found (S472).
+pactl set-sink-volume stranger-desk 90%
+sleep 2
+echo "uninstall: $*"
+"$@"
+if kill -0 "$app" 2>/dev/null; then
+  echo "FAIL: the uninstall left the app running" >&2
+  status=1
+fi
+level=$(pactl get-sink-volume stranger-desk | grep -o '[0-9]*%' | head -n 1)
+echo "second output's level after uninstall: $level"
+if [ "$level" != 40% ]; then
+  echo "FAIL: the second output is at $level, not at the 40% it was found at" >&2
+  status=1
+fi
 kill -KILL -- "-$app" 2>/dev/null || true
 
 if [ -n "$log" ]; then
@@ -122,8 +139,6 @@ if [ -n "$log" ]; then
   grep -i -E 'error|warning' "$log" || echo "(none)"
 fi
 
-echo "uninstall: $*"
-"$@"
 if command -v audiosync > /dev/null; then
   echo "FAIL: audiosync is still on PATH after the uninstall" >&2
   status=1

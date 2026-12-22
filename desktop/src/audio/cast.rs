@@ -793,10 +793,10 @@ impl CastSpeakers {
         let unlisted = self.manual[index]
             .found
             .filter(|&found| self.list.get(DeviceKey::Id(found)).is_none());
-        if self
-            .enabled
-            .is_some_and(|on| on == id || Some(on) == unlisted)
-        {
+        let removed = |on: DeviceId| on == id || Some(on) == unlisted;
+        // Else it would turn on once a browse lists it (C112).
+        self.saved_on = self.saved_on.filter(|&on| !removed(on));
+        if self.enabled.is_some_and(removed) {
             self.enabled = None;
             self.sync();
         }
@@ -1199,6 +1199,15 @@ impl CastSpeakers {
             self.attempt.is_some_and(|attempt| attempt.device == id)
                 || self.entry(id).is_some_and(|entry| entry.online)
         })
+    }
+
+    /// Whether the device that is on can be heard, as far as is known: not
+    /// one that reconnects (S162).
+    pub fn can_be_heard(&self) -> bool {
+        self.chosen()
+            && self
+                .attempt
+                .is_none_or(|attempt| attempt.status != CastStatus::Reconnecting)
     }
 
     /// How long local outputs wait for the device that is on: its measured

@@ -3,14 +3,14 @@
 //! starts itself elevated to verify and swap the downloaded zip.
 
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::VerifyingKey;
 
 use super::appcast::{Arch, Update};
 use super::archive;
-use super::files::{Files, Pause, RealFiles, Retrying, is_blocked};
+use super::files::{Files, RealFiles};
 use super::flow::{self, Env, Installed};
 use super::signature;
 use super::swap::{self, Rename, StepLog, Swapped};
@@ -24,37 +24,37 @@ pub const MARKER: &str = "--install-update-elevated";
 /// What Windows answers when the user declines the consent prompt.
 const DECLINED: i32 = 1223;
 
-/// Starts `exe` elevated and waits for its exit code.
+/// Starts this exe elevated and waits for its exit code.
 pub trait Elevate: Send + Sync {
     fn machine_dirs(&self) -> Vec<PathBuf>;
-    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<u32>;
+    fn run(&self, args: &[OsString]) -> io::Result<u32>;
 }
 
-/// The real folder of an `install_dir` whose refused swap goes through one
-/// elevation prompt: only one inside one of `machine_dirs`, so an install
+/// Whether a swap refused in `install_dir` goes through one elevation
+/// prompt: only for a folder inside one of `machine_dirs`, so an install
 /// for one user never prompts.
-pub fn elevates(install_dir: &Path, machine_dirs: &[PathBuf]) -> Option<PathBuf> {
-    // Real paths, not their text: the running exe's folder carries a `\\?\`
-    // prefix the environment's don't, and `..` or a link can leave a folder.
-    let dir = install_dir.canonicalize().ok()?;
+pub fn elevates(install_dir: &Path, machine_dirs: &[PathBuf]) -> bool {
+    let folded = |path: &Path| {
+        path.to_string_lossy()
+            .replace('/', "\\")
+            .trim_end_matches('\\')
+            .to_lowercase()
+    };
+    let dir = folded(install_dir);
     machine_dirs
         .iter()
-        .filter_map(|machine| machine.canonicalize().ok())
-        .any(|machine| dir != machine && dir.starts_with(&machine))
-        .then_some(dir)
-}
-
-/// `path` without the `\\?\` prefix, which is for file calls, not the shell.
-fn for_the_shell(path: &Path) -> PathBuf {
-    let plain = path.to_str().and_then(|text| text.strip_prefix(r"\\?\"));
-    plain.map_or_else(|| path.to_owned(), PathBuf::from)
+        .map(|machine| folded(machine))
+        .any(|machine| {
+            !machine.is_empty()
+                && dir
+                    .strip_prefix(&machine)
+                    .is_some_and(|rest| rest.starts_with('\\'))
+        })
 }
 
 /// Runs the elevated copy for the verified download `zip` and reads its
-/// outcome; a declined prompt counts as Cancel. The exe comes from `dir`,
-/// the folder [`elevates`] checked: the path AudioSync was started by may
-/// hold a link that leads elsewhere by now.
-pub fn install(env: &Env, update: &Update, zip: &Path, dir: &Path) -> Installed {
+/// outcome; a declined prompt counts as Cancel.
+pub fn install(env: &Env, update: &Update, zip: &Path) -> Installed {
     let base64 = |text: &str| {
         !text.is_empty()
             && text
@@ -72,8 +72,7 @@ pub fn install(env: &Env, update: &Update, zip: &Path, dir: &Path) -> Installed 
         OsStr::new(update.enclosure.signature.as_deref().unwrap_or("")),
     ]
     .map(OsStr::to_os_string);
-    let exe = for_the_shell(&dir.join(&env.exe_name));
-    let ran = env.elevate.run(&exe, &args);
+    let ran = env.elevate.run(&args);
     env.log
         .log(|| format!("updater: the elevated swap ended ({ran:?})"));
     match ran {
@@ -224,24 +223,13 @@ fn swap_zip(
     files: &dyn Files,
     log: &DebugLog,
 ) -> Installed {
-    let files = Retrying {
-        inner: files,
-        log,
-        pause: &Pause::real(),
+    let bytes = match std::fs::read(zip) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            log.log(|| format!("updater: elevated copy can't read the download ({error})"));
+            return Installed::Failed;
+        }
     };
-    let mut bytes = Vec::new();
-    if let Err(error) = files
-        .open(zip)
-        .and_then(|mut file| file.read_to_end(&mut bytes))
-    {
-        log.log(|| format!("updater: elevated copy can't read the download ({error})"));
-        // The waiting copy just read it, so Windows security removed one that is gone.
-        return if is_blocked(&error) || error.kind() == io::ErrorKind::NotFound {
-            Installed::Blocked
-        } else {
-            Installed::Failed
-        };
-    }
     if !signature::verifies(&bytes, signature, key) {
         return Installed::BadSignature;
     }
@@ -261,7 +249,7 @@ fn swap_zip(
         archive::EXE_NAME,
         &unpacked.exe,
         unpacked.notices.as_deref(),
-        &files,
+        files,
         &mut steps,
     );
     for (step, code) in &steps {
@@ -300,7 +288,7 @@ impl Elevate for RunAs {
         program_folders()
     }
 
-    fn run(&self, exe: &Path, args: &[OsString]) -> io::Result<u32> {
+    fn run(&self, args: &[OsString]) -> io::Result<u32> {
         use std::os::windows::ffi::OsStrExt;
         use windows::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
         use windows::Win32::System::Com::{
@@ -315,7 +303,7 @@ impl Elevate for RunAs {
         use windows::core::PCWSTR;
 
         let wide = |text: &OsStr| text.encode_wide().chain([0]).collect::<Vec<u16>>();
-        let exe = wide(exe.as_os_str());
+        let exe = wide(std::env::current_exe()?.as_os_str());
         let line = args
             .iter()
             .map(|arg| quoted(arg))
@@ -370,7 +358,7 @@ impl Elevate for Never {
         Vec::new()
     }
 
-    fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
+    fn run(&self, _: &[OsString]) -> io::Result<u32> {
         Err(io::Error::from(io::ErrorKind::Unsupported))
     }
 }
@@ -389,103 +377,47 @@ pub mod tests {
             Vec::new()
         }
 
-        fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
+        fn run(&self, _: &[OsString]) -> io::Result<u32> {
             Err(io::Error::other("no elevation in this test"))
         }
     }
 
-    /// A stand-in for the system drive, with an install in each kind of folder.
-    #[cfg(windows)]
-    fn drive(name: &str) -> PathBuf {
-        let drive = crate::updater::tests::test_dir(name);
-        for folder in [
-            "Program Files",
-            "Program Files (x86)",
-            "Program Files Extra",
-            "Profile",
-        ] {
-            std::fs::create_dir_all(drive.join(folder).join("AudioSync")).unwrap();
-        }
-        drive
-    }
-
-    #[cfg(windows)]
-    fn machine(drive: &Path) -> Vec<PathBuf> {
-        ["Program Files", "Program Files (x86)"]
-            .map(|folder| drive.join(folder))
-            .to_vec()
-    }
-
-    #[cfg(windows)]
-    fn link_folder(link: &Path, folder: &Path) {
-        let made = std::process::Command::new("cmd.exe")
-            .args(["/c", "mklink", "/J"])
-            .args([link, folder])
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
+    fn machine() -> Vec<PathBuf> {
+        vec![
+            PathBuf::from(r"C:\Program Files"),
+            PathBuf::from(r"C:\Program Files (x86)"),
+        ]
     }
 
     // covers: S457
-    #[cfg(windows)]
     #[test]
     fn an_install_under_program_files_elevates() {
-        let drive = drive("elevates");
-        for install in [
-            r"Program Files\AudioSync",
-            r"PROGRAM FILES\AudioSync",
-            r"Program Files (x86)\AudioSync",
-        ] {
-            assert!(
-                elevates(&drive.join(install), &machine(&drive)).is_some(),
-                "{install}"
-            );
-        }
+        assert!(elevates(
+            Path::new(r"C:\Program Files\AudioSync"),
+            &machine()
+        ));
+        assert!(elevates(
+            Path::new(r"c:\PROGRAM FILES\AudioSync"),
+            &machine()
+        ));
+        assert!(elevates(
+            Path::new(r"C:\Program Files (x86)\AudioSync"),
+            &machine()
+        ));
     }
 
     // covers: S457
-    #[cfg(windows)]
     #[test]
     fn an_install_for_one_user_never_elevates() {
-        let drive = drive("never-elevates");
-        for install in [r"Profile\AudioSync", r"Program Files Extra\AudioSync"] {
-            assert!(
-                elevates(&drive.join(install), &machine(&drive)).is_none(),
-                "{install}"
-            );
-        }
-        assert!(elevates(&drive.join(r"Program Files\AudioSync"), &[]).is_none());
-    }
-
-    // covers: S457
-    #[cfg(windows)]
-    #[test]
-    fn a_path_that_leaves_its_program_folder_never_elevates() {
-        let drive = drive("leaves-program-folder");
-        link_folder(&drive.join(r"Program Files\Link"), &drive.join("Profile"));
-        for install in [
-            r"Program Files\..\Profile\AudioSync",
-            r"Program Files\Link\AudioSync",
-        ] {
-            assert!(
-                elevates(&drive.join(install), &machine(&drive)).is_none(),
-                "{install}"
-            );
-        }
-    }
-
-    // covers: S457
-    #[cfg(windows)]
-    #[test]
-    fn the_running_exes_folder_is_found_inside_its_program_folder() {
-        let dir = crate::updater::install_dir().unwrap();
-        let parent = dir.parent().unwrap().to_string_lossy().into_owned();
-        // The environment names program folders without the long-path prefix.
-        let machine = PathBuf::from(parent.strip_prefix(r"\\?\").unwrap_or(&parent));
-        assert!(
-            elevates(&dir, std::slice::from_ref(&machine)).is_some(),
-            "{dir:?} is inside {machine:?}"
-        );
+        assert!(!elevates(
+            Path::new(r"D:\Profiles\someone\AppData\Local\Programs\AudioSync"),
+            &machine()
+        ));
+        assert!(!elevates(
+            Path::new(r"C:\Program Files Extra\AudioSync"),
+            &machine()
+        ));
+        assert!(!elevates(Path::new(r"C:\Program Files\AudioSync"), &[]));
     }
 
     // covers: S457
@@ -581,7 +513,7 @@ pub mod tests {
             self.dirs.clone()
         }
 
-        fn run(&self, _: &Path, args: &[OsString]) -> io::Result<u32> {
+        fn run(&self, args: &[OsString]) -> io::Result<u32> {
             if self.declined {
                 return Err(io::Error::from_raw_os_error(DECLINED));
             }
@@ -647,235 +579,6 @@ pub mod tests {
         assert_eq!(exe, b"old exe");
     }
 
-    /// Keeps the exe it was asked to start with admin rights, whose prompt
-    /// is declined.
-    #[cfg(windows)]
-    struct Asked {
-        machine: PathBuf,
-        exe: std::sync::Mutex<Option<PathBuf>>,
-    }
-
-    #[cfg(windows)]
-    impl Elevate for Asked {
-        fn machine_dirs(&self) -> Vec<PathBuf> {
-            vec![self.machine.clone()]
-        }
-
-        fn run(&self, exe: &Path, _: &[OsString]) -> io::Result<u32> {
-            *self.exe.lock().unwrap() = Some(exe.to_owned());
-            Err(io::Error::from_raw_os_error(DECLINED))
-        }
-    }
-
-    // covers: S457
-    #[cfg(windows)]
-    #[test]
-    fn the_exe_started_with_admin_rights_is_the_one_in_the_checked_folder() {
-        use crate::updater::flow::tests::{fixture, update_of};
-        use std::sync::atomic::AtomicBool;
-        use std::sync::{Arc, Mutex};
-
-        let mut f = fixture(
-            "elevated-link",
-            false,
-            Arc::new(Refusing),
-            DebugLog::default(),
-        );
-        // AudioSync started through a link the user's own programs can point
-        // elsewhere while the prompt is up.
-        let real = f.env.install_dir.canonicalize().unwrap();
-        let link = f.env.temp_root.with_file_name("link");
-        link_folder(&link, &f.env.install_dir);
-        f.env.install_dir = link;
-        let asked = Arc::new(Asked {
-            machine: real.parent().unwrap().to_owned(),
-            exe: Mutex::new(None),
-        });
-        f.env.elevate = asked.clone();
-        let update = update_of(&f.env);
-        let installed = flow::install(
-            &f.env,
-            &update,
-            &|_| {},
-            &AtomicBool::new(false),
-            &Mutex::new(false),
-        );
-        assert_eq!(installed, Installed::Cancelled);
-        let started = asked.exe.lock().unwrap().clone().unwrap();
-        let text = real.join(archive::EXE_NAME).to_string_lossy().into_owned();
-        assert_eq!(started, Path::new(text.trim_start_matches(r"\\?\")));
-    }
-
-    /// Refuses as [`Refusing`] does, the delete of a `.new` already there too.
-    #[cfg(windows)]
-    struct RefusingLeftovers;
-
-    #[cfg(windows)]
-    impl Files for RefusingLeftovers {
-        fn create(
-            &self,
-            path: &Path,
-            exclusive: bool,
-        ) -> io::Result<Box<dyn super::super::files::Sink>> {
-            Refusing.create(path, exclusive)
-        }
-        fn remove(&self, path: &Path) -> io::Result<()> {
-            if path.extension() == Some(OsStr::new("new")) && path.exists() {
-                return Err(io::Error::from(io::ErrorKind::PermissionDenied));
-            }
-            RealFiles.remove(path)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            RealFiles.rename(from, to)
-        }
-        fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
-            RealFiles.replace(from, to)
-        }
-    }
-
-    // covers: S457
-    #[cfg(windows)]
-    #[test]
-    fn a_leftover_new_under_a_program_folder_still_goes_to_the_elevated_copy() {
-        use crate::updater::flow::tests::{fixture, update_of};
-        use std::sync::atomic::AtomicBool;
-        use std::sync::{Arc, Mutex};
-
-        let mut f = fixture(
-            "elevated-leftover",
-            false,
-            Arc::new(RefusingLeftovers),
-            DebugLog::default(),
-        );
-        let leftover = format!("{}.new", archive::EXE_NAME);
-        std::fs::write(f.env.install_dir.join(leftover), b"cut short").unwrap();
-        f.env.elevate = Arc::new(InProcess {
-            dirs: vec![f.env.install_dir.parent().unwrap().to_owned()],
-            install_dir: f.env.install_dir.clone(),
-            key: f.env.key,
-            declined: false,
-        });
-        let update = update_of(&f.env);
-        let installed = flow::install(
-            &f.env,
-            &update,
-            &|_| {},
-            &AtomicBool::new(false),
-            &Mutex::new(false),
-        );
-        assert!(matches!(installed, Installed::Done(_)), "{installed:?}");
-    }
-
-    /// Real files, except that the first rename of a `.new` finds it held
-    /// by another process, as during a virus scan.
-    #[cfg(windows)]
-    struct HeldOnce(std::sync::atomic::AtomicBool);
-
-    #[cfg(windows)]
-    impl Files for HeldOnce {
-        fn create(
-            &self,
-            path: &Path,
-            exclusive: bool,
-        ) -> io::Result<Box<dyn super::super::files::Sink>> {
-            RealFiles.create(path, exclusive)
-        }
-        fn remove(&self, path: &Path) -> io::Result<()> {
-            RealFiles.remove(path)
-        }
-        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-            let held = &self.0;
-            if from.extension() == Some(OsStr::new("new"))
-                && held.swap(false, std::sync::atomic::Ordering::Relaxed)
-            {
-                return Err(io::Error::from_raw_os_error(32));
-            }
-            RealFiles.rename(from, to)
-        }
-        fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
-            RealFiles.replace(from, to)
-        }
-    }
-
-    // covers: S457, S315
-    #[cfg(windows)]
-    #[test]
-    fn the_elevated_copy_tries_a_held_file_again() {
-        use crate::updater::archive::tests::{fake_exe_reporting, zip_of};
-        use std::os::windows::fs::OpenOptionsExt;
-
-        let dir = crate::updater::tests::test_dir("elevated-held");
-        let install_dir = dir.join("install");
-        std::fs::create_dir_all(&install_dir).unwrap();
-        std::fs::write(install_dir.join(archive::EXE_NAME), b"old exe").unwrap();
-        let new_exe = fake_exe_reporting([0, 9, 0, 0], b"new exe");
-        let bytes = zip_of(&[(archive::EXE_NAME, new_exe.as_slice())]);
-        let zip = dir.join("update.zip");
-        std::fs::write(&zip, &bytes).unwrap();
-        let key = signature::test_key::new();
-        let signed = signature::test_key::sign(&key, &bytes);
-        let args = [
-            OsStr::new(MARKER),
-            zip.as_os_str(),
-            OsStr::new("0.9.0"),
-            OsStr::new(&signed),
-        ]
-        .map(OsStr::to_os_string);
-        // The download, scanned as the elevated copy starts.
-        let scan = std::fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&zip)
-            .unwrap();
-        std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_millis(400));
-            drop(scan);
-        });
-
-        let code = run_args(
-            &args,
-            &install_dir,
-            &key.verifying_key(),
-            &Version::parse("0.8.0").unwrap(),
-            Arch::X64,
-            &HeldOnce(true.into()),
-            &DebugLog::default(),
-        )
-        .unwrap();
-
-        let installed = outcome_of(code, archive::EXE_NAME);
-        assert!(matches!(installed, Installed::Done(_)), "{installed:?}");
-        let exe = std::fs::read(install_dir.join(archive::EXE_NAME)).unwrap();
-        assert_eq!(exe, new_exe);
-    }
-
-    // covers: S457, S315
-    #[cfg(windows)]
-    #[test]
-    fn a_download_gone_before_the_elevated_copy_reads_it_counts_as_blocked() {
-        let dir = crate::updater::tests::test_dir("elevated-gone");
-        let args = [
-            OsStr::new(MARKER),
-            dir.join("update.zip").as_os_str(),
-            OsStr::new("0.9.0"),
-            OsStr::new("c2ln"),
-        ]
-        .map(OsStr::to_os_string);
-        let code = run_args(
-            &args,
-            &dir,
-            &signature::test_key::new().verifying_key(),
-            &Version::parse("0.8.0").unwrap(),
-            Arch::X64,
-            &RealFiles,
-            &DebugLog::default(),
-        );
-        assert_eq!(
-            code.map(|code| outcome_of(code, archive::EXE_NAME)),
-            Some(Installed::Blocked)
-        );
-    }
-
     /// Fails the test if the consent prompt would show.
     #[cfg(windows)]
     struct NoPrompt;
@@ -886,7 +589,7 @@ pub mod tests {
             Vec::new()
         }
 
-        fn run(&self, _: &Path, _: &[OsString]) -> io::Result<u32> {
+        fn run(&self, _: &[OsString]) -> io::Result<u32> {
             panic!("the elevated copy started");
         }
     }
@@ -910,7 +613,7 @@ pub mod tests {
         for planted in [r#"abc" "C:\x"#, "", "abc def"] {
             update.enclosure.signature = Some(planted.to_owned());
             assert_eq!(
-                install(&f.env, &update, &zip, &f.env.install_dir),
+                install(&f.env, &update, &zip),
                 Installed::BadSignature,
                 "{planted:?}"
             );

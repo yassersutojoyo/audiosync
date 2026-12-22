@@ -94,6 +94,8 @@ AirPlay speakers play a little late and local speakers don't, so the same song o
 - Or get the AppImage for your machine from the [latest release](https://github.com/yassersutojoyo/audiosync/releases/latest), make it executable and run it.
 - Or on Debian or Ubuntu, the `.deb`: `sudo apt install ./AudioSync-<version>-amd64.deb` (or `arm64`).
 - Or on Fedora, the `.rpm` (x86_64): `sudo dnf install ./AudioSync-<version>-x86_64.rpm`.
+- If the AppImage doesn't open, FUSE may be missing: install your distribution's `fuse3` package, or start the AppImage with `--appimage-extract-and-run`.
+- To uninstall, `sudo apt remove audiosync` or `sudo dnf remove audiosync`. After the script install, quit AudioSync, then `rm -f ~/.local/bin/audiosync{,.bak} ~/.local/share/{applications,icons/hicolor/256x256/apps}/io.github.yassersutojoyo.audiosync.*`.
 
 Each install script checks the download against the release's SHA-256 checksums; run it again to update. To build it yourself, see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 

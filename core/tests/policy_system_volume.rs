@@ -267,6 +267,7 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         .settle(Some(at(found)))
         .unwrap();
     for settled in [met, refused] {
+        assert_eq!(settled.row, Some(100.0));
         let held = Master {
             held: settled.held,
             ..system(found, settled.offset)
@@ -276,6 +277,19 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
             let others = others_db(system(level, settled.offset));
             assert!(near(others, level, 1e-9), "{others} at {level}");
         }
+    }
+}
+
+// covers: S502
+#[test]
+fn an_old_master_at_0_whose_write_to_0_is_refused_leaves_the_output_at_row_100() {
+    let found = position_db(50.0);
+    let refused = update(0.0, found, Some(60.0));
+    assert_eq!(refused.lower(), Some(Lower::Zero));
+    // Row 1 would leave the computer's own speaker all but silent at any volume.
+    for read_back in [None, Some(at(found))] {
+        let settled = refused.settle(read_back).unwrap();
+        assert_eq!(settled.row, Some(100.0), "read back {read_back:?}");
     }
 }
 
@@ -736,4 +750,203 @@ fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     assert_eq!(master_for_gain(f64::NAN), 0.0);
     let lost = gain_master(MasterModel::StandInGain, f64::NAN);
     assert_eq!(lost.gains(), MasterGains::default());
+}
+
+// covers: S506
+#[test]
+fn a_linux_move_above_100_percent_while_closed_ends_the_hold() {
+    // Linux reads 120 % and 130 % both as slider position 1 (S499).
+    let linux = |percent: f64| Level {
+        position: 1.0,
+        db: 60.0 * (percent / 100.0).log10(),
+    };
+    let arrival = Arrival {
+        before: Before::Changed(SavedMaster {
+            silent: true,
+            ..kept(-13.0)
+        }),
+        found: linux(120.0),
+        ..change(0.0, 0.0, None)
+    };
+    let settled = arrival.settle(None).unwrap();
+    assert!(settled.held);
+    let stopped = Master {
+        level: linux(120.0),
+        held: true,
+        ..system(0.0, settled.offset)
+    }
+    .saved(settled.saved);
+    let moved_while_closed = Arrival {
+        before: Before::Same(stopped),
+        found: linux(130.0),
+        folded: true,
+        ..arrival
+    };
+    assert!(
+        !moved_while_closed.settle(None).unwrap().held,
+        "120 % to 130 % while AudioSync was closed is a move and ends the silence"
+    );
+}
+
+// covers: S496
+#[test]
+fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() {
+    // An in-app drag at 60 frames a second; each frame notes the reading the
+    // stand-in still shows and the new write, as the host's note_write does.
+    let frame = Duration::from_micros(16_667);
+    let shown = slider(0.30, false);
+    let mut mirror = Mirror::default();
+    let mut writes = Vec::new();
+    for n in 1..=20u32 {
+        let now = NOW + frame * n;
+        let written = slider(0.30 + f64::from(n) / 100.0, false);
+        mirror.wrote(shown, now);
+        mirror.wrote(written, now);
+        writes.push((written, now));
+    }
+    // The first write's event comes 0.34 s later, inside LATE_WRITE.
+    let (first, first_at) = writes[0];
+    let event = NOW + Duration::from_millis(340);
+    assert!(event.saturating_sub(first_at) < LATE_WRITE);
+    assert_eq!(
+        mirror.seen(first, false, event),
+        None,
+        "AudioSync's own write 0.32 s ago is copied back to the speaker as the user's"
+    );
+}
+
+// covers: S516
+#[test]
+fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
+    let arrival = update(50.0, -10.0, Some(60.0));
+    let read_back = at(driver_rounds(target(arrival)));
+    for row in [0.0, 5.0, 30.0, 45.0, 60.0] {
+        let before = -10.0 + position_db(50.0) + position_db(row);
+        let now = read_back.db + position_db(arrival.preset_row(row, Some(read_back)));
+        let same = row == 0.0 || now > before - 1.0;
+        assert!(now <= before + 1e-6 && same, "{row}: {now}, not {before}");
+    }
+    let exact = Some(at(target(arrival)));
+    assert_eq!(arrival.preset_row(60.0, exact), 100.0);
+    assert!(near(arrival.preset_row(30.0, exact), 50.0, 1e-9));
+    assert_eq!(arrival.preset_row(80.0, exact), 100.0, "the slider's end");
+    let unread = Level {
+        position: 0.5,
+        db: f64::NEG_INFINITY,
+    };
+    assert_eq!(arrival.preset_row(30.0, Some(unread)), 30.0);
+    assert!(arrival.preset_row(30.0, None) <= 30.0, "nothing written");
+    assert!(!arrival.loses_the_old_master(Some(read_back)));
+    let found_at_0 = Arrival {
+        found: ZERO,
+        ..arrival
+    };
+    for silent in [found_at_0, update(0.0, -10.0, Some(80.0))] {
+        assert_eq!(silent.settle(Some(ZERO)).unwrap().row, Some(100.0));
+        assert_eq!(silent.preset_row(30.0, Some(ZERO)), 30.0);
+        assert!(silent.loses_the_old_master(Some(ZERO)));
+    }
+    assert!(found_at_0.loses_the_old_master(None));
+    assert!(!change(-5.0, LOWEST, None).loses_the_old_master(None));
+    let silent = update(0.0, -10.0, Some(80.0));
+    assert_eq!(silent.preset_row(0.0, None), 0.0, "a refused write too");
+    let folded = Arrival {
+        folded: true,
+        ..arrival
+    };
+    assert_eq!(folded.preset_row(30.0, None), 30.0);
+}
+
+// covers: S516
+#[test]
+fn the_master_for_older_versions_is_where_the_others_are_heard_now() {
+    let settled = update(50.0, -10.0, Some(100.0)).settle(None).unwrap();
+    let now = |db: f64| Master {
+        model: MasterModel::SystemVolume,
+        level: at(db),
+        offset: Offset::default(),
+        muted: false,
+        held: false,
+    };
+    let older = |now| master_for_older(settled.saved, now, true);
+    assert!(near(older(now(-10.0)), 50.0, 1e-9));
+    for db in [-40.0, -20.0, -5.0, 0.0] {
+        let live = Master {
+            offset: settled.offset,
+            ..now(db)
+        };
+        let heard = 20.0 * live.gains().others.log10();
+        let there = position_db(older(now(db)));
+        assert!(near(there, heard, 1e-9), "{db}: {there}, not {heard}");
+    }
+    for silent in [
+        Master {
+            muted: true,
+            ..now(-10.0)
+        },
+        Master {
+            held: true,
+            ..now(-10.0)
+        },
+        Master {
+            level: ZERO,
+            ..now(-10.0)
+        },
+    ] {
+        assert_eq!(older(silent), 0.0, "{silent:?}");
+    }
+    // Another output is the default: they keep the gain they had.
+    let elsewhere = |last, now| master_for_older(last, now, false);
+    assert!(near(elsewhere(settled.saved, now(-1.0)), 50.0, 1e-9));
+    let silent = SavedMaster {
+        silent: true,
+        ..settled.saved
+    };
+    let muted = Master {
+        muted: true,
+        ..now(-1.0)
+    };
+    assert_eq!(elsewhere(silent, now(-1.0)), 0.0);
+    assert_eq!(elsewhere(settled.saved, muted), 0.0);
+    assert_eq!(elsewhere(SavedMaster::default(), now(-1.0)), 0.0);
+    // One without a volume: never above what the settings had.
+    for (in_app, kept) in [(20.0, 20.0), (90.0, 50.0), (0.0, 0.0)] {
+        let unreadable = Master {
+            model: MasterModel::InAppMaster,
+            level: Level {
+                position: in_app / 100.0,
+                db: position_db(in_app),
+            },
+            ..now(-1.0)
+        };
+        assert!(near(elsewhere(settled.saved, unreadable), kept, 1e-9));
+    }
+}
+
+// covers: S516
+#[test]
+fn a_master_changed_in_an_older_version_is_folded_again_and_never_upwards() {
+    let at_30 = kept(position_db(30.0));
+    for same in [30.0, 30.000000000000004] {
+        assert_eq!(master_after_older(30.0, same, at_30), None);
+    }
+    assert_eq!(master_after_older(30.0, 10.0, at_30), Some(10.0));
+    let raised = master_after_older(30.0, 100.0, at_30).unwrap();
+    assert!(near(raised, 30.0, 1e-9), "{raised}");
+    // The system volume moved after the last session, and 30 is from then.
+    for moved in [kept(position_db(80.0)), kept(position_db(10.0))] {
+        assert_eq!(others_position(30.0, moved), 30.0);
+        assert_eq!(master_after_older(30.0, 50.0, moved), Some(30.0));
+    }
+    let muted_since = others_position(0.0, at_30);
+    assert!(near(muted_since, 30.0, 1e-9), "{muted_since}");
+    // At position 0, or with no level known, the others come in at the slider's own.
+    let silent = SavedMaster {
+        silent: true,
+        ..at_30
+    };
+    for unknown in [silent, kept(f64::NEG_INFINITY)] {
+        assert_eq!(others_position(30.0, unknown), 100.0);
+        assert_eq!(master_after_older(30.0, 50.0, unknown), Some(50.0));
+    }
 }

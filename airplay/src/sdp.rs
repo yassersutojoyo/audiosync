@@ -26,8 +26,8 @@ pub fn encoding(codec: Codec) -> &'static str {
 pub const ALAC_FMTP: &str = "352 0 16 40 10 14 2 255 0 0 44100";
 
 /// The ANNOUNCE body: `v=`, `o=`, `s=`, `c=`, `t=`, `m=`, `a=rtpmap` and, for
-/// ALAC, `a=fmtp`, in that order, each line ending in CRLF (P28). The stream
-/// isn't encrypted, so there are no key attributes. Addresses are written
+/// ALAC, `a=fmtp`, in that order, each line ending in CRLF (P28). The session
+/// adds the key lines of the encrypted form (P59). Addresses are written
 /// without an interface scope; `IP6` marks an IPv6 address.
 pub fn announce_body(session_id: u32, sender: IpAddr, receiver: IpAddr, codec: Codec) -> String {
     let mut lines = vec![

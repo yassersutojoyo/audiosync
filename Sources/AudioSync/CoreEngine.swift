@@ -215,6 +215,12 @@ final class CoreEqualizer {
         asc_eq_set_makeup_gain(handle, factor)
     }
 
+    /// Control thread: whether the capture hands over sums of several
+    /// streams, which the limiter then covers whole, from the next block (S492).
+    func setSummed(_ summed: Bool) {
+        asc_eq_set_summed(handle, summed)
+    }
+
     /// Control thread: the limiter's deepest gain reduction in dB since the
     /// last call (S26).
     func takeGainReductionDb() -> Double {
