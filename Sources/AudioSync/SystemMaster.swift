@@ -834,6 +834,7 @@ final class SystemMaster {
             memory.lastHeard = nil
         }
         fold = arriving
+        self.asked = nil   // the fold takes the place of a move right before it
         let wrote = left != nil || write(wanted, output.device)
         guard fold != nil else { return }   // a listener showed it already
         let now = read()

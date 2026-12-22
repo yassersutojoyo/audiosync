@@ -23481,6 +23481,20 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (the master moved right before the first start)
+    do {
+        let mac = macWith(0.9)
+        mac.outputs[41]?.steps = 16
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(70, by: .slider)
+        app.master.start(speakers)
+        let shown = app.master.shown
+        check(near(shown, (mac.outputs[41]?.position ?? 0) * 100),
+              "system master: a start right after a move shows the lower volume, not the number moved to", "\(shown)")
+        _ = app.master.set(shown - 6.25, by: .slider)
+        check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
+    }
     do {
         let mac = macWith(0.9)
         mac.late = true

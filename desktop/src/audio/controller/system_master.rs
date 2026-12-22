@@ -856,6 +856,10 @@ impl<D: Driver> Controller<D> {
             });
             written.ok()
         });
+        // The fold takes the place of a move right before it (S502).
+        if let (Some(lowered), Some(asked)) = (lowered, &mut self.system_master.asked) {
+            asked.position = lowered.position;
+        }
         let master = self
             .settle_on(output, arrival, lowered, None)
             .ok_or(BackendError::UnsupportedFormat)?;
@@ -1423,6 +1427,7 @@ impl<D: Driver> Controller<D> {
             return false;
         };
         let mirrored = live.heard.stand_in.is_some();
+        let shown = reading_at(reading.level.position, reading.muted);
         if let Some(fold) = self.system_master.fold {
             if reading.level == fold.arrival.found {
                 let muted = std::mem::replace(&mut live.still_muted, reading.muted);
@@ -1433,6 +1438,7 @@ impl<D: Driver> Controller<D> {
                 return true;
             }
             let shows = fold.shows(reading.level);
+            let own = own || self.system_master.echo.echoes(shown, now);
             if own && !fold.closed && !shows {
                 // An older write; the fold's is still to come.
                 live.still_muted = reading.muted;
@@ -1443,7 +1449,6 @@ impl<D: Driver> Controller<D> {
                 return self.fold_shows(live, fold, reading);
             }
         }
-        let shown = reading_at(reading.level.position, reading.muted);
         let own = own || self.system_master.echo.echoes(shown, now);
         let leveled = live.master.level.db != reading.level.db;
         let muted = live.still_muted != reading.muted;

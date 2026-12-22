@@ -21237,16 +21237,21 @@ mod tests {
                 [40.0, 80.0, 30.0],
             ]
         );
-        // The default output's own volume went down for row 80, and past it
-        // by the device's steps. Its rows go up by that, though not over 100.
+        // The default output's own volume went down for the master and row 80,
+        // and past both by the device's steps. Its rows go up by that, though
+        // not over 100, so each plays as it did at 70 under its master.
         let now = adapter.snapshot().master_volume;
-        let as_before = |row: f64| row * now / 70.0;
+        let heard = |row: f64| row * now / 100.0;
         let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
-        assert!(live > 80.0 && as_before(live) <= 80.0, "{live} at {now}");
+        let was = 70.0 * 0.5 * 0.8;
+        assert!((was - 1.0..=was).contains(&heard(live)), "{live} at {now}");
         let output = [0, 1, 2, 3].map(|preset| rows[preset][0]);
         assert_eq!([output[0], output[2], output[3]], [live, 0.0, live]);
-        let lower = as_before(output[1]);
-        assert!((lower - 40.0).abs() < 0.1, "{output:?} at {now}");
+        let lower = heard(output[1]);
+        assert!(
+            (lower - 70.0 * 0.25 * 0.8).abs() < 0.1,
+            "{output:?} at {now}"
+        );
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
