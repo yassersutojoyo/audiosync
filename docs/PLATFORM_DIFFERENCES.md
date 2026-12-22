@@ -26,6 +26,14 @@ An app that's using a microphone, like a call, is left out of a whole-system str
 - **Windows:** an app that records one output and plays it on another, like an equalizer on a virtual cable, is left out of a whole-system stream, since what it records is captured already. AudioSync also doesn't pick VB-CABLE as its silent output while another app uses that cable, so the equalizer doesn't pass on the sound AudioSync already captures. Windows doesn't say which app records and which plays, so AudioSync goes by the levels Windows reports for each app on each output, and an app counts as a relay only while something else plays on the output it reads, or while it is silent everywhere. An equalizer that records the cable's recording device counts as a call instead (see above).
 - **Mac:** not measured yet.
 
+## Another app takes an output for itself
+
+An app can take an output for itself alone. AudioSync keeps that speaker switched on and plays to it again once it's free. What it tells you meanwhile differs.
+
+- **Windows:** a notice says the output is in use by another app, also when it's taken while AudioSync already plays to it.
+- **Mac:** the notice shows only when the output is taken before AudioSync starts playing to it. Taken in the middle of a stream, it counts as a speaker that stopped playing: it stays on and is tried again every 10 seconds, with no notice.
+- **Linux:** PipeWire shares an output between apps and never tells AudioSync that one holds it, so this notice doesn't come up. An output PipeWire can't open is tried again and gets the disconnected notice after 30 seconds.
+
 ## Now Playing
 
 - **Mac:** macOS doesn't let apps read its system-wide Now Playing info, so AudioSync talks to Spotify and Music directly, and macOS asks once whether AudioSync may control each of them. Every other player (YouTube in Safari or Chrome, for example) comes through the bundled mediaremote-adapter, which runs under the system's own `/usr/bin/perl`; it shows only the player macOS calls now playing, and only when Spotify and Music aren't playing. The card shows the transport buttons that player reports, so a YouTube video has Play/Pause but no Next. When the adapter is missing or fails, the card shows Spotify and Music only. These rules live in the Mac app, since Windows and Linux read every player from the system already.

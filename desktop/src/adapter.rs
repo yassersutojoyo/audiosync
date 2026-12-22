@@ -783,7 +783,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// variable that asked for it, no speaker is switched on by itself in
     /// this run and nothing is saved.
     pub fn launched(
-        mut audio: A,
+        audio: A,
         clock: fn() -> String,
         log: DebugLog,
         read: (Settings, settings::Loaded),
@@ -791,8 +791,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         skip_auto_connect: Option<&'static str>,
     ) -> AudioAdapter<A> {
         let (saved, loaded) = read;
-        // A file freed since the restore read it gets no later read (S212).
-        audio.restore_after_late_read();
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -1376,8 +1374,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
                  replace those changed since launch"
             )
         });
-        // Before the file's choices can start a stream.
-        self.audio.restore_after_late_read();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -17629,144 +17625,6 @@ mod tests {
         );
         assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
         assert!(crate::data_folder::copies_kept_aside(&dir, "settings.ignored").is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // A crash left Windows' default on the silent endpoint and its record
-    // in a settings file another program held at the next launch. The
-    // launch's restore failed on the held file and is never tried again,
-    // and the late read applies everything but the record, so the default
-    // stays on the silent endpoint and the next save drops the record.
-    // Fails today: both roles still name the cable.
-    // covers: S212, S469
-    #[test]
-    fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
-        let (mut adapter, dir, path) = launch_with_settings_held("adapter-settings-held-record");
-        let held = dir.join("held");
-        let mut users = SettingsFile::at(held.clone()).load().0;
-        users.default_output = Some(switch_fakes::the_record());
-        std::fs::write(&held, users.to_json()).expect("written");
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
-        let store = settings::DefaultRecordFile(Some(path.clone()));
-        adapter
-            .audio_mut()
-            .set_default_switch(Box::new(fake.clone()), Box::new(store));
-        std::fs::remove_dir(&path).expect("the folder is removed");
-        std::fs::rename(&held, &path).expect("moved back");
-        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
-            adapter.poll();
-        }
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let back = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(fake.0.borrow().console, back);
-        assert_eq!(fake.0.borrow().multimedia, back);
-        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // covers: S212, S469
-    #[test]
-    fn a_restore_record_held_only_at_the_launchs_first_read_puts_the_default_back() {
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        let dir = test_dir("adapter-settings-held-first-read");
-        let path = dir.join(settings::FILE_NAME);
-        std::fs::create_dir(&path).expect("the folder is made");
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
-        let mut audio = launch_audio();
-        let store = settings::DefaultRecordFile(Some(path.clone()));
-        audio.set_default_switch(Box::new(fake.clone()), Box::new(store));
-        // The other program lets go before the settings are read.
-        std::fs::remove_dir(&path).expect("the folder is removed");
-        let users = Settings {
-            default_output: Some(switch_fakes::the_record()),
-            ..Settings::default()
-        };
-        std::fs::write(&path, users.to_json()).expect("written");
-        let mut adapter = launch(audio, &path);
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let back = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(fake.0.borrow().console, back);
-        assert_eq!(fake.0.borrow().multimedia, back);
-        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // covers: S212, S469, S471
-    #[test]
-    fn a_save_keeps_the_restore_records_no_restore_could_read_yet() {
-        use crate::audio::app_output::tests as app_fakes;
-        use crate::audio::app_output::{AppRecord, Previous, render_interface};
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        let dir = test_dir("adapter-records-unread");
-        let path = dir.join(settings::FILE_NAME);
-        let silent = render_interface(switch_fakes::CABLE);
-        let users = Settings {
-            default_output: Some(switch_fakes::the_record()),
-            app_output: Some(AppRecord {
-                silent: silent.clone(),
-                apps: vec![Previous {
-                    recorded: 1,
-                    exe: "player.exe".into(),
-                    path: String::new(),
-                    console: String::new(),
-                    multimedia: String::new(),
-                    target: silent,
-                }],
-                ..AppRecord::default()
-            }),
-            ..Settings::default()
-        };
-        std::fs::write(&path, users.to_json()).expect("written");
-        // Another program holds the file at every read but the settings' own.
-        let calls = switch_fakes::Calls::default();
-        let mut switch_store = switch_fakes::Store::new(&calls);
-        switch_store.record = users.default_output.clone();
-        switch_store.held = true;
-        let switch_store = switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_store)));
-        let app_store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-            calls: app_fakes::Calls::default(),
-            record: users.app_output.clone(),
-            failing: true,
-        })));
-        let player = [app_fakes::process(PLAYER_PID, "player.exe")];
-        let mut audio = launch_audio();
-        audio.set_default_switch(
-            Box::new(switch_fakes::Fake::new(&calls)),
-            Box::new(switch_store.clone()),
-        );
-        audio.set_app_output(
-            Box::new(app_fakes::Fake::new(&app_fakes::Calls::default(), &player)),
-            Box::new(app_store.clone()),
-        );
-        let mut adapter = launch(audio, &path);
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let on_disk = SettingsFile::at(path.clone()).load().0;
-        assert_eq!(on_disk.outputs[SPEAKERS].volume, 40.0, "saved");
-        assert_eq!(on_disk.default_output, users.default_output);
-        assert_eq!(on_disk.app_output, users.app_output);
-        switch_store.0.borrow_mut().held = false;
-        app_store.0.borrow_mut().failing = false;
-        adapter.audio_mut().restore_after_late_read();
-        adapter.poll();
-        let on_disk = SettingsFile::at(path).load().0;
-        assert_eq!(on_disk.default_output, None);
-        assert_eq!(on_disk.app_output, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

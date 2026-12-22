@@ -635,6 +635,7 @@ extension AppDelegate {
     func pushModel() {
         publish(\.running, streamingShown)
         noteSessionSpeaker()
+        followOwnOutput()
         publish(\.noSpeakerOn, StreamingPolicy.showsNoSpeakerOn(
             streaming: engine.isRunning, enabledAirPlay: playableAirPlay.union(castSwitchedOn), enabledLocal: enabledLocal))
         publish(\.sourceID, audioSource.defaultsValue)

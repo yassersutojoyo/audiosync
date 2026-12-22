@@ -196,50 +196,12 @@ pub trait AppRecordStore: Send {
 #[derive(Debug, Default)]
 pub struct AppRedirect {
     record: Option<AppRecord>,
-    /// The launch couldn't read the store, so a record may wait in it.
-    unread: bool,
-    /// Apps of a record taken over by [`Self::adopt`], until each reads the
-    /// endpoint it was moved to: the user may have moved one since.
-    taken_over: Vec<String>,
 }
 
 impl AppRedirect {
     /// The record the settings file holds.
     pub fn record(&self) -> Option<&AppRecord> {
         self.record.as_ref()
-    }
-
-    /// Whether the launch's restore couldn't read the store (S212).
-    pub fn unread(&self) -> bool {
-        self.unread
-    }
-
-    /// Takes in a record the launch couldn't read and leaves its apps where
-    /// they are, so no move writes over it (S212, S471).
-    pub fn adopt(&mut self, store: &mut dyn AppRecordStore) -> Result<(), String> {
-        if self.unread {
-            self.record = store.load()?;
-            self.unread = false;
-            let recorded = self
-                .record
-                .iter()
-                .flat_map(|r| r.apps.iter().chain(&r.calls));
-            self.taken_over = recorded.map(|app| app.exe.clone()).collect();
-        }
-        Ok(())
-    }
-
-    /// Whether `process`'s app was taken over and no longer has `target` for
-    /// every role; one that can't be read yet is asked again.
-    fn left(&mut self, endpoints: &mut dyn AppEndpoints, process: &Process, target: &str) -> bool {
-        if !self.taken_over.contains(&process.exe) {
-            return false;
-        }
-        let reads = ROLES.map(|role| endpoints.app_default(process.pid, role));
-        if reads.iter().all(|now| now.as_deref() == Ok(target)) {
-            self.taken_over.retain(|exe| *exe != process.exe);
-        }
-        reads.iter().flatten().any(|now| now != target)
     }
 
     /// Moves every app in `processes` not moved yet to `silent_endpoint`,
@@ -283,7 +245,7 @@ impl AppRedirect {
                 .calls
                 .iter()
                 .any(|app| app.exe == exe && app.moved_to(&record.original) == target)
-        }) && !self.taken_over.iter().any(|app| app == exe)
+        })
     }
 
     /// The first endpoint an app was moved to that isn't `silent` (S471).
@@ -332,13 +294,6 @@ impl AppRedirect {
         endpoint: &str,
         processes: &[Process],
     ) -> Vec<String> {
-        if let Err(error) = self.adopt(store) {
-            let line = |process: &Process| {
-                let exe = &process.exe;
-                format!("app output: {exe} not moved, the restore record couldn't be read: {error}")
-            };
-            return processes.iter().map(line).collect();
-        }
         let mut record = self.record.clone().unwrap_or_default();
         let target = render_interface(endpoint);
         let (shared, apps) = record.list(list);
@@ -354,9 +309,7 @@ impl AppRedirect {
                 // back from there, then moved to this stream's endpoint.
                 let app = apps[at].clone();
                 let was = app.moved_to(&shared);
-                if (was == target && !self.left(endpoints, process, was))
-                    || put_back(endpoints, &app, was, processes, &mut lines)
-                {
+                if was == target || put_back(endpoints, &app, was, processes, &mut lines) {
                     continue;
                 }
                 record.list(list).1.remove(at);
@@ -528,9 +481,7 @@ impl AppRedirect {
         store: &mut dyn AppRecordStore,
         running: &[Process],
     ) -> Vec<String> {
-        let loaded = store.load();
-        self.unread = loaded.is_err();
-        match loaded {
+        match store.load() {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.record = Some(record);
@@ -695,15 +646,11 @@ pub(crate) mod tests {
     pub(crate) struct Store {
         pub(crate) calls: Calls,
         pub(crate) record: Option<AppRecord>,
-        /// The file can be neither read nor written.
         pub(crate) failing: bool,
     }
 
     impl AppRecordStore for Store {
         fn load(&mut self) -> Result<Option<AppRecord>, String> {
-            if self.failing {
-                return Err("another program holds it".into());
-            }
             Ok(self.record.clone())
         }
 
@@ -917,61 +864,6 @@ pub(crate) mod tests {
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Console), "");
         assert_eq!(fake.output("C:/Apps/Spotify.exe", Role::Multimedia), "");
         assert_eq!(store.record, None);
-    }
-
-    // covers: S212, S471
-    #[test]
-    fn a_move_before_the_late_read_keeps_the_record_a_crash_left() {
-        let app = "C:/Apps/Spotify.exe";
-        let (_, mut fake, mut store) = world(&spotify());
-        fake.put(app, Role::Console, "headset");
-        AppRedirect::default().redirect(&mut fake, &mut store, SILENT, &spotify());
-        let left = store.record.clone();
-        store.failing = true;
-        let mut relaunched = AppRedirect::default();
-        relaunched.restore_at_launch(&mut fake, &mut store, &spotify());
-        relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-        assert!(relaunched.unread(), "the late read is still to come");
-        store.failing = false;
-        relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-        assert_eq!(store.record, left);
-        assert_eq!(fake.output(app, Role::Console), silent());
-        relaunched.restore(&mut fake, &mut store, &spotify());
-        assert_eq!(fake.output(app, Role::Console), "headset");
-        assert_eq!(fake.output(app, Role::Multimedia), "");
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S212, S471
-    #[test]
-    fn a_record_taken_over_while_streaming_moves_an_app_that_left_the_silent_endpoint_again() {
-        let app = "C:/Apps/Spotify.exe";
-        // The user gave the silent app their headset, for one role or both.
-        for left in [&ROLES[..], &ROLES[1..]] {
-            let (_, mut fake, mut store) = world(&spotify());
-            AppRedirect::default().redirect(&mut fake, &mut store, SILENT, &spotify());
-            store.failing = true;
-            let mut relaunched = AppRedirect::default();
-            relaunched.restore_at_launch(&mut fake, &mut store, &spotify());
-            store.failing = false;
-            for &role in left {
-                fake.put(app, role, "headset");
-            }
-            // Paused since it opened, so Windows refuses it at first.
-            fake.sessionless = vec![10, 11];
-            relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-            fake.sessionless.clear();
-            relaunched.redirect(&mut fake, &mut store, SILENT, &spotify());
-            for role in ROLES {
-                assert_eq!(fake.output(app, role), silent(), "{role:?} plays twice");
-            }
-            relaunched.restore(&mut fake, &mut store, &spotify());
-            for role in ROLES {
-                let own = if left.contains(&role) { "headset" } else { "" };
-                assert_eq!(fake.output(app, role), own, "{role:?}");
-            }
-            assert_eq!(store.record, None);
-        }
     }
 
     // covers: S471

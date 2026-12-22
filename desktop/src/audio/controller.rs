@@ -1543,28 +1543,19 @@ impl<D: Driver> Controller<D> {
     /// what a record an earlier run left says (S469).
     pub fn set_default_switch(
         &mut self,
-        endpoints: Box<dyn DefaultEndpoints>,
-        store: Box<dyn RecordStore>,
+        mut endpoints: Box<dyn DefaultEndpoints>,
+        mut store: Box<dyn RecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
-        self.default_output = Some((endpoints, store));
-        self.restore_default_at_launch();
-    }
-
-    /// What a record an earlier run left says, put back before streaming (S469).
-    fn restore_default_at_launch(&mut self) {
-        let Some((endpoints, store)) = self.default_output.as_mut() else {
-            return;
-        };
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
-        self.system_master.check_soon();
         for line in lines {
             self.log.log(|| line);
         }
+        self.default_output = Some((endpoints, store));
         self.put_back_stand_in();
     }
 
@@ -1604,21 +1595,12 @@ impl<D: Driver> Controller<D> {
     /// record an earlier run left says (S471).
     pub fn set_app_output(
         &mut self,
-        endpoints: Box<dyn AppEndpoints>,
-        store: Box<dyn AppRecordStore>,
+        mut endpoints: Box<dyn AppEndpoints>,
+        mut store: Box<dyn AppRecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
-        self.app_output = Some((endpoints, store));
-        self.restore_apps_at_launch();
-    }
-
-    /// What a record an earlier run left says, put back before streaming (S471).
-    fn restore_apps_at_launch(&mut self) {
-        let Some((mut endpoints, mut store)) = self.app_output.take() else {
-            return;
-        };
         let running = match store.load() {
             Ok(Some(record)) => self.recorded_running(&record),
             _ => Vec::new(),
@@ -3039,6 +3021,12 @@ impl<D: Driver> Controller<D> {
             let started =
                 self.driver
                     .start_renderer(&endpoint, reader, control.clone(), Arc::clone(&gain));
+            // PipeWire restarting takes its outputs along, as a Windows audio
+            // restart does: they stay on and open again (S331).
+            let started = match started {
+                Err(BackendError::ServiceNotRunning) => Err(BackendError::DeviceGone),
+                started => started,
+            };
             // A device that now refuses or doesn't answer is no longer held
             // by another app, so the busy notice would mislead.
             if let Err(BackendError::DeviceGone | BackendError::NotResponding) = started
@@ -3213,6 +3201,8 @@ impl<D: Driver> Controller<D> {
                 // on, as the user chose, and plays once that app lets go.
                 // Told once; the next tries, every few seconds, are quiet.
                 Err(BackendError::DeviceBusy) => {
+                    // A refusal after it gets its 30 s and its notice again.
+                    self.refused.remove(&endpoint.id);
                     let first = self
                         .busy
                         .insert(endpoint.id.clone(), BUSY_RETRY_POLLS)
@@ -5815,27 +5805,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.local_volumes.replace(stored);
     }
 
-    fn restore_after_late_read(&mut self) {
-        if self.default_switch.unread() {
-            self.restore_default_at_launch();
-        }
-        if self.app_redirect.unread() {
-            let app_streams = matches!(self.running_source(), Some(SourceId::App { .. }));
-            match self.app_output.as_mut() {
-                // Put back, the app would be heard twice until the next check.
-                Some((_, store)) if app_streams => {
-                    if let Err(error) = self.app_redirect.adopt(store.as_mut()) {
-                        self.log.log(|| {
-                            format!("app output: the restore record couldn't be read: {error}")
-                        });
-                    }
-                    self.app_checked = None;
-                }
-                _ => self.restore_apps_at_launch(),
-            }
-        }
-    }
-
     fn restore_default_output(&mut self) {
         let streaming = moves_default(self.running_source().as_ref());
         let Some((endpoints, store)) = self.default_output.as_mut() else {
@@ -6633,8 +6602,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
                     session.trial_polls = session.trial_polls.saturating_sub(1);
                     None
                 }
+                // An input unplugged again within the trial is waited for too.
                 Some(CaptureState::Failed(BackendError::DeviceGone))
-                    if session.trial_polls == 0 =>
+                    if session.trial_polls == 0
+                        || input_left(&mut self.driver, &session.source) =>
                 {
                     lost = true;
                     None
@@ -6882,8 +6853,20 @@ fn listed_inputs(readings: &[EndpointReading]) -> Vec<(String, String, OutputKin
         .collect()
 }
 
+/// Whether `source` is an input device that is no longer listed.
+fn input_left(driver: &mut impl Driver, source: &SourceId) -> bool {
+    let SourceId::Input { endpoint_id } = source else {
+        return false;
+    };
+    driver.inputs().is_ok_and(|readings| {
+        !listed_inputs(&readings)
+            .iter()
+            .any(|(id, ..)| id == endpoint_id)
+    })
+}
+
 /// Whether a capture that couldn't start again after a loss may start at a
-/// later try: Windows audio isn't back yet, the device is held or failed for
+/// later try: Windows audio or PipeWire isn't back yet, the device is held or failed for
 /// now, or a running capture's input device went inactive while a sleep is
 /// near (a reopen waits for its listing instead, S329). An app that quit, or a source that
 /// can't be captured, stays so.
@@ -6892,7 +6875,10 @@ fn listed_inputs(readings: &[EndpointReading]) -> Vec<(String, String, OutputKin
 /// one held the UI thread for the whole wait.
 fn may_start_later(error: &BackendError) -> bool {
     match error {
-        BackendError::DeviceGone | BackendError::DeviceBusy | BackendError::InputGone => true,
+        BackendError::DeviceGone
+        | BackendError::DeviceBusy
+        | BackendError::InputGone
+        | BackendError::ServiceNotRunning => true,
         BackendError::System { code, .. } => *code != TIMED_OUT,
         _ => false,
     }
@@ -7682,43 +7668,6 @@ mod tests {
         assert_eq!(backend.default_output_record(), None);
     }
 
-    // covers: S212, S469
-    #[test]
-    fn a_record_read_while_the_whole_system_streams_never_plays_it_twice() {
-        // The default a crash left on the cable, and one back on the
-        // speakers, which the stream moves itself.
-        for left_on in [switch_fakes::CABLE, switch_fakes::SPEAKERS] {
-            let mut backend = backend();
-            let calls = switch_fakes::Calls::default();
-            let mut fake = switch_fakes::Fake::new(&calls);
-            fake.console = Some(left_on.to_owned());
-            fake.multimedia = Some(left_on.to_owned());
-            let fake = switch_fakes::Shared(Arc::new(SyncRefCell::new(fake)));
-            let mut store = switch_fakes::Store::new(&calls);
-            store.record = Some(switch_fakes::the_record());
-            store.held = true;
-            let store = switch_fakes::Shared(Arc::new(SyncRefCell::new(store)));
-            backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
-            store.0.borrow_mut().held = false;
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.restore_after_late_read();
-            assert_eq!(
-                console(&fake).as_deref(),
-                Some(switch_fakes::CABLE),
-                "the speakers play it and the copy, left on {left_on}"
-            );
-            backend.default_checked = None;
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-            assert!(backend.default_switch.switched());
-            let record = Some(switch_fakes::the_record());
-            assert_eq!(backend.default_output_record(), record);
-            backend.stop();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
-            assert_eq!(store.0.borrow().record, None);
-        }
-    }
-
     /// The switch fake, noting the output-level writes made before each default move.
     struct LevelsSeen {
         fake: switch_fakes::Shared<switch_fakes::Fake>,
@@ -8078,6 +8027,66 @@ mod tests {
         backend.disconnect_output(SPEAKERS);
         backend.poll();
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+    }
+
+    // covers: S469, S331
+    #[test]
+    fn the_only_output_on_keeps_the_default_silent_until_its_row_goes_off() {
+        for refusal in [BackendError::DeviceBusy, BackendError::DeviceGone] {
+            let mut backend = backend();
+            backend.set_output_enabled(SPEAKERS, false).unwrap();
+            let (_, fake, _) = with_switch(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.fail_output(HEADPHONES, Some(refusal.clone()));
+            backend.end_renderer(HEADPHONES);
+            let mut told = Vec::new();
+            for _ in 0..REFUSED_NOTICE_POLLS + 2 * BUSY_RETRY_POLLS {
+                told.extend(backend.poll());
+                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+            }
+            let id = HEADPHONES.to_owned();
+            let notice = match refusal {
+                BackendError::DeviceBusy => BackendEvent::OutputBusy { id },
+                _ => BackendEvent::OutputRefused { id },
+            };
+            assert!(told.contains(&notice), "{told:?}");
+            assert!(backend.policy().settings(HEADPHONES).enabled);
+            assert!(playing(&backend).is_empty());
+
+            backend.set_output_enabled(HEADPHONES, false).unwrap();
+            backend.poll();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+        }
+    }
+
+    // covers: S469
+    #[test]
+    fn an_airplay_speaker_that_reconnects_keeps_the_default_silent_until_its_row_goes_off() {
+        let mut backend = backend();
+        for id in [SPEAKERS, HEADPHONES] {
+            backend.set_output_enabled(id, false).unwrap();
+        }
+        let (_, switch, _) = with_switch(&mut backend);
+        let sender = FakeAirPlay::new();
+        backend.set_airplay(sender.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        sender.appear(&kitchen);
+        backend.poll();
+        backend.set_airplay_enabled(&id, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        sender.lose(&kitchen, ErrorKind::Unreachable);
+        for _ in 0..REFUSED_NOTICE_POLLS {
+            backend.poll();
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
+        }
+        assert_eq!(backend.enabled_airplay(), [id]);
+
+        sender.fail(&kitchen, ErrorKind::PasswordRequired);
+        backend.poll();
+        backend.poll();
+        assert!(backend.enabled_airplay().is_empty());
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
     }
 
     // covers: S469, S470
@@ -9210,48 +9219,6 @@ mod tests {
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
         assert_eq!(player_output(&fake), "");
-        assert_eq!(store.0.borrow().record, None);
-    }
-
-    // covers: S212, S471
-    #[test]
-    fn a_record_read_while_its_app_streams_never_plays_the_app_twice() {
-        let mut backend = backend();
-        with_switch(&mut backend);
-        let (apps, store) = with_app_outputs(&mut backend, None);
-        let silent = render_interface(switch_fakes::CABLE);
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("player.exe", role, &silent);
-        }
-        let left = Some(AppRecord {
-            silent: silent.clone(),
-            apps: vec![Previous {
-                recorded: 1,
-                exe: "player.exe".into(),
-                path: String::new(),
-                console: String::new(),
-                multimedia: String::new(),
-                target: silent.clone(),
-            }],
-            ..AppRecord::default()
-        });
-        store.0.borrow_mut().record = left.clone();
-        store.0.borrow_mut().failing = true;
-        backend.restore_apps_at_launch();
-        backend
-            .start(&SourceId::App {
-                root_pid: PLAYER_PID,
-            })
-            .unwrap();
-        store.0.borrow_mut().failing = false;
-        backend.restore_after_late_read();
-        assert_eq!(player_output(&apps), silent, "heard on the PC and its copy");
-        backend.app_checked = None;
-        backend.poll();
-        assert_eq!(player_output(&apps), silent);
-        assert_eq!(backend.app_output_record(), left);
-        backend.stop();
-        assert_eq!(player_output(&apps), "");
         assert_eq!(store.0.borrow().record, None);
     }
 
@@ -11033,6 +11000,35 @@ mod tests {
 
     // covers: S331
     #[test]
+    fn an_audio_service_that_restarts_mid_stream_leaves_every_output_on() {
+        let mut backend = backend();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.fail_listing(Some(BackendError::ServiceNotRunning));
+        for id in [HEADPHONES, SPEAKERS] {
+            backend.fail_output(id, Some(BackendError::ServiceNotRunning));
+            backend.end_renderer(id);
+        }
+        let events = backend.poll();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::OutputFailed { .. })),
+            "{events:?}"
+        );
+        assert!(backend.policy().settings(HEADPHONES).enabled);
+        assert!(backend.policy().settings(SPEAKERS).enabled);
+        backend.fail_listing(None);
+        for id in [HEADPHONES, SPEAKERS] {
+            backend.fail_output(id, None);
+        }
+        for _ in 0..BUSY_RETRY_POLLS {
+            backend.poll();
+        }
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
+    // covers: S331
+    #[test]
     fn an_output_taken_over_by_another_app_while_playing_waits_for_it() {
         let mut backend = backend();
         backend.start(&SourceId::WholeSystem).unwrap();
@@ -11377,6 +11373,32 @@ mod tests {
         );
         poll_quietly(&mut backend, 3 * BUSY_RETRY_POLLS);
         assert_eq!(backend.driver().renderer_attempts(HEADPHONES), tries);
+    }
+
+    // covers: S331
+    #[test]
+    fn a_refused_output_another_app_held_meanwhile_gets_its_30_s_and_its_notice_again() {
+        let mut backend = backend();
+        refuse_for_30_s(&mut backend);
+        let id = HEADPHONES.to_owned();
+        let polled = |backend: &mut MockBackend, polls: u32| -> Vec<BackendEvent> {
+            (0..polls).flat_map(|_| backend.poll()).collect()
+        };
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
+        assert_eq!(
+            polled(&mut backend, BUSY_RETRY_POLLS),
+            [BackendEvent::OutputBusy { id: id.clone() }]
+        );
+        // The other app let go, but the device refuses to open again.
+        backend.fail_output(HEADPHONES, Some(BackendError::DeviceGone));
+        assert_eq!(
+            polled(&mut backend, BUSY_RETRY_POLLS),
+            [BackendEvent::OutputFree { id: id.clone() }]
+        );
+        assert_eq!(
+            polled(&mut backend, REFUSED_NOTICE_POLLS),
+            [BackendEvent::OutputRefused { id }]
+        );
     }
 
     // covers: S331
@@ -13726,6 +13748,29 @@ mod tests {
 
     // covers: S329
     #[test]
+    fn an_input_device_that_leaves_again_right_after_it_came_back_is_waited_for() {
+        let mut backend = input_away();
+        backend.connect_input("mic", "Microphone (USB Audio)", "USB");
+        for _ in 0..RESTART_DELAY_POLLS {
+            backend.poll();
+        }
+        assert!(backend.driver().capture_running());
+        backend.disconnect_input("mic");
+        let events: Vec<BackendEvent> = (0..2 * RESTART_DELAY_POLLS)
+            .flat_map(|_| backend.poll())
+            .collect();
+        assert_eq!(events, [BackendEvent::InputAway]);
+        assert_eq!(
+            backend.running_source(),
+            Some(SourceId::Input {
+                endpoint_id: "mic".to_owned(),
+            })
+        );
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
+    // covers: S329
+    #[test]
     fn an_input_device_away_follows_the_same_device_listed_under_a_new_id() {
         let mut backend = input_away();
         backend.connect_input("mic-port-2", "Microphone (2- USB Audio)", "USB");
@@ -13889,6 +13934,22 @@ mod tests {
         );
         assert_eq!(backend.driver().capture_attempts(), 1 + 1);
         assert_eq!(backend.running_source(), None);
+    }
+
+    // covers: S329
+    #[test]
+    fn a_capture_lost_to_an_audio_service_not_back_yet_gets_the_usual_tries() {
+        let mut backend = backend();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.fail_capture(BackendError::DeviceGone);
+        backend.refuse_captures(Some(BackendError::ServiceNotRunning));
+        poll_quietly(&mut backend, 1 + 2 * RESTART_DELAY_POLLS);
+        assert_eq!(backend.driver().capture_attempts(), 1 + 2);
+        assert_eq!(backend.running_source(), Some(SourceId::WholeSystem));
+        backend.refuse_captures(None);
+        poll_quietly(&mut backend, RESTART_DELAY_POLLS);
+        assert!(backend.driver().capture_running());
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
     // covers: S329
