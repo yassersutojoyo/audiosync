@@ -75,14 +75,12 @@ extension AppDelegate {
             engine.stop()
             midRebuild = true
         }
-        if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }
-        engine.silencesSource = ownOutput.silent
         briefLoss.restart()   // a new session counts only the devices listed now (S328)
         clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // every output opens anew
         clearNotices(runawayRetry.struggling.map { SpeakerKey.make(id: $0, airplay: false) })
-        clearNotices(refusalRetry.reset().map { SpeakerKey.make(id: $0, airplay: false) })
         stallRetry.reset()
         runawayRetry.reset()
+        refusalRetry.reset()
         func finish(_ failure: Error?) {
             startFinished(failure, origin: origin, rebuild: rebuild, switching: switching,
                           onCaptureFailure: onCaptureFailure, fromRate: fromRate, hasSpeaker: hasSpeaker,
@@ -143,7 +141,7 @@ extension AppDelegate {
         sessionHadSpeaker = hasSpeaker || (continuing && sessionHadSpeaker)
         session += 1
         nativeCaptureStarted()   // a new capture is an underrun to AudioSync's own sender, never a FLUSH (P143)
-        // before any speaker plays, and with the tap already muting the direct sound when one is on
+        // before any speaker plays, and with the tap already muting the direct sound
         MainBlock.timed("the master's start") { systemMaster.start(defaultOutput()) }
         // the sender's speakers join, each at its own volume
         MainBlock.timed("the AirPlay speakers' join") { applyAirPlaySelection() }

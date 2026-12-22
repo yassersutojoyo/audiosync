@@ -85,22 +85,6 @@ extension AppDelegate {
         }
     }
 
-    /// The Mac's own output follows the speakers that are on (`OwnOutput`),
-    /// and is looked at again when it is due to change.
-    func followOwnOutput() {
-        guard engine.isRunning else { return }
-        let present = !playableAirPlay.union(castSwitchedOn).isEmpty || !enabledLocal.isDisjoint(with: localListed)
-        let playing = calibratePlayingIDs()
-        var heardAfterS: Double? = playing.isEmpty ? nil : 0
-        // An AirPlay speaker is heard only L after it starts playing.
-        if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
-        let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
-        ownOutput.update(present: present, heardAfterS: heardAfterS, now: now)
-        engine.silencesSource = ownOutput.silent
-        guard let due = ownOutput.dueAt, due != dueBefore else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }
-    }
-
     func setLocalVolume(_ uid: String, _ position: Double) {
         guard let v = VolumeCurve.accepted(position) else { return }
         localVolume[uid] = v
@@ -656,7 +640,6 @@ extension AppDelegate {
         let report = LocalOutputSync.report(failures, enabled: enabledLocal, origin: origin)
         if let report { enabledLocal = report.enabled }
         retimeLocalOutputs()   // a joined, left or failed output can move the others' hold-back (S177)
-        followOwnOutput()
         if !applied.restarted.isEmpty { checkBriefLosses() }   // their held start leads go once due (S328)
 
         guard let report else { return }
@@ -726,7 +709,6 @@ extension AppDelegate {
                 goneNotices.started(uid)
                 clearNotices([SpeakerKey.make(id: uid, airplay: false)])
             }
-            goneNotices.deviceGone(uid)   // for the notice, should its device leave the list
             DebugTrace.log("[AudioSync] output \(number) refused by its device (\(refusal)); "
                 + "trying again every \(Int(OutputRefusalRetry.retryEveryS)) s")
         case .lost?:

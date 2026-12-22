@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,9 +4118,6 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
-    // covers: S222
-    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
-          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -6447,7 +6444,6 @@ do {
         goneNotices.deviceGone("hdmi")
         goneNotices.deviceGone("bt")
         let goneDue = goneNotices.settle(enabled: ["usb", "hdmi"], listed: ["hdmi", "builtin"])
-        goneNotices.started("hdmi")
         let goneAgain = goneNotices.settle(enabled: ["usb", "hdmi"], listed: [])
         check(goneDue.post == ["usb"] && goneAgain.post.isEmpty,
               "EC1 unplug: a speaker whose device left the list gets the disconnected notice once; one listed again or switched off gets none",
@@ -6481,7 +6477,6 @@ do {
         lossRetry.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"], nowS: 10.1)
         let lossLeft = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossRetry.started("hdmi", nowS: 10.5)
-        lossNotices.started("hdmi")
         let lossStayed = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossNotices.lost("hdmi", .formatChanged(old: OutputDeviceFormat(rate: 48000, channels: 2),
                                                 new: OutputDeviceFormat(rate: 44100, channels: 2)))
@@ -6490,20 +6485,6 @@ do {
                 && lossStep == .reopenNow && lossRetry.tracked == ["hdmi"],
               "EC2 Bluetooth: a stall or a runaway whose device leaves the list gets the disconnected notice; one still listed is reopened with none",
               "\(lossLeft) \(lossStayed) \(lossFormat) \(lossStep) \(lossRetry.tracked)")
-    }
-    // covers: S68, S331, S334 (a speaker that never started again before its device left the list, as on Windows)
-    do {
-        var leftNotices = OutputGoneNotices()
-        var leftRetry = OutputStallRetry()
-        leftNotices.lost("den", .stalled(quietS: 2, sign: .none))
-        _ = leftRetry.stalled("den", nowS: 10)
-        let leftStill = leftNotices.settle(enabled: ["den"], listed: ["den"])
-        _ = leftRetry.refused("den", nowS: 10.4)
-        leftRetry.settle(enabled: ["den"], listed: [], nowS: 14)
-        let leftGone = leftNotices.settle(enabled: ["den"], listed: [])
-        check(leftStill.post.isEmpty && leftGone.post == ["den"],
-              "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
-              "\(leftStill) \(leftGone)")
     }
     check(LocalOutputSync.plan(enabled: ["usb"], active: [], available: ["usb", "builtin"]) == P(attach: ["usb"], detach: []),
           "EC1 replug: the speaker is attached again once its device is listed")
@@ -13180,37 +13161,6 @@ do {
           "\(signalRuns)")
 }
 
-// A second local output playing at its remembered level gets the level it was found at back before AudioSync ends.
-// covers: S456
-do {
-    for asked in ["Quit, a logout or a restart", "an exit signal"] {
-        let quitCenter = NotificationCenter()
-        var quitLevels = LocalVolumeMemory(remembered: ["second": 0.8], found: [:], left: ["second": 0.3])
-        let quitRaised = quitLevels.switchedOn("second", current: 0.3)
-        var quitLevel = quitRaised
-        let quitAsked = QuitSteps(center: quitCenter) { quitLevel = quitLevels.switchedOff("second") }
-        if asked == "an exit signal" {
-            quitAsked.run()
-        } else {
-            quitCenter.post(name: NSApplication.willTerminateNotification, object: nil)
-        }
-        check(quitRaised == 0.8 && quitLevel == 0.3,
-              "quit: \(asked) puts back the level a second local output was found at",
-              "\(String(describing: quitRaised)), then \(String(describing: quitLevel))")
-    }
-    func quitText(_ file: String, _ head: String) -> String {
-        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
-            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
-    }
-    let quitSource = quitText("AppDelegate.swift", "func performQuitSteps() {")
-    let quitVolumes = ["stopEngine(.quitting)", "engine.finishStopping()",
-                       "putBackLocalVolumes(localVolumeMemory.playing)", "nativeAirPlay?.shutdown()"]
-        .compactMap { quitSource.range(of: $0)?.lowerBound }
-    check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
-            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.playing)"),
-          "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
-}
-
 // MARK: Microphone calibration — what the estimate does to an offset (CalibrationFlow.swift, S232-S234)
 do {
     func answer(_ status: Int32, recording: Int32 = ASC_CALIBRATION_RECORDING_NONE, offset: Double = 0,
@@ -18158,97 +18108,6 @@ do {
           "permissions: every explanation has its own title and reason, without em dashes")
 }
 
-// MARK: The Mac's own output while streaming (OwnOutput, SpeakerState.swift)
-do {
-    /// What is heard each 1/128 s: the Mac's own output, and a speaker that is on, starts playing at
-    /// `joinsS`, is heard `latencyS` later and is off the device list during `goneS`.
-    func ownOutputRun(hasSpeaker: Bool, endS: Double, joinsS: Double? = nil, latencyS: Double = 0,
-                      goneS: Range<Double>? = nil) -> (own: [Bool], speaker: [Bool]) {
-        var output = OwnOutput()
-        output.started(hasSpeaker: hasSpeaker)
-        var own: [Bool] = [], speaker: [Bool] = []
-        for step in 0..<Int(endS * 128) {
-            let now = Double(step) / 128
-            let back = goneS.flatMap { now >= $0.upperBound ? $0.upperBound : nil }
-            let startedS = back ?? joinsS
-            let plays = startedS.map { now >= $0 } == true && goneS?.contains(now) != true
-            output.update(present: plays, heardAfterS: plays ? latencyS : nil, now: 1000 + now)
-            own.append(!output.silent)
-            speaker.append(plays && now >= (startedS ?? 0) + latencyS)
-        }
-        return (own, speaker)
-    }
-
-    // covers: S162
-    let ownAllOff = ownOutputRun(hasSpeaker: false, endS: 30)
-    check(ownAllOff.own.allSatisfy { $0 },
-          "own output: a start with every speaker off leaves the Mac's own output playing")
-    // covers: S162
-    for (kind, latencyS) in [("a local speaker", 0.0), ("an AirPlay speaker, heard 2 s after it starts", 2.0)] {
-        let ownTaken = ownOutputRun(hasSpeaker: false, endS: 8, joinsS: 1, latencyS: latencyS)
-        check(ownTaken.speaker.contains(true) && zip(ownTaken.own, ownTaken.speaker).allSatisfy { $0 != $1 },
-              "own output: the first speaker switched on, \(kind), takes it over: never both, never neither")
-    }
-    // covers: S162
-    var ownRefused = OwnOutput()
-    ownRefused.started(hasSpeaker: false)
-    for second in 0..<60 { ownRefused.update(present: true, heardAfterS: nil, now: Double(second)) }
-    check(!ownRefused.silent, "own output: a first speaker that never plays, such as one asking for a code, leaves it playing")
-    // covers: S162
-    var ownNetwork = OwnOutput()
-    ownNetwork.started(hasSpeaker: true)
-    let ownFromStart = ownNetwork.silent
-    for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
-    check(ownFromStart && ownNetwork.silent,
-          "own output: silent from the start with a speaker on, and while an AirPlay speaker that is on reconnects")
-
-    // covers: S328
-    let ownBlink = ownOutputRun(hasSpeaker: true, endS: 20, joinsS: 0, goneS: 3..<(3 + LocalBriefLoss.holdSeconds - 1))
-    check(ownBlink.own.allSatisfy { !$0 },
-          "own output: the only speaker off the device list for less than 10 s, as on a wake, never brings it back")
-    // covers: S328
-    let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
-    let ownBackAt = ownGone.own.firstIndex(of: true).map { Double($0) / 128 }
-    check(ownBackAt == 3 + LocalBriefLoss.holdSeconds,
-          "own output: the only speaker unplugged for longer brings it back after those 10 s", "\(String(describing: ownBackAt))")
-    check(zip(ownGone.own, ownGone.speaker).dropFirst(Int((3 + LocalBriefLoss.holdSeconds) * 128)).allSatisfy { $0 != $1 },
-          "own output: the speaker plugged in again takes it over: never both, never neither")
-
-    // covers: S13
-    let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-    SourceCapture.configureTap(ownTap, silent: false)
-    let ownTapAudible = ownTap.muteBehavior == .unmuted && ownTap.isPrivate
-    SourceCapture.configureTap(ownTap, silent: true)
-    check(ownTapAudible && ownTap.muteBehavior == .muted,
-          "own output: the tap lets through what it captures while the own output plays, and mutes it while it is silent")
-}
-
-// The app follows OwnOutput. AppDelegate and the live tap aren't in this suite, so their text is read.
-do {
-    func ownBody(_ file: String, _ head: String) -> String {
-        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
-            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
-    }
-    let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
-    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
-                         "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
-        .compactMap { ownStart.range(of: $0)?.lowerBound }
-    // covers: S162
-    check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
-          "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
-    // covers: S162, S328
-    check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
-            && ownBody("AppDelegate+Outputs.swift", "func syncLocalOutputs(").contains("followOwnOutput()"),
-          "own output: every change of what is on, listed or playing is looked at")
-    let ownTapChange = ownBody("ProcessTapCapture.swift", "var silencesSource = true {")
-    // covers: S13
-    check(ownTapChange.contains("inPlace: false") && !ownTapChange.contains("updateTap("),
-          "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it")
-    // covers: S13
-    check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
-          "own output: a tap moved to other processes stays as silent as it was")
-}
-
 // MARK: Streaming with no speaker on, This Mac on at first install
 do {
     // covers: S162
@@ -20939,7 +20798,7 @@ do {
     let tapOpenBody = tapOpenPart(tapOpenSource, "private func openTap(")
     check(tapOpenBody.contains("CaptureOpen.run(") && tapOpenBody.contains("offMain: { Self.teardown.async(execute: $0) }"),
           "capture start off main: a session's tap is made and started on the queue that destroys taps, so a switch's old tap still goes after the new one is made")
-    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription, silent: Bool) throws {").dropFirst().first?
+    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription) throws {").dropFirst().first?
         .components(separatedBy: "\n        }\n").first ?? ""
     check(!tapObjectsInit.isEmpty && !tapObjectsInit.contains("teardown.sync") && !tapObjectsInit.contains("MainBlock.timed("),
           "capture start off main: making a tap neither waits on the teardown queue, which would deadlock on it, nor times itself as main-thread work")
@@ -21009,16 +20868,6 @@ do {
             "hadSpeaker: CaptureOpen.hadSpeaker(starting: engine.isStarting, startHad: startHadSpeaker,")
             && tapOpenPart(tapOpenAppEngine, "func startEngine(").contains("startHadSpeaker = hasSpeaker"),
           "capture start off main: the last speaker switched off while a start opens stops it, judged by the speakers that start had")
-    let refusedFirstStart = tapOpenPart(tapOpenOutputs, "private func outputRefused(")
-        .components(separatedBy: "case .refused?:").dropFirst().first?
-        .components(separatedBy: "case .lost?:").first ?? ""
-    // covers: S68, S331
-    check(refusedFirstStart.contains("goneNotices.deviceGone(uid)"),
-          "S331 refused start: a speaker that never started gets the disconnected notice once its device leaves the list, as on Windows")
-    let rebuiltStartLines = tapOpenPart(tapOpenAppEngine, "func startEngine(").components(separatedBy: "\n")
-    // covers: S331
-    check(rebuiltStartLines.contains { $0.contains("clearNotices(") && $0.contains("refusalRetry.") },
-          "S331 refused start: a new session ends the busy notice of the last one, so none stays up once the device refuses for another reason or leaves the list")
     let tapOpenInputBody = tapOpenPart(tapOpenSource, "private func startInput(_ uid: String) throws {")
     let tapOpenSettleAt = tapOpenInputBody.range(of: "settleCancelled()")
     let tapOpenInputIOAt = tapOpenInputBody.range(of: "IOLink(device: device, sink: sink)")
@@ -21133,6 +20982,29 @@ do {
     check(callExcluded == [7, 31, 32],
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
+    // covers: S514
+    var callInputFlags: [(object: AudioObjectID, selector: AudioObjectPropertySelector, changed: () -> Void)] = []
+    var callWakes = 0
+    CallListenerWatch.wakeOnInputs(listed: [12, 7, 12, 30], own: 7,
+                                   listen: { callInputFlags.append((object: $0, selector: $1, changed: $2)) },
+                                   wake: { callWakes += 1 })
+    let callInputs = callInputFlags.map { $0.object }
+    check(callInputs == [12, 30] && !callInputFlags.contains { $0.selector != kAudioProcessPropertyIsRunningInput },
+          "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
+    callInputFlags.last?.changed()
+    // covers: S514
+    check(callWakes == 1, "calls: a process's running-input flag that changes wakes the check at once", "\(callWakes)")
+    // A capture needs a tap, which this suite can't open, so its source is read for the listeners it adds.
+    let callCapture = (try? String(contentsOfFile: "Sources/AudioSync/ProcessTapCapture.swift", encoding: .utf8)) ?? ""
+    let callWatching = callCapture.components(separatedBy: "private func watchCalls() {").last?
+        .components(separatedBy: "private func pollCalls() {").first ?? ""
+    // covers: S514
+    check(callWatching.components(separatedBy: " watchCallInputs(mark)").count == 2
+            && callWatching.contains("self.watchCallInputs(mark)\n            self.pollCalls()")
+            && callWatching.contains("CallListenerWatch.wakeOnInputs(")
+            && callWatching.contains("listen: { callInputListeners.add($0, $1, $2) }")
+            && callWatching.components(separatedBy: "self.pollCalls()").count == 4,
+          "calls: the capture polls at once when a running-input flag or the list of audio processes changes")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []
@@ -21558,50 +21430,6 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
-    }
-
-    // covers: S502 (no fold while the Mac's own sound still plays on the output)
-    do {
-        let mac = macWith(0.9)
-        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
-        app.master.start(speakers, silenced: false)
-        mac.change(41) { $0.position = 0.8 }
-        check(mac.volumeWrites == 0 && app.rows["built-in"] == 60 && app.notices.isEmpty && near(app.master.shown, 80),
-              "system master: a start with every speaker off leaves the Mac's volume and the row alone",
-              "\(app.master.shown) \(app.rows)")
-        check(near(app.others, 27) && near(app.loudness(of: "built-in"), 27 * 0.6),
-              "system master: until then a speaker joins at the gain it had before the update", "\(app.others)")
-        app.master.stop()
-        let next = app.relaunched()
-        next.master.start(speakers, silenced: false)
-        check(mac.volumeWrites == 0 && next.rows["built-in"] == 60 && near(next.others, 27),
-              "system master: a stop or a kill in between leaves the fold for later", "\(next.others) \(next.rows)")
-        next.master.silences(true)
-        check(near(-64.5 * (1 - (mac.outputs[41]?.position ?? 0)), -12.9 + db(27) + db(60)) && mac.volumeWrites == 1
-                && next.rows["built-in"] == 100 && near(next.others, 27) && next.notices.count == 1,
-              "system master: the fold runs from the volume then, once the tap mutes the Mac's own sound",
-              "\(String(describing: mac.outputs[41]?.position)) \(next.others) \(next.rows)")
-        next.master.silences(false)
-        next.master.silences(true)
-        next.master.stop()
-        next.master.start(speakers, silenced: false)
-        next.master.silences(true)
-        check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
-    }
-    // covers: S502, S506 (another default output while the Mac's own sound plays again)
-    do {
-        let mac = macWith(0.9)
-        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 60])
-        app.master.start(speakers)
-        mac.change(41) { $0.muted = true }
-        app.master.silences(false)
-        app.master.follow(headphones)
-        check(mac.volumeWrites == 0 && app.rows["headphones"] == 60 && app.others == 0,
-              "system master: a default output met while the Mac's own sound plays keeps its volume and its row", "\(app.rows)")
-        mac.change(52) { $0.position = 0.5 }
-        app.master.silences(true)
-        check(mac.volumeWrites == 1 && app.rows["headphones"] == 100 && near(app.others, 100),
-              "system master: its fold waits for the tap, and a move meanwhile ends the others' silence", "\(app.others) \(app.rows)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)
