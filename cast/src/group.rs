@@ -138,8 +138,6 @@ pub struct GroupAddresses {
     pub group: Vec<SocketAddr>,
     /// The addresses of the discovered devices that match a member (C95).
     pub members: Vec<IpAddr>,
-    /// Where the session last connected, for the host's list to keep (C90).
-    pub reached: Option<SocketAddr>,
 }
 
 /// [`GroupAddresses`] shared between the host, which updates them as
@@ -158,7 +156,7 @@ impl GroupRecords {
     pub fn new(group: Vec<SocketAddr>) -> GroupRecords {
         GroupRecords(Arc::new(Mutex::new(GroupAddresses {
             group,
-            ..GroupAddresses::default()
+            members: Vec::new(),
         })))
     }
 
@@ -184,13 +182,6 @@ impl GroupRecords {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .members = members;
-    }
-
-    pub fn set_reached(&self, address: SocketAddr) {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .reached = Some(address);
     }
 
     /// Every address the stream server answers for this group (C103).

@@ -343,13 +343,11 @@ final class SourceCapture {
     // MARK: - Sources
 
     /// Every process except AudioSync's own (S10, S11) and the apps
-    /// listening to a microphone, those of a running call from the start (S485).
+    /// listening to a microphone (S485).
     private func startSystem() throws {
         guard let own = AudioProcesses.processObject(for: getpid()) else { throw CaptureError.ownProcessUnknown }
-        let excluded = CallListenerWatch.excluded(own: own, leftOut: AudioProcesses.listeningApps().map { String($0) },
-                                                  processesOf: AudioProcesses.objects(forAppPID:))
-        tapped = excluded
-        try openTap(Self.describe(excluded, excluding: true)) {
+        tapped = [own]
+        try openTap(CATapDescription(stereoGlobalTapButExcludeProcesses: [own])) {
             "[AudioSync] capture: whole system at \($0) Hz"
         }
         watchCalls()
@@ -520,7 +518,6 @@ final class SourceCapture {
                 lookAfterOpen = false
                 followApp()
             }
-            if callWatch != nil { pollCalls() }
         case .failed(let error):
             halt()
             opened(error)

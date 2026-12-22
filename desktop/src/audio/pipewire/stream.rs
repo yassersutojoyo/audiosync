@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use audiosync_core::eq::EqProcessor;
 use audiosync_core::ring::RingWriter;
@@ -786,7 +786,7 @@ fn serve(
                 if let Some(linker) = &linker {
                     let mut linker = linker.borrow_mut();
                     linker.left_out = pids;
-                    linker.relink_soon();
+                    linker.dirty = true;
                 }
             }
         }
@@ -818,9 +818,6 @@ struct Linker {
     filter: Filter,
     /// The processes a call leaves out of the whole system (S487).
     left_out: Vec<u32>,
-    /// When each of their executables was first left out; `None` once it
-    /// played.
-    listened_since: BTreeMap<String, Option<Instant>>,
     graph: Graph,
     /// The links made, each kept by its proxy.
     links: BTreeMap<graph::Link, MadeLink>,
@@ -974,7 +971,6 @@ impl Linker {
             quit: QuitWatch::start(roots_of(&filter), status),
             filter,
             left_out: Vec::new(),
-            listened_since: BTreeMap::new(),
             graph: Graph::default(),
             links: BTreeMap::new(),
             status: Arc::clone(status),
@@ -1123,19 +1119,12 @@ impl Linker {
     fn relink(&mut self, processes: &ProcessTable) {
         let capture = self.stream.node_id();
         let (graph, filter) = (&self.graph, &self.filter);
-        let awaited = graph.awaited_calls(
-            &self.left_out,
-            &mut self.listened_since,
-            Instant::now(),
-            processes,
-        );
         let whole_system = matches!(filter, Filter::Except(_));
         let wanted = graph.capture_links_leaving_out(
             capture,
             whole_system,
             |id| filter.takes(graph.owner_pid(id, processes), processes),
             &self.left_out,
-            &awaited,
             processes,
         );
         let mut missing = false;
@@ -1172,8 +1161,8 @@ impl Linker {
     }
 }
 
-/// Binds the `default` metadata and keeps the default output's name and the
-/// streams' targets in `linker`'s graph.
+/// Binds the `default` metadata and keeps the default output's name in
+/// `linker`'s graph.
 fn follow_default_sink(
     registry: &pw::registry::RegistryRc,
     global: &pw::registry::GlobalObject<&spa::utils::dict::DictRef>,
@@ -1184,19 +1173,13 @@ fn follow_default_sink(
     let listener = metadata
         .add_listener_local()
         .property(move |subject, key, _type, value| {
-            let core = subject == pw::core::PW_ID_CORE;
-            let followed = if core { DEFAULT_SINK_KEY } else { TARGET_KEY };
-            if key.is_some_and(|key| key != followed) {
+            if subject != pw::core::PW_ID_CORE || !matches!(key, Some(DEFAULT_SINK_KEY) | None) {
                 return 0;
             }
             if let Some(linker) = linker.upgrade()
                 && let Ok(mut linker) = linker.try_borrow_mut()
             {
-                if core {
-                    linker.graph.default_sink = value.and_then(registry::default_name);
-                } else {
-                    linker.graph.set_target(subject, value);
-                }
+                linker.graph.default_sink = value.and_then(registry::default_name);
                 linker.relink_soon();
             }
             0

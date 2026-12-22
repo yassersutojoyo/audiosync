@@ -55,7 +55,6 @@ fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
         lowest_db: FLOOR,
         folded: false,
         row,
-        fell_db: 0.0,
     }
 }
 
@@ -121,28 +120,6 @@ fn the_first_start_after_the_update_keeps_every_level() {
         let ten_up = others_db(system(got + 10.0, settled.offset));
         assert!(near(ten_up, (old + 10.0).min(0.0), 1e-9));
     }
-}
-
-// covers: S502
-#[test]
-fn turning_the_output_down_while_the_fold_waits_lowers_the_others_and_not_the_fold() {
-    let (began, old, row) = (at(-9.0), position_db(80.0), Some(60.0));
-    for (now, fell) in [(-42.0, -33.0), (-9.0, 0.0), (-3.0, 0.0)] {
-        assert_eq!(turned_down(began, at(now)), fell);
-        for from in [update(80.0, now, row), change(old, now, row)] {
-            let arrival = Arrival {
-                fell_db: fell,
-                ..from
-            };
-            let (level, settled) = fold(arrival);
-            assert_eq!(level, fold(from).0);
-            let others = others_db(system(level, settled.offset));
-            assert!(near(others, old + fell, 1e-9));
-            assert!(near(settled.saved.gain_db, old + fell, 1e-9));
-        }
-    }
-    assert_eq!(turned_down(ZERO, at(-42.0)), 0.0);
-    assert_eq!(turned_down(began, ZERO), 0.0);
 }
 
 // covers: S502
@@ -878,35 +855,6 @@ fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
         ..arrival
     };
     assert_eq!(folded.preset_row(30.0, None), 30.0);
-}
-
-// covers: S502, S516
-#[test]
-fn a_row_set_before_the_fold_shows_moves_by_what_the_volume_moved() {
-    let arrival = update(50.0, -10.0, Some(80.0));
-    let found = arrival.found;
-    let shown = at(target(arrival));
-    let given = arrival.settle(Some(found)).unwrap().row.unwrap();
-    assert_eq!(arrival.moved_row(given, found, shown), 100.0, "as given");
-    assert_eq!(arrival.moved_row(100.0, shown, found), given);
-    let heard = |row: f64, level: Level| level.db + position_db(row);
-    for row in [1.0, 10.0, 25.0, 38.0] {
-        let moved = arrival.moved_row(row, found, shown);
-        let (before, now) = (heard(row, found), heard(moved, shown));
-        assert!(near(now, before, 1e-9), "{row}: {now}, not {before}");
-        assert!(near(arrival.moved_row(moved, shown, found), row, 1e-9));
-        assert_eq!(arrival.moved_row(row, found, found), row);
-    }
-    assert_eq!(arrival.moved_row(60.0, found, shown), 100.0, "the end");
-    assert_eq!(arrival.moved_row(0.0, found, shown), 0.0);
-    let unread = Level {
-        position: 0.5,
-        db: f64::NEG_INFINITY,
-    };
-    for level in [ZERO, unread] {
-        assert_eq!(arrival.moved_row(10.0, found, level), 10.0);
-        assert_eq!(arrival.moved_row(10.0, level, found), 10.0);
-    }
 }
 
 // covers: S516

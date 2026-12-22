@@ -214,12 +214,9 @@ fn main() -> ExitCode {
     }
 
     match run(&log, &instance, relaunched) {
-        Ok(by_hand) => {
+        Ok(()) => {
             log.log(|| "exiting".to_owned());
             log.flush(LOG_FLUSH_AT_EXIT);
-            if let Some(text) = by_hand {
-                platform::show_error(&text);
-            }
             ExitCode::SUCCESS
         }
         Err(error) => {
@@ -291,13 +288,8 @@ fn opens_setup_at_launch(settings: &std::path::Path) -> bool {
 
 const SETUP_SEEN_FILE: &str = "setup-seen";
 
-/// Shows the main window and runs the UI until the user exits. Answers
-/// [`view::App::at_quit`]'s text.
-fn run(
-    log: &DebugLog,
-    instance: &os::Instance,
-    relaunched: bool,
-) -> Result<Option<String>, StartError> {
+/// Shows the main window and runs the UI until the user exits.
+fn run(log: &DebugLog, instance: &os::Instance, relaunched: bool) -> Result<(), StartError> {
     // Read before the engine starts: its first change writes the file. Linux
     // has no Setup window yet.
     let first_install = cfg!(windows)
@@ -513,15 +505,15 @@ fn run(
         }
     });
     if let Err(error) = ended {
-        after_loop_error(log, &app, error, ran.get(), can_fall_back)?;
-        return Ok(None);
+        return after_loop_error(log, &app, error, ran.get(), can_fall_back);
     }
     log.log(|| "the event loop ended".to_owned());
     #[cfg(windows)]
     if let Some(record) = &renderer_record {
         renderer_choice::confirm(record, log);
     }
-    Ok(app.at_quit())
+    app.at_quit();
+    Ok(())
 }
 
 /// The event loop ended with `error`. After the app ran, it is a lost surface,

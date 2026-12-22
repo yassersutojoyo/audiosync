@@ -193,12 +193,8 @@ struct CaptureLink {
     routes: Vec<Option<String>>,
     /// The apps on its endpoint the last route has heard on their own.
     players: Option<Vec<u32>>,
-    /// The apps there it was last told to have their own streams open of.
-    ready: Vec<u32>,
     /// The processes it was last told to leave out.
     left_out: Vec<u32>,
-    /// The driver's log, for the routes.
-    log: Option<Arc<SyncRefCell<Vec<String>>>>,
     /// How often it was told that an output's format changed.
     format_changes: u32,
     /// Whether it still hears its endpoint loopback after `route(None)`.
@@ -274,19 +270,12 @@ impl CaptureHandle for MockCapture {
         let mut link = lock(&self.link);
         link.players = route.and_then(|route| route.players.clone());
         if link.routes.last() != Some(&endpoint) {
-            if let Some(log) = &link.log {
-                log.borrow_mut().push(format!("route {endpoint:?}"));
-            }
             link.routes.push(endpoint);
         }
     }
 
     fn leave_out(&mut self, pids: &[u32]) {
         lock(&self.link).left_out = pids.to_vec();
-    }
-
-    fn make_ready(&mut self, players: &[u32]) {
-        lock(&self.link).ready = players.to_vec();
     }
 
     fn format_changed(&mut self) {
@@ -485,8 +474,6 @@ pub struct MockDriver {
     active_sessions: BTreeMap<String, Vec<u32>>,
     /// The processes with an active stream from an input (S485).
     listening: Vec<u32>,
-    /// The process that opens such a stream right after the next reading.
-    listens_next: Option<u32>,
     /// The sink each process's streams were last pointed at, as on Linux;
     /// `None` on a driver that points none (S487).
     pointed: Option<BTreeMap<u32, String>>,
@@ -577,7 +564,6 @@ impl MockDriver {
             renderers: Vec::new(),
             active_sessions: BTreeMap::new(),
             listening: Vec::new(),
-            listens_next: None,
             pointed: None,
             volumes: BTreeMap::new(),
             device_volumes: DeviceVolumes::default(),
@@ -635,14 +621,6 @@ impl MockDriver {
         self.capture
             .as_ref()
             .and_then(|link| lock(link).players.clone())
-    }
-
-    /// The apps whose own streams the running capture has open, unheard.
-    #[cfg(windows)]
-    pub fn capture_ready(&self) -> Vec<u32> {
-        self.capture
-            .as_ref()
-            .map_or_else(Vec::new, |link| lock(link).ready.clone())
     }
 
     /// Keeps the running capture on its endpoint loopback after it is
@@ -953,9 +931,7 @@ impl Driver for MockDriver {
     }
 
     fn listening_pids(&mut self) -> Result<Vec<u32>, BackendError> {
-        let read = self.listening.clone();
-        self.listening.extend(self.listens_next.take());
-        Ok(read)
+        Ok(self.listening.clone())
     }
 
     fn targets_streams(&self) -> bool {
@@ -967,9 +943,6 @@ impl Driver for MockDriver {
             return;
         };
         for &pid in pids {
-            if let Some(log) = &self.capture_log {
-                log.borrow_mut().push(format!("point {pid} {sink:?}"));
-            }
             match sink {
                 Some(sink) => pointed.insert(pid, sink.to_owned()),
                 None => pointed.remove(&pid),
@@ -1157,9 +1130,7 @@ impl Driver for MockDriver {
             retargets: 0,
             routes: Vec::new(),
             players: None,
-            ready: Vec::new(),
             left_out: Vec::new(),
-            log: self.capture_log.clone(),
             format_changes: 0,
             unmoved: false,
             setup: self.capture_setup,
@@ -1179,9 +1150,6 @@ impl Driver for MockDriver {
         gain: Arc<SharedGain>,
     ) -> Result<MockRenderer, BackendError> {
         self.renderer_attempts.push(endpoint.id.clone());
-        if let Some(log) = &self.capture_log {
-            log.borrow_mut().push(format!("output {}", endpoint.id));
-        }
         let enumerated =
             (self.readings.iter()).any(|reading| reading.id.as_deref() == Ok(endpoint.id.as_str()));
         if !enumerated && !self.outputs.iter().any(|output| output.id == endpoint.id) {
@@ -1270,8 +1238,7 @@ impl Controller<MockDriver> {
         backend
     }
 
-    /// Writes each capture start and each stream pointed at an output into
-    /// `log`, next to other fakes' calls.
+    /// Writes each capture start into `log`, next to other fakes' calls.
     pub fn log_captures_to(&mut self, log: &Arc<SyncRefCell<Vec<String>>>) {
         self.driver_mut().capture_log = Some(Arc::clone(log));
     }
@@ -1779,12 +1746,6 @@ impl Controller<MockDriver> {
         if on {
             listening.push(pid);
         }
-    }
-
-    /// Process `pid` opens a stream from a microphone right after the next
-    /// reading of who has one.
-    pub fn listen_after_a_reading(&mut self, pid: u32) {
-        self.driver_mut().listens_next = Some(pid);
     }
 
     /// Ends the active session of process `pid` on output `id`, as when it

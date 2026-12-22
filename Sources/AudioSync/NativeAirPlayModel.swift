@@ -505,27 +505,6 @@ enum NativePromptAnswer: Equatable {
     case ignore
 }
 
-/// What the app does for the speaker a typed PIN or password was for.
-/// `AppDelegate` conforms; the logic suite drives it with a recorder.
-protocol PromptJoinHost: AnyObject {
-    var isStreaming: Bool { get }
-    func startStreaming()
-    /// Makes the sender's speakers match the switches.
-    func syncSpeakers()
-}
-
-extension PromptJoinHost {
-    /// The speaker joins; streaming that stopped while its prompt was open
-    /// starts again (S223).
-    func joinAfterPrompt() {
-        if StreamingPolicy.startsStreaming(turnedOn: true, streaming: isStreaming) {
-            startStreaming()
-        } else {
-            syncSpeakers()
-        }
-    }
-}
-
 /// What the sender's speakers must do to match the user's choice
 /// (`NativeAirPlayModel.plan`). Receiver IDs, sorted.
 struct NativeAirPlayPlan: Equatable {
@@ -975,9 +954,6 @@ struct NativeAirPlayModel {
     /// The target each member's password prompt is for (P176): the prompt
     /// names the member, and its answer restarts the target.
     private(set) var promptTargets: [String: String] = [:]
-    /// The receivers whose pairing asked for a password: the answer goes to
-    /// a new pairing, also when discovery lists the receiver no more.
-    private var pairingAsks: Set<String> = []
     /// Prompts waiting to be shown, oldest first (receiver IDs).
     private(set) var queuedPrompts: [String] = []
     /// The prompt that is open, until it is answered or taken back; the
@@ -1033,20 +1009,6 @@ struct NativeAirPlayModel {
         }
     }
 
-    /// The members of the target `id` that turned their stored pairing down
-    /// and whose password this run has. The app pairs them before the target
-    /// joins: its other member would play first and end the attempt (P235).
-    mutating func pairResetMembers(of id: String) -> [String] {
-        let reset = members(of: id).filter {
-            credentialsTurnedDown.contains($0) && passwords.contains($0) && asksPasswordOnly($0)
-        }
-        for member in reset {
-            promptTargets[member] = id
-            stages[member] = .pairing(afterWrongPin: false)
-        }
-        return reset
-    }
-
     /// The receiver `id` was turned off (by the user or the app): its
     /// attempt ends and its prompt is dropped. True when a pairing runs in
     /// the sender, which the app then cancels.
@@ -1066,12 +1028,9 @@ struct NativeAirPlayModel {
         stages[id] = nil
         attempts.remove(id)
         pairedInAttempt.remove(id)
-        for member in members(of: id) { pairedInAttempt.remove(member) }
-        pairingAsks.remove(id)
         queuedPrompts.removeAll { $0 == id }
         for (member, target) in promptTargets where target == id {
             promptTargets[member] = nil
-            pairingAsks.remove(member)
             stages[member] = nil
             queuedPrompts.removeAll { $0 == member }
         }
@@ -1134,12 +1093,11 @@ struct NativeAirPlayModel {
         guard let code, !code.isEmpty else { return .turnOff(.cancelled) }
         if prompt.password {
             passwords.insert(id)
-            let pairingAsked = pairingAsks.remove(id) != nil
             if promptTargets.removeValue(forKey: id) != nil {
                 stages[id] = nil
                 return .sendPassword(pair: false)
             }
-            if receivers[id]?.availability == .needsPin || pairingAsked && receivers[id] == nil {
+            if receivers[id]?.availability == .needsPin {
                 stages[id] = .pairing(afterWrongPin: false)
                 return .sendPassword(pair: true)
             }
@@ -1201,8 +1159,7 @@ struct NativeAirPlayModel {
     /// A member of a target in the sender turned its session down for a
     /// password: within the target's attempt it is asked for by name;
     /// otherwise (auto-connect, or after another member played) the target
-    /// goes off naming it, stays off until the user turns it on
-    /// (`refusedOff`), and then asks for it (P176).
+    /// goes off naming it, and asks for it when turned on again (P176).
     private mutating func memberError(_ id: String, _ problem: NativeSpeakerEvent.Problem) -> NativeAirPlayOutcome? {
         guard problem == .passwordRequired || problem == .wrongPassword || problem == .pairingRequired && asksPasswordOnly(id),
               let target = playingTarget(id) else { return nil }
@@ -1212,13 +1169,10 @@ struct NativeAirPlayModel {
             stages[id] = .pairing(afterWrongPin: false)
             return .startPairing(id)
         }
+        let typed = passwords.remove(id) != nil
         guard attempts.contains(target) else {
-            // Its stored pairing turned down, the password it holds stays (S223).
-            if problem != .pairingRequired || !keepsCredentials(id) { passwords.remove(id) }
-            refusedOff.insert(target)   // its other member would play for a moment at every try
             return .turnOff(NativeAirPlayID.app(target), .memberNeedsPassword(id))
         }
-        let typed = passwords.remove(id) != nil
         promptTargets[id] = target
         return ask(id, .askingPassword(wrong: typed || problem == .wrongPassword))
     }
@@ -1241,7 +1195,6 @@ struct NativeAirPlayModel {
         case .passwordNeeded(let id, let wrong):
             guard stages[id]?.pairingRuns == true else { return nil }
             passwords.remove(id)
-            pairingAsks.insert(id)
             return ask(id, .askingPassword(wrong: wrong))
         case .pairingFailed(let id, let wrongPin, let problem, _):
             guard stages[id]?.pairingRuns == true else { return nil }
