@@ -55,6 +55,7 @@ fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
         lowest_db: FLOOR,
         folded: false,
         row,
+        fell_db: 0.0,
     }
 }
 
@@ -120,6 +121,28 @@ fn the_first_start_after_the_update_keeps_every_level() {
         let ten_up = others_db(system(got + 10.0, settled.offset));
         assert!(near(ten_up, (old + 10.0).min(0.0), 1e-9));
     }
+}
+
+// covers: S502
+#[test]
+fn turning_the_output_down_while_the_fold_waits_lowers_the_others_and_not_the_fold() {
+    let (began, old, row) = (at(-9.0), position_db(80.0), Some(60.0));
+    for (now, fell) in [(-42.0, -33.0), (-9.0, 0.0), (-3.0, 0.0)] {
+        assert_eq!(turned_down(began, at(now)), fell);
+        for from in [update(80.0, now, row), change(old, now, row)] {
+            let arrival = Arrival {
+                fell_db: fell,
+                ..from
+            };
+            let (level, settled) = fold(arrival);
+            assert_eq!(level, fold(from).0);
+            let others = others_db(system(level, settled.offset));
+            assert!(near(others, old + fell, 1e-9));
+            assert!(near(settled.saved.gain_db, old + fell, 1e-9));
+        }
+    }
+    assert_eq!(turned_down(ZERO, at(-42.0)), 0.0);
+    assert_eq!(turned_down(began, ZERO), 0.0);
 }
 
 // covers: S502

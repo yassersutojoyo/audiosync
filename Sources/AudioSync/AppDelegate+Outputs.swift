@@ -132,6 +132,7 @@ extension AppDelegate {
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
         ownOutput.update(present: speakerCanBeHeard, heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
+        systemMaster.joins(speakerCanBeHeard)
         if !ownOutput.silent { systemMaster.silences(false) }
         guard let due = ownOutput.dueAt, due != dueBefore else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }

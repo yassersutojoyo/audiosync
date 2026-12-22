@@ -967,6 +967,7 @@ impl File {
             lowest_db: -64.5,
             folded: self.kept.is_some(),
             row: Some(self.row),
+            fell_db: 0.0,
         };
         let lowered = arrival.lower().map(|lower| match lower {
             Lower::To(db) => level(db),

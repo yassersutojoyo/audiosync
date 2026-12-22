@@ -92,6 +92,7 @@ pub struct AscMasterArrival {
     pub folded: bool,
     pub has_row: bool,
     pub row: f64,
+    pub fell_db: f64,
 }
 
 /// A volume for the host to write, when `writes`: slider position 0 when
@@ -218,6 +219,7 @@ fn arrival(from: AscMasterArrival) -> Option<Arrival> {
         lowest_db: from.lowest_db,
         folded: from.folded,
         row: from.has_row.then_some(from.row),
+        fell_db: from.fell_db,
     })
 }
 
@@ -261,6 +263,12 @@ pub extern "C" fn asc_master_position_db(position: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_for_gain(gain_db: f64) -> f64 {
     guard(0.0, || system_volume::master_for_gain(gain_db))
+}
+
+/// [`system_volume::turned_down`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_turned_down(began: AscMasterLevel, now: AscMasterLevel) -> f64 {
+    guard(0.0, || system_volume::turned_down(began.into(), now.into()))
 }
 
 /// [`Arrival::lower`]
@@ -409,6 +417,7 @@ mod tests {
             folded: false,
             has_row: true,
             row: 60.0,
+            fell_db: 0.0,
         }
     }
 
@@ -497,6 +506,15 @@ mod tests {
         assert_eq!(asc_master_preset_row(fresh, false, level(0.0), 40.0), 40.0);
         let fresh = asc_master_settle(fresh, false, level(0.0));
         assert_eq!(fresh.offset, AscMasterOffset::default());
+
+        let fell_db = asc_master_turned_down(level(-5.33), level(-25.33));
+        assert_eq!(fell_db, -20.0);
+        let lower = AscMasterArrival {
+            fell_db,
+            ..update()
+        };
+        let lower = asc_master_settle(lower, true, level(-53.25));
+        assert!((lower.offset.k_db - settled.offset.k_db - fell_db).abs() < 1e-9);
     }
 
     // covers: S516

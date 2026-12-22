@@ -4501,6 +4501,7 @@ mod tests {
             lowest_db: -65.0,
             folded: false,
             row: Some(80.0),
+            fell_db: 0.0,
         };
         let Some(Lower::To(target)) = arrival.lower() else {
             panic!("it is lowered");

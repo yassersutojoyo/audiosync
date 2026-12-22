@@ -22402,6 +22402,35 @@ do {
         next.master.silences(true)
         check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
     }
+    // covers: S502 (the user turns the Mac down while the first speaker connects)
+    for (steps, ends, others): ([Double], Double, Double) in [([0.5], 0.5, position(db(80) - 64.5 * 0.4)),
+                                                              ([0.5, 0.9], 0.9, 80), ([1], 1, 80)] {
+        let mac = macWith(0.6)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 80)
+        app.master.start(speakers, silenced: false)
+        mac.change(41) { $0.position = 0.9 }
+        app.master.joins(true)
+        for step in steps { mac.change(41) { $0.position = step } }
+        app.master.joins(true)
+        check(mac.volumeWrites == 0 && near(app.others, others),
+              "system master: at \(ends) a speaker that connects goes down with the Mac and never up", "\(app.others) \(others)")
+        app.master.silences(true)
+        let target = -64.5 * (1 - ends) + db(80) + db(60)
+        check(near(app.others, others) && near(-64.5 * (1 - (mac.outputs[41]?.position ?? 0)), target),
+              "system master: at \(ends) it stays there as the Mac's own volume folds from where it stands",
+              "\(app.others) \(String(describing: mac.outputs[41]?.position))")
+    }
+    do {
+        let app = FakeApp(macWith(0.9), rows: ["built-in": 60], inApp: 80)
+        app.master.start(speakers, silenced: false)
+        app.master.joins(true)
+        _ = app.master.set(60, by: .slider)
+        app.master.follow(headphones)
+        let kept = app.others
+        app.master.silences(true)
+        check(near(kept, position(db(80) - 64.5 * 0.3)) && near(app.others, kept),
+              "system master: a new default output meanwhile brings no speaker back up", "\(kept) \(app.others)")
+    }
     // covers: S502 (volume 0, where the fold would write nothing)
     for row in [60.0, nil] {
         let mac = macWith(0)
