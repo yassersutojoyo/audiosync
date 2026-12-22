@@ -450,7 +450,8 @@ fn registry_string(key: windows::core::PCWSTR, name: windows::core::PCWSTR) -> O
 }
 
 /// Tells the user why the app stops: a message box on Windows, stderr
-/// elsewhere.
+/// elsewhere, and on Linux a desktop notification too, since a start from
+/// the app menu shows stderr nowhere.
 #[cfg(windows)]
 pub fn show_error(text: &str) {
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -474,6 +475,10 @@ pub fn show_error(text: &str) {
 #[cfg(not(windows))]
 pub fn show_error(text: &str) {
     eprintln!("{text}");
+    #[cfg(target_os = "linux")]
+    let _ = std::process::Command::new("notify-send")
+        .args(["--app-name=AudioSync", "AudioSync", text])
+        .status();
 }
 
 /// Opens a Settings page by its `ms-settings:` URI, through the shell the

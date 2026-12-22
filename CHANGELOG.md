@@ -33,7 +33,6 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Linux, when your default output is an equalizer such as EasyEffects, streaming the whole system no longer plays every sound a second time, quieter, on the other speakers, and a call left out of the stream stays out.
 - On Windows, an equalizer app that records your default output, such as one on a virtual cable, and plays it on to your speakers no longer makes every sound play twice on your other speakers while the whole system streams.
 - On Windows, a call no longer plays on your other speakers while the whole system streams and AudioSync can't move the default output to a silent one.
-- On Windows, when a call's sound starts while the whole system streams, the music on your other speakers no longer breaks into pieces or goes silent until the call ends.
 - On Windows and Linux, a long name that scrolls now rests two seconds and starts from its beginning after a slow launch too.
 - On the Mac, when the default output has more than two channels, such as a Studio Display, your speakers play as loud as they do with a stereo output; macOS hands AudioSync that sound much quieter, and AudioSync now makes up for it. A Multi-Output Device doesn't get this yet.
 - On Windows, when the default output is set to more than two channels, such as 5.1 or 7.1, your speakers play as loud as they do with a stereo output, because AudioSync now captures every channel and mixes them to stereo itself. That also holds when you change the output's speaker setup while music plays, with All System Audio and with one or several apps.
@@ -71,6 +70,12 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 - On the Mac, Windows and Linux, the curve25519-dalek library is updated to 5.1.0, which clears advisory RUSTSEC-2026-0620. AudioSync never used the affected code, so nothing changes in how it works.
 - On the Mac, Windows and Linux, the serde_json library is updated to 1.0.157, which clears advisories RUSTSEC-2026-0649 and RUSTSEC-2026-0650. AudioSync doesn't turn on the feature they concern, so nothing changes in how it works.
+- On Linux, when AudioSync can't start because the system is too old, OpenSSL 3 is missing or PipeWire isn't running, a desktop notification says so, also when you open it from the app menu. The install script looks for an old system and missing libraries before it installs anything.
+- On Linux, the `.deb` and `.rpm` now bring the X11 libraries AudioSync needs, so it also opens on a system that didn't have them yet.
+- On Linux, removing the `.deb` or `.rpm` while AudioSync streams asks it to quit first, so every output gets its own volume back.
+- On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back.
+- On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
+- On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
 
 ## [0.9.4] - 2026-11-25
 

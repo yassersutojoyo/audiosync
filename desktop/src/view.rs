@@ -6036,7 +6036,7 @@ impl App {
 
     /// Closing the main window keeps AudioSync running in the tray, like the
     /// Mac app in the menu bar. Without a tray icon, it quits.
-    fn close_main(&self) {
+    pub fn close_main(&self) {
         // With a tray this is a click outside the controls, so what was typed
         // applies; without one it quits, and a quit drops it.
         self.end_rename(self.tray_available.get());

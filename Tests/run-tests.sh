@@ -346,6 +346,15 @@ Tests/pythonpicktest.sh || status=1
 echo "▶ install script (Tests/installtest.sh)"
 Tests/installtest.sh || status=1
 
+echo "▶ AppImage entry point (Tests/appruntest.sh)"
+Tests/appruntest.sh || status=1
+
+echo "▶ libraries the Linux packages name (Tests/linuxdepstest.sh)"
+Tests/linuxdepstest.sh || status=1
+
+echo "▶ Linux package removal (Tests/removaltest.sh)"
+Tests/removaltest.sh || status=1
+
 echo "▶ shellcheck runner (Tests/shellchecktest.sh)"
 Tests/shellchecktest.sh || status=1
 
