@@ -396,8 +396,8 @@ pub struct CastSession {
     /// The level the last channel left unanswered, until the session is back
     /// and has sent it again or given it up (C70).
     lost_volume: Option<LostVolume>,
-    /// What the first level a relaunch in the recovery reports is held
-    /// against (C81).
+    /// What a relaunch in the recovery is held to, until a status answers
+    /// it (C81).
     relaunch_check: Option<RelaunchCheck>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
@@ -1157,6 +1157,8 @@ impl CastSession {
     /// (C85) and for failures (C83); resets the drift counters (C79).
     fn load_until_playing(&mut self) -> Result<(), MediaError> {
         self.playing = false;
+        // Before the LOAD, so a relaunched device never plays at another level (C81).
+        self.settle_volume();
         let fetches = self.server.stats().fetches;
         self.load_unanswered = true;
         let media_session_id = self.client.load(&self.load)?;
@@ -1220,51 +1222,72 @@ impl CastSession {
         self.report(SessionEvent::Playing);
     }
 
-    /// Sends the lost level again when the device the session came back to
-    /// never got it, and gives it up otherwise (C70).
+    /// Sends the level in force again when the device the session came back
+    /// to lacks it: after a relaunch the cap (C81), else the lost level the
+    /// device never got (C70). A lost level not sent is given up.
     fn settle_volume(&mut self) {
-        if self.client.is_ended() {
+        let relaunched = self.relaunch_check == Some(RelaunchCheck::Due);
+        if self.client.is_ended() || !(relaunched || self.lost_volume.is_some()) {
             return;
         }
-        let Some(lost) = self.lost_volume.take() else {
-            return;
+        let status = self.client.status();
+        let volume = status
+            .map(|status| status.volume.clone())
+            .unwrap_or_default();
+        let lost = self.lost_volume.take();
+        let level = if relaunched {
+            self.in_force
+                .filter(|&(cap, asked)| {
+                    !answers_volume(cap, &volume) && (asked || volume.level > cap)
+                })
+                .map(|(cap, _)| cap)
+        } else {
+            lost.as_ref()
+                .filter(|lost| lost.never_arrived(&volume))
+                .map(|lost| lost.level)
         };
-        let arrived = self
-            .client
-            .status()
-            .is_some_and(|status| !lost.never_arrived(&status.volume));
-        let sent = !arrived && self.client.set_volume(lost.ask, lost.level).is_ok();
-        let last = (!sent).then_some((lost.ask, lost.level));
-        for (ask, level) in lost.earlier.into_iter().chain(last) {
-            self.client.give_up_volume(ask, level);
+        let ask = lost
+            .as_ref()
+            .filter(|lost| Some(lost.level) == level)
+            .map(|lost| lost.ask);
+        let sent = level.is_some_and(|level| {
+            let ask = ask.unwrap_or_else(new_volume_ask);
+            self.client.set_volume(ask, level).is_ok()
+        });
+        if let Some(lost) = lost {
+            let last = (!sent || ask.is_none()).then_some((lost.ask, lost.level));
+            for (ask, level) in lost.earlier.into_iter().chain(last) {
+                self.client.give_up_volume(ask, level);
+            }
         }
-    }
-
-    /// C81: a relaunch's level above the cap, or any level but an
-    /// unanswered one the host sent, gets the cap; a mute that was on goes
-    /// back on. True when the level was held.
-    fn hold_relaunch_volume(&mut self, volume: &mut DeviceVolume, check: RelaunchCheck) -> bool {
-        if check.muted && !volume.muted && self.client.set_muted(true).is_ok() {
-            volume.muted = true;
+        if relaunched {
+            let was_muted = self.last_volume.as_ref().is_some_and(|last| last.muted);
+            if was_muted && !volume.muted {
+                // A volume that came back fixed keeps the device's own mute (C68).
+                let _ = self.client.set_muted(true);
+            }
+            self.relaunch_check = Some(RelaunchCheck::Settled);
         }
-        let hold = !answers_volume(check.cap, volume) && (check.asked || volume.level > check.cap);
-        if hold && self.client.set_volume(new_volume_ask(), check.cap).is_ok() {
-            volume.level = check.cap;
-            return true;
-        }
-        false
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
-            Event::Status(mut status) => {
-                let mut held = false;
+            Event::Status(status) => {
                 if status.volume.has_level
-                    && let Some(check) = self.relaunch_check.take()
+                    && let Some(check) = self.relaunch_check
                 {
-                    held = self.hold_relaunch_volume(&mut status.volume, check);
+                    // Until its level is settled, a status says what the device
+                    // came back with (C81).
+                    let latest = self.client.status();
+                    if check == RelaunchCheck::Due
+                        || self.client.volume_awaited()
+                        || latest.is_none_or(|latest| latest.volume != status.volume)
+                    {
+                        return;
+                    }
+                    self.relaunch_check = None;
                 }
-                if status.volume.has_level && !held && !self.client.volume_awaited() {
+                if status.volume.has_level && !self.client.volume_awaited() {
                     self.in_force = Some((status.volume.level, false));
                 }
                 // The host shows a mute at once, so the device's next status wins even
@@ -1392,6 +1415,7 @@ impl CastSession {
             if let Some(lost) = self.client.take_lost_volume() {
                 self.lost_volume = Some(lost);
             }
+            self.relaunch_check = self.relaunch_check.map(|_| RelaunchCheck::Due);
             self.report(SessionEvent::Recovering(reason.clone()));
             self.playing = false;
             // One connection per device at a time.
@@ -1476,11 +1500,7 @@ impl CastSession {
                 return self.end(SessionEnd::Failed(quiet));
             } else {
                 launch_unanswered = true;
-                self.relaunch_check = self.in_force.map(|(cap, asked)| RelaunchCheck {
-                    cap,
-                    asked,
-                    muted: self.last_volume.as_ref().is_some_and(|volume| volume.muted),
-                });
+                self.relaunch_check = self.in_force.map(|_| RelaunchCheck::Due);
                 match self.client.launch() {
                     Ok(app) => {
                         launch_unanswered = false;
@@ -1509,12 +1529,6 @@ impl CastSession {
             };
             match result {
                 Ok(relaunched) => {
-                    if let Some(lost) = self.lost_volume.take()
-                        && let LostVolume { ask, level, .. } = lost
-                        && (lost.overtaken || self.client.set_volume(ask, level).is_err())
-                    {
-                        self.report(SessionEvent::VolumeUnanswered { level, ask });
-                    }
                     self.pacer.connected(Instant::now());
                     self.report(SessionEvent::Recovered { relaunched });
                     // A reload cleared it; without one the device may still be paused.
@@ -1608,13 +1622,13 @@ impl CastSession {
     }
 }
 
-/// The cap a relaunch's first level is held to (C81).
-#[derive(Clone, Copy, Debug)]
-struct RelaunchCheck {
-    cap: f64,
-    /// The host sent the cap and no status had answered it: the user's act.
-    asked: bool,
-    muted: bool,
+/// Where holding a relaunched device to the level in force stands (C81).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RelaunchCheck {
+    /// What this channel's device came back with is still to be checked.
+    Due,
+    /// It was, and the level or the mute sent where it differed.
+    Settled,
 }
 
 fn queue_report(events: &mut VecDeque<SessionEvent>, mut event: SessionEvent) {

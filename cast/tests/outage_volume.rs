@@ -337,3 +337,54 @@ fn a_second_drop_before_the_answer_keeps_the_level_and_the_mute_of_before_the_fi
         player.stop();
     }
 }
+
+// covers: C70, C81
+#[test]
+fn a_mute_the_speaker_never_got_is_sent_again_after_the_outage() {
+    for restarted in [false, true] {
+        let mut player = Player::start(Behavior::default());
+        player.cut_off(|player| player.session.set_muted(true).expect("sent"));
+        let (_, sent) = player.come_back(0.4, false, restarted);
+        assert_eq!(
+            player.plays_at(),
+            (0.4, true),
+            "restarted {restarted}: {sent:?}"
+        );
+        player.stop();
+    }
+}
+
+// covers: C70, C81
+#[test]
+fn an_unmute_the_speaker_never_got_is_sent_again_after_the_outage() {
+    for restarted in [false, true] {
+        let mut player = Player::start(Behavior::default());
+        player.mute();
+        player.cut_off(|player| player.session.set_muted(false).expect("sent"));
+        let (_, sent) = player.come_back(0.4, true, restarted);
+        assert_eq!(
+            player.plays_at(),
+            (0.4, false),
+            "restarted {restarted}: {sent:?}"
+        );
+        assert!(
+            !sent.iter().any(|volume| volume["muted"] == json!(true)),
+            "{sent:?}"
+        );
+        player.stop();
+    }
+}
+
+// covers: C70, C81
+#[test]
+fn a_mute_taken_back_before_the_outage_leaves_the_speaker_playing() {
+    // The mute arrived, the unmute after it did not.
+    let mut player = Player::start(Behavior::default());
+    player.cut_off(|player| {
+        player.session.set_muted(true).expect("sent");
+        player.session.set_muted(false).expect("sent");
+    });
+    let (_, sent) = player.come_back(0.4, true, false);
+    assert_eq!(player.plays_at(), (0.4, false), "{sent:?}");
+    player.stop();
+}
