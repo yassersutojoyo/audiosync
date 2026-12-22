@@ -9,6 +9,7 @@ use audiosync_airplay::error::ErrorKind;
 use audiosync_airplay::sender::SpeakerState;
 use audiosync_cast::host::{AttemptId, HostEvent};
 use audiosync_cast::session::SessionEvent;
+use audiosync_core::policy::call_listeners::HOLD;
 use audiosync_core::policy::system_volume::{first_network_row, position_db};
 
 use super::*;
@@ -23,6 +24,7 @@ use crate::audio::test_cells::SyncRefCell;
 
 const DESK: &str = "desk";
 const PLAYER_PID: u32 = 2000;
+const CALL_PID: u32 = 2100;
 /// The computer's volume before a speaker is on, and the old master.
 const FOUND: f32 = 0.7;
 const OLD_MASTER: f64 = 80.0;
@@ -89,6 +91,46 @@ impl World {
     fn turn_den_on(&mut self) {
         let den = id_of(&self.den);
         self.backend.set_airplay_enabled(&den, true).unwrap();
+    }
+
+    /// The per-app outputs, which know `exe`; the stream is to start again.
+    fn knows_app(&mut self, pid: u32, exe: &str) -> app_fakes::Shared<app_fakes::Fake> {
+        self.backend.stop();
+        self.backend.add_app(pid, exe);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(pid, exe)];
+        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+            &calls, &known,
+        ))));
+        let store = app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        };
+        self.backend
+            .set_app_output(Box::new(apps.clone()), Box::new(store));
+        apps
+    }
+
+    /// The whole system streams with every speaker off, and an app that can
+    /// call plays on the computer's speakers.
+    fn with_call_app(&mut self) -> app_fakes::Shared<app_fakes::Fake> {
+        let apps = self.knows_app(CALL_PID, "call.exe");
+        self.backend.start(&SourceId::WholeSystem).unwrap();
+        self.backend.play_on(CALL_PID, SPEAKERS);
+        apps
+    }
+
+    fn call_is(&mut self, on: bool) {
+        self.backend.listen(CALL_PID, on);
+        self.backend.poll();
+    }
+
+    /// No speaker gets the call, and the app's own output is set to `own`.
+    #[track_caller]
+    fn call_is_left_out(&self, apps: &app_fakes::Shared<app_fakes::Fake>, own: &str) {
+        assert_eq!(self.backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(apps.0.borrow().output("call.exe", Role::Console), own);
     }
 
     fn kitchen_plays(&mut self) {
@@ -343,21 +385,7 @@ fn a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from() {
 #[test]
 fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
     let mut world = World::new();
-    world.backend.stop();
-    world.backend.add_app(PLAYER_PID, "player.exe");
-    let calls = app_fakes::Calls::default();
-    let player = [app_fakes::process(PLAYER_PID, "player.exe")];
-    let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-        &calls, &player,
-    ))));
-    let store = app_fakes::Store {
-        calls,
-        record: None,
-        failing: false,
-    };
-    world
-        .backend
-        .set_app_output(Box::new(apps.clone()), Box::new(store));
+    let apps = world.knows_app(PLAYER_PID, "player.exe");
     let app = SourceId::App {
         root_pid: PLAYER_PID,
     };
@@ -371,4 +399,73 @@ fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
     world.passes(L);
     assert_eq!(own_output(), render_interface(CABLE));
     assert!(world.level() < 0.5);
+}
+
+// covers: S162, S485, S486, S487
+#[test]
+fn a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays() {
+    for runs_at_the_click in [true, false] {
+        let mut world = World::new();
+        let apps = world.with_call_app();
+        if runs_at_the_click {
+            world.call_is(true);
+            world.call_is_left_out(&apps, "");
+        }
+        world.turn_den_on();
+        world.den_is(SpeakerState::Connecting);
+        if !runs_at_the_click {
+            world.call_is(true);
+        }
+        world.den_is(SpeakerState::Playing);
+        world.plays_alone_at(FOUND);
+        world.call_is_left_out(&apps, "");
+        // In the step that moves the default, not at the next look at calls.
+        world.passes(L);
+        world.has_given_way();
+        world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+    }
+}
+
+// covers: S162, S485, S486
+#[test]
+fn a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved() {
+    let mut world = World::new();
+    let apps = world.with_call_app();
+    world.call_is(true);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.call_is(false);
+    world.call_is_left_out(&apps, "");
+    world.backend.calls_clock -= Duration::from_secs_f64(HOLD);
+    world.backend.poll();
+    assert!(world.backend.driver().capture_left_out().is_empty());
+    world.passes(L);
+    world.has_given_way();
+    assert_eq!(apps.0.borrow().output("call.exe", Role::Console), "");
+}
+
+// covers: S162, S485, S486
+#[test]
+fn a_call_stays_left_out_while_the_only_speaker_drops_out_and_returns() {
+    let mut world = World::new();
+    let apps = world.with_call_app();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.call_is(true);
+    let own = render_interface(SPEAKERS);
+    world.call_is_left_out(&apps, &own);
+    let folded = world.level();
+    for state in [
+        SpeakerState::Unannounced,
+        SpeakerState::Connecting,
+        SpeakerState::Playing,
+    ] {
+        world.den_is(state);
+        world.plays_alone_at(folded);
+        world.call_is_left_out(&apps, &own);
+    }
+    world.passes(L);
+    world.has_given_way();
+    world.call_is_left_out(&apps, &own);
 }

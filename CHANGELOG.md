@@ -29,7 +29,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Fixed
 
-- On the Mac, streaming with every speaker off no longer silences the computer: its own output keeps playing until a speaker you turn on is heard.
+- On the Mac, Windows and Linux, when you turn the first speaker on while AudioSync streams, the computer's own output keeps playing until you hear that speaker. On the Mac, streaming with every speaker off no longer silences the computer either.
 - On the Mac, Windows and Linux, the computer plays on by itself as soon as no speaker that's on can be heard, because the only one is unplugged, used by another app or reconnecting, until one plays again.
 - On Linux, when a call starts while the whole system streams, the music keeps playing on every speaker; it used to drop out for a moment as the call moved to your own output, mostly with a noise filter on the microphone.
 - On Linux, when your default output is an equalizer such as EasyEffects, streaming the whole system no longer plays every sound a second time, quieter, on the other speakers, and a call left out of the stream stays out.

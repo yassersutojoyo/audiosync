@@ -1085,9 +1085,13 @@ pub struct Controller<D: Driver> {
     /// it is lost ([`BackendEvent::OutputLost`]), as an output that played
     /// is.
     unplayable: BTreeSet<String>,
-    /// No speaker that is on can be heard, so the computer plays by itself:
-    /// an output that starts now stays silent until that has given way (S162).
+    /// The computer plays by itself, since no speaker is heard yet or none
+    /// that is on can be: AudioSync's copies are silent until it has given
+    /// way (S162).
     own_output_plays: bool,
+    /// When the first AirPlay speaker that plays is heard, while the computer
+    /// plays by itself.
+    heard_at: Option<Duration>,
     /// The outputs whose device didn't answer in time at their last start,
     /// each with the polls left before its next try ([`STALL_RETRY_POLLS`]).
     stalled: BTreeMap<String, u32>,
@@ -1367,6 +1371,7 @@ impl<D: Driver> Controller<D> {
             busy: BTreeMap::new(),
             unplayable: BTreeSet::new(),
             own_output_plays: false,
+            heard_at: None,
             stalled: BTreeMap::new(),
             hung: BTreeSet::new(),
             refused: BTreeMap::new(),
@@ -2174,17 +2179,17 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// Whether a speaker is on that can be heard, as far as is known: none
-    /// whose device refuses or is busy, and no network speaker in trouble.
-    /// While there is none, the computer plays on its default output itself
+    /// Whether the speakers have taken over from the computer's own output
     /// (S162, S469).
     fn has_speaker(&self) -> bool {
-        let can_be_heard = |id: &str| {
-            self.present.iter().any(|endpoint| endpoint.id == id)
-                && !self.busy.contains_key(id)
-                && !self.unplayable.contains(id)
-        };
-        self.policy.enabled_ids().into_iter().any(can_be_heard)
+        !self.own_output_plays && self.can_be_heard()
+    }
+
+    /// Whether a speaker is on that can be heard, as far as is known: none
+    /// whose device refuses or is busy, and no network speaker in trouble.
+    fn can_be_heard(&self) -> bool {
+        let local = |id: &str| self.can_play_on(id);
+        self.policy.enabled_ids().into_iter().any(local)
             || self
                 .airplay
                 .as_ref()
@@ -2192,11 +2197,47 @@ impl<D: Driver> Controller<D> {
             || self.cast.as_ref().is_some_and(CastSpeakers::can_be_heard)
     }
 
-    /// A speaker is switched on: if it is the stream's first, the default
-    /// moves and the fold runs in one step (S469, S502). The move goes first,
-    /// since a default that can't move isn't folded.
+    /// Whether local output `id` can be heard, as far as is known.
+    fn can_play_on(&self, id: &str) -> bool {
+        self.present.iter().any(|endpoint| endpoint.id == id)
+            && !self.busy.contains_key(id)
+            && !self.unplayable.contains(id)
+    }
+
+    /// Whether a speaker is heard by now, while the computer still plays by
+    /// itself: a local one once its device has started, or where the original
+    /// plays already (S470), a Cast one as it plays, an AirPlay one L later
+    /// (S162).
+    fn is_heard(&mut self) -> bool {
+        let held_out = self.held_out();
+        let original = |id: &str| held_out.iter().any(|held| held == id);
+        let local = |id: &str| self.can_play_on(id) && (self.is_playing(id) || original(id));
+        if self.policy.enabled_ids().into_iter().any(local)
+            || self
+                .cast
+                .as_ref()
+                .is_some_and(|cast| cast.playing_id().is_some())
+        {
+            return true;
+        }
+        let plays = |airplay: &AirPlaySpeakers| !airplay.playing().is_empty();
+        if !self.airplay.as_ref().is_some_and(plays) {
+            self.heard_at = None;
+            return false;
+        }
+        let now = self.driver.awake_clock();
+        let wait = self.policy.network_latency_ms().unwrap_or_default();
+        let due = now + Duration::from_secs_f64(wait / 1000.0);
+        let due = self.heard_at.map_or(due, |before| before.min(due));
+        self.heard_at = Some(due);
+        now >= due
+    }
+
+    /// A speaker is switched on: the master and the default follow before its
+    /// first row and its first sound (S502, S503). The default stays while the
+    /// computer still plays by itself (S469).
     fn take_over_default(&mut self) {
-        if self.has_speaker()
+        if self.can_be_heard()
             && let Some(source) = self.running_source()
         {
             self.sync_default_output(moves_default(Some(&source)));
@@ -2734,7 +2775,7 @@ impl<D: Driver> Controller<D> {
         // A device that came back is read afresh; one gone is let go.
         self.follow_device_volumes();
         self.system_master.check_soon();
-        if !self.system_master.streams() {
+        if self.system_master.rests() {
             self.sync_master(false);
         }
         (changed, Ok(()))
@@ -2891,25 +2932,32 @@ impl<D: Driver> Controller<D> {
     }
 
     /// [`Self::start_outputs`], then the computer's own output: it comes back
-    /// in this step when the last speaker that could be heard can't start, and
-    /// gives way before the first one that can again makes a sound (S162).
+    /// in this step when no speaker that is on can be heard any more, and
+    /// gives way in the step that finds one heard, before AudioSync's copies
+    /// make a sound (S162).
     fn sync_outputs(&mut self) -> Vec<(String, BackendError)> {
-        let heard = self.has_speaker();
-        self.own_output_plays = !heard;
         let mut failures = self.start_outputs();
-        let now = self.has_speaker();
-        if now == heard {
+        let plays = if self.own_output_plays {
+            !self.is_heard()
+        } else {
+            !self.can_be_heard()
+        };
+        if self.session.is_none() || plays == self.own_output_plays {
             return failures;
         }
+        self.own_output_plays = plays;
+        self.heard_at = None;
+        let held_out = self.held_out();
         let source = self.running_source();
         self.sync_app_output(true);
         self.sync_default_output(moves_default(source.as_ref()));
-        self.sync_master(now || !self.retiring.is_empty());
-        if now && !self.held_out().is_empty() {
-            // A default that couldn't move plays the original (S470).
-            failures.extend(self.start_outputs());
+        self.system_master.check_soon();
+        self.sync_master(self.can_be_heard() || !self.retiring.is_empty());
+        if self.held_out() != held_out {
+            // A default that couldn't move plays the original (S470), and one
+            // that moved gets its copy, whose device may refuse it.
+            failures.extend(self.sync_outputs());
         }
-        self.own_output_plays = !now;
         for id in self.playing_ids() {
             self.apply_gain(&id);
         }
@@ -5789,10 +5837,15 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.quit_watch.source_picked();
         let from = self.switch_origin();
         self.switch_from = None;
+        if self.running_source().is_none() {
+            // A new session, not a change of source (S162).
+            self.own_output_plays = !self.can_be_heard();
+            self.heard_at = None;
+        }
         self.end_session();
         self.sync_app_output(true);
         self.sync_default_output(moves_default(Some(source)));
-        self.sync_master(self.has_speaker());
+        self.sync_master(self.can_be_heard());
         self.log
             .log(|| format!("starting: capturing {}", describe_source(source)));
         let started = match self.begin_session(source) {
@@ -6838,7 +6891,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
         self.sync_default_output(moves_default(self.running_source().as_ref()));
-        let plays = self.has_speaker() || !self.retiring.is_empty();
+        let plays = self.can_be_heard() || !self.retiring.is_empty();
         self.sync_master(plays && self.running_source().is_some());
         // Before the outputs, so one a captured app plays on is held out in
         // this pass (S470).

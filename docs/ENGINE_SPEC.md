@@ -5003,6 +5003,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, for th
 | a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S502 |
 | a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from (`desktop/src/audio/controller/own_output_tests.rs`) | S502, S506 |
 | a_captured_apps_own_output_moves_once_the_first_speaker_is_heard (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S471, S502 |
+| a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S485, S486, S487 |
+| a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S485, S486 |
+| a_call_stays_left_out_while_the_only_speaker_drops_out_and_returns (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S485, S486 |
+| a_call_in_the_default_output_is_not_in_its_monitor (`desktop/src/audio/pipewire/graph.rs`) | S162, S479, S487 |
 | a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_or_unmute (`desktop/src/audio/controller/system_master_tests.rs`) | S507, S500 |
 | headphones_first_met_while_streaming_are_not_written_and_move_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | leaving_an_output_at_0_holds_the_others_silent_until_the_next_move (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
