@@ -1167,6 +1167,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
+        let (default_unread, apps_unread) = self.audio.records_unread();
         let kept = self
             .audio
             .kept_output_settings()
@@ -1318,8 +1319,14 @@ impl<A: AudioBackend> AudioAdapter<A> {
             check_updates_automatically: self.view.check_updates_automatically,
             last_update_check: self.view.last_update_check,
             update_record: self.view.update_record.clone(),
-            default_output: self.audio.default_output_record(),
-            app_output: self.audio.app_output_record(),
+            default_output: self
+                .audio
+                .default_output_record()
+                .or_else(|| self.saved.default_output.clone().filter(|_| default_unread)),
+            app_output: self
+                .audio
+                .app_output_record()
+                .or_else(|| self.saved.app_output.clone().filter(|_| apps_unread)),
             local_volumes: self.audio.local_volumes(),
             system_master: self.audio.stored_master(),
             other_fields: self.saved.other_fields.clone(),
@@ -17764,11 +17771,8 @@ mod tests {
     }
 
     // A crash left Windows' default on the silent endpoint and its record
-    // in a settings file another program held at the next launch. The
-    // launch's restore failed on the held file and is never tried again,
-    // and the late read applies everything but the record, so the default
-    // stays on the silent endpoint and the next save drops the record.
-    // Fails today: both roles still name the cable.
+    // in a settings file another program held at the next launch: the late
+    // read runs the restore again before the next save.
     // covers: S212, S469
     #[test]
     fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
@@ -17833,6 +17837,71 @@ mod tests {
         assert_eq!(fake.0.borrow().console, back);
         assert_eq!(fake.0.borrow().multimedia, back);
         assert_eq!(SettingsFile::at(path).load().0.default_output, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S212, S469, S471
+    #[test]
+    fn a_save_keeps_the_restore_records_no_restore_could_read_yet() {
+        use crate::audio::app_output::tests as app_fakes;
+        use crate::audio::app_output::{AppRecord, Previous, render_interface};
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let dir = test_dir("adapter-records-unread");
+        let path = dir.join(settings::FILE_NAME);
+        let silent = render_interface(switch_fakes::CABLE);
+        let users = Settings {
+            default_output: Some(switch_fakes::the_record()),
+            app_output: Some(AppRecord {
+                silent: silent.clone(),
+                apps: vec![Previous {
+                    recorded: 1,
+                    exe: "player.exe".into(),
+                    path: String::new(),
+                    console: String::new(),
+                    multimedia: String::new(),
+                    target: silent,
+                }],
+                ..AppRecord::default()
+            }),
+            ..Settings::default()
+        };
+        std::fs::write(&path, users.to_json()).expect("written");
+        // Another program holds the file at every read but the settings' own.
+        let calls = switch_fakes::Calls::default();
+        let mut switch_store = switch_fakes::Store::new(&calls);
+        switch_store.record = users.default_output.clone();
+        switch_store.held = true;
+        let switch_store = switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_store)));
+        let app_store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls: app_fakes::Calls::default(),
+            record: users.app_output.clone(),
+            failing: true,
+        })));
+        let player = [app_fakes::process(PLAYER_PID, "player.exe")];
+        let mut audio = launch_audio();
+        audio.set_default_switch(
+            Box::new(switch_fakes::Fake::new(&calls)),
+            Box::new(switch_store.clone()),
+        );
+        audio.set_app_output(
+            Box::new(app_fakes::Fake::new(&app_fakes::Calls::default(), &player)),
+            Box::new(app_store.clone()),
+        );
+        let mut adapter = launch(audio, &path);
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let on_disk = SettingsFile::at(path.clone()).load().0;
+        assert_eq!(on_disk.outputs[SPEAKERS].volume, 40.0, "saved");
+        assert_eq!(on_disk.default_output, users.default_output);
+        assert_eq!(on_disk.app_output, users.app_output);
+        switch_store.0.borrow_mut().held = false;
+        app_store.0.borrow_mut().failing = false;
+        adapter.audio_mut().restore_after_late_read();
+        adapter.poll();
+        let on_disk = SettingsFile::at(path).load().0;
+        assert_eq!(on_disk.default_output, None);
+        assert_eq!(on_disk.app_output, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

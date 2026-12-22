@@ -326,6 +326,8 @@ impl DefaultSwitch {
     fn save(&mut self, store: &mut dyn RecordStore, record: Option<&Record>) -> Result<(), String> {
         store.save(record)?;
         self.on_disk = record.cloned();
+        // What the store held before is gone.
+        self.unread = false;
         Ok(())
     }
 

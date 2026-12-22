@@ -1370,6 +1370,12 @@ pub trait AudioBackend {
         None
     }
 
+    /// Whether the default output's and the apps' restore records are still
+    /// unread, so the adapter's saves keep what the file holds (S469, S471).
+    fn records_unread(&self) -> (bool, bool) {
+        (false, false)
+    }
+
     /// The local outputs' remembered and found Windows levels (S472), which
     /// the adapter's own saves keep.
     fn local_volumes(&self) -> super::local_volume::LocalVolumes {

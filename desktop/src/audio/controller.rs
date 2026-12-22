@@ -6007,6 +6007,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.app_redirect.record().cloned()
     }
 
+    fn records_unread(&self) -> (bool, bool) {
+        (self.default_switch.unread(), self.app_redirect.unread())
+    }
+
     fn local_volumes(&self) -> LocalVolumes {
         self.local_volumes.stored.clone()
     }
@@ -6020,7 +6024,19 @@ impl<D: Driver> AudioBackend for Controller<D> {
             self.restore_default_at_launch();
         }
         if self.app_redirect.unread() {
-            self.restore_apps_at_launch();
+            let app_streams = matches!(self.running_source(), Some(SourceId::App { .. }));
+            match self.app_output.as_mut() {
+                // Put back, the app would be heard twice until the next check.
+                Some((_, store)) if app_streams => {
+                    if let Err(error) = self.app_redirect.adopt(store.as_mut()) {
+                        self.log.log(|| {
+                            format!("app output: the restore record couldn't be read: {error}")
+                        });
+                    }
+                    self.app_checked = None;
+                }
+                _ => self.restore_apps_at_launch(),
+            }
         }
     }
 
@@ -9988,6 +10004,48 @@ mod tests {
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
         assert_eq!(player_output(&fake), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S212, S471
+    #[test]
+    fn a_record_read_while_its_app_streams_never_plays_the_app_twice() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (apps, store) = with_app_outputs(&mut backend, None);
+        let silent = render_interface(switch_fakes::CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &silent);
+        }
+        let left = Some(AppRecord {
+            silent: silent.clone(),
+            apps: vec![Previous {
+                recorded: 1,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: silent.clone(),
+            }],
+            ..AppRecord::default()
+        });
+        store.0.borrow_mut().record = left.clone();
+        store.0.borrow_mut().failing = true;
+        backend.restore_apps_at_launch();
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        store.0.borrow_mut().failing = false;
+        backend.restore_after_late_read();
+        assert_eq!(player_output(&apps), silent, "heard on the PC and its copy");
+        backend.app_checked = None;
+        backend.poll();
+        assert_eq!(player_output(&apps), silent);
+        assert_eq!(backend.app_output_record(), left);
+        backend.stop();
+        assert_eq!(player_output(&apps), "");
         assert_eq!(store.0.borrow().record, None);
     }
 
