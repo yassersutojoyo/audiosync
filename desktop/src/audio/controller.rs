@@ -4269,12 +4269,7 @@ impl<D: Driver> Controller<D> {
         // A sleep whose suspend notice went missing cancels them here.
         self.cancel_fresh_restarts_for_sleep();
         if let Some(airplay) = self.airplay.as_mut() {
-            // Windows' Instant counts the sleep; Linux's stands still.
-            airplay.woke(if cfg!(windows) {
-                asleep
-            } else {
-                Duration::ZERO
-            });
+            airplay.woke();
         }
         if let Some(cast) = self.cast.as_mut() {
             cast.set_asleep(false);
@@ -4331,7 +4326,7 @@ impl<D: Driver> Controller<D> {
 
     /// At each poll from the wake until the verdict (S465): the outputs are
     /// back once streaming runs with its capture open again (S332) and, with
-    /// an AirPlay speaker switched on, listed or not, one plays that did not play at the sleep, was
+    /// an AirPlay speaker chosen, one plays that did not play at the sleep, was
     /// seen not playing since, or plays on 12 s after the capture is back; a
     /// reading after that may decide.
     fn wake_resume_tick(&mut self) {
@@ -4351,7 +4346,7 @@ impl<D: Driver> Controller<D> {
         let airplay = self
             .airplay
             .as_ref()
-            .map(|airplay| (!airplay.enabled_ids().is_empty(), airplay.playing()));
+            .map(|airplay| (airplay.chosen(), airplay.playing()));
         let latest = self.track_info.latest();
         let Some(pending) = self.wake_resume.as_mut() else {
             return;
@@ -5953,6 +5948,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let current = self.driver.endpoint_volume(to).ok();
         let current = current.map(|volume| f64::from(volume.level));
         self.local_volumes.moved(from, to, current);
+        self.system_master.moved(from, to);
         self.log.log(|| {
             format!(
                 "output {} takes over the settings of {}, which is forgotten",
@@ -6114,10 +6110,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
             airplay.set_let_go(id, false);
-        } else if result.is_ok() {
-            // A pick, of one already on too, is the user's switch, as on the Mac.
-            airplay.picked(id);
-            self.on_demand.switched_on(id.to_owned());
         }
         self.sync_airplay_rule();
         result
@@ -6327,11 +6319,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         // An off and on inside one poll still reaches the policy (S482).
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
-        } else if result.is_ok()
-            && let Some(on) = cast.enabled_id()
-        {
-            // A pick, of the one already on too, is the user's switch, as on the Mac.
-            self.on_demand.switched_on(on);
         }
         self.sync_cast_rule();
         result
@@ -12311,39 +12298,6 @@ mod tests {
         );
         fake.fail(&kitchen, ErrorKind::Unreachable);
         backend.poll();
-        fake.state(&kitchen, SpeakerState::Playing);
-        wake_with_spotify_paused(&mut backend, &reader);
-        assert_eq!(reader.take_sent(), [Transport::Play]);
-    }
-
-    // A speaker switched on whose record lapsed over the sleep stays in the
-    // sender (P215) and is still waited for, as the Mac waits for every
-    // switched-on AirPlay speaker (`playableAirPlay`), listed or not.
-    // covers: S465
-    #[test]
-    fn the_wake_waits_for_a_switched_on_airplay_speaker_not_listed_yet() {
-        let (mut backend, reader, _log, _dir) =
-            streaming_with_spotify("controller-wake-resume-unlisted", true);
-        let fake = FakeAirPlay::new();
-        backend.set_airplay(fake.link(), None);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        fake.appear(&kitchen);
-        backend.poll();
-        backend.set_airplay_enabled(&id_of(&kitchen), true).unwrap();
-        fake.state(&kitchen, SpeakerState::Playing);
-        backend.poll();
-        backend.notify_power(PowerNotice::Suspend);
-        backend.poll();
-        backend.pass_wall_time(Duration::from_secs(3600));
-        backend.notify_power(PowerNotice::Resume);
-        fake.gone(&kitchen);
-        fake.state(&kitchen, SpeakerState::Unannounced);
-        wake_with_spotify_paused(&mut backend, &reader);
-        assert!(
-            reader.take_sent().is_empty(),
-            "the switched-on speaker has not played since the wake"
-        );
-        fake.appear(&kitchen);
         fake.state(&kitchen, SpeakerState::Playing);
         wake_with_spotify_paused(&mut backend, &reader);
         assert_eq!(reader.take_sent(), [Transport::Play]);

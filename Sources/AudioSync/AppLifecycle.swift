@@ -25,10 +25,6 @@ enum StartOrigin: Equatable {
     /// code (`NativeAirPlayModel.turnedOnByUser`); a speaker the phone turns
     /// on that asks for one goes off with a notice instead.
     func attemptsToBegin(_ ids: [String]) -> [String]? { self == .user ? ids : nil }
-
-    /// Whether an AirPlay speaker switched on this way is picked again, so one
-    /// another sender took, or the core released, joins anew (S482, S483).
-    var picksAgain: Bool { self == .user }
 }
 
 /// The decisions behind the app's launch, when the speakers are reconciled, a

@@ -4077,18 +4077,6 @@ do {
     // covers: S482
     check(zoneOff.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"],
           "native airplay: a let-go speaker switched off and on another way (its zone) joins again", "\(zoneOff.letGo)")
-    var zonePick = model
-    zonePick.letGo.insert("A1")
-    zonePick.taken.insert("A1")
-    zonePick.removed("A1")
-    zonePick.picked("A1")
-    // covers: S482
-    check(zonePick.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"] && zonePick.taken.isEmpty,
-          "native airplay: a let-go speaker still on that the user's zone click picks again joins", "\(zonePick.letGo)")
-    // covers: S482, S266
-    check([StartOrigin.user, .remote, PresetRecallSource.app.origin, PresetRecallSource.phone.origin].allSatisfy(\.picksAgain)
-            && !StartOrigin.automatic.picksAgain,
-          "native airplay: a zone click, on the phone too, and a preset recall pick a taken speaker again, auto-connect never does")
 
     // covers: S222
     check(model.apply(.state(id: "A1", .connecting, retryMs: nil)) == nil
@@ -20400,6 +20388,13 @@ do {
     lvmChosen.chosen("e", level: 0.5)
     check(lvmChosen.switchedOn("e", current: 0.5) == nil && lvmChosen.remembered["e"] == 0.5,
           "macOS volume: a level the user sets on the slider while the output is off is the one it plays at")
+    // covers: S456
+    var lvmIdle = LocalVolumeMemory(remembered: ["i": 0.6], found: [:], left: ["i": 0.18])
+    lvmIdle.chosen("i", level: 0.3, reads: 0.3)
+    let lvmIdleOn = lvmIdle.switchedOn("i", current: 0.18)
+    check(lvmIdleOn == nil && lvmIdle.remembered["i"] == 0.18,
+          "macOS volume: a level changed in macOS after a slider move while the output is off wins, even one back where it was left",
+          "\(String(describing: lvmIdleOn)) \(lvmIdle)")
 
     var lvmBefore = LocalVolumeMemory(remembered: ["a": 0.8, "d": 0.6], found: [:], left: ["a": 0.2, "d": 0.1])
     _ = lvmBefore.switchedOn("a", current: 0.2)
@@ -21419,6 +21414,20 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S502 (the Mac waits up to 0.5 s for the fold to show, as Windows and Linux do)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        app.timeOut(0.6)
+        let writes = mac.volumeWrites
+        _ = app.master.set(40, by: .slider)
+        check(mac.volumeWrites == writes + 1,
+              "system master: 0.5 s after a fold that hasn't shown, a move of the user's is written at once",
+              "\(mac.volumeWrites - writes)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)

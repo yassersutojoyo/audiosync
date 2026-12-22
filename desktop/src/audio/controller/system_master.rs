@@ -220,6 +220,33 @@ impl SystemMaster {
         self.check_soon();
     }
 
+    /// Output `from` is listed under the new ID `to` (S384): its fold, its
+    /// place as the last default output and its unmute levels follow it.
+    pub(super) fn moved(&mut self, from: &str, to: &str) {
+        if let Some(stored) = &mut self.stored {
+            if stored.folded.remove(from) {
+                stored.folded.insert(to.to_owned());
+            }
+            if stored.output.as_deref() == Some(from) {
+                stored.output = Some(to.to_owned());
+            }
+        }
+        let port = format!("{from}/");
+        let keys: Vec<String> = self
+            .unmute
+            .outputs
+            .keys()
+            .filter(|key| *key == from || key.starts_with(&port))
+            .cloned()
+            .collect();
+        for key in keys {
+            if let Some(level) = self.unmute.outputs.remove(&key) {
+                let rest = &key[from.len()..];
+                self.unmute.outputs.insert(format!("{to}{rest}"), level);
+            }
+        }
+    }
+
     fn kept(&self) -> SavedMaster {
         self.stored.clone().unwrap_or_default().saved()
     }
@@ -345,7 +372,7 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
 
 impl<D: Driver> Controller<D> {
     /// The default output the user hears, and the stand-in in its place.
-    fn heard_output(&mut self) -> Option<(String, Option<String>)> {
+    pub(super) fn heard_output(&mut self) -> Option<(String, Option<String>)> {
         if let Some((speaker, silent)) = self.default_switch.pair() {
             return Some((speaker.to_owned(), Some(silent.to_owned())));
         }
