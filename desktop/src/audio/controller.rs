@@ -1543,8 +1543,8 @@ impl<D: Driver> Controller<D> {
     /// what a record an earlier run left says (S469).
     pub fn set_default_switch(
         &mut self,
-        mut endpoints: Box<dyn DefaultEndpoints>,
-        mut store: Box<dyn RecordStore>,
+        endpoints: Box<dyn DefaultEndpoints>,
+        store: Box<dyn RecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
@@ -1561,6 +1561,7 @@ impl<D: Driver> Controller<D> {
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
+        self.system_master.check_soon();
         for line in lines {
             self.log.log(|| line);
         }
@@ -1603,8 +1604,8 @@ impl<D: Driver> Controller<D> {
     /// record an earlier run left says (S471).
     pub fn set_app_output(
         &mut self,
-        mut endpoints: Box<dyn AppEndpoints>,
-        mut store: Box<dyn AppRecordStore>,
+        endpoints: Box<dyn AppEndpoints>,
+        store: Box<dyn AppRecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
@@ -9197,6 +9198,48 @@ mod tests {
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
         assert_eq!(player_output(&fake), "");
+        assert_eq!(store.0.borrow().record, None);
+    }
+
+    // covers: S212, S471
+    #[test]
+    fn a_record_read_while_its_app_streams_never_plays_the_app_twice() {
+        let mut backend = backend();
+        with_switch(&mut backend);
+        let (apps, store) = with_app_outputs(&mut backend, None);
+        let silent = render_interface(switch_fakes::CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("player.exe", role, &silent);
+        }
+        let left = Some(AppRecord {
+            silent: silent.clone(),
+            apps: vec![Previous {
+                recorded: 1,
+                exe: "player.exe".into(),
+                path: String::new(),
+                console: String::new(),
+                multimedia: String::new(),
+                target: silent.clone(),
+            }],
+            ..AppRecord::default()
+        });
+        store.0.borrow_mut().record = left.clone();
+        store.0.borrow_mut().failing = true;
+        backend.restore_apps_at_launch();
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        store.0.borrow_mut().failing = false;
+        backend.restore_after_late_read();
+        assert_eq!(player_output(&apps), silent, "heard on the PC and its copy");
+        backend.app_checked = None;
+        backend.poll();
+        assert_eq!(player_output(&apps), silent);
+        assert_eq!(backend.app_output_record(), left);
+        backend.stop();
+        assert_eq!(player_output(&apps), "");
         assert_eq!(store.0.borrow().record, None);
     }
 

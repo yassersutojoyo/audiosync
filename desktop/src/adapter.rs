@@ -783,7 +783,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// variable that asked for it, no speaker is switched on by itself in
     /// this run and nothing is saved.
     pub fn launched(
-        audio: A,
+        mut audio: A,
         clock: fn() -> String,
         log: DebugLog,
         read: (Settings, settings::Loaded),
@@ -791,6 +791,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         skip_auto_connect: Option<&'static str>,
     ) -> AudioAdapter<A> {
         let (saved, loaded) = read;
+        // A file freed since the restore read it gets no later read (S212).
+        audio.restore_after_late_read();
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
