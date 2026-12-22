@@ -4228,6 +4228,28 @@ do {
     let lapse = killed.apply(.state(id: "R1", .unannounced, retryMs: nil))
     check(lapse == .reconnecting("native:R1", nil) && !killed.isReconnecting("R1") && killed.isUnannounced("R1"),
           "native airplay: a reconnecting speaker whose records lapse is off the network, its notice gone", "\(String(describing: lapse))")
+    // covers: S162
+    do {
+        var model = NativeAirPlayModel()
+        model.apply(.appeared(receiver("H1", "Attic", .available)))
+        let joins = model.canBeHeard("H1") && !model.canBeHeard("H2")
+        model.added("H1")
+        let connects = model.canBeHeard("H1")
+        var errors: [Bool] = []
+        for _ in 0..<3 {
+            _ = model.apply(.error(id: "H1", .notResponding, retryMs: 1000, detail: ""))
+            errors.append(model.canBeHeard("H1"))
+        }
+        _ = model.apply(.state(id: "H1", .playing, retryMs: nil))
+        let plays = model.canBeHeard("H1")
+        _ = model.apply(.state(id: "H1", .unannounced, retryMs: nil))
+        let lapsed = model.canBeHeard("H1")
+        _ = model.apply(.state(id: "H1", .connecting, retryMs: nil))
+        _ = model.apply(.error(id: "H1", .tooManyAirPlay2, retryMs: nil, detail: ""))
+        check(joins && connects && errors == [true, true, false] && plays && !lapsed && !model.canBeHeard("H1"),
+              "native airplay: a speaker that is on can't be heard while it is unlisted, reconnects, waits for a place or is off the network",
+              "\(joins) \(connects) \(errors) \(plays) \(lapsed)")
+    }
     var dropped = NativeAirPlayModel()
     dropped.apply(.appeared(receiver("R2", "Hall", .available)))
     dropped.added("R2")
@@ -14593,6 +14615,12 @@ do {
     check(m.apply(.recovering(attempt: 3)) == .changed && m.status(of: kitchen) == .reconnecting
             && m.apply(.recovered(attempt: 3)) == .playing(kitchen),
           "cast: a lost channel reconnects and plays again")
+    var lostChannel = m
+    let heardPlaying = lostChannel.canBeHeard
+    _ = lostChannel.apply(.recovering(attempt: 3))
+    // covers: S162
+    check(heardPlaying && !lostChannel.canBeHeard && !CastModel().canBeHeard,
+          "cast: the device that is on can't be heard while it reconnects")
     // covers: S281
     check(m.anchorMs == 250 && CastModel.networkWaitMs(airPlay: 2000, cast: m.anchorMs) == 2000
             && CastModel.networkWaitMs(airPlay: nil, cast: 250) == 250
@@ -18200,19 +18228,11 @@ do {
     let ownFromStart = ownNetwork.silent
     for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
     check(ownFromStart && ownNetwork.silent,
-          "own output: silent from the start with a speaker on, and while an AirPlay speaker that is on reconnects")
-
-    // covers: S328
-    let ownBlink = ownOutputRun(hasSpeaker: true, endS: 20, joinsS: 0, goneS: 3..<(3 + LocalBriefLoss.holdSeconds - 1))
-    check(ownBlink.own.allSatisfy { !$0 },
-          "own output: the only speaker off the device list for less than 10 s, as on a wake, never brings it back")
-    // covers: S328
+          "own output: silent from the start with a speaker on, and while that speaker still connects")
+    // covers: S162
     let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
-    let ownBackAt = ownGone.own.firstIndex(of: true).map { Double($0) / 128 }
-    check(ownBackAt == 3 + LocalBriefLoss.holdSeconds,
-          "own output: the only speaker unplugged for longer brings it back after those 10 s", "\(String(describing: ownBackAt))")
-    check(zip(ownGone.own, ownGone.speaker).dropFirst(Int((3 + LocalBriefLoss.holdSeconds) * 128)).allSatisfy { $0 != $1 },
-          "own output: the speaker plugged in again takes it over: never both, never neither")
+    check(ownGone.own.contains(true) && zip(ownGone.own, ownGone.speaker).allSatisfy { $0 != $1 },
+          "own output: the only speaker unplugged, busy or reconnecting brings it back at once, and takes it over once it plays again")
 
     // covers: S13
     let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -18230,13 +18250,19 @@ do {
             .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
     }
     let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
-    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
+    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: speakerCanBeHeard) }",
                          "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
         .compactMap { ownStart.range(of: $0)?.lowerBound }
     // covers: S162
     check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
           "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
-    // covers: S162, S328
+    let ownHeard = ownBody("AppDelegate+Outputs.swift", "var speakerCanBeHeard: Bool {")
+    // covers: S162
+    check(["stallRetry.held(", "refusalRetry.held(", "localListed", ".canBeHeard(", "castModel.canBeHeard"]
+            .allSatisfy { ownHeard.contains($0) }
+            && ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains("present: speakerCanBeHeard"),
+          "own output: a speaker that is on but refused, busy, stalled again, unlisted or reconnecting counts for nothing")
+    // covers: S162
     check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
             && ownBody("AppDelegate+Outputs.swift", "func syncLocalOutputs(").contains("followOwnOutput()"),
           "own output: every change of what is on, listed or playing is looked at")

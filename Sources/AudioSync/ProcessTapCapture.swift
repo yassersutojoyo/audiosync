@@ -126,7 +126,7 @@ final class SourceCapture {
     /// process any more, with the processes it had: some apps quit without
     /// macOS's terminate notice (S227).
     var onAppQuit: ((String, [pid_t]) -> Void)?
-    /// Called on the main queue once `silencesSource`, switched on mid-session, is in effect.
+    /// Called on the main queue once `silencesSource`, switched on mid-session, is in effect, and after a reopen with it on.
     var onSourceSilenced: (() -> Void)?
 
     /// The session's capture rate (Rc, S16): `CaptureRate.fallback` until a
@@ -270,6 +270,8 @@ final class SourceCapture {
             sampleRate = rate
             throw error
         }
+        // Switched on while nothing was open, it had no tap to report.
+        if silencesSource { onSourceSilenced?() }
     }
 
     /// Whether the input device with `uid` is listed now (S329).
