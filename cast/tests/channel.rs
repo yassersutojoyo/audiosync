@@ -684,6 +684,37 @@ fn a_drag_back_to_the_reported_level_while_another_waits_goes_to_the_next_channe
     assert_eq!(channel.take_unanswered_volume(), Some((7, 0.25)));
 }
 
+// covers: C70, C81
+#[test]
+fn the_answer_to_the_first_of_two_equal_levels_keeps_the_last_one_unanswered() {
+    // 0.5, 0.6, then back to 0.5: the device answers the first and takes 0.6
+    // before the channel dies.
+    let start = Instant::now();
+    let mut channel = running(start);
+    for (turn, level) in [0.5, 0.6, 0.5].into_iter().enumerate() {
+        let turn = u32::try_from(turn).expect("small");
+        channel
+            .ask_volume(start + VOLUME_INTERVAL * turn, u64::from(turn), level)
+            .expect("sent");
+    }
+    let first = sent(&mut channel)
+        .iter()
+        .find(|(_, _, payload)| payload["type"] == "SET_VOLUME")
+        .and_then(|(_, _, payload)| payload["requestId"].as_u64())
+        .expect("0.5 went out");
+    channel.handle(
+        start + VOLUME_INTERVAL * 2,
+        json_message(
+            PLATFORM,
+            SENDER,
+            NS_RECEIVER,
+            json!({"type": "RECEIVER_STATUS", "requestId": first, "status": {"volume": {"level": 0.5}}}),
+        ),
+    );
+    channel.end(EndReason::Silent);
+    assert_eq!(channel.take_unanswered_volume(), Some((2, 0.5)));
+}
+
 // covers: C69, C70
 #[test]
 fn the_answer_to_an_older_level_keeps_the_newer_one_unanswered() {

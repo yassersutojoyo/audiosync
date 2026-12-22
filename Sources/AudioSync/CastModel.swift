@@ -1222,7 +1222,8 @@ struct CastModel {
     /// runs for it or its volume is fixed.
     mutating func stepVolume(_ id: String, up: Bool) -> CastVolumeStep? {
         guard isLive(id), volumes[id]?.fixed != true else { return nil }
-        let deviceStep = volumes[id]?.step ?? 0
+        let reported = volumes[id]?.step ?? 0
+        let deviceStep = reported > 0 && reported <= 1 ? reported : 0
         let size = deviceStep > 0 ? deviceStep : Self.fallbackVolumeStep
         // A step moves the row (S415); at zone 0 it sends nothing.
         var own = 0.0
