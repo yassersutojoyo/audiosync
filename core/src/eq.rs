@@ -905,7 +905,8 @@ impl EqProcessor {
                     touched = index;
                     break;
                 }
-                let dry = f64::from(frame[channel]);
+                // Zeroed before the bands: in them it would cost the channel its state.
+                let dry = finite_or_zero(f64::from(frame[channel]));
                 let mut y = dry * ramped(from, to, ramp + index as u64 + 1, full);
                 for (band, z) in bands.iter().zip(state.iter_mut()) {
                     let x = y;
@@ -914,7 +915,7 @@ impl EqProcessor {
                     z.z2 = band.b2 * x - band.a2 * y;
                 }
                 frame[channel] = if !y.is_finite() {
-                    // NaN or ±infinity: this channel starts over from silence (S29).
+                    // The filters overflowed: this channel starts over from silence (S29).
                     state = [BandState::ZERO; BAND_COUNT];
                     resets += 1;
                     0.0
@@ -958,6 +959,12 @@ impl EqProcessor {
         self.process(block);
         to_ring(block);
         to_airplay(block);
+    }
+
+    /// Overflows `channel`'s first band, which no sample can: the C interface's test counts it too.
+    #[cfg(test)]
+    pub(crate) fn overflow(&mut self, channel: usize) {
+        self.state[channel][0].z1 = f64::INFINITY;
     }
 
     /// Copies the active coefficient set if a new one was published (S31).
@@ -1259,6 +1266,35 @@ mod tests {
         processor.pick_up();
         assert!(processor.current.enabled);
         assert!((processor.current.preamp - 10f64.powf(-6.0 / 20.0)).abs() < 1e-15);
+    }
+
+    // covers: S29, S131
+    #[test]
+    fn a_filter_that_overflows_starts_its_channel_over_and_leaves_the_other_alone() {
+        let played = |overflow: bool| {
+            let (mut control, mut processor) = equalizer();
+            control.set_settings(EqSettings {
+                enabled: true,
+                preamp_db: 0.0,
+                gains_db: PRESETS[1].gains_db,
+            });
+            processor.process(&mut sine(4096, 300.0, 48_000.0, 0.1));
+            if overflow {
+                processor.overflow(0);
+            }
+            let mut block = vec![0.0f32; 2 * 512];
+            processor.process(&mut block);
+            (block, control.nan_resets())
+        };
+        let (clean, none) = played(false);
+        let (block, resets) = played(true);
+        assert_eq!((none, resets), (0, 1));
+        let past = 2 * lookahead_frames(48_000.0);
+        assert_eq!(block[..past], clean[..past], "what the limiter still held");
+        for (hit, still) in block[past..].chunks(2).zip(clean[past..].chunks(2)) {
+            assert_eq!(hit, [0.0, still[1]]);
+        }
+        assert!(clean[past..].iter().step_by(2).any(|&x| x != 0.0));
     }
 
     // covers: S127
