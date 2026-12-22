@@ -327,7 +327,7 @@ enum Command {
     Stop,
     SetVolume(f64, u64),
     SetMuted(bool),
-    StepVolume(bool),
+    StepVolume(bool, u64),
     SetMetadata(Metadata),
     /// The number of the artwork in [`Shared`]; an older one is skipped.
     SetArtwork(u64),
@@ -639,7 +639,8 @@ impl CastHost {
 
     /// One `stepInterval` up or down (C69).
     pub fn step_volume(&self, up: bool) {
-        let _ = self.commands.send(Command::StepVolume(up));
+        let step = Command::StepVolume(up, new_volume_ask());
+        let _ = self.commands.send(step);
     }
 
     /// Kept for the next `LOAD`; the playing stream is not reloaded (C54).
@@ -928,12 +929,9 @@ impl Worker {
             Command::SetMuted(muted) => {
                 self.with_session(|session| session.set_muted(muted).map_err(CommandError::Volume))
             }
-            Command::StepVolume(up) => self.with_session(|session| {
-                session
-                    .step_volume(up)
-                    .map(|_| ())
-                    .map_err(CommandError::Volume)
-            }),
+            Command::StepVolume(up, ask) => {
+                self.with_session(|session| session.ask_step(ask, up).map_err(CommandError::Volume))
+            }
             Command::SetMetadata(metadata) => self.with_session(|session| {
                 session.set_metadata(metadata);
                 Ok(())

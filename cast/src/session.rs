@@ -789,6 +789,15 @@ impl CastSession {
         Ok(())
     }
 
+    /// [`CastSession::step_volume`] under the host's `ask`: a step pressed
+    /// before the level a `LOAD` or recovery took must not move that level.
+    pub fn ask_step(&mut self, ask: u64, up: bool) -> Result<(), VolumeError> {
+        if ask < self.taken_ask {
+            return Ok(());
+        }
+        self.step_volume(up).map(|_| ())
+    }
+
     pub fn step_volume(&mut self, up: bool) -> Result<f64, VolumeError> {
         let level = self.client.step_volume(up)?;
         self.in_force = Some((level, self.client.volume_awaited()));

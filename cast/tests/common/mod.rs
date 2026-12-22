@@ -84,6 +84,9 @@ pub enum OnMediaStatus {
     Paused,
     /// A `MEDIA_STATUS` with an empty `status` list.
     Empty,
+    /// The connection drops at the first question; later ones are answered
+    /// as `Playing`.
+    DropOnce,
     Ignore,
 }
 
@@ -859,6 +862,11 @@ impl Device {
                     NS_MEDIA,
                     json!({"type": "MEDIA_STATUS", "requestId": id, "status": []}),
                 )],
+                OnMediaStatus::DropOnce => {
+                    self.behavior.on_media_status = OnMediaStatus::Playing;
+                    let _ = self.commands.send(Command::DropConnection);
+                    Vec::new()
+                }
                 OnMediaStatus::Ignore => Vec::new(),
             },
             (NS_MULTIZONE, "GET_STATUS") => match &self.behavior.members {

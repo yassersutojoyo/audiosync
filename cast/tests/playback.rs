@@ -2107,6 +2107,37 @@ fn a_recovery_on_another_local_address_streams_from_that_address() {
     device.join();
 }
 
+// covers: C55, C81
+#[test]
+fn a_channel_that_drops_again_after_an_address_change_still_brings_the_new_address() {
+    let device = FakeDevice::start(Behavior {
+        on_media_status: OnMediaStatus::DropOnce,
+        ..Behavior::default()
+    });
+    let (writer, reader) = audio_ring(48_000);
+    let _feed = feed(writer, 9);
+    let mut config = config(&device);
+    config.addresses.push(device.address_v6);
+    let selected = Arc::new(AtomicBool::new(true));
+    let mut session =
+        CastSession::start(config, reader, selected, |_, _| {}).expect("plays on 127.0.0.1");
+
+    device.send(Command::MoveToIpv6);
+    let seen = run_until(&mut session, Duration::from_secs(20), ended_or_recovered);
+    session.run_for(Duration::from_millis(500));
+    assert!(!session.is_ended(), "{seen:?}");
+    let drops = seen
+        .iter()
+        .filter(|event| matches!(event, SessionEvent::Recovering(_)));
+    assert_eq!(drops.count(), 2, "{seen:?}");
+    let loads = device.payloads(NS_MEDIA, "LOAD");
+    assert_eq!(loads.len(), 2, "{seen:?}");
+    let url = loads[1]["media"]["contentId"].as_str().expect("a URL");
+    assert!(url.starts_with("http://[::1]:"), "{url}");
+    session.stop();
+    device.join();
+}
+
 /// The header of a PNG of `width` by `height` pixels: all the stream server
 /// reads of it.
 fn png(width: u32, height: u32) -> Vec<u8> {
