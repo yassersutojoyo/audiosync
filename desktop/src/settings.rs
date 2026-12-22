@@ -4453,6 +4453,7 @@ mod tests {
             output: Some("speakers".to_owned()),
             system_volume: true,
             folded: ["speakers".to_owned()].into(),
+            in_app: Some(45.0),
             ..StoredMaster::default()
         };
         let level = |position, db| Level { position, db };
@@ -4474,17 +4475,13 @@ mod tests {
         };
         fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
-        let kept = StoredMaster {
-            in_app: Some(50.0),
-            ..master
-        };
-        assert_eq!(read.system_master.as_ref(), Some(&kept));
+        assert_eq!(read.system_master.as_ref(), Some(&master));
         assert_eq!(read.outputs["speakers"].volume, 100.0);
-        assert_eq!(read.master_volume, settings.master_volume);
+        assert_eq!(read.master_volume, 45.0, "where the others play now");
         let preset = &read.speaker_presets[0];
         assert_eq!(preset.master_volume, Some(25.0), "for an older version");
         let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(40.0), Some(40.0)]);
+        assert_eq!(rows, [Some(50.0), Some(40.0)]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
 
         // Lowered to 0, no offset carries the old master.

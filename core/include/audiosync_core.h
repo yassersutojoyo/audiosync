@@ -447,6 +447,10 @@ extern "C" {
 /* The ID of the entry in a preset's zones that marks it as folded (S516); its volume is the master the rows go with now. */
 #define ASC_PRESET_FOLDED_ZONE "folded"
 
+/* The ID of the one that marks a preset saved with the master as the system volume (S516): its master, there and
+   in the entry, is asc_master_for_older's and counts in older versions only. */
+#define ASC_PRESET_SYSTEM_VOLUME_ZONE "system-volume"
+
 /* The port the web remote listens on unless its configuration names another (unassigned at IANA). */
 #define ASC_REMOTE_DEFAULT_PORT 7655
 
@@ -1425,7 +1429,8 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
-/* The row a preset keeps for the arriving output, `row` before (S516): asc_master_settle's for that row, never above it. */
+/* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
+   output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
 
 /* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
@@ -1433,6 +1438,10 @@ bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read
 
 /* The in-app master position the other speakers play at, 0 to 100; 100 while they are silent. */
 double asc_master_others_position(AscSavedMaster last);
+
+/* The in-app master position to store for older versions (S516): where the other speakers are heard, 0 while they are
+   silent. `now` is the master of the output `last` belongs to; without `here` the default output is another one. */
+double asc_master_for_older(AscSavedMaster last, bool here, AscMaster now);
 
 /* The old master to fold once more after an older version ran (S516), from the in-app master as this one `left` it and
    as `found` now; never above asc_master_others_position. NaN when none did. */
@@ -1635,8 +1644,9 @@ double asc_preset_master(uint32_t model, double master);
  * Whether a recall under `model` leaves a member off (S516): the preset was
  * saved at `master` 0, the recall sets another or none, and `has_row` says
  * the member has no own volume to keep it silent. `held_at` is the volume of
- * the ASC_PRESET_FOLDED_ZONE entry, else `master`; NaN stands for none. Pure
- * function for the control thread.
+ * the ASC_PRESET_FOLDED_ZONE entry, else `master`; NaN stands for none, also
+ * with an ASC_PRESET_SYSTEM_VOLUME_ZONE entry. Pure function for the control
+ * thread.
  */
 bool asc_preset_stays_off(uint32_t model, double master, double held_at, bool has_row);
 

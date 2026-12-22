@@ -373,20 +373,24 @@ impl Arrival {
         })
     }
 
-    /// The row a preset keeps for this output, `row` before: what
-    /// [`settle`](Arrival::settle) makes of it, never above `row`; a silent
-    /// one stays silent and a fresh install has none to change (S516).
+    /// The row a preset keeps for this output, `row` before (S516): above it
+    /// by what the fold took out of the output's volume, as read back, and as
+    /// it was at volume 0 or one with no level.
     pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
-        if row <= 0.0 || matches!(self.before, Before::FreshInstall) {
-            return row;
-        }
+        let level = read_back.unwrap_or(self.found);
         let arrival = Arrival {
             row: Some(row),
             ..*self
         };
-        let settled = arrival.settle(read_back);
-        let settled = settled.and_then(|settled| settled.row);
-        settled.map_or(row, |settled| settled.min(row))
+        match arrival.target_db() {
+            Some(target) if target.is_finite() && level.db.is_finite() && !level.is_zero() => {
+                // The output's own row goes on matching it (S253).
+                let own = (self.row == Some(row)).then(|| self.settle(read_back));
+                let own = own.flatten().and_then(|settled| settled.row);
+                own.unwrap_or_else(|| master_for_gain(target - level.db))
+            }
+            _ => row,
+        }
     }
 
     /// Whether the output at 0 leaves no offset to carry the old master in
@@ -403,6 +407,29 @@ pub fn others_position(last: SavedMaster) -> f64 {
         MAX_POSITION
     } else {
         master_for_gain(last.gain_db)
+    }
+}
+
+/// AudioSync's own master as the settings keep it for older versions (S516):
+/// where the other speakers are heard, 0 while they are silent. `now` is the
+/// master of the output `last` belongs to; on another one they keep the gain
+/// they had.
+pub fn master_for_older(last: SavedMaster, now: Option<Master>) -> f64 {
+    let (gain_db, silent) = match now {
+        Some(now) => {
+            let now = Master {
+                offset: last.offset,
+                ..now
+            };
+            let silent = now.muted || now.held || now.level.is_zero();
+            (now.gain_db(), silent)
+        }
+        None => (last.gain_db, last.silent),
+    };
+    if silent {
+        0.0
+    } else {
+        master_for_gain(gain_db)
     }
 }
 

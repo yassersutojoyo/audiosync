@@ -345,6 +345,14 @@ pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
     guard(0.0, || system_volume::others_position(last.into()))
 }
 
+/// [`system_volume::master_for_older`]; `now` counts only with `here`.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_for_older(last: AscSavedMaster, here: bool, now: AscMaster) -> f64 {
+    guard(0.0, || {
+        system_volume::master_for_older(last.into(), here.then(|| now.into()))
+    })
+}
+
 /// [`system_volume::master_after_older`], NaN for none.
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_after_older(left: f64, found: f64, last: AscSavedMaster) -> f64 {

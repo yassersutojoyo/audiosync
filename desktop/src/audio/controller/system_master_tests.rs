@@ -737,6 +737,62 @@ fn a_default_changed_between_sessions_keeps_the_others_at_their_last_gain() {
     near(gain_db(&backend, DESK), heard);
 }
 
+/// AudioSync's own master as the settings file gets it now.
+fn for_older_versions(backend: &MockBackend) -> f64 {
+    backend.stored_master().unwrap().in_app.unwrap()
+}
+
+// covers: S516
+#[test]
+fn an_older_version_finds_its_master_where_the_others_are_heard_now() {
+    let mut backend = updated(50.0);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(for_older_versions(&backend), 50.0);
+    for volume in [20.0, 5.0, 25.0] {
+        backend.set_master_volume(volume);
+        let there = position_db(for_older_versions(&backend));
+        near(gain_db(&backend, DESK), row_db(60.0, there));
+    }
+    let heard = for_older_versions(&backend);
+    silence(&mut backend, SPEAKERS, true);
+    assert_eq!(for_older_versions(&backend), 0.0, "muted");
+    backend.mute_output(SPEAKERS, false);
+    follow_default(&mut backend);
+    near(for_older_versions(&backend), heard);
+
+    backend.stop();
+    backend.poll();
+    backend.set_output_level(SPEAKERS, 0.1);
+    follow_default(&mut backend);
+    let at_rest = for_older_versions(&backend);
+    assert!(at_rest < heard, "{at_rest}, was {heard}");
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(gain_db(&backend, DESK), row_db(60.0, position_db(at_rest)));
+
+    backend.hide_output_volume(SPEAKERS);
+    follow_default(&mut backend);
+    near(for_older_versions(&backend), at_rest);
+}
+
+// covers: S516
+#[test]
+fn a_launch_keeps_the_master_for_older_versions_until_it_reads_a_volume() {
+    let mut backend = MockBackend::empty();
+    backend.set_stored_master(Some(StoredMaster {
+        output: Some(SPEAKERS.to_owned()),
+        system_volume: true,
+        gain_db: Some(position_db(50.0)),
+        position: 0.5,
+        in_app: Some(20.0),
+        ..StoredMaster::default()
+    }));
+    // The volume went down after the last session.
+    backend.restore_in_app_master(20.0);
+    near(for_older_versions(&backend), 20.0);
+}
+
 // covers: S475
 #[test]
 fn a_test_copy_keeps_its_own_master_and_writes_no_system_volume() {

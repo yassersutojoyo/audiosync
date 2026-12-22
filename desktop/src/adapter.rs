@@ -6965,6 +6965,7 @@ fn keep_unread_cast_file_aside(
 
 #[cfg(test)]
 mod tests {
+    use audiosync_core::policy::system_volume::position_db;
     use audiosync_core::volume::{DEFAULT_LOCAL_POSITION, output_gain, zoned_output_gain};
 
     use audiosync_airplay::discovery::Device;
@@ -20046,6 +20047,9 @@ mod tests {
         assert_eq!(state.master_volume.round(), 70.0);
         let masters: Vec<_> = state.presets.iter().map(|preset| preset.master).collect();
         assert_eq!(masters, [Some(30), None], "the old one keeps its number");
+        let saved = adapter.current_settings();
+        let kept = saved.speaker_presets[1].master_volume;
+        assert_eq!(kept, Some(saved.master_volume), "for an older version");
         adapter
             .recall_preset("preset:1")
             .expect("the preset exists");
@@ -20170,14 +20174,21 @@ mod tests {
         let kept = [50.0, 25.0, 0.0, 100.0].map(Some);
         assert_eq!(masters, kept, "for an older version");
         assert_eq!(
-            rows,
+            rows.iter().map(|rows| &rows[1..]).collect::<Vec<_>>(),
             [
-                [80.0, 40.0, 80.0, 30.0],
-                [40.0, 20.0, 19.79, 0.0],
-                [0.0, 0.0, 0.0, 0.0],
-                [80.0, 40.0, 80.0, 30.0],
+                [40.0, 80.0, 30.0],
+                [20.0, 19.79, 0.0],
+                [0.0, 0.0, 0.0],
+                [40.0, 80.0, 30.0],
             ]
         );
+        // The default output's own volume went down by row 80, so its rows
+        // go up by that, and the lower preset stays half as far up.
+        let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
+        assert!(live > 80.0, "{live}");
+        let output = [0, 1, 2, 3].map(|preset| rows[preset][0]);
+        assert_eq!([output[0], output[2], output[3]], [live, 0.0, live]);
+        assert!((output[1] - live / 2.0).abs() <= 1.0, "{output:?}");
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
@@ -20224,11 +20235,49 @@ mod tests {
         let (adapter, _fake) = system_master_airplay_adapter_at(volume, saved);
         let saved = adapter.current_settings();
         let (rows, _) = preset_rows(&saved);
-        assert_eq!(rows[0], [80.0, 40.0, 80.0, 30.0], "folded before");
+        let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
+        assert_eq!(rows[0], [live, 40.0, 80.0, 30.0], "folded before");
         // No master is on the default output, so it gives up the whole 25.
         assert_eq!(rows[1], [20.0, 20.0, 19.79, 0.0]);
         let (adapter, _fake) = system_master_airplay_adapter_at(volume, saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows, "once");
+    }
+
+    // covers: S251, S516
+    #[test]
+    fn an_older_version_after_this_one_plays_the_others_as_low_as_they_are_now() {
+        let (volume, saved) = updated(50.0);
+        assert_eq!(saved.master_volume.round(), 50.0);
+        let (mut adapter, _fake) = system_master_airplay_adapter_at(volume, saved);
+        let under = |saved: &Settings| (-position_db(saved.master_volume)).round() as i32;
+        let turned_down = |adapter: &mut AudioAdapter<MockBackend>, volume: f64| {
+            adapter.set_master_volume(volume);
+            adapter.poll();
+            let saved = adapter.current_settings();
+            let master = adapter.snapshot().master;
+            assert_eq!(master.others_under_db, Some(under(&saved)), "{volume}");
+            let copy = saved.system_master.as_ref().and_then(|kept| kept.in_app);
+            assert_eq!(copy, Some(saved.master_volume));
+            saved.master_volume
+        };
+        let left = turned_down(&mut adapter, 20.0);
+        assert!(left < 50.0, "{left}");
+
+        adapter.save_preset("Night").expect("a speaker is on");
+        let lower = turned_down(&mut adapter, 10.0);
+        assert!(lower < left);
+        let saved = adapter.current_settings();
+        let night = saved.speaker_presets.last().expect("saved");
+        assert_eq!(night.master_volume, Some(left), "as it was heard");
+        let id = night.id.clone();
+        let state = adapter.snapshot();
+        assert_eq!(state.presets.last().expect("saved").master, None);
+        adapter.recall_preset(&id).expect("the preset exists");
+        assert_eq!(adapter.snapshot().master_volume.round(), 10.0);
+
+        adapter.set_master_volume(0.0);
+        adapter.poll();
+        assert_eq!(adapter.current_settings().master_volume, 0.0);
     }
 
     // covers: S502, S516
@@ -20312,7 +20361,7 @@ mod tests {
         adapter.poll();
         assert!(notices(&adapter).is_empty());
         let saved = adapter.current_settings();
-        assert_eq!(saved.master_volume, 27.0, "AudioSync's own, as it was");
+        assert_eq!(saved.master_volume.round(), 27.0, "as the others play");
         assert!(
             saved
                 .system_master
