@@ -1374,6 +1374,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
                  replace those changed since launch"
             )
         });
+        // Before the file's choices can start a stream.
+        self.audio.restore_after_late_read();
         self.delays_to_migrate = matches!(
             loaded,
             settings::Loaded::Read { version, .. } if version < settings::OFFSETS_VERSION
@@ -17692,6 +17694,46 @@ mod tests {
         );
         assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
         assert!(crate::data_folder::copies_kept_aside(&dir, "settings.ignored").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // A crash left Windows' default on the silent endpoint and its record
+    // in a settings file another program held at the next launch. The
+    // launch's restore failed on the held file and is never tried again,
+    // and the late read applies everything but the record, so the default
+    // stays on the silent endpoint and the next save drops the record.
+    // Fails today: both roles still name the cable.
+    // covers: S212, S469
+    #[test]
+    fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
+        let (mut adapter, dir, path) = launch_with_settings_held("adapter-settings-held-record");
+        let held = dir.join("held");
+        let mut users = SettingsFile::at(held.clone()).load().0;
+        users.default_output = Some(switch_fakes::the_record());
+        std::fs::write(&held, users.to_json()).expect("written");
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
+        let store = settings::DefaultRecordFile(Some(path.clone()));
+        adapter
+            .audio_mut()
+            .set_default_switch(Box::new(fake.clone()), Box::new(store));
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        std::fs::rename(&held, &path).expect("moved back");
+        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
+            adapter.poll();
+        }
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let back = Some(switch_fakes::SPEAKERS.to_owned());
+        assert_eq!(fake.0.borrow().console, back);
+        assert_eq!(fake.0.borrow().multimedia, back);
+        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

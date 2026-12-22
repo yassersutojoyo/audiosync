@@ -146,6 +146,8 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
+    /// The launch couldn't read the store, so a record may wait in it.
+    unread: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -228,6 +230,11 @@ impl DefaultSwitch {
         self.on_disk.as_ref()
     }
 
+    /// Whether the launch's restore couldn't read the store (S212).
+    pub fn unread(&self) -> bool {
+        self.unread
+    }
+
     /// Whether the default output gets no copy now (S470).
     pub fn holds_out_default(&self) -> bool {
         matches!(self.state, State::Fallback | State::AwaitsSilent(_))
@@ -305,7 +312,9 @@ impl DefaultSwitch {
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
     ) -> Vec<String> {
-        match store.load() {
+        let loaded = store.load();
+        self.unread = loaded.is_err();
+        match loaded {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());

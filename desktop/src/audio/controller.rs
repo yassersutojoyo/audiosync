@@ -1555,19 +1555,27 @@ impl<D: Driver> Controller<D> {
     /// what a record an earlier run left says (S469).
     pub fn set_default_switch(
         &mut self,
-        mut endpoints: Box<dyn DefaultEndpoints>,
-        mut store: Box<dyn RecordStore>,
+        endpoints: Box<dyn DefaultEndpoints>,
+        store: Box<dyn RecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
+        self.default_output = Some((endpoints, store));
+        self.restore_default_at_launch();
+    }
+
+    /// What a record an earlier run left says, put back before streaming (S469).
+    fn restore_default_at_launch(&mut self) {
+        let Some((endpoints, store)) = self.default_output.as_mut() else {
+            return;
+        };
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
         for line in lines {
             self.log.log(|| line);
         }
-        self.default_output = Some((endpoints, store));
         self.put_back_stand_in();
     }
 
@@ -1607,12 +1615,21 @@ impl<D: Driver> Controller<D> {
     /// record an earlier run left says (S471).
     pub fn set_app_output(
         &mut self,
-        mut endpoints: Box<dyn AppEndpoints>,
-        mut store: Box<dyn AppRecordStore>,
+        endpoints: Box<dyn AppEndpoints>,
+        store: Box<dyn AppRecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
+        self.app_output = Some((endpoints, store));
+        self.restore_apps_at_launch();
+    }
+
+    /// What a record an earlier run left says, put back before streaming (S471).
+    fn restore_apps_at_launch(&mut self) {
+        let Some((mut endpoints, mut store)) = self.app_output.take() else {
+            return;
+        };
         let running = match store.load() {
             Ok(Some(record)) => self.recorded_running(&record),
             _ => Vec::new(),
@@ -5889,6 +5906,15 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn set_local_volumes(&mut self, stored: LocalVolumes) {
         self.local_volumes.replace(stored);
+    }
+
+    fn restore_after_late_read(&mut self) {
+        if self.default_switch.unread() {
+            self.restore_default_at_launch();
+        }
+        if self.app_redirect.unread() {
+            self.restore_apps_at_launch();
+        }
     }
 
     fn restore_default_output(&mut self) {
