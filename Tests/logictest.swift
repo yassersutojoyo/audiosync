@@ -6247,6 +6247,16 @@ do {
             && auto.apply(.error(id: right, .passwordRequired, retryMs: nil, detail: ""))
                 == .turnOff(app(pair), .memberNeedsPassword(right)),
           "P176 native airplay: a pair auto-connect turned on goes off when a member asks for a password, naming the member")
+    var autoOff = auto
+    _ = autoOff.turnedOff(pair)
+    autoOff.removed(pair)
+    let offForAuto = autoOff.joinable([app(pair)], after: [], stopped: false).isEmpty && autoOff.refusedOff == [pair]
+    _ = autoOff.turnedOnByUser(pair)
+    // covers: S223, P176
+    check(offForAuto && autoOff.refusedOff.isEmpty
+            && autoOff.plan(streaming: true, enabled: [app(pair)]).add == [pair],
+          "P176 native airplay: a pair whose member refused stays off for auto-connect and the phone until turned on at the Mac",
+          "refused \(autoOff.refusedOff)")
     var fromPhone = listedPair()
     fromPhone.apply(.appeared(NativeReceiver(id: "D4", name: "Den", model: "", availability: .available, reason: nil,
                                              hints: [])))
@@ -6356,6 +6366,27 @@ do {
             && playsAsked == nil && playsAgain == .startPairing(right),
           "P235 native airplay: a member reset while its pair plays keeps its password, and pairs with it when the pair is turned on again",
           "\(String(describing: playsAnswer)), kept \(playsKept), \(String(describing: playsAgain))")
+    // The core lists Right as turned down by then. Joined at once, Left would play before Right refuses,
+    // which ends the attempt and turns the pair off at every click.
+    var pwFirst = pwKept
+    pwFirst.added(pair)
+    _ = pwFirst.apply(.state(id: pair, .playing, retryMs: nil))
+    var downRight = keptRight
+    downRight.credentialsTurnedDown = true
+    pwFirst.apply(.changed(downRight))
+    _ = pwFirst.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
+    _ = pwFirst.turnedOff(pair)
+    pwFirst.removed(pair)
+    let firstAsked = pwFirst.turnedOnByUser(pair)
+    let firstPairs = pwFirst.pairResetMembers(of: pair)
+    let firstWaits = pwFirst.plan(streaming: true, enabled: [app(pair)]) == NativeAirPlayPlan()
+    let firstPaired = pwFirst.apply(.paired(id: right, storeNote: ""))
+    // covers: P235, S223
+    check(firstAsked == nil && firstPairs == [right] && firstWaits && firstPaired == .paired(app(right))
+            && pwFirst.plan(streaming: true, enabled: [app(pair)]).add == [pair] && pwFirst.nextPrompt() == nil,
+          "P235 native airplay: a member that turned its pairing down while its pair played pairs first when the pair is "
+            + "turned on again, and then the pair starts",
+          "pairs \(firstPairs), waits \(firstWaits), \(String(describing: firstPaired))")
     // covers: P176
     check(pwAuto.apply(.error(id: pair, .pairingRequired, retryMs: nil, detail: "")) == nil
             && pwAuto.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
@@ -8026,6 +8057,10 @@ do {
     check(finishedGuard.contains("!Self.exiting.load(ordering: .relaxed)"),
           "native start: a start that finishes during a quit changes nothing",
           "first line of nativeStartFinished: \(finishedFirst ?? "not found")")
+    // covers: P235, S223
+    check(count(body(native, after: "func beginNativeAttempts("),
+                "for member in native.model.pairResetMembers(of: receiver) { startNativePairing(member) }") == 1,
+          "native pairing call site: a click on a pair pairs the members that turned their pairing down first")
     let joinHost = body(native, after: "extension AppDelegate: PromptJoinHost {", until: "\n}")
     let passwordTyped = body(body(native, after: "private func nativeAnswered("), after: "case .sendPassword(let pair):",
                              until: "case .askAgain:")

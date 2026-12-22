@@ -13068,20 +13068,29 @@ pub mod tests {
         );
         assert!(airplay.enabled_ids().is_empty());
 
+        // Joined at once, Left would play before Right refuses, which ends
+        // the attempt and turns the pair off at every click.
         assert_eq!(airplay.set_enabled(PAIR, true), Ok(()));
-        airplay.begin_attempt(PAIR);
         fake.take_calls();
-        fake.fail(&right, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None, "typed once this run");
+        airplay.begin_attempt(PAIR);
         assert_eq!(
             fake.take_calls(),
             [
                 Call::RemoveTarget(PAIR.to_owned()),
                 Call::StartPairing(id.clone()),
                 Call::Password(id, "hunter2".to_owned())
-            ]
+            ],
+            "Right pairs before the pair joins"
         );
+        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x55)));
+        airplay.poll();
+        assert!(matches!(&fake.take_calls()[..], [Call::AddTarget { id, .. }, ..] if id == PAIR));
+        let (_, left, _) = stereo_pair();
+        fake.state(&left, SpeakerState::Playing);
+        fake.state(&right, SpeakerState::Playing);
+        airplay.poll();
+        assert_eq!(airplay.password_prompt(), None, "typed once this run");
+        assert_eq!(airplay.enabled_ids(), [PAIR]);
     }
 
     // covers: P235

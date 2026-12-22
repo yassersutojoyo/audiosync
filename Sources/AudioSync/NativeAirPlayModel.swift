@@ -505,6 +505,27 @@ enum NativePromptAnswer: Equatable {
     case ignore
 }
 
+/// What the app does for the speaker a typed PIN or password was for.
+/// `AppDelegate` conforms; the logic suite drives it with a recorder.
+protocol PromptJoinHost: AnyObject {
+    var isStreaming: Bool { get }
+    func startStreaming()
+    /// Makes the sender's speakers match the switches.
+    func syncSpeakers()
+}
+
+extension PromptJoinHost {
+    /// The speaker joins; streaming that stopped while its prompt was open
+    /// starts again (S223).
+    func joinAfterPrompt() {
+        if StreamingPolicy.startsStreaming(turnedOn: true, streaming: isStreaming) {
+            startStreaming()
+        } else {
+            syncSpeakers()
+        }
+    }
+}
+
 /// What the sender's speakers must do to match the user's choice
 /// (`NativeAirPlayModel.plan`). Receiver IDs, sorted.
 struct NativeAirPlayPlan: Equatable {
@@ -1144,7 +1165,8 @@ struct NativeAirPlayModel {
     /// A member of a target in the sender turned its session down for a
     /// password: within the target's attempt it is asked for by name;
     /// otherwise (auto-connect, or after another member played) the target
-    /// goes off naming it, and asks for it when turned on again (P176).
+    /// goes off naming it, stays off until the user turns it on
+    /// (`refusedOff`), and then asks for it (P176).
     private mutating func memberError(_ id: String, _ problem: NativeSpeakerEvent.Problem) -> NativeAirPlayOutcome? {
         guard problem == .passwordRequired || problem == .wrongPassword || problem == .pairingRequired && asksPasswordOnly(id),
               let target = memberOf[id], states[target] != nil else { return nil }
@@ -1157,6 +1179,7 @@ struct NativeAirPlayModel {
         guard attempts.contains(target) else {
             // Its stored pairing turned down, the password it holds stays (S223).
             if problem != .pairingRequired || !keepsCredentials(id) { passwords.remove(id) }
+            refusedOff.insert(target)   // its other member would play for a moment at every try
             return .turnOff(NativeAirPlayID.app(target), .memberNeedsPassword(id))
         }
         let typed = passwords.remove(id) != nil
