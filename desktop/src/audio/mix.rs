@@ -1858,6 +1858,39 @@ mod tests {
         assert_eq!(missing, 0, "frames of the player's last second");
     }
 
+    // covers: S386
+    #[test]
+    fn a_quiet_stream_that_joins_never_silences_one_that_always_comes_late() {
+        for late in [5, 8, 12, 20] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, quiet) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &music), 0).is_ok());
+            let mut mixed: Vec<f32> = Vec::new();
+            for tick in 1..=300_u64 {
+                if tick == 100 {
+                    assert!(lanes.adopt(opened(2, &quiet), tick * 100_000).is_ok());
+                }
+                if tick > late {
+                    let start = (tick - late - 1) * 100_000;
+                    music.borrow_mut().packets.push((start, 480, 0.5));
+                }
+                lanes
+                    .read(
+                        tick * 100_000,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.5).count();
+            assert_eq!(missing, 0, "frames of the music, {late}0 ms late");
+        }
+    }
+
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
