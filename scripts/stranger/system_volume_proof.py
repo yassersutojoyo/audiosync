@@ -3558,6 +3558,14 @@ class Proof:
             with open(path, encoding="utf-8") as file:
                 return json.load(file)
 
+        def on_while_streaming():
+            """Which speakers are on. The phone page shows a chosen one as off until it streams, which no start does by itself."""
+            host.stream(True)
+            speakers = [f"on-{name}" for name in keys]
+            until(20, lambda: all(self.settings_shown(keys)[what] for what in speakers))
+            seen = self.settings_shown(keys)
+            return {what: seen[what] for what in speakers}
+
         self.set_up(saved_at)
         # As the version before left them.
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": 80,
@@ -3612,15 +3620,12 @@ class Proof:
         host.start()
         wait("the receiver", 60, lambda: host.speaker(RECEIVER))
         found = self.settings_shown(keys)
-        # Whether an AirPlay speaker joins again at a start is the same rule in both, and no setting lost.
-        print(f"the receiver is {'on' if found['on-R'] else 'off'} at the start", flush=True)
+        found |= on_while_streaming()
         for what in shown:
-            if what != "on-R":
-                kept(what, shown[what], found[what])
+            kept(what, shown[what], found[what])
         if not found["on-R"]:
             host.turn(RECEIVER, True)
             wait("the receiver on", 60, lambda: (host.speaker(RECEIVER) or {}).get("on"))
-        host.stream(True)
         for scene in ("left", *presets):
             if scene != "left":
                 host.recall(scene)
@@ -3639,6 +3644,14 @@ class Proof:
         # What only the newer version knows, for the way back up.
         kept("newer-fields", *([field for field in ("system_master", "met_speakers") if field in settings]
                                for settings in (wrote, left)))
+
+        self.begin(f"{visit} in the version before, started again")
+        host.start()
+        wait("the receiver", 60, lambda: host.speaker(RECEIVER))
+        # What it brings back of its own, told beside the comparison and not judged.
+        for what, on in on_while_streaming().items():
+            self.line(f"OWN system={system} visit={visit} what={what} left={json.dumps(found[what])} again={json.dumps(on)}")
+        host.quit()
 
     def back_from_a_quieter_computer(self):
         self.back_to_the_version_before(0.9, 0.6, playing=True)
