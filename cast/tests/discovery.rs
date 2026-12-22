@@ -492,6 +492,29 @@ fn a_device_under_a_new_instance_name_stays_when_the_old_name_goes() {
     }
 }
 
+// Its old name is gone before the new one is announced, while it plays.
+// covers: C16, C17, C116
+#[test]
+fn a_playing_device_back_under_a_new_instance_name_is_online_again() {
+    let mut list = DeviceList::new();
+    let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+    let named = |name: &str| record(name, 8009, &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"]);
+    let old = "A._googlecast._tcp.local.";
+    let new = "A (2)._googlecast._tcp.local.";
+    list.apply(BrowseEvent::Resolved(named(old)));
+    list.set_in_session(key, true);
+    list.apply(BrowseEvent::Removed {
+        fullname: old.to_owned(),
+    });
+    assert_eq!(
+        list.apply(BrowseEvent::Resolved(named(new))),
+        ListEvent::Updated(key)
+    );
+    assert!(list.get(key).expect("listed").online);
+    list.set_in_session(key, false);
+    assert!(list.get(key).is_some(), "it stays when the session ends");
+}
+
 // covers: C134
 #[test]
 fn a_held_goodbye_is_reported_after_thirty_seconds_even_while_a_flood_holds_the_query() {

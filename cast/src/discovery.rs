@@ -398,6 +398,7 @@ impl Announcements {
         let (gone, found) = match *change {
             ListEvent::Offline(key) | ListEvent::Removed(key) => (id_of(key), None),
             ListEvent::Added(key) | ListEvent::Updated(key) => (None, id_of(key)),
+            ListEvent::Identified { id, .. } => (None, Some(id)),
             _ => (None, None),
         };
         if let Some(id) = gone {
@@ -523,13 +524,19 @@ impl DeviceList {
     }
 
     /// Takes back a device added by address that no browse has found yet;
-    /// one a browse found stays, keyed by its `id` (C18).
+    /// one a browse found stays, keyed by its `id` (C18), and is from then
+    /// on where its records say (C15).
     pub fn remove_manual(&mut self, address: SocketAddr) -> Option<ListEvent> {
-        let key = DeviceKey::Manual(address);
-        let index = self.entries.iter().position(|entry| entry.key == key)?;
-        self.entries.remove(index);
+        let index = (self.entries.iter()).position(|entry| entry.typed == Some(address))?;
         self.typed_groups.remove(&address);
-        Some(ListEvent::Removed(key))
+        let entry = &mut self.entries[index];
+        if let Some(device) = &entry.device {
+            entry.addresses = device.socket_addresses();
+            entry.typed = None;
+            return None;
+        }
+        self.entries.remove(index);
+        Some(ListEvent::Removed(DeviceKey::Manual(address)))
     }
 
     /// Marks whether a session with the device is open (C17). A device
@@ -604,12 +611,45 @@ impl DeviceList {
         let id = device.id;
         let key = DeviceKey::Id(id);
         let fresh = device.socket_addresses();
-        if let Some(entry) = self.get_mut(key) {
-            if (entry.device.as_ref())
-                .is_some_and(|known| !known.instance.eq_ignore_ascii_case(&device.instance))
-            {
-                return ListEvent::Skipped(Skipped::OtherInstance);
+        let listed = self.entries.iter().position(|entry| entry.key == key);
+        if (listed.and_then(|index| self.entries[index].device.as_ref()))
+            .is_some_and(|known| !known.instance.eq_ignore_ascii_case(&device.instance))
+        {
+            return ListEvent::Skipped(Skipped::OtherInstance);
+        }
+        let manual = self.entries.iter().position(|entry| match entry.key {
+            DeviceKey::Manual(address) => {
+                fresh.contains(&address)
+                    || (self.typed_groups.get(&address)).is_some_and(|&(known, _)| known == id)
             }
+            DeviceKey::Id(_) => false,
+        });
+        if let Some(index) = manual {
+            // The listed device was added again at the address it has now:
+            // the two entries are one (C16).
+            let known = listed.map(|listed| self.entries.remove(listed));
+            let shifted = listed.is_some_and(|listed| listed < index);
+            let entry = &mut self.entries[index - usize::from(shifted)];
+            let DeviceKey::Manual(from) = entry.key else {
+                unreachable!("position matched a manual key");
+            };
+            if entry.is_group() {
+                entry.addresses = fresh;
+                let known = self.typed_groups.entry(from).or_insert((id, from));
+                if known.0 != id {
+                    *known = (id, from);
+                }
+            }
+            if let Some(known) = known {
+                entry.typed = known.typed.or(entry.typed);
+                entry.in_session |= known.in_session;
+            }
+            entry.key = key;
+            entry.device = Some(device);
+            entry.online = true;
+            return ListEvent::Identified { from, id };
+        }
+        if let Some(entry) = self.get_mut(key) {
             if entry.typed.is_some() && !entry.is_group() {
                 entry.device = Some(device);
                 entry.online = true;
@@ -634,30 +674,6 @@ impl DeviceList {
             entry.device = Some(device);
             entry.online = true;
             return ListEvent::Updated(key);
-        }
-        let manual = self.entries.iter().position(|entry| match entry.key {
-            DeviceKey::Manual(address) => {
-                fresh.contains(&address)
-                    || (self.typed_groups.get(&address)).is_some_and(|&(known, _)| known == id)
-            }
-            DeviceKey::Id(_) => false,
-        });
-        if let Some(index) = manual {
-            let entry = &mut self.entries[index];
-            let DeviceKey::Manual(from) = entry.key else {
-                unreachable!("position matched a manual key");
-            };
-            if entry.is_group() {
-                entry.addresses = fresh;
-                let known = self.typed_groups.entry(from).or_insert((id, from));
-                if known.0 != id {
-                    *known = (id, from);
-                }
-            }
-            entry.key = key;
-            entry.device = Some(device);
-            entry.online = true;
-            return ListEvent::Identified { from, id };
         }
         if self.entries.len() >= MAX_DEVICES {
             return ListEvent::Skipped(Skipped::ListFull);
