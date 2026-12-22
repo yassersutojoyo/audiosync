@@ -404,12 +404,6 @@ impl<D: Driver> Controller<D> {
         if self.leaves_system_outputs {
             return;
         }
-        // The default output's volume is the master: what it reads is the user's (S494).
-        if let Some((default, _)) = self.heard_output()
-            && self.driver.endpoint_volume(&default).is_ok()
-        {
-            self.local_volumes.master_takes(&default);
-        }
         let left: Vec<String> = self.local_volumes.stored.found.keys().cloned().collect();
         let mut current = BTreeMap::new();
         for id in left {
@@ -654,42 +648,6 @@ mod tests {
         backend.stop();
         backend.poll();
         assert!(record.writes().is_empty(), "{:?}", record.writes());
-    }
-
-    /// After a crash, the found level owed to the output that is the
-    /// default at the next launch is dropped for good: its volume is the
-    /// master (S494).
-    // covers: S472
-    #[test]
-    fn a_found_level_owed_to_the_default_output_after_a_crash_is_dropped_for_good() {
-        let mut backend = MockBackend::empty();
-        backend.connect_output(SPEAKERS, "Speakers");
-        backend.connect_output(HEADPHONES, "Headphones");
-        backend.set_default_output(HEADPHONES);
-        backend.set_output_level(HEADPHONES, 0.6);
-        backend.set_output_enabled(HEADPHONES, true).unwrap();
-        backend.set_local_volumes(LocalVolumes {
-            remembered: [(HEADPHONES.to_owned(), 0.6)].into(),
-            found: [(HEADPHONES.to_owned(), 0.18)].into(),
-            left: Default::default(),
-        });
-        backend.list_outputs().unwrap();
-        backend.poll();
-        let percent = |backend: &MockBackend| {
-            device_volume(backend, HEADPHONES).and_then(DeviceVolume::percent)
-        };
-        assert_eq!(percent(&backend), Some(60), "nothing is written at launch");
-        let stored = backend.local_volumes();
-        assert_eq!(stored.found.get(HEADPHONES), None);
-        assert_eq!(stored.remembered.get(HEADPHONES), Some(&0.6));
-        // No longer the default, it still gets nothing put back.
-        backend.set_default_output(SPEAKERS);
-        backend.list_outputs().unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        backend.stop();
-        backend.poll();
-        assert_eq!(percent(&backend), Some(60), "nothing is written later");
     }
 
     // covers: S472

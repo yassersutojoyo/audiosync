@@ -93,7 +93,7 @@ struct LocalVolumeMemory: Equatable {
     }
 
     /// The user set `level` on the output's slider: remembered whether or not it plays.
-    mutating func chosen(_ uid: String, level: Double, reads: Double? = nil) {
+    mutating func chosen(_ uid: String, level: Double) {
         remembered[uid] = level
     }
 

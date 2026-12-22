@@ -697,40 +697,6 @@ fn a_default_changed_between_sessions_keeps_the_others_at_their_last_gain() {
     near(gain_db(&backend, DESK), heard);
 }
 
-// covers: S384, S502
-#[test]
-fn a_folded_default_output_listed_under_a_new_id_is_not_folded_again() {
-    const MOVED: &str = "{0.0.0.00000000}.speakers-in-another-port";
-    let mut backend = updated(50.0);
-    let (fake, _store) = with_stand_in(&mut backend);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    let (left, _) = volume(&mut backend, SPEAKERS);
-    let heard = gain_db(&backend, DESK);
-    backend.stop();
-    backend.poll();
-    // The same device plugged into another port, at the level it was left at.
-    backend.disconnect_output(SPEAKERS);
-    backend.connect_output_as(MOVED, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(MOVED, left);
-    backend.set_default_output(MOVED);
-    {
-        let mut fake = fake.0.borrow_mut();
-        let mut moved = fake.endpoints[0].clone();
-        moved.id = MOVED.to_owned();
-        fake.endpoints.retain(|candidate| candidate.id != SPEAKERS);
-        fake.endpoints.push(moved);
-        fake.console = Some(MOVED.to_owned());
-        fake.multimedia = Some(MOVED.to_owned());
-    }
-    backend.list_outputs().unwrap();
-    backend.move_output_settings(SPEAKERS, MOVED).unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(level(&mut backend, MOVED), f64::from(left));
-    near(gain_db(&backend, DESK), heard);
-}
-
 // covers: S475
 #[test]
 fn a_test_copy_keeps_its_own_master_and_writes_no_system_volume() {
@@ -2787,28 +2753,4 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     }
     eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
-}
-
-// covers: S502, S384
-#[test]
-fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_second_time() {
-    const AGAIN: &str = "{0.0.0.00000000}.again";
-    let mut backend = updated(27.0);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    let folded = level(&mut backend, SPEAKERS);
-    let others = gain_db(&backend, DESK);
-    backend.stop();
-    backend.poll();
-    // The same speakers in another port: Windows lists them under a new ID.
-    backend.disconnect_output(SPEAKERS);
-    backend.connect_output_as(AGAIN, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(AGAIN, folded as f32);
-    backend.set_default_output(AGAIN);
-    backend.list_outputs().unwrap();
-    backend.move_output_settings(SPEAKERS, AGAIN).unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(level(&mut backend, AGAIN), folded);
-    near(gain_db(&backend, DESK), others);
 }
