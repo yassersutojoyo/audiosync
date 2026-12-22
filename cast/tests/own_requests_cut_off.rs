@@ -144,7 +144,7 @@ fn a_relaunch_cut_off_before_its_answer_is_not_a_takeover() {
     device.join();
 }
 
-// covers: C81, C83
+// covers: C81, C83, C86
 #[test]
 fn a_resync_load_cut_off_before_its_answer_is_not_a_takeover() {
     let device = FakeDevice::start(Behavior {
