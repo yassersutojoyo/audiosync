@@ -84,6 +84,7 @@ def build(notices, targets):
         core.get("repository") or "")
     out.text("LICENSE", notices.read_text(os.path.join(REPO, "LICENSE")), "AudioSync")
     notices.cast_roots_notice(out)
+    notices.airplay_key_notice(out)
 
     out.heading("2. Rust crates ({})".format(len(crates)))
     notices.write_crates(out, policy, crates, expressions, supplements)

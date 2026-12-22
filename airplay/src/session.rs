@@ -27,6 +27,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV6};
 use std::time::{Duration, Instant};
 
 use crate::digest::{self, Challenge};
+use crate::encrypted::Encryption;
 use crate::error::{
     ConnectFailures, ErrorKind, OWN_NETWORK, SessionError, UnreachableCause, UnsupportedReason,
     Warning,
@@ -140,6 +141,11 @@ pub struct SessionConfig {
     pub software_mute: bool,
     /// The metadata types the receiver lists (P123).
     pub metadata: MetadataSupport,
+    /// `Some` for the encrypted form (P59): its ANNOUNCE carries the keys.
+    pub encryption: Option<Encryption>,
+    /// The host keeps a debug log: the session reports
+    /// [`SessionEvent::Trace`] lines (P267).
+    pub trace: bool,
 }
 
 impl SessionConfig {
@@ -159,6 +165,8 @@ impl SessionConfig {
             software_volume: false,
             software_mute: false,
             metadata: MetadataSupport::default(),
+            encryption: None,
+            trace: false,
         }
     }
 }
@@ -182,8 +190,24 @@ impl fmt::Debug for SessionConfig {
             .field("software_volume", &self.software_volume)
             .field("software_mute", &self.software_mute)
             .field("metadata", &self.metadata)
+            .field("encryption", &self.encryption.is_some())
+            .field("trace", &self.trace)
             .finish()
     }
+}
+
+/// How far the session got once its ANNOUNCE was out, for the choice between
+/// the plain and the encrypted form (P59).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AnnounceEnd {
+    /// None of the others: refused, unanswered or ended by the host.
+    Sent,
+    /// The receiver closed or reset the connection without an answer.
+    Closed,
+    /// It answered with 200.
+    Accepted,
+    /// It answered RECORD with 200 too.
+    Recorded,
 }
 
 /// Where the session is.
@@ -285,6 +309,8 @@ pub enum SessionEvent {
     VolumeReported(f64),
     /// Something to show; the session goes on.
     Warning(Warning),
+    /// A line for the host's debug log, only with [`SessionConfig::trace`].
+    Trace(String),
     /// The session ended with an error (P133).
     Failed(SessionError),
     /// The session ended after a teardown.
@@ -342,6 +368,15 @@ impl Kind {
             Kind::ReadVolume(_) => Method::GetParameter,
             Kind::Flush { .. } => Method::Flush,
             Kind::Teardown => Method::Teardown,
+        }
+    }
+
+    /// How the trace names the request (P267).
+    fn name(&self) -> &'static str {
+        match self {
+            Kind::AuthSetup => "POST /auth-setup",
+            Kind::VerifyFirst(_) | Kind::VerifySecond(_) => "POST /pair-verify",
+            _ => self.method().as_str(),
         }
     }
 }
@@ -417,6 +452,7 @@ pub struct Session {
     verified_unconfirmed: bool,
     /// That reconnect was used (P58).
     reverified: bool,
+    announce_end: Option<AnnounceEnd>,
     connect_failures: ConnectFailures,
 }
 
@@ -457,6 +493,7 @@ impl Session {
             methods: None,
             verified_unconfirmed: false,
             reverified: false,
+            announce_end: None,
             connect_failures: ConnectFailures::default(),
         };
         match session.config.addresses.first() {
@@ -477,6 +514,16 @@ impl Session {
 
     pub fn ids(&self) -> &SessionIds {
         &self.ids
+    }
+
+    /// The encrypted form's keys, `None` in the plain form (P59).
+    pub fn encryption(&self) -> Option<&Encryption> {
+        self.config.encryption.as_ref()
+    }
+
+    /// `None` until ANNOUNCE went out (P59).
+    pub fn announce_end(&self) -> Option<AnnounceEnd> {
+        self.announce_end
     }
 
     /// The request URI, `rtsp://<sender address>/<session-id>` (P23), with
@@ -627,6 +674,17 @@ impl Session {
         }
     }
 
+    /// Why the connect in progress failed, for the trace (P267).
+    pub fn trace_connect_failed(&mut self, why: &str, now: Instant) {
+        if self.config.trace && self.state == State::Connecting {
+            let took = now.saturating_duration_since(self.attempt_started);
+            self.event(SessionEvent::Trace(format!(
+                "connect failed after {} ms: {why}",
+                took.as_millis()
+            )));
+        }
+    }
+
     /// Moves to the next address, or fails as Unreachable after the last.
     fn next_attempt(
         &mut self,
@@ -654,6 +712,8 @@ impl Session {
     /// connects once more at once and verifies again; the same close a
     /// second time is PairingRequired (P58).
     pub fn handle_connection_closed(&mut self, now: Instant) {
+        self.trace_end("connection closed by the receiver", now);
+        let unanswered = self.unanswered();
         match self.state {
             State::Closed => {}
             State::TearingDown => self.finish(),
@@ -665,18 +725,43 @@ impl Session {
                 Some("connection closed right after pair-verify, twice"),
             ),
             _ if self.verified_unconfirmed => self.reconnect_to_verify(now),
-            _ => self.fail(ErrorKind::Lost, None, None, Some("connection closed")),
+            _ => self.fail(ErrorKind::Lost, unanswered, None, Some("connection closed")),
         }
     }
 
     /// Our own side's socket failed: the session is lost, with no close by
     /// the receiver (P249), so P142 retries it.
-    pub fn handle_connection_failed(&mut self) {
+    pub fn handle_connection_failed(&mut self, now: Instant) {
+        self.trace_end("connection failed on our side", now);
+        let unanswered = self.unanswered();
         match self.state {
             State::Closed => {}
             State::TearingDown => self.finish(),
-            _ => self.fail(ErrorKind::Lost, None, None, Some("connection failed")),
+            _ => self.fail(ErrorKind::Lost, unanswered, None, Some("connection failed")),
         }
+    }
+
+    /// The method of the request whose answer is still awaited.
+    fn unanswered(&self) -> Option<Method> {
+        self.in_flight.as_ref().map(|request| request.kind.method())
+    }
+
+    /// The connection ended without a TEARDOWN: which request it left
+    /// unanswered (P267).
+    fn trace_end(&mut self, how: &str, now: Instant) {
+        if !self.config.trace || matches!(self.state, State::Closed | State::TearingDown) {
+            return;
+        }
+        let line = match &self.in_flight {
+            Some(request) => format!(
+                "{how}: {} (CSeq {}) unanswered for {} ms",
+                request.kind.name(),
+                request.cseq,
+                now.saturating_duration_since(request.sent_at).as_millis()
+            ),
+            None => format!("{how}: no request unanswered"),
+        };
+        self.event(SessionEvent::Trace(line));
     }
 
     /// One new connection to the same address, with a fresh pair-verify
@@ -745,6 +830,7 @@ impl Session {
         }
         if self.state == State::Connecting {
             if now >= self.attempt_started + CONNECT_TIMEOUT {
+                self.trace_connect_failed("timed out", now);
                 self.next_attempt(
                     now,
                     Some(UnreachableCause::NoAnswer),
@@ -991,6 +1077,9 @@ impl Session {
             State::Closed => {}
             State::TearingDown => self.finish(),
             _ => {
+                if error.method == Some(Method::Announce) && error.closed_by_receiver() {
+                    self.announce_end = Some(AnnounceEnd::Closed);
+                }
                 self.close();
                 self.outputs
                     .push_back(Output::Event(SessionEvent::Failed(error)));
@@ -1106,9 +1195,14 @@ impl Session {
                     Some(c) => (c.connection.local, c.remote.ip()),
                     None => (Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::UNSPECIFIED.into()),
                 };
-                request.body =
-                    sdp::announce_body(self.ids.session_id, local, remote, self.config.codec)
-                        .into_bytes();
+                let mut body =
+                    sdp::announce_body(self.ids.session_id, local, remote, self.config.codec);
+                if let Some(encryption) = &self.config.encryption {
+                    headers.push("Apple-Challenge", encryption.challenge());
+                    body.push_str(&encryption.sdp_lines());
+                }
+                request.body = body.into_bytes();
+                self.announce_end = Some(AnnounceEnd::Sent);
             }
             Kind::Setup => headers.push(
                 "Transport",
@@ -1175,6 +1269,19 @@ impl Session {
         headers.push("Client-Instance", self.ids.client_instance_hex());
         headers.push("DACP-ID", self.ids.client_instance_hex());
         headers.push("Active-Remote", self.ids.active_remote.to_string());
+        if self.config.trace {
+            let form = match (&kind, &self.config.encryption) {
+                (Kind::Announce, Some(_)) => ", encrypted form",
+                (Kind::Announce, None) => ", plain form",
+                _ => "",
+            };
+            let line = format!(
+                "{} request: CSeq {cseq} [{}]{form}",
+                kind.name(),
+                request.headers.names()
+            );
+            self.event(SessionEvent::Trace(line));
+        }
         self.outputs.push_back(Output::Send(request.encode()));
         self.state = match kind {
             Kind::Options { keepalive: false } => State::Options,
@@ -1217,6 +1324,19 @@ impl Session {
             );
             return;
         };
+        if self.config.trace {
+            let mut line = format!(
+                "{} answer: status {}, CSeq {} [{}]",
+                in_flight.kind.name(),
+                response.code,
+                response.headers.get("CSeq").unwrap_or("-"),
+                response.headers.names()
+            );
+            if let Some(public) = response.headers.get("Public") {
+                line.push_str(&format!(", Public: {public}"));
+            }
+            self.event(SessionEvent::Trace(line));
+        }
         let method = in_flight.kind.method();
         if response.cseq() != Some(in_flight.cseq) {
             self.fail(
@@ -1357,6 +1477,7 @@ impl Session {
             }
             Kind::Announce => {
                 if success {
+                    self.announce_end = Some(AnnounceEnd::Accepted);
                     self.send(Kind::Setup, now, false);
                 } else {
                     self.on_announce_refused(code);
@@ -1371,6 +1492,7 @@ impl Session {
             }
             Kind::Record => {
                 if success {
+                    self.announce_end = Some(AnnounceEnd::Recorded);
                     self.on_record(&response);
                 } else {
                     self.on_startup_refused(method, code);
