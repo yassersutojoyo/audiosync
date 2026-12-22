@@ -88,3 +88,52 @@ fn a_pair_closed_while_playing_is_retried_after_both_members_report_no_evidence(
         "a poll between the two reports: the pair is let go for good while Active"
     );
 }
+
+// One member's receiver closes (a HomePod restarts) while its partner plays
+// on: only the closed member is started again (P181, P249, S482).
+// covers: P181, P249, S482
+#[test]
+fn a_pair_member_that_plays_on_is_left_alone_when_its_partner_is_retried() {
+    let mut backend = MockBackend::empty();
+    let fake = FakeAirPlay::new();
+    fake.set_airplay2(true);
+    backend.set_airplay(fake.link(), None);
+    let (pair, left, right) = stereo_pair();
+    let id = pair.id.to_string();
+    fake.appear_in(&left, &pair);
+    fake.appear_in(&right, &pair);
+    fake.target(&pair);
+    backend.poll();
+    backend.set_airplay_enabled(&id, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    fake.state(&left, SpeakerState::Playing);
+    fake.state(&right, SpeakerState::Playing);
+    backend.poll();
+
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..60).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    assert!(backend.on_demand.playing());
+    fake.take_calls();
+
+    for report in [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence] {
+        fake.push(SenderEvent::Speaker {
+            key: left.key.clone(),
+            event: SpeakerEvent::Takeover(report),
+        });
+        backend.poll();
+    }
+    backend.poll();
+    assert_eq!(backend.on_demand.status(&id), Some(Status::Active));
+
+    let calls = fake.take_calls();
+    assert!(!calls.is_empty(), "the closed member is started again");
+    assert!(
+        !calls
+            .iter()
+            .any(|call| matches!(call, Call::RemoveTarget(removed) if *removed == id)),
+        "the member that never dropped is torn down with the pair: {calls:?}"
+    );
+}

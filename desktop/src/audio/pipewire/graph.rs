@@ -217,9 +217,6 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// The node name `default.audio.source` holds.
     pub default_source: Option<String>,
-    /// The capture streams recording a source, and the playback streams beside
-    /// them, at the last [`Graph::take_new_recording`].
-    recording: BTreeSet<u32>,
 }
 
 fn number(props: &BTreeMap<String, String>, key: &str) -> Option<u32> {
@@ -288,8 +285,6 @@ impl Graph {
 
     /// Forgets a global; true when it was an output or input.
     pub fn remove(&mut self, id: u32) -> bool {
-        // PipeWire gives a freed ID to the next stream, which wakes the check anew.
-        self.recording.remove(&id);
         self.ports.remove(&id);
         self.links.remove(&id);
         self.clients.remove(&id);
@@ -424,31 +419,6 @@ impl Graph {
             .iter()
             .filter(|(_, node)| node.class() == STREAM_CLASS)
             .map(|(&id, _)| id)
-    }
-
-    /// Whether a capture stream started recording a source since the last
-    /// call, or a playback stream came while one records, so a call is left
-    /// out at once rather than at the next poll (S514).
-    pub fn take_new_recording(&mut self) -> bool {
-        let sources: BTreeSet<u32> = self
-            .nodes
-            .iter()
-            .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
-            .map(|(&id, _)| id)
-            .collect();
-        let mut recording: BTreeSet<u32> = self
-            .nodes
-            .iter()
-            .filter(|(_, node)| node.class() == INPUT_STREAM_CLASS && node.running)
-            .map(|(&id, _)| id)
-            .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
-            .collect();
-        if !recording.is_empty() {
-            recording.extend(self.streams());
-        }
-        let new = !recording.is_subset(&self.recording);
-        self.recording = recording;
-        new
     }
 
     /// The owners of every running capture stream linked from a source:
@@ -624,26 +594,12 @@ impl Graph {
         }
     }
 
-    /// [`Graph::capture_links`] without the streams owned by `left_out`: a
-    /// call plays on its own output and nowhere else (S485, S487). While one
-    /// of them plays in a real default output, each other stream is linked
-    /// instead of that output's monitor (S473). AudioSync's own sink, which
-    /// calls are moved off, keeps its monitor: a new route cuts 10 ms of music.
-    pub fn capture_links_leaving_out(
-        &self,
-        capture: u32,
-        whole_system: bool,
-        takes: impl Fn(u32) -> bool,
-        left_out: &[u32],
-        processes: &ProcessTable,
-    ) -> BTreeSet<Link> {
-        let streams = self.streams_of(left_out, processes);
-        let own_sink = self.default_sink.as_deref() == Some(OWN_SINK);
-        let mut links = self.capture_links(capture, whole_system, |id| {
-            (own_sink || !streams.contains(&id)) && takes(id)
-        });
+    /// Takes the links of the streams owned by `pids` out of a capture's
+    /// `links`: a call plays on the original output and nowhere else (S487).
+    /// The default output's monitor stays, so nothing else changes route.
+    pub fn leave_out(&self, links: &mut BTreeSet<Link>, pids: &[u32], processes: &ProcessTable) {
+        let streams = self.streams_of(pids, processes);
         links.retain(|link| !streams.contains(&link.output_node));
-        links
     }
 
     /// The default output's monitor into `capture`, while it holds none of
@@ -1309,21 +1265,12 @@ mod tests {
     #[test]
     fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
         let (mut graph, processes) = monitored_graph();
-        graph.nodes.get_mut(&1).unwrap().props =
-            props(&[("media.class", SINK_CLASS), ("node.name", OWN_SINK)]);
-        graph.default_sink = Some(OWN_SINK.to_owned());
         let capture = |graph: &Graph| -> BTreeSet<u32> {
-            graph
-                .capture_links_leaving_out(
-                    90,
-                    true,
-                    |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes),
-                    &[60],
-                    &processes,
-                )
-                .into_iter()
-                .map(|link| link.output_node)
-                .collect()
+            let mut links = graph.capture_links(90, true, |id| {
+                Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
+            });
+            graph.leave_out(&mut links, &[60], &processes);
+            links.into_iter().map(|link| link.output_node).collect()
         };
         // Not moved yet: the rest of the default output keeps its route.
         assert_eq!(capture(&graph), BTreeSet::from([1]));
@@ -1333,20 +1280,6 @@ mod tests {
             }
         }
         assert_eq!(capture(&graph), BTreeSet::from([1]));
-    }
-
-    // S473: the default stayed a real sink (the move to AudioSync's own sink
-    // failed, or that sink went), so no target moves the call off it, and
-    // the default output's monitor would carry the call to the speakers.
-    // covers: S485
-    #[test]
-    fn a_call_that_stays_in_a_real_default_sink_is_not_captured_through_its_monitor() {
-        let (mut graph, processes) = monitored_graph();
-        sink(&mut graph, 5, &[("node.name", OWN_SINK)]);
-        assert_eq!(
-            captured_without_the_call(&graph, &processes),
-            BTreeSet::from([23])
-        );
     }
 
     /// Adds playback stream `stream`, with `extra` properties, linked into
@@ -1379,30 +1312,14 @@ mod tests {
         }
     }
 
-    /// Moves [`monitored_graph`]'s call (app 60) to the second output, as its
-    /// target does under S477.
-    fn call_moved_to_another_output(graph: &mut Graph) {
-        for link in graph.links.values_mut() {
-            if link.output_node == 22 {
-                link.input_node = 2;
-            }
-        }
-    }
-
     /// The sources of [`monitored_graph`]'s whole-system capture with app 60
     /// left out.
     fn captured_without_the_call(graph: &Graph, processes: &ProcessTable) -> BTreeSet<u32> {
-        graph
-            .capture_links_leaving_out(
-                90,
-                true,
-                |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
-                &[60],
-                processes,
-            )
-            .iter()
-            .map(|link| link.output_node)
-            .collect()
+        let mut links = graph.capture_links(90, true, |id| {
+            Filter::Except(50).takes(graph.owner_pid(id, processes), processes)
+        });
+        graph.leave_out(&mut links, &[60], processes);
+        links.iter().map(|link| link.output_node).collect()
     }
 
     // An equalizer sink that was the default: its playback stream, the other
@@ -1544,7 +1461,6 @@ mod tests {
     #[test]
     fn a_loopback_beside_a_sink_of_the_same_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
-        call_moved_to_another_output(&mut graph);
         graph.add(130, Kind::Client, props(&[("pipewire.sec.pid", "7")]));
         sink(
             &mut graph,
@@ -1589,7 +1505,6 @@ mod tests {
     #[test]
     fn a_stream_of_the_session_managers_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
-        call_moved_to_another_output(&mut graph);
         graph.add(140, Kind::Client, props(&[("pipewire.sec.pid", "8")]));
         graph
             .nodes
@@ -1726,55 +1641,6 @@ mod tests {
             let (graph, processes) = recording(executable);
             assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
         }
-    }
-
-    // covers: S514
-    #[test]
-    fn a_capture_stream_that_starts_recording_a_source_wakes_the_check_once() {
-        let (mut graph, _) = recording("call");
-        assert!(graph.take_new_recording());
-        assert!(!graph.take_new_recording(), "one wake per stream");
-        graph.nodes.get_mut(&30).unwrap().running = false;
-        assert!(
-            !graph.take_new_recording(),
-            "a stream that stops wakes nothing"
-        );
-        graph.nodes.get_mut(&30).unwrap().running = true;
-        assert!(
-            graph.take_new_recording(),
-            "it wakes again when it runs again"
-        );
-    }
-
-    // Until it is pointed at the call's output, a call's stream that starts
-    // after its microphone opened plays into the monitor the capture takes.
-    // covers: S487, S514
-    #[test]
-    fn a_playback_stream_that_starts_during_a_recording_wakes_the_check_once() {
-        let started = |graph: &mut Graph, id: u32| {
-            let voice = props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
-            graph.add(id, Kind::Node, voice);
-            graph.take_new_recording()
-        };
-        let (mut graph, _) = recording("call");
-        assert!(graph.take_new_recording());
-        assert!(started(&mut graph, 24));
-        assert!(!graph.take_new_recording(), "one wake per stream");
-        graph.nodes.get_mut(&30).unwrap().running = false;
-        assert!(!started(&mut graph, 25), "nothing is recorded");
-    }
-
-    // PipeWire gives a freed node ID to the next node.
-    // covers: S487, S514
-    #[test]
-    fn a_stream_that_takes_over_a_gone_ones_id_wakes_the_check() {
-        let voice = || props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
-        let (mut graph, _) = recording("call");
-        graph.add(24, Kind::Node, voice());
-        assert!(graph.take_new_recording());
-        graph.remove(24);
-        graph.add(24, Kind::Node, voice());
-        assert!(graph.take_new_recording());
     }
 
     // covers: S487

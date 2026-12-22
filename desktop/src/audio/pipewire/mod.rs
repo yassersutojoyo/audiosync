@@ -39,7 +39,7 @@ pub mod timing;
 pub use driver::open;
 #[cfg(target_os = "linux")]
 #[cfg_attr(test, allow(unused_imports))]
-pub use registry::{on_new_recording, on_outputs_changed, on_volume_change};
+pub use registry::{on_outputs_changed, on_volume_change};
 
 /// The core's object ID, `PW_ID_CORE`.
 #[cfg(target_os = "linux")]
@@ -161,12 +161,6 @@ mod driver {
 
         fn targets_streams(&self) -> bool {
             true
-        }
-
-        // A capture stream that starts recording a source wakes the check
-        // for calls, as Windows' session notice does (S514).
-        fn new_audio_sessions(&mut self) -> bool {
-            self.registry.take_new_recording()
         }
 
         fn target_streams(&mut self, pids: &[u32], sink: Option<&str>) {
