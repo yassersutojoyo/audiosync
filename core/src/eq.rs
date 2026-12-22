@@ -556,6 +556,8 @@ struct Shared {
     reduction: AtomicU64,
     /// The make-up factor the host asked for, as f64 bits (S490).
     makeup: AtomicU64,
+    /// The host's capture hands over sums, set from the control side (S492).
+    summed: AtomicBool,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -572,6 +574,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         nan_resets: AtomicU64::new(0),
         reduction: AtomicU64::new(0),
         makeup: AtomicU64::new(1f64.to_bits()),
+        summed: AtomicBool::new(false),
     });
     let control = EqControl {
         shared: Arc::clone(&shared),
@@ -686,6 +689,12 @@ impl EqControl {
             .store(factor.to_bits(), Ordering::Relaxed);
     }
 
+    /// Whether the capture hands over sums of several streams, from the next
+    /// block, as [`EqProcessor::set_summed`] says from the capture side (S492).
+    pub fn set_summed(&mut self, summed: bool) {
+        self.shared.summed.store(summed, Ordering::Relaxed);
+    }
+
     /// The limiter's deepest gain reduction in dB since the last call, for
     /// the debug log (S26). 0 when it left every frame alone.
     pub fn take_gain_reduction_db(&self) -> f64 {
@@ -793,7 +802,8 @@ impl EqProcessor {
         let block = &mut interleaved[..samples];
         let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let touched = if made_up || self.summed {
+        let summed = self.summed || self.shared.summed.load(Ordering::Relaxed);
+        let touched = if made_up || summed {
             block.len() / 2
         } else {
             wet
@@ -835,6 +845,7 @@ impl EqProcessor {
         let rise = 10f64.powf(BACKOFF_RISE_DB_PER_RAMP / 20.0 / full as f64);
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let ceiling = ramped(from, to, done + index as u64 + 1, full);
+            silence_not_finite(frame);
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
             // Every frame the full ceiling would push over full scale restarts the hold.
             if peak * ceiling > 1.0 {
@@ -1050,6 +1061,9 @@ impl Limiter {
         let mut lowest = 1.0f64;
         for (index, frame) in block.chunks_exact_mut(2).enumerate() {
             let wet = index < touched;
+            if wet {
+                silence_not_finite(frame);
+            }
             let peak = f64::from(frame[0].abs().max(frame[1].abs()));
             let target = if wet && peak > 1.0 { 1.0 / peak } else { 1.0 };
             while self.queued > 0 && self.queue[(self.front + self.queued - 1) % size].1 >= target {
@@ -1075,7 +1089,7 @@ impl Limiter {
                 self.sum = span as f64;
                 1.0
             } else {
-                // Above 0 even after a run of infinite peaks: infinity × 0 is NaN.
+                // Above 0 even after a run of huge peaks: `process` takes its logarithm.
                 (self.sum / span as f64).max(f64::MIN_POSITIVE)
             };
             lowest = lowest.min(gain);
@@ -1084,13 +1098,7 @@ impl Limiter {
             self.slot = (self.slot + 1) % span;
             for (sample, x) in frame.iter_mut().zip(out) {
                 *sample = if out_wet {
-                    let y = f64::from(x) * gain;
-                    // f64::clamp keeps NaN, which a driver may play as a full-scale burst.
-                    if y.is_nan() {
-                        0.0
-                    } else {
-                        y.clamp(-1.0, 1.0) as f32
-                    }
+                    (f64::from(x) * gain).clamp(-1.0, 1.0) as f32
                 } else if gain == 1.0 {
                     x
                 } else {
@@ -1099,6 +1107,16 @@ impl Limiter {
             }
         }
         lowest
+    }
+}
+
+/// Plays a sample that is NaN or infinite as silence, before a peak is taken:
+/// it would click at full scale and duck the music around it.
+fn silence_not_finite(frame: &mut [f32]) {
+    for sample in frame {
+        if !sample.is_finite() {
+            *sample = 0.0;
+        }
     }
 }
 
