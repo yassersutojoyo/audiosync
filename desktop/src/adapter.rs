@@ -94,7 +94,7 @@ use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::{NoticeSubject, Notices, SpeakerKey, compare_names};
 use audiosync_core::policy::zones::{self, CastLeftOff, MemberKind, Situation, Step, Zone, Zones};
 use audiosync_core::reader::DRIFT_TOLERANCE_MS;
-use audiosync_core::volume::row_level;
+use audiosync_core::volume::{NO_ZONE_POSITION, device_level, row_level};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use crate::audio::backend::{
@@ -955,7 +955,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// them when it appears. Nothing starts streaming here; auto-connect
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
-        let saved = saved.with_zones_migrated().with_presets_migrated();
+        let saved = saved
+            .with_zones_migrated()
+            .with_presets_migrated()
+            .with_left_zones_read();
         self.audio.set_stored_master(saved.system_master.clone());
         self.audio.restore_in_app_master(saved.master_volume);
         self.master_unmute = saved.master_unmute;
@@ -1053,7 +1056,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .collect();
         self.last_zone_id = saved.last_zone_id;
         self.last_preset_id = saved.last_preset_id;
-        self.push_zone_volumes();
+        self.push_zone_volumes(&[]);
         self.equalizer = saved.equalizer.settings();
         self.audio.set_equalizer(self.equalizer);
         self.equalizer_curves = settings::clamp_curves(&saved.equalizer_curves);
@@ -2621,6 +2624,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// Adds a zone named `typed` (S150) holding `members`, each leaving the
     /// zone that held it; returns its name.
     fn add_zone(&mut self, typed: &str, members: &[String]) -> String {
+        let before = self.zones.clone();
         // Presets keep deleted zones, whose IDs are never reused (S245).
         let in_presets = self.presets.iter().flat_map(|preset| &preset.zones);
         let ids = self.zones.list().iter().map(|zone| zone.id.as_str());
@@ -2637,7 +2641,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         for member in members {
             self.zones.move_speaker(member, &id);
         }
-        self.push_zone_volumes();
+        self.push_left_zones(&before);
         name
     }
 
@@ -3029,6 +3033,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
         self.log
             .log(|| format!("the user recalled preset \"{}\"", preset.name));
+        // First, so nothing below makes one of them louder before it stops.
+        for ((id, ..), off) in others.iter().zip(&plan.switch_off) {
+            if let (true, Some(key)) = (*off, SpeakerKey::parse(id)) {
+                self.switch_zone_member(&key, false);
+            }
+        }
         // Before any member goes on, so a speaker that starts plays at the
         // preset's master, its zone level and its own volume.
         if let Some(master) = presets::recall_master(&preset, self.audio.master_view().model()) {
@@ -3037,17 +3047,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
         for (zone, volume) in presets::recall_zone_volumes(&preset, &self.zones) {
             self.zones.set_volume(zone, volume);
         }
-        self.push_zone_volumes();
-        for ((key, volume, ..), set_volume) in members.iter().zip(&plan.set_volume) {
-            if let (true, Some(volume)) = (*set_volume, volume) {
-                self.set_preset_volume(key, *volume);
-            }
-        }
-        for ((id, ..), off) in others.iter().zip(&plan.switch_off) {
-            if let (true, Some(key)) = (*off, SpeakerKey::parse(id)) {
-                self.switch_zone_member(&key, false);
-            }
-        }
+        let own: Vec<(SpeakerKey, f64)> = members
+            .iter()
+            .zip(&plan.set_volume)
+            .filter(|(_, set_volume)| **set_volume)
+            .filter_map(|((key, volume, ..), _)| Some((key.clone(), (*volume)?)))
+            .collect();
+        self.push_zone_volumes(&own);
         // Saved as on, a Cast speaker the preset leaves out would turn on once listed (C112).
         let saved = self.audio.cast_on_to_save().map(SpeakerKey::Cast);
         if let Some(key) =
@@ -3212,17 +3218,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// What plays now as preset `id` named `name`.
-    /// A preset member's stored volume: an AirPlay or Cast speaker's own
-    /// volume s, which its device gets times its zone (S290, S415), any
-    /// other row's volume.
-    fn set_preset_volume(&mut self, key: &SpeakerKey, volume: f64) {
-        match key {
-            SpeakerKey::AirPlay(airplay_id) => self.audio.set_airplay_volume(airplay_id, volume),
-            SpeakerKey::Cast(cast_id) => self.audio.set_cast_volume(cast_id, volume),
-            _ => self.set_speaker_volume(&key.to_string(), volume),
-        }
-    }
-
     fn capture_preset(&self, id: &str, name: &str) -> Result<Preset, PresetError> {
         ui_model::capture_preset(id, name, &self.snapshot()).ok_or(PresetError::NoSpeakerOn)
     }
@@ -3605,7 +3600,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         for preset in &mut self.presets {
             preset.rename_key(&from_key, &to_key);
         }
-        self.push_zone_volumes();
+        self.push_zone_volumes(&[]);
         if self.saved.outputs.remove(from).is_some() {
             self.must_save = true;
         }
@@ -3654,7 +3649,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         for preset in &mut self.presets {
             preset.rename_key(&from_key, &to_key);
         }
-        self.push_zone_volumes();
+        self.push_zone_volumes(&[]);
         self.must_save = true;
     }
 
@@ -5335,9 +5330,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Hands every zone member's zone volume to the backend (S249), by kind
-    /// under the backend's own IDs; a key this build can't parse plays
-    /// nowhere and is left out.
-    fn push_zone_volumes(&mut self) {
+    /// under the backend's own IDs, with the own volumes that change in the
+    /// same step; a key this build can't parse plays nowhere and is left out.
+    fn push_zone_volumes(&mut self, own: &[(SpeakerKey, f64)]) {
         let mut volumes = ZoneVolumes::default();
         for zone in self.zones.list() {
             volumes.names.push((zone.name.clone(), zone.volume));
@@ -5351,7 +5346,36 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 map.insert(id, zone.volume);
             }
         }
-        self.audio.set_zone_volumes(volumes);
+        self.audio.set_zone_volumes(volumes, own);
+    }
+
+    /// Sends the zone volumes after an edit of the zones. Each speaker that
+    /// left one since `before` keeps the level heard there as its own volume,
+    /// here and in the presets (S521).
+    fn push_left_zones(&mut self, before: &Zones) {
+        let mut own = Vec::new();
+        for (member, zone) in self.zones.left_since(before) {
+            for preset in &mut self.presets {
+                preset.left_zone(member, &zone.id);
+            }
+            let Some(key) = SpeakerKey::parse(member) else {
+                continue;
+            };
+            // Set again, an unchanged volume would end S503's first time on.
+            if matches!(key, SpeakerKey::Local(_)) && zone.volume == NO_ZONE_POSITION {
+                continue;
+            }
+            let mut heard = self.audio.level_heard(&key);
+            // What a speaker that isn't listed is saved with.
+            if let SpeakerKey::AirPlay(id) = &key
+                && let Some(saved) = self.saved.airplay.get_mut(id)
+            {
+                saved.volume = heard.unwrap_or_else(|| device_level(saved.volume, zone.volume));
+                heard = Some(saved.volume);
+            }
+            own.extend(heard.map(|level| (key, level)));
+        }
+        self.push_zone_volumes(&own);
     }
 }
 
@@ -6060,6 +6084,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn delete_zone(&mut self, id: &str) {
+        let before = self.zones.clone();
         if self.zones.delete(id) {
             self.log.log(|| format!("zone {id} deleted"));
             // A run ends on the zone going (S240) before the card lets go of it (S255).
@@ -6067,28 +6092,30 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             self.calibrate_all
                 .zone
                 .take_if(|measured| measured.id == id);
-            self.push_zone_volumes();
+            self.push_left_zones(&before);
         }
     }
 
     fn move_to_zone(&mut self, speaker_id: &str, zone_id: &str) {
+        let before = self.zones.clone();
         if self.zones.move_speaker(speaker_id, zone_id) {
             self.log
                 .log(|| format!("{speaker_id} moved to zone {zone_id}"));
-            self.push_zone_volumes();
+            self.push_left_zones(&before);
         }
     }
 
     fn remove_from_zone(&mut self, speaker_id: &str) {
+        let before = self.zones.clone();
         if self.zones.remove_speaker(speaker_id) {
             self.log.log(|| format!("{speaker_id} left its zone"));
-            self.push_zone_volumes();
+            self.push_left_zones(&before);
         }
     }
 
     fn set_zone_volume(&mut self, id: &str, volume: f64) {
         if self.zones.set_volume(id, volume) {
-            self.push_zone_volumes();
+            self.push_zone_volumes(&[]);
         }
     }
 
@@ -6099,13 +6126,14 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         };
         self.log
             .log(|| format!("zone: {} takes the place of {speaker_id}", target.id));
+        let before = self.zones.clone();
         // Asks the sender, not the snapshot, so a hidden member leaves too.
         ui_model::use_target_instead(&mut self.zones, speaker_id, &target.id, |key| {
             matches!(SpeakerKey::parse(key), Some(SpeakerKey::AirPlay(id))
                 if self.audio.airplay_holding_target(&id)
                     .is_some_and(|held| airplay_key(&held.id) == target.id))
         });
-        self.push_zone_volumes();
+        self.push_left_zones(&before);
     }
 
     fn set_equalizer(&mut self, settings: EqSettings) {
@@ -8364,6 +8392,19 @@ mod tests {
             .collect();
         let long = "a".repeat(crate::speaker_names::MAX_NAME_CHARS);
         assert_eq!(names, [long.as_str(), "Den Study"]);
+    }
+
+    // covers: S152, S245
+    #[test]
+    fn a_new_zone_lists_its_speakers_in_the_windows_order() {
+        let (mut adapter, _fake, kitchen, _) = airplay_adapter();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_speaker_enabled(&ap(&kitchen), true);
+        adapter.new_zone("Downstairs").unwrap();
+        assert_eq!(
+            adapter.snapshot().zones[0].members,
+            [ap(&kitchen), key(SPEAKERS)]
+        );
     }
 
     // covers: S150, S245

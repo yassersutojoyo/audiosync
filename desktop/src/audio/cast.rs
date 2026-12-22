@@ -63,7 +63,7 @@ use audiosync_cast::status::{
 use audiosync_core::delay_line::DelayLine;
 use audiosync_core::fade::InputFade;
 use audiosync_core::policy::delay::MAX_HOLD_BACK_MS;
-use audiosync_core::volume::gain_for_position;
+use audiosync_core::volume::{self, gain_for_position};
 
 use super::SESSION_RATE;
 use super::backend::{
@@ -91,6 +91,9 @@ const DEFAULT_VOLUME_STEP: f64 = 5.0;
 /// answers can't grow the list without end; room for every level of a fast
 /// drag sent before its first answer arrives.
 const MAX_UNANSWERED: usize = 256;
+
+/// Two levels closer than this are one: only the arithmetic differs.
+const SAME_LEVEL: f64 = 1e-9;
 
 /// Discovery answers handled per UI tick, so a flood of mDNS answers
 /// cannot stall the UI thread; the rest wait for the next tick (C106).
@@ -1145,15 +1148,7 @@ impl CastSpeakers {
             enabled: self.enabled == Some(id),
             volume: (level.unwrap_or(1.0) * 100.0).max(0.0),
             device_level: fixed
-                .or_else(|| {
-                    self.held
-                        .filter(|(held, _)| *held == id)
-                        .map(|(_, level)| level)
-                })
-                .or_else(|| {
-                    self.own_of(id)
-                        .map(|own| device_level(self.zone_of(id), own))
-                })
+                .or_else(|| self.level_of(id))
                 .or_else(|| reported.map(|volume| volume.level))
                 .map_or(100.0, |level| (level * 100.0).clamp(0.0, 100.0)),
             volume_known: level.is_some(),
@@ -1594,6 +1589,14 @@ impl CastSpeakers {
     /// the rest being in no zone: a change reaches the device in a session
     /// at once (C104).
     pub fn set_zones(&mut self, zones: BTreeMap<String, f64>) {
+        self.set_levels(zones, &BTreeMap::new());
+    }
+
+    /// [`CastSpeakers::set_zones`], with the own volumes in `own`, as
+    /// [`CastSpeakers::set_volume`] takes them, set in the same step: the
+    /// device in a session is sent its final level only, and nothing when
+    /// that is the level it has (S521).
+    pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<DeviceId, f64> = zones
             .into_iter()
             .filter(|(_, zone)| zone.is_finite())
@@ -1602,17 +1605,63 @@ impl CastSpeakers {
             .collect();
         let live = self.attempt.map(|attempt| attempt.device);
         let before = live.map(|device| self.zone_of(device));
+        let had = live.and_then(|device| self.level_of(device));
         if let Some((device, _)) = self.held
             && zones.get(&device) != self.zones.get(&device)
         {
             self.held = None;
         }
         self.zones = zones;
-        if let Some(device) = live
+        let mut given = false;
+        for (id, position) in own {
+            if let Some(device) = self.playing_device(id) {
+                given = true;
+                let own = (position / 100.0).max(0.0);
+                let level = device_level(self.zone_of(device), own);
+                if had.is_some_and(|had| (had - level).abs() < SAME_LEVEL) {
+                    self.keep_level(device, own);
+                    continue;
+                }
+            }
+            self.set_volume(id, *position);
+        }
+        if !given
+            && let Some(device) = live
             && before != Some(self.zone_of(device))
             && let Some(own) = self.own_of(device)
         {
             self.send_level(device, own);
+        }
+    }
+
+    /// `own` is the own level behind the level the device already has, or
+    /// was sent and hasn't answered yet.
+    fn keep_level(&mut self, device: DeviceId, own: f64) {
+        self.held = None;
+        match self.requested.as_mut() {
+            Some((requested, kept)) if *requested == device => *kept = own,
+            _ => {
+                self.levels.insert(device, own);
+            }
+        }
+    }
+
+    /// The level `id` is heard at through its zone at `zone`, both 0 to 100
+    /// (S521); `None` while its own level isn't known.
+    pub fn level_heard(&self, id: &str, zone: f64) -> Option<f64> {
+        let device = DeviceId::parse(id)?;
+        match self.held {
+            Some((held, level)) if held == device => Some(level * 100.0),
+            _ => Some(volume::device_level(self.own_of(device)? * 100.0, zone)),
+        }
+    }
+
+    /// Zone × own, or the level set on the device while its zone is at 0
+    /// (S415).
+    fn level_of(&self, device: DeviceId) -> Option<f64> {
+        match self.held {
+            Some((held, level)) if held == device => Some(level),
+            _ => Some(device_level(self.zone_of(device), self.own_of(device)?)),
         }
     }
 

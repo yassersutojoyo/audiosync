@@ -2131,6 +2131,15 @@ bool asc_airplay_set_silenced(AscAirPlay *airplay, const char *id, bool silenced
 bool asc_airplay_set_zone_volume(AscAirPlay *airplay, const char *id, double zone);
 
 /*
+ * Sets the zone position of speaker `id`, as asc_airplay_set_zone_volume
+ * does, and its own position in the same step: live, it gets one level, the
+ * final one, and none when it has that level already. Returns false,
+ * changing nothing, when the handle or id is NULL or a value isn't finite.
+ */
+bool asc_airplay_set_zone_and_own_volume(AscAirPlay *airplay, const char *id, double zone,
+                                         double own_position);
+
+/*
  * Asks every speaker added for its own volume, which someone may have changed
  * on the speaker itself; a stereo pair or home theater group asks its leader.
  * Only playing sessions answer. A level that moves a slider comes as

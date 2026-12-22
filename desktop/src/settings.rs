@@ -1488,6 +1488,31 @@ impl Settings {
         }
     }
 
+    /// The presets with the own volumes above 100 of speakers that left their
+    /// zone before S521 read as they played: see [`Preset::read_left_zones`].
+    pub fn with_left_zones_read(mut self) -> Settings {
+        let zones = self.stored_zones();
+        for saved in &mut self.speaker_presets {
+            let mut preset = saved.preset();
+            preset.read_left_zones(&zones);
+            *saved = SavedPreset {
+                reference_member: saved.reference_member,
+                ..SavedPreset::from(preset)
+            };
+        }
+        self
+    }
+
+    fn stored_zones(&self) -> Zones {
+        Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
+            id: zone.id.clone(),
+            name: zone.name.clone(),
+            members: zone.members.clone(),
+            volume: zone.volume,
+            member_names: zone.member_names.clone(),
+        }))
+    }
+
     /// The one-time move of the groups to zones (spec S248): without the
     /// mark, the zones become the groups' ([`zones::zones_from_groups`]) and
     /// the mark is set; the groups stay. With it, nothing changes.
@@ -1529,13 +1554,7 @@ impl Settings {
                 members: &group.members,
             })
             .collect();
-        let current = Zones::from_stored(self.speaker_zones.iter().map(|zone| Zone {
-            id: zone.id.clone(),
-            name: zone.name.clone(),
-            members: zone.members.clone(),
-            volume: zone.volume,
-            member_names: zone.member_names.clone(),
-        }));
+        let current = self.stored_zones();
         let volume = |key: &str| {
             match SpeakerKey::parse(key)? {
                 SpeakerKey::Local(endpoint_id) => self.outputs.get(&endpoint_id),

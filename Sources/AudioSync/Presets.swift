@@ -111,6 +111,32 @@ struct SpeakerPreset: Codable, Equatable {
         }
         return out
     }
+
+    /// Speaker `key` left zone `zone`: with that zone's volume stored here,
+    /// its own volume takes it in, so a recall plays it as loud as before (S521).
+    func leavingZone(_ key: String, _ zone: String) -> SpeakerPreset {
+        guard let stored = zones.first(where: { $0.id == zone })?.volume else { return self }
+        var out = self
+        for index in out.members.indices where out.members[index].key == key {
+            out.members[index].volume = out.members[index].volume.map { SpeakerZone.ownHeard(key, own: $0, zone: stored) }
+        }
+        return out
+    }
+
+    /// A preset from before S521 may hold an own volume above 100 for a
+    /// speaker that left its zone since. Which zone that was isn't stored, so
+    /// the lowest volume of those stored counts, never louder than it played.
+    func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
+        guard let lowest = zones.map(\.volume).min() else { return self }
+        let ids = Set(zones.map(\.id))
+        var out = self
+        for (index, member) in members.enumerated() {
+            guard let own = member.volume, own > 100,
+                  !now.contains(where: { ids.contains($0.id) && $0.members.contains(member.key) }) else { continue }
+            out.members[index].volume = asc_airplay_device_level(own, lowest)
+        }
+        return out
+    }
 }
 
 // Read value by value, so one that can't be read is dropped or falls back on its own (S251).
