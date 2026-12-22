@@ -6760,6 +6760,19 @@ do {
         check(list.items.map(\.subject) == [Notice.airplayPtp, Notice.airplaySender, tv],
               "EC5 source: picking the playing source again leaves the AirPlay pairing and sender notices")
     }
+    do {
+        let t = UIStrings()
+        let done = { (start: String) -> [String] in
+            var list = NoticeList()
+            list.post("Kitchen disconnected", subject: SpeakerKey.make(id: "kitchen", airplay: true))
+            list.post(start, subject: Notice.start)
+            return Notice.startDone(in: list, t)
+        }
+        check(done("Mic isn't connected") == [Notice.start],
+              "EC5 source: picking another source clears the notice of why the old one couldn't start")
+        check(done(t.chooseSpeakerBeforeStart).isEmpty && done(t.engineSetupFailed).isEmpty,
+              "EC5 source: picking another source keeps the notice that no speaker is on or that the engine couldn't be set up")
+    }
 
     // EC5: a switch while streaming keeps the speakers connected (S141, S14).
     let toMusic = CaptureSwitch.Change.source(from: .system, to: music)
@@ -12280,6 +12293,12 @@ do {
             && generic.hasPrefix("USB DAC couldn't start, so it's off.")
             && strings.outputCouldNotStart(names: ["USB DAC", "Den"]).contains("so they're off"),
           "S36 start failure: the text names the capture rate, the 192 kHz limit and Audio MIDI Setup", rateText)
+    let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
+    // covers: S69, S222
+    check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
+            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
+          "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
+          generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])
     check(threeFailed.hasPrefix("Kitchen, Den and Office couldn't start, so they're off."),
           "S36 start failure: the alert lists the speakers as the rest of the app does", threeFailed)
@@ -15018,6 +15037,18 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
+    let castStoppedLabel = Notice.castStopped(speaker: "Kitchen", t).dismissLabel(t)
+    // covers: S153, S401
+    check(castStoppedLabel == "Dismiss: Google Cast stopped",
+          "cast: the sender's notice has a name for its close button, as Windows titles it", castStoppedLabel)
+    var unproven = NoticeList()
+    unproven.post(t.castProblem(.busy, name: "Kitchen"), subject: Notice.cast(kitchen))
+    unproven.post(t.castProblem(.unauthenticated, name: "Den"), subject: Notice.castUnauthenticated(den))
+    // covers: C131
+    check(Notice.castWarningsDone(in: unproven, on: den).isEmpty
+            && Notice.castWarningsDone(in: unproven, on: nil) == [Notice.castUnauthenticated(den)]
+            && Notice.castWarningsDone(in: unproven, on: kitchen) == [Notice.castUnauthenticated(den)],
+          "cast: the warning that a speaker didn't prove it's genuine goes once that speaker isn't on, and only that notice")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")

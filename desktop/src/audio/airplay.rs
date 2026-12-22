@@ -1939,6 +1939,12 @@ impl AirPlaySpeakers {
     /// Brings every speaker's standby hint up to date at `now` and logs one
     /// that shows (P262 to P264). Returns whether a hint came or went.
     pub(super) fn update_standby(&mut self, now: Instant) -> bool {
+        // A stopped sender's silence is its own, not a receiver's (S222).
+        if self.stopped {
+            let shown = self.standby.values().any(Standby::hint);
+            self.standby.clear();
+            return shown;
+        }
         let at = self.standby_seconds(now);
         let ids: BTreeSet<String> = self
             .settings
@@ -9086,6 +9092,37 @@ pub mod tests {
         fake.appear(den);
         fake.state(den, SpeakerState::Playing);
         airplay.poll();
+    }
+
+    // A sender that stopped reports nothing, so its silence isn't the
+    // receiver's: the notice with Retry says what is wrong.
+    // covers: P262, S222
+    #[test]
+    fn a_stopped_sender_never_makes_a_denon_receiver_read_as_asleep() {
+        let fake = FakeAirPlay::new();
+        let den = denon_receiver();
+        let (mut airplay, id) = denon_playing(&fake, &den);
+        fake.stop_running();
+        let stopped = Instant::now();
+        airplay.poll();
+        airplay.update_standby(stopped + Duration::from_secs(40));
+        assert!(!hint(&airplay, &id), "{:?}", airplay.speakers());
+    }
+
+    // As on the Mac, which starts a new sender from the stored marks alone.
+    // covers: P263, S222
+    #[test]
+    fn a_standby_hint_goes_once_the_sender_stops() {
+        let fake = FakeAirPlay::new();
+        let den = denon_receiver();
+        let (mut airplay, id) = denon_playing(&fake, &den);
+        let slept = Instant::now();
+        goodbye(&fake, &mut airplay, &den);
+        airplay.update_standby(slept + Duration::from_secs(40));
+        assert!(hint(&airplay, &id));
+        fake.stop_running();
+        airplay.poll();
+        assert!(!hint(&airplay, &id), "{:?}", airplay.speakers());
     }
 
     // The host's side of the fake television cells N1 to N8 (P265), the

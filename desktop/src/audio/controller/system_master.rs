@@ -1516,12 +1516,6 @@ impl<D: Driver> Controller<D> {
         {
             stored.silent = false;
         }
-        if !master.muted
-            && master.level.position > 0.0
-            && matches!(state.notice, Some(MasterNotice::Muted | MasterNotice::Zero))
-        {
-            state.notice = None;
-        }
         if live.heard.streaming {
             let output = live.heard.output.clone();
             let gains = Master {
@@ -1534,6 +1528,15 @@ impl<D: Driver> Controller<D> {
             self.policy
                 .set_driven(Some((output, position(gains.default_output))));
             self.set_others_master(position(gains.others));
+        }
+        let silence = self.system_master_view().silence;
+        let gone = match self.system_master.notice {
+            Some(MasterNotice::Muted) => silence != MasterSilence::Muted,
+            Some(MasterNotice::Zero) => silence != MasterSilence::Zero,
+            _ => false,
+        };
+        if gone {
+            self.system_master.notice = None;
         }
         self.tell_master();
     }

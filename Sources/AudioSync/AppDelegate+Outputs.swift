@@ -393,6 +393,7 @@ extension AppDelegate {
             microphoneRequest.repicked(source: source, pair: currentInputPair)
             return
         }
+        clearNotices(Notice.startDone(in: appModel.notices, text))
         microphoneRequest.supersedeSwitch()   // a switch still waiting on the prompt is out of date
         let old = audioSource
         lastMix = LastMix.kept(lastMix, leaving: old, for: source)
