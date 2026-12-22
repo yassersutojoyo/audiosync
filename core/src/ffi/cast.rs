@@ -45,8 +45,8 @@ use audiosync_cast::device_keys::DeviceKeyBook;
 use audiosync_cast::discovery::mdns::MdnsBrowser;
 use audiosync_cast::discovery::reach::Reachability;
 use audiosync_cast::discovery::{
-    Announcements, BrowseEvent, DEVICE_PORT, DeviceId, DeviceKey, DeviceKind, DeviceList,
-    ListEvent, ProductKind,
+    Announcements, BrowseEvent, DEVICE_PORT, DeviceId, DeviceKey, DeviceList, ListEvent,
+    ProductKind,
 };
 use audiosync_cast::error::{ConnectError, LaunchError};
 use audiosync_cast::group::{GroupMember, GroupRecords};
@@ -256,7 +256,7 @@ pub struct AscCastDevice {
     /// host moves what it kept for it (C18); "" otherwise.
     pub former: *const c_char,
     /// `PRODUCT_*`: its kind (C138, C139); `PRODUCT_UNKNOWN` for a gone
-    /// device or an address no browse found.
+    /// device or a single one's address no browse found.
     pub product: i32,
 }
 
@@ -266,8 +266,8 @@ pub struct AscCastDevice {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AscCastMember {
-    /// The listed device it is, as [`AscCastDevice::id`] names it; "" when
-    /// no discovered device matches, and the host shows the name alone.
+    /// Its `deviceId`, written as [`AscCastDevice::id`] is, whether or not a
+    /// browse has listed the device; "" when it doesn't read as a UUID.
     pub id: *const c_char,
     /// The name the group gives it; "" when none.
     pub name: *const c_char,
@@ -774,9 +774,9 @@ impl AscCast {
                     .clone()
                     .unwrap_or_else(|| device_text(&device.instance));
                 change.model = device.model.clone().unwrap_or_default();
-                if device.kind == DeviceKind::Group {
-                    change.flags |= CAST_FLAG_GROUP;
-                }
+            }
+            if entry.is_group() {
+                change.flags |= CAST_FLAG_GROUP;
             }
             if !entry.online {
                 change.flags |= CAST_FLAG_OFFLINE;
@@ -815,6 +815,9 @@ impl AscCast {
             let Some(records) = attempt.group.as_ref().or(attempt.records.as_ref()) else {
                 continue;
             };
+            if let Some(reached) = records.get().reached {
+                self.list.remember_address(attempt.key, reached);
+            }
             if let Some(entry) = self.list.get(attempt.key) {
                 records.set_group(entry.addresses.clone());
             }
@@ -2111,8 +2114,8 @@ pub unsafe extern "C" fn asc_cast_member_count(cast: *mut AscCast) -> usize {
 
 /// Writes member `index` of the playing group into `*member` and returns
 /// true; false, leaving it as it was, for an index past the count or a null
-/// pointer or handle. A member matches the listed single device whose `id`
-/// equals its `deviceId` read as a UUID (C95).
+/// pointer or handle. The host matches a member to the listed single device
+/// of its `id` whenever it reads the list, as a browse may list it later (C95).
 ///
 /// # Safety
 ///
@@ -2131,11 +2134,7 @@ pub unsafe extern "C" fn asc_cast_member(
     let found = unsafe {
         live(cast, None, |cast| {
             let found = cast.members.get(index)?;
-            let id = cast
-                .list
-                .member(found)
-                .map(|entry| device_id_text(entry.key))
-                .unwrap_or_default();
+            let id = found.id.map(|id| id.to_string()).unwrap_or_default();
             let name = found.name.clone().unwrap_or_default();
             cast.member_strings = [c_string(&id), c_string(&name)];
             Some(AscCastMember {
@@ -3294,6 +3293,41 @@ mod tests {
         destroy(handle);
     }
 
+    // CAST_SPEC: C95
+    #[test]
+    fn a_member_no_browse_has_listed_yet_crosses_with_its_device_id() {
+        let handle = create();
+        let group = "fedcba9876543210fedcba9876543210";
+        let downstairs = record(group, "Downstairs", 32_000, Ipv4Addr::new(192, 0, 2, 6));
+        browse(handle, vec![BrowseEvent::Resolved(downstairs)], false);
+        devices(handle);
+        let (attempt, _) = start(handle, group);
+        assert!(attempt > 0);
+        inside(handle).take_in(HostEvent::Session {
+            attempt: AttemptId(attempt - 1),
+            device: DeviceId::parse(group).unwrap(),
+            event: SessionEvent::Members(vec![GroupMember {
+                device_id: KITCHEN.to_owned(),
+                id: DeviceId::parse(KITCHEN),
+                name: Some("Kitchen speaker".to_owned()),
+            }]),
+        });
+        let mut found = AscCastMember {
+            id: ptr::null(),
+            name: ptr::null(),
+        };
+        // SAFETY: a live handle and a writable member.
+        assert!(unsafe { asc_cast_member(handle, 0, &mut found) });
+        assert_eq!(
+            (text(found.id), text(found.name)),
+            (KITCHEN.to_owned(), "Kitchen speaker".to_owned()),
+            "the host matches it once a browse lists the device"
+        );
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
+        destroy(handle);
+    }
+
     // CAST_SPEC: C111
     #[test]
     fn a_single_devices_session_follows_its_latest_address() {
@@ -3388,7 +3422,14 @@ mod tests {
             devices(handle),
             [
                 manual(CAST_APPEARED, "manual:192.0.2.5:8009", offline),
-                manual(CAST_APPEARED, "manual:[fe80::1]:8010", offline),
+                Change {
+                    product: PRODUCT_SPEAKER,
+                    ..manual(
+                        CAST_APPEARED,
+                        "manual:[fe80::1]:8010",
+                        offline | CAST_FLAG_GROUP,
+                    )
+                },
             ]
         );
         let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
@@ -3401,6 +3442,59 @@ mod tests {
             (CAST_APPEARED, KITCHEN)
         );
         assert_eq!(seen[1].former, "manual:192.0.2.5:8009", "what it was");
+        destroy(handle);
+    }
+
+    // CAST_SPEC: C14, C18, C90, C94
+    #[test]
+    fn a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it() {
+        const GROUP: &str = "fedcba9876543210fedcba9876543210";
+        let handle = create();
+        let typed = add(handle, "192.0.2.6:32000");
+        let (attempt, _) = start(handle, &typed);
+        assert!(attempt > 0);
+        let records = inside(handle).attempts[0].group.clone();
+        let records = records.expect("a group's session");
+        let member = GroupMember {
+            device_id: KITCHEN.to_owned(),
+            id: DeviceId::parse(KITCHEN),
+            name: Some("Kitchen speaker".to_owned()),
+        };
+        inside(handle).take_in(HostEvent::Session {
+            attempt: AttemptId(attempt - 1),
+            device: DeviceId::parse(GROUP).unwrap(),
+            event: SessionEvent::Members(vec![member]),
+        });
+        let at = |port, last| {
+            let ip = Ipv4Addr::new(192, 0, 2, last);
+            BrowseEvent::Resolved(record(GROUP, "Downstairs", port, ip))
+        };
+        browse(handle, vec![at(32_000, 6), at(32_010, 7)], false);
+        let seen = devices(handle);
+        let found = seen.iter().find(|change| change.former == typed);
+        assert!(found.is_some_and(|change| change.flags & CAST_FLAG_GROUP != 0));
+        // SAFETY: a live handle.
+        assert_eq!(unsafe { asc_cast_member_count(handle) }, 1);
+        assert_eq!(
+            records.get().group,
+            [SocketAddr::new(IpAddr::from([192, 0, 2, 7]), 32_010)],
+            "the session follows the leader"
+        );
+        let leader = records.get().group[0];
+        records.set_reached(leader);
+        let BrowseEvent::Resolved(ServiceRecord { fullname, .. }) = at(32_010, 7) else {
+            unreachable!();
+        };
+        browse(handle, vec![BrowseEvent::Removed { fullname }], false);
+        devices(handle);
+        let typed = SocketAddr::new(IpAddr::from([192, 0, 2, 6]), 32_000);
+        assert_eq!(
+            records.get().group,
+            [leader, typed],
+            "its records expired: where it last worked, then where typed"
+        );
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
         destroy(handle);
     }
 
