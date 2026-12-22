@@ -5106,6 +5106,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_first_start_after_the_update_folds_once_and_keeps_every_level (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S507, S494 |
 | a_start_with_every_speaker_off_folds_nothing_until_the_first_one_is_switched_on (`desktop/src/audio/controller/system_master_tests.rs`) | S469, S502 |
 | a_default_that_cant_move_plays_on_at_its_own_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S469, S502 |
+| a_default_that_cant_move_gives_the_presets_no_new_row (`desktop/src/audio/controller/system_master_tests.rs`) | S470, S516 |
+| a_fold_on_its_way_goes_on_when_the_user_takes_the_default_back (`desktop/src/audio/controller/system_master_tests.rs`) | S470, S502 |
 | the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_force (`desktop/src/audio/controller/system_master_tests.rs`) | S469, S497 |
 | the_only_output_on_gives_the_default_back_while_it_refuses_and_takes_it_once_it_plays (`desktop/src/audio/controller.rs`) | S469, S331 |
 | a_cast_speaker_that_reconnects_gives_the_default_back_until_it_plays (`desktop/src/audio/controller.rs`) | S469 |

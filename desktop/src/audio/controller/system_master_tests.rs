@@ -417,6 +417,35 @@ fn a_default_that_cant_move_plays_on_at_its_own_volume() {
     }
 }
 
+// covers: S470, S516
+#[test]
+fn a_default_that_cant_move_gives_the_presets_no_new_row() {
+    let mut backend = updated(27.0);
+    let (fake, _store) = with_stand_in(&mut backend);
+    fake.0.borrow_mut().broken = true;
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let folds = backend.take_row_folds();
+    assert!(!folds.is_empty());
+    assert!(folds.iter().all(|fold| fold.own == (60.0, 60.0)));
+}
+
+// covers: S470, S502
+#[test]
+fn a_fold_on_its_way_goes_on_when_the_user_takes_the_default_back() {
+    let mut backend = updated(50.0);
+    let (fake, _store) = with_stand_in(&mut backend);
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert!(backend.policy.settings(SPEAKERS).volume < 60.0);
+    fake.0.borrow_mut().console = Some(SPEAKERS.to_owned());
+    fake.0.borrow_mut().multimedia = Some(SPEAKERS.to_owned());
+    follow_default(&mut backend);
+    all_show(&mut backend);
+    assert!(level(&mut backend, SPEAKERS) < 0.3);
+    near(backend.policy.settings(SPEAKERS).volume, 100.0);
+}
+
 // covers: S507, S500
 #[test]
 fn a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_or_unmute() {
