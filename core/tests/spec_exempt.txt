@@ -245,3 +245,4 @@ S501 host only (Mac, Windows, Linux): the time from a volume change to the first
 S508 Windows host only: a switch of the whole system's mix waits for the first sound of a stream just taken in; the desktop test checks the mix keeps playing until then.
 S509 Windows host only: a call pinned to an output that leaves follows it to the communications output; the desktop tests check it with fakes of the default and per-app seams.
 S511 Linux host only: a call's playback follows its sink out of the PipeWire graph; the desktop graph tests check the sink chosen and the streams pointed again.
+S514 host only (Mac, Linux): a microphone that opens wakes the host's check for calls; the core rule (S485) is unchanged.

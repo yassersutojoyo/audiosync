@@ -979,6 +979,9 @@ struct RoutingState {
     left_out: Vec<u32>,
 }
 
+/// Where apps' own outputs are moved, and where their restore record is kept (S471).
+pub type AppOutput = (Box<dyn AppEndpoints>, Box<dyn AppRecordStore>);
+
 /// The audio backend over a driver. See the module documentation.
 pub struct Controller<D: Driver> {
     driver: D,
@@ -1131,6 +1134,8 @@ pub struct Controller<D: Driver> {
     /// Where one captured app's own output is moved to the silent endpoint,
     /// and where its restore record is kept (S471); `None` where it isn't.
     app_output: Option<(Box<dyn AppEndpoints>, Box<dyn AppRecordStore>)>,
+    /// Probes the per-app interface again after it failed at launch (S486).
+    app_output_retry: Option<Box<dyn FnMut() -> Option<AppOutput> + Send>>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
     /// (S485), on the clock `calls_clock` starts, those that stayed on the
@@ -1381,6 +1386,7 @@ impl<D: Driver> Controller<D> {
             leaves_system_outputs: false,
             system_endpoint: None,
             app_output: None,
+            app_output_retry: None,
             app_redirect: AppRedirect::default(),
             call_listeners: CallListeners::default(),
             calls_clock: Instant::now(),
@@ -1618,6 +1624,12 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.app_output = Some((endpoints, store));
+    }
+
+    /// Has `probe` tried at each poll while S469's switch holds and an app
+    /// listens to a microphone, until it gives the per-app seam (S486).
+    pub fn set_app_output_retry(&mut self, probe: Box<dyn FnMut() -> Option<AppOutput> + Send>) {
+        self.app_output_retry = Some(probe);
     }
 
     /// Calls `keep` on every poll while a restore record of S469 or S471 is
@@ -1961,9 +1973,22 @@ impl<D: Driver> Controller<D> {
     /// alone leaves it out, and puts it back when the core says it rejoins
     /// (S485, S486).
     fn sync_call_listeners(&mut self) {
-        let whole_system = (self.default_switch.switched()
-            || self.default_switch.holds_out_default())
-            && (self.app_output.is_some() || self.driver.targets_streams());
+        if self.app_output.is_none()
+            && self.default_switch.switched()
+            && let Some(probe) = self.app_output_retry.as_mut()
+            && self
+                .driver
+                .listening_pids()
+                .is_ok_and(|pids| !pids.is_empty())
+            && let Some((endpoints, store)) = probe()
+        {
+            self.app_output_retry = None;
+            self.set_app_output(endpoints, store);
+        }
+        // Under S470 nothing is pinned, so no per-app interface is needed.
+        let whole_system = self.default_switch.holds_out_default()
+            || (self.default_switch.switched()
+                && (self.app_output.is_some() || self.driver.targets_streams()));
         let pinned = self
             .app_redirect
             .record()
@@ -6579,6 +6604,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
+        // A microphone that just opened leaves its call out now (S486, S514).
+        self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
@@ -8719,6 +8746,74 @@ mod tests {
         backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
         backend.listen(CALL_PID, true);
         backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // Under S470 nothing is pinned, so leaving the call out of the capture
+    // needs no per-app interface (a failed probe, S486).
+    // covers: S485, S486
+    #[test]
+    fn a_call_is_left_out_without_the_switch_when_the_per_app_interface_is_missing() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // covers: S486
+    #[test]
+    fn a_failed_per_app_probe_is_tried_again_while_a_call_listens() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        with_switch(&mut backend);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(CALL_PID, "call.exe")];
+        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+            &calls, &known,
+        ))));
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        })));
+        let (seam, seam_store) = (apps.clone(), store);
+        let mut probes = 0;
+        backend.set_app_output_retry(Box::new(move || {
+            probes += 1;
+            (probes > 1)
+                .then(|| -> AppOutput { (Box::new(seam.clone()), Box::new(seam_store.clone())) })
+        }));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(call_output(&apps), "");
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
+        backend.stop();
+    }
+
+    // covers: S486, S514
+    #[test]
+    fn a_call_is_left_out_at_the_notice_of_a_new_session_not_at_the_next_poll() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.listen(CALL_PID, true);
+        backend.open_session(CALL_PID, switch_fakes::CABLE);
+        backend.follow_new_sessions();
         assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         backend.stop();
     }

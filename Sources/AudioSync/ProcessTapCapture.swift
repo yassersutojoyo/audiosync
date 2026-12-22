@@ -209,6 +209,8 @@ final class SourceCapture {
     private var callWatch: CallListenerWatch?
     /// Polls `callWatch` while it is set.
     private var callPoll: DispatchSourceTimer?
+    /// Wakes `pollCalls` when a process starts or stops reading an input (S514).
+    private var callInputListeners = Listeners()
 
     init() {}
 
@@ -284,6 +286,7 @@ final class SourceCapture {
         callPoll?.cancel()
         callPoll = nil
         callWatch = nil
+        callInputListeners.removeAll()
         closeCapture()
         if let sink {
             DebugTrace.log("[AudioSync] capture stopped: \(sink.callbacks.load(ordering: .relaxed)) callbacks, "
@@ -549,6 +552,26 @@ final class SourceCapture {
         }
         timer.resume()
         callPoll = timer
+        sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
+            [weak self] in
+            guard let self, self.isCurrent(mark) else { return }
+            self.watchCallInputs(mark)
+            self.pollCalls()
+        }
+        watchCallInputs(mark)
+    }
+
+    /// Listens to every audio process's running-input flag, so a microphone
+    /// that opens leaves its call out at once, not at the next poll (S514).
+    private func watchCallInputs(_ mark: UInt64) {
+        guard let own = AudioProcesses.processObject(for: getpid()) else { return }
+        callInputListeners.removeAll()
+        for object in CallListenerWatch.inputsToWatch(listed: AudioProcesses.processObjects(), own: own) {
+            callInputListeners.add(object, kAudioProcessPropertyIsRunningInput) { [weak self] in
+                guard let self, self.isCurrent(mark) else { return }
+                self.pollCalls()
+            }
+        }
     }
 
     /// Feeds the apps listening now to the core's rule and changes the tap
