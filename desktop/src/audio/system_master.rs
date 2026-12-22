@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use audiosync_core::policy::system_volume::{Arrival, Level, MasterModel, Offset, SavedMaster};
+use audiosync_core::policy::system_volume::{MasterModel, Offset, SavedMaster};
 use serde::{Deserialize, Serialize};
 
 /// What the settings file keeps (S506). A file from before the update has
@@ -88,28 +88,8 @@ impl StoredMaster {
     }
 }
 
-/// An output's fold (S502), for its rows in the presets (S516).
-#[derive(Clone, Debug, PartialEq)]
-pub struct RowFold {
-    pub output: String,
-    pub arrival: Arrival,
-    pub read_back: Option<Level>,
-}
-
-impl RowFold {
-    pub fn row(&self, row: f64) -> f64 {
-        self.arrival.preset_row(row, self.read_back)
-    }
-
-    /// Whether this is `last` again, with the level a device showed later.
-    pub fn repeats(&self, last: &RowFold) -> bool {
-        self.output == last.output && self.arrival == last.arrival
-    }
-}
-
-/// Writes the master, the default output's row and its fold to the settings
-/// file.
-pub type FoldSaver = Box<dyn FnMut(&StoredMaster, f64, &RowFold) -> Result<(), String> + Send>;
+/// Writes the master and the default output's row to the settings file.
+pub type FoldSaver = Box<dyn FnMut(&StoredMaster, f64) -> Result<(), String> + Send>;
 
 /// Why speakers are silent at the master's doing, the first that applies.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

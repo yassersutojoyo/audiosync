@@ -5,12 +5,10 @@ use audiosync_core::policy::system_volume::{
     LATE_WRITE, Level, Master, MasterModel, Offset, master_for_gain, position_db,
 };
 use audiosync_core::volume::gain_for_position;
-use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use crate::audio::backend::{AudioBackend, BackendError, OutputKind, SourceId};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
-use crate::audio::local_volume::LocalVolumes;
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::outputs::{DeviceTraits, form_factor};
 use crate::audio::system_master::{MasterNotice, MasterSilence, StoredMaster};
@@ -267,44 +265,6 @@ fn the_first_start_after_the_update_folds_once_and_keeps_every_level() {
         near(gain_db(&backend, DESK), row_db(60.0, old));
         assert_eq!(backend.master_view().notice, None);
     }
-}
-
-// covers: S502, S515
-#[test]
-fn the_fold_counts_row_60_of_a_default_output_that_played_before_the_update_and_is_off() {
-    let mut backend = MockBackend::empty();
-    backend.set_stored_master(None);
-    backend.set_master_volume(27.0);
-    // An output that is off at row 60 has no entry in the settings file, but
-    // the level it had while it played is there.
-    let played = BTreeMap::from([(SPEAKERS.to_owned(), 0.7)]);
-    backend.set_local_volumes(LocalVolumes {
-        remembered: played.clone(),
-        left: played,
-        ..LocalVolumes::default()
-    });
-    backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
-    backend.connect_output(DESK, "Desk");
-    backend.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
-    backend.read_decibels(false);
-    backend.set_default_output(SPEAKERS);
-    backend.set_output_level(SPEAKERS, 0.7);
-    backend.set_output_level(CABLE, 0.33);
-    backend.set_output_enabled(DESK, true).unwrap();
-    backend.list_outputs().unwrap();
-    let _fakes = with_stand_in(&mut backend);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(gain_db(&backend, DESK), row_db(60.0, position_db(27.0)));
-
-    backend.set_output_enabled(SPEAKERS, true).unwrap();
-    backend.poll();
-    let before = position_db(70.0) + position_db(27.0) + position_db(60.0);
-    let now = position_db(level(&mut backend, SPEAKERS) * 100.0) + gain_db(&backend, SPEAKERS);
-    assert!(
-        now <= before + 0.01 && now > before - 0.76,
-        "{now} dB, {before} dB before the update"
-    );
 }
 
 // covers: S507, S500
@@ -877,7 +837,7 @@ type Disk = Arc<Mutex<Option<(StoredMaster, f64)>>>;
 fn save_folds_on(backend: &mut MockBackend) -> Disk {
     let disk = Disk::default();
     let saved = disk.clone();
-    backend.set_fold_saver(Box::new(move |master, row, _| {
+    backend.set_fold_saver(Box::new(move |master, row| {
         *saved.lock().unwrap() = Some((master.clone(), row));
         Ok(())
     }));

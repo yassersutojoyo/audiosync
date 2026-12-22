@@ -54,9 +54,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// What `systemMaster` starts with; a fresh install says so until it has streamed.
     let masterMemoryAtLaunch: MasterMemory
     var metSpeakers: MetSpeakers {
-        didSet {
-            if metSpeakers != oldValue, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
-        }
+        didSet { if metSpeakers != oldValue { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) } }
     }
     /// The outputs saved as on, so they were heard through AudioSync before this launch.
     let localOnAtLaunch: Set<String>
@@ -204,7 +202,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var presets: [SpeakerPreset] {
         didSet { if presets != oldValue { store.save(presets: presets) } }
     }
-    var presetFolds = PresetFolds()
     /// What the preset notice says, so it follows its preset and members (S262, S265).
     var presetNotice: PresetNotice.Cause?
     /// The preset last recalled or saved, until `PresetInUse` lets it go.
@@ -402,7 +399,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
         masterMemoryAtLaunch = masterMemory
         let metBefore = store.metSpeakers
-        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall)
+        var known = saved.autoConnect.union(saved.speakerNames.custom.keys)
+        for id in saved.enabledAirPlay { known.insert(SpeakerKey.make(id: id, airplay: true)) }
+        for uid in saved.enabledLocal.union(store.seenLocalOutputs ?? []) { known.insert(SpeakerKey.make(id: uid, airplay: false)) }
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall, known: known)
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
@@ -413,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         groups = saved.groups
         zones = saved.zones
         zonesNoticeDue = saved.zonesNoticeDue
-        presets = saved.foldedPresets
+        presets = saved.presets
         presetsListOpen = saved.presetsListOpen
         autoConnect = saved.autoConnect
         speakerNames = saved.speakerNames.castKeysMoved()
@@ -428,11 +428,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         releaseWhenQuiet = saved.releaseWhenQuiet
         releaseMinutes = saved.releaseMinutes
         super.init()
-        // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
+        // didSet doesn't run in init, so the moved Cast names are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
-        if presets != saved.presets { store.save(presets: presets) }
         if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
-        if metBefore == nil, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
+        if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
     }

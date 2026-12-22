@@ -737,34 +737,3 @@ fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     let lost = gain_master(MasterModel::StandInGain, f64::NAN);
     assert_eq!(lost.gains(), MasterGains::default());
 }
-
-// covers: S516
-#[test]
-fn a_presets_row_of_the_folded_output_sounds_as_it_did_when_saved() {
-    let arrival = update(50.0, -10.0, Some(80.0));
-    let Some(Lower::To(target)) = arrival.lower() else {
-        panic!("it is lowered");
-    };
-    let read_back = at(driver_rounds(target));
-    let settled = arrival.settle(Some(read_back)).unwrap();
-    assert_eq!(
-        arrival.preset_row(80.0, Some(read_back)),
-        settled.row.unwrap()
-    );
-    for row in [5.0, 30.0, 60.0] {
-        let before = -10.0 + position_db(50.0) + position_db(row);
-        let now = read_back.db + position_db(arrival.preset_row(row, Some(read_back)));
-        assert!(
-            now <= before + 1e-6 && now > before - 2.0,
-            "{row}: {now} {before}"
-        );
-    }
-    assert_eq!(arrival.preset_row(0.0, Some(read_back)), 0.0);
-    let silent = update(0.0, -10.0, Some(80.0));
-    assert_eq!(silent.preset_row(0.0, None), 0.0, "a refused write too");
-    let folded = Arrival {
-        folded: true,
-        ..arrival
-    };
-    assert_eq!(folded.preset_row(30.0, None), 30.0);
-}

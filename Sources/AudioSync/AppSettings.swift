@@ -128,9 +128,8 @@ struct AppSettings: Equatable {
         /// True once a first install's device list was seen, whether or not
         /// it switched This Mac on (`SettingsStore.speakerOnAtInstall`).
         static let speakerOnAtInstall = "thisMacOnAtInstall"
-        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys; missing for good on
-        /// an updated install. Unreleased builds wrote "metSpeakerKeys" there too, so that name isn't read.
-        static let metSpeakers = "metSpeakerKeysSinceInstall"
+        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys.
+        static let metSpeakers = "metSpeakerKeys"
         /// Every local output UID listed so far, for the Bluetooth seed's
         /// first listing (S455); missing until a build with the seed lists one.
         static let seenLocalOutputs = "seenLocalOutputUIDs"
@@ -225,13 +224,6 @@ struct AppSettings: Equatable {
     var airPlayDelay = AirPlayDelay()
     /// The migration to offsets ran (S179).
     var localDelaysMigrated = false
-
-    /// The presets, folded once at the first start after the update (S516): their master goes in the
-    /// same write.
-    var foldedPresets: [SpeakerPreset] {
-        guard masterMemory == nil else { return presets }
-        return presets.map { $0.foldingMaster(at: master, zones: zones) }
-    }
 
     /// The settings a launch starts from. `holdingSpeakersOff` (a debug launch
     /// without auto-connect, `LaunchAutoConnect`) leaves every speaker off,

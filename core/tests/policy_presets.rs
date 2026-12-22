@@ -3,8 +3,8 @@
 
 use audiosync_core::policy::presets::{
     LeftOff, Preset, PresetMember, PresetZone, RecallAction, RecallMember, RecallOther, RecallStep,
-    Saved, Scene, SpeakerNow, current, folded_row, from_stored, migrate, new_preset_name,
-    presets_from_groups, recall_master, recall_plan, recall_zone_volumes, renamed_preset,
+    Saved, Scene, SpeakerNow, current, from_stored, migrate, new_preset_name, presets_from_groups,
+    recall_master, recall_plan, recall_zone_volumes, renamed_preset,
 };
 use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{MemberKind, SavedGroup, Zone, Zones};
@@ -707,62 +707,4 @@ fn a_preset_never_stores_sets_or_compares_the_system_volume() {
     let kept = saved(InAppMaster).sanitized();
     assert_eq!(kept.master, Some(80.0), "it stays in the file");
     assert_eq!(saved(SystemVolume).sanitized().master, None);
-}
-
-/// A preset saved at master `saved_at`: the desk and the kitchen in zone z1
-/// at 50, the study and a Cast speaker alone.
-fn old_preset(saved_at: f64) -> Preset {
-    let member = |key: &str, volume| PresetMember {
-        key: key.to_owned(),
-        volume,
-    };
-    Preset {
-        id: "p".to_owned(),
-        name: "P".to_owned(),
-        members: vec![
-            member("lc:desk", Some(40.0)),
-            member("ap:kitchen", Some(160.0)),
-            member("ap:study", Some(80.0)),
-            member("cc:bar", None),
-        ],
-        zones: vec![PresetZone {
-            id: "z1".to_owned(),
-            volume: 50.0,
-        }],
-        master: Some(saved_at),
-        gains_db: GAINS,
-    }
-}
-
-// covers: S516
-#[test]
-fn an_old_preset_gives_up_what_its_master_was_below_the_last_one() {
-    // 200 log10(50 / 25) steps of the device level.
-    let cut = 60.206;
-    let folded = |saved_at, old_master| {
-        let mut preset = old_preset(saved_at);
-        preset.fold_master(old_master, &zones());
-        assert_eq!(preset.master, None);
-        let again = preset.clone();
-        preset.fold_master(1.0, &zones());
-        assert_eq!(preset, again, "only once");
-        let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
-        assert_eq!(rows[3], None);
-        [rows[0], rows[1], rows[2]].map(Option::unwrap)
-    };
-    let near = |rows: [f64; 3], wanted: [f64; 3]| {
-        let mut pairs = rows.iter().zip(wanted);
-        assert!(pairs.all(|(a, b)| (a - b).abs() < 0.01), "{rows:?}");
-    };
-    let same = [40.0, 160.0, 80.0];
-    assert_eq!(folded(50.0, 50.0), same);
-    assert_eq!(folded(100.0, 50.0), same, "never raised");
-    // Level 80 in a zone at 50 is an own volume of 160.
-    let below = [20.0, (80.0 - cut) * 2.0, 80.0 - cut];
-    near(folded(25.0, 50.0), below);
-    near(folded(50.0, 0.0), below);
-    assert_eq!(folded(0.0, 50.0), [0.0; 3]);
-    assert_eq!(folded(0.0, 0.0), [0.0; 3]);
-    assert_eq!(folded(100.0, 0.0), same);
-    assert_eq!(folded_row(true, 60.0, 100.0, 25.0, 50.0), 0.0, "never 1");
 }

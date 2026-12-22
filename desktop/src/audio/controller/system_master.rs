@@ -14,7 +14,7 @@ use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
 use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
 use crate::audio::system_master::{
-    FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
+    FoldSaver, MasterNotice, MasterSilence, MasterView, StoredMaster, UnmuteLevels,
 };
 use std::time::{Duration, Instant};
 
@@ -150,8 +150,6 @@ pub(super) struct SystemMaster {
     /// Keeps a fold on disk at once, so an app killed before the next save
     /// doesn't fold again (S502).
     pub(super) fold_saver: Option<FoldSaver>,
-    /// The folds the presets haven't taken yet (S516).
-    pub(super) row_folds: Vec<RowFold>,
 }
 
 impl Default for SystemMaster {
@@ -173,7 +171,6 @@ impl Default for SystemMaster {
             before_swap: None,
             port_swapped: None,
             fold_saver: None,
-            row_folds: Vec::new(),
         }
     }
 }
@@ -617,10 +614,7 @@ impl<D: Driver> Controller<D> {
 
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        // One that was off at row 60 at launch has no settings, but its level is remembered.
-        let played = self.local_volumes.stored.remembered.contains_key(id);
-        let heard = played || self.policy.has_settings(id);
-        if !heard || self.held_out().iter().any(|held| held == id) {
+        if !self.policy.has_settings(id) || self.held_out().iter().any(|held| held == id) {
             return None;
         }
         let chosen = self.policy.enabled_ids();
@@ -676,7 +670,7 @@ impl<D: Driver> Controller<D> {
         self.local_volumes.master_takes(output);
         if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
             self.fold_written(output, arrival, lower, lowered);
-            self.save_fold(output, &arrival, lowered);
+            self.save_fold(output, &arrival);
         }
         Ok(Live {
             heard: heard.clone(),
@@ -730,7 +724,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The write is on its way, so what is saved counts it as through (S502).
-    fn save_fold(&mut self, output: &str, arrival: &Arrival, lowered: Level) {
+    fn save_fold(&mut self, output: &str, arrival: &Arrival) {
         let Some(mut stored) = self.system_master.stored() else {
             return;
         };
@@ -747,12 +741,7 @@ impl<D: Driver> Controller<D> {
         let Some(saver) = &mut self.system_master.fold_saver else {
             return;
         };
-        let fold = RowFold {
-            output: output.to_owned(),
-            arrival: *arrival,
-            read_back: Some(through.unwrap_or(lowered)),
-        };
-        if let Err(error) = saver(&stored, row, &fold) {
+        if let Err(error) = saver(&stored, row) {
             self.log
                 .log(|| format!("master: the fold couldn't be saved at once: {error}"));
         }
@@ -863,13 +852,6 @@ impl<D: Driver> Controller<D> {
             self.system_master.notice = shown;
         }
         self.system_master.stored = Some(stored);
-        if !arrival.folded && matches!(arrival.before, Before::Update { .. } | Before::Changed(_)) {
-            self.system_master.row_folds.push(RowFold {
-                output: output.to_owned(),
-                arrival,
-                read_back: lowered,
-            });
-        }
         if let Some(row) = row
             && self.policy.settings(output).volume != row
         {

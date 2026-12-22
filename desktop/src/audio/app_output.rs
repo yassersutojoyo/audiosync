@@ -196,12 +196,19 @@ pub trait AppRecordStore: Send {
 #[derive(Debug, Default)]
 pub struct AppRedirect {
     record: Option<AppRecord>,
+    /// The launch couldn't read the store, so a record may wait in it.
+    unread: bool,
 }
 
 impl AppRedirect {
     /// The record the settings file holds.
     pub fn record(&self) -> Option<&AppRecord> {
         self.record.as_ref()
+    }
+
+    /// Whether the launch's restore couldn't read the store (S212).
+    pub fn unread(&self) -> bool {
+        self.unread
     }
 
     /// Moves every app in `processes` not moved yet to `silent_endpoint`,
@@ -481,7 +488,9 @@ impl AppRedirect {
         store: &mut dyn AppRecordStore,
         running: &[Process],
     ) -> Vec<String> {
-        match store.load() {
+        let loaded = store.load();
+        self.unread = loaded.is_err();
+        match loaded {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.record = Some(record);

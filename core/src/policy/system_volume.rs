@@ -372,21 +372,6 @@ impl Arrival {
             },
         })
     }
-
-    /// The row a preset keeps for this output, `row` before: what
-    /// [`settle`](Arrival::settle) makes of it, but a silent one stays silent
-    /// and a fresh install has none to change (S516).
-    pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
-        if row <= 0.0 || matches!(self.before, Before::FreshInstall) {
-            return row;
-        }
-        let arrival = Arrival {
-            row: Some(row),
-            ..*self
-        };
-        let settled = arrival.settle(read_back);
-        settled.and_then(|settled| settled.row).unwrap_or(row)
-    }
 }
 
 /// The second write when a driver rounded the fold up: one step under

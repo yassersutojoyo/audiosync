@@ -311,21 +311,6 @@ pub extern "C" fn asc_master_settle(
     })
 }
 
-/// [`Arrival::preset_row`]; `wrote` as in [`asc_master_settle`].
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_master_preset_row(
-    from: AscMasterArrival,
-    wrote: bool,
-    read_back: AscMasterLevel,
-    row: f64,
-) -> f64 {
-    guard(row, || {
-        arrival(from).map_or(row, |arrival| {
-            arrival.preset_row(row, wrote.then(|| read_back.into()))
-        })
-    })
-}
-
 /// [`system_volume::first_network_row`] for a `network` speaker, else
 /// [`system_volume::first_local_row`].
 #[unsafe(no_mangle)]
@@ -458,21 +443,8 @@ mod tests {
             arrival: MASTER_ARRIVAL_FRESH_INSTALL,
             ..update()
         };
-        assert_eq!(asc_master_preset_row(fresh, false, level(0.0), 40.0), 40.0);
         let fresh = asc_master_settle(fresh, false, level(0.0));
         assert_eq!(fresh.offset, AscMasterOffset::default());
-    }
-
-    // covers: S516
-    #[test]
-    fn a_presets_row_of_the_folded_output_crosses_the_boundary() {
-        let lower = asc_master_lower(update());
-        let read_back = level(lower.level_db);
-        let row = |row| asc_master_preset_row(update(), true, read_back, row);
-        let settled = asc_master_settle(update(), true, read_back);
-        assert_eq!(row(update().row), settled.row);
-        assert!(row(update().row / 2.0) < settled.row);
-        assert_eq!(row(0.0), 0.0);
     }
 
     // covers: S503, S505

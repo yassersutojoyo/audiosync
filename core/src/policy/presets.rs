@@ -6,12 +6,10 @@
 //! Members are speaker keys as text (S149), the form the hosts store.
 
 use super::speakers::{SpeakerKey, new_group_name, renamed_group};
-use super::system_volume::{MasterModel, position_db};
+use super::system_volume::MasterModel;
 use super::zones::{self, MemberKind, SavedGroup, Zones, zone_volume};
 use crate::eq::{BAND_COUNT, quantize_gain_db};
-use crate::volume::{
-    DEFAULT_MASTER_POSITION, MAX_POSITION, device_level, sanitize_own, sanitize_position,
-};
+use crate::volume::{DEFAULT_MASTER_POSITION, sanitize_own, sanitize_position};
 
 /// One stored member: its speaker key and its own volume slider position,
 /// 0 to 100. A fixed-volume Cast speaker (C68) has none.
@@ -102,48 +100,7 @@ pub fn preset_master(model: MasterModel, master: Option<f64>) -> Option<f64> {
     master.filter(|_| model != MasterModel::SystemVolume)
 }
 
-/// A stored own volume once its preset's master `saved_at` is gone (S516):
-/// down by what `saved_at` was below `old_master`, the master at the update,
-/// never up. `zone` is the zone's volume in the preset, 100 without one; only
-/// a `network` speaker's cut depends on it.
-pub fn folded_row(network: bool, row: f64, zone: f64, saved_at: f64, old_master: f64) -> f64 {
-    let ratio = if old_master > 0.0 {
-        saved_at / old_master
-    } else {
-        saved_at / MAX_POSITION
-    };
-    if ratio >= 1.0 {
-        return row;
-    }
-    if !network {
-        return row * ratio;
-    }
-    let zone = if zone > 0.0 { zone } else { MAX_POSITION };
-    // 0.3 dB per step of the device level (S290).
-    let cut = -position_db(ratio * 100.0) / 0.3;
-    (device_level(row, zone) - cut).max(0.0) * 100.0 / zone
-}
-
 impl Preset {
-    /// Takes out the master of a preset from before the system volume was
-    /// the master, which was at `old_master` (S516); nothing without one.
-    pub fn fold_master(&mut self, old_master: f64, zones: &Zones) {
-        let Some(saved_at) = self.master.take() else {
-            return;
-        };
-        for member in &mut self.members {
-            let zone = zones.zone_of(&member.key).and_then(|zone| {
-                let stored = self.zones.iter().find(|stored| stored.id == zone.id);
-                stored.map(|stored| stored.volume)
-            });
-            let zone = zone.unwrap_or(MAX_POSITION);
-            let network = !matches!(usable(&member.key), Some(SpeakerKey::Local(_)));
-            member.volume = member
-                .volume
-                .map(|row| folded_row(network, row, zone, saved_at, old_master));
-        }
-    }
-
     /// The preset as S251 keeps it on load: bad, repeated and second Cast
     /// member keys dropped, a repeated zone ID dropped, a local member's
     /// volume clamped to 0 to 100 (an AirPlay or Cast member's may pass
