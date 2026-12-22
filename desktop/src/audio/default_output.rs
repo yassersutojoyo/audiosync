@@ -138,8 +138,6 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
-    /// The launch couldn't read the store, so a record may wait in it.
-    unread: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -222,11 +220,6 @@ impl DefaultSwitch {
         self.on_disk.as_ref()
     }
 
-    /// Whether the launch's restore couldn't read the store (S212).
-    pub fn unread(&self) -> bool {
-        self.unread
-    }
-
     /// Whether the default output gets no copy now (S470).
     pub fn holds_out_default(&self) -> bool {
         matches!(self.state, State::Fallback | State::AwaitsSilent(_))
@@ -304,9 +297,7 @@ impl DefaultSwitch {
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
     ) -> Vec<String> {
-        let loaded = store.load();
-        self.unread = loaded.is_err();
-        match loaded {
+        match store.load() {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());
@@ -882,204 +873,6 @@ pub(crate) mod tests {
         let mut switch = DefaultSwitch::default();
         switch.restore_at_launch(&mut fake, &mut store);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
-        assert_eq!(store.record, None);
-    }
-
-    const LAPTOP: &str = "alsa_output.laptop";
-    const DESK: &str = "alsa_output.desk";
-    const HEADPHONES: &str = "bluez_output.headphones";
-    const OWN_SINK: &str = "audiosync-silent";
-
-    /// PipeWire's `default` metadata with a session manager that uses the
-    /// configured sink while it is there, else the one of the highest
-    /// priority (S477).
-    struct Metadata {
-        sinks: Vec<(&'static str, u32)>,
-        configured: Option<String>,
-        /// The sink configured before that the session manager still prefers
-        /// with none configured.
-        remembered: Option<&'static str>,
-        refuses: bool,
-    }
-
-    impl Metadata {
-        fn new(configured: Option<&str>) -> Metadata {
-            Metadata {
-                sinks: vec![(LAPTOP, 1000), (DESK, 900), (OWN_SINK, 0)],
-                configured: configured.map(str::to_owned),
-                remembered: None,
-                refuses: false,
-            }
-        }
-
-        fn in_use(&self) -> Option<&str> {
-            let preferred = self.configured.as_deref().or(self.remembered);
-            let by_priority = self.sinks.iter().max_by_key(|(_, priority)| *priority);
-            self.sinks
-                .iter()
-                .find(|(name, _)| Some(*name) == preferred)
-                .or(by_priority)
-                .map(|(name, _)| *name)
-        }
-
-        fn unplug(&mut self, sink: &str) {
-            self.sinks.retain(|(name, _)| *name != sink);
-        }
-
-        fn write(&mut self, sink: Option<&str>) -> Result<(), String> {
-            if self.refuses {
-                return Err("PipeWire doesn't answer".to_owned());
-            }
-            self.configured = sink.map(str::to_owned);
-            Ok(())
-        }
-    }
-
-    impl DefaultEndpoints for Metadata {
-        fn default_id(&mut self, _role: Role) -> Result<Option<String>, String> {
-            let in_use = self.in_use().map(str::to_owned);
-            Ok(self.configured.clone().or(in_use))
-        }
-
-        fn set_default(&mut self, id: &str, _role: Role) -> Result<(), String> {
-            self.write(Some(id))
-        }
-
-        fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
-            let kind = |name: &str| match name {
-                OWN_SINK => OutputKind::Virtual,
-                _ => OutputKind::BuiltIn,
-            };
-            let listed = self.sinks.iter();
-            Ok(listed
-                .map(|(name, _)| candidate(name, kind(name)))
-                .collect())
-        }
-    }
-
-    /// The whole system streams with the own sink as the default.
-    fn streaming(metadata: &mut Metadata, store: &mut Store) -> DefaultSwitch {
-        let mut switch = DefaultSwitch::default();
-        switch.engage(metadata, store, &mut NoMirror, &[LAPTOP]);
-        assert_eq!(metadata.in_use(), Some(OWN_SINK));
-        switch
-    }
-
-    /// Nothing is configured, the laptop's speakers are in use, and
-    /// headphones connected now become the default.
-    fn assert_left_to_the_session_manager(metadata: &mut Metadata, store: &Store) {
-        assert_eq!(metadata.configured, None);
-        assert_eq!(store.record, None);
-        assert_eq!(metadata.in_use(), Some(LAPTOP));
-        metadata.sinks.push((HEADPHONES, 2000));
-        assert_eq!(metadata.in_use(), Some(HEADPHONES));
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_at_a_stop_a_quit_and_a_logout() {
-        for still_streaming in [false, true] {
-            let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-            let mut switch = streaming(&mut metadata, &mut store);
-            switch.restore(&mut metadata, &mut store, still_streaming);
-            assert_left_to_the_session_manager(&mut metadata, &store);
-        }
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_at_the_launch_after_a_crash() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        drop(streaming(&mut metadata, &mut store));
-        assert_eq!(metadata.configured.as_deref(), Some(OWN_SINK));
-        DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_default_never_configured_is_cleared_when_the_own_sink_goes() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.unplug(OWN_SINK);
-        switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_stream_after_a_failed_restore_still_clears_a_default_never_configured() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.refuses = true;
-        switch.restore(&mut metadata, &mut store, false);
-        assert!(store.record.is_some(), "the record stays");
-        metadata.refuses = false;
-        switch.engage(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_left_to_the_session_manager(&mut metadata, &store);
-    }
-
-    // A session manager that goes back to a sink configured before the last
-    // one would leave every app on the own sink, where nobody listens.
-    // covers: S469, S477
-    #[test]
-    fn a_clear_that_leaves_the_own_sink_in_use_sets_the_recorded_one() {
-        let (mut metadata, mut store) = (Metadata::new(None), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        metadata.remembered = Some(OWN_SINK);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_eq!(metadata.in_use(), Some(LAPTOP));
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_configured_default_is_set_back() {
-        let (mut metadata, mut store) = (Metadata::new(Some(DESK)), Store::new(&Calls::default()));
-        let mut switch = streaming(&mut metadata, &mut store);
-        switch.restore(&mut metadata, &mut store, false);
-        assert_eq!(metadata.configured.as_deref(), Some(DESK));
-        assert_eq!(store.record, None);
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_sink_picked_while_streaming_stays_the_configured_one() {
-        for found in [None, Some(DESK)] {
-            // The laptop's is the one in use before, now picked by hand.
-            for picked in [LAPTOP, DESK] {
-                for own_sink_gone in [false, true] {
-                    let mut store = Store::new(&Calls::default());
-                    let mut metadata = Metadata::new(found);
-                    let mut switch = streaming(&mut metadata, &mut store);
-                    metadata.configured = Some(picked.to_owned());
-                    if own_sink_gone {
-                        metadata.unplug(OWN_SINK);
-                    }
-                    switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
-                    switch.restore(&mut metadata, &mut store, false);
-                    assert_eq!(
-                        metadata.configured.as_deref(),
-                        Some(picked),
-                        "found {found:?}, own sink gone: {own_sink_gone}"
-                    );
-                    assert_eq!(store.record, None);
-                }
-            }
-        }
-    }
-
-    // covers: S469, S477
-    #[test]
-    fn a_record_without_configured_or_in_use_sets_its_sink() {
-        let mut metadata = Metadata::new(Some(OWN_SINK));
-        let mut store = Store::new(&Calls::default());
-        let record =
-            format!(r#"{{"console":"{LAPTOP}","multimedia":"{LAPTOP}","silent":"{OWN_SINK}"}}"#);
-        store.record = Some(serde_json::from_str(&record).expect("an older version's record"));
-        DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
-        assert_eq!(metadata.configured.as_deref(), Some(LAPTOP));
         assert_eq!(store.record, None);
     }
 

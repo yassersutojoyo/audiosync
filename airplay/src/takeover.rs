@@ -146,6 +146,49 @@ mod tests {
         assert!(foreign_group(&with_gid("", "0x4"), Some(PI), &own()).is_none());
     }
 
+    // A stereo pair member whose own `gid` changes between the forms P173 and
+    // P174 list has not been taken; any other new `gid` still counts.
+    // covers: P249, P173, P174
+    #[test]
+    fn a_members_own_gid_changing_form_is_no_evidence() {
+        const TSID: &str = "7E6D5C4B-2222-4333-8444-555566667777";
+        const THEATER: &str = "3B2A1908-3333-4444-8555-666677778888";
+        let member = |gid: &str| {
+            device(&[
+                "features=0x0,0x4000".to_owned(),
+                "flags=0x20004".to_owned(),
+                "deviceid=02:00:5E:00:53:01".to_owned(),
+                format!("pi={PI}"),
+                format!("gid={gid}"),
+                format!("tsid={TSID}"),
+                format!("psgid={THEATER}"),
+                "gpn=Kitchen".to_owned(),
+            ])
+        };
+        let own_forms = [
+            TSID.to_ascii_lowercase(),
+            THEATER.to_owned(),
+            format!("{TSID}+0+{OTHER}"),
+            format!("{TSID}+1+{OTHER}"),
+        ];
+        for gid in &own_forms {
+            for before in &own_forms {
+                let found = foreign_group(&member(gid), Some(before), &own());
+                assert_eq!(found, None, "{before} to {gid}");
+            }
+        }
+        for gid in [
+            OTHER.to_owned(),
+            format!("{OTHER}+0+{TSID}"),
+            format!("{TSID}+0"),
+            format!("{TSID}+x+{OTHER}"),
+            format!("{THEATER}+0+{OTHER}"),
+        ] {
+            let found = foreign_group(&member(&gid), Some(TSID), &own());
+            assert!(found.is_some(), "{gid}");
+        }
+    }
+
     fn info(entries: Vec<(&str, Value)>) -> Vec<u8> {
         let dictionary = entries
             .into_iter()

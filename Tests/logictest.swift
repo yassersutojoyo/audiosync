@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,6 +4118,9 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
+    // covers: S222
+    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
+          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -5064,6 +5067,24 @@ do {
         check(memberKept == 1_600_000 && pairLapse.receiverLatency.reportedUs["R1"] == nil,
               "airplay latency: a pair member that leaves discovery keeps its R_s until the pair leaves the sender",
               "\(String(describing: memberKept))")
+
+        // A pair made an Apple TV's default output while it plays: its members' records name the home theater group.
+        var regrouped = NativeAirPlayModel()
+        for member in ["L1", "R1"] {
+            regrouped.apply(.appeared(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                     reason: nil, hints: [], target: "pair:5f0c")))
+        }
+        regrouped.added("pair:5f0c")
+        regrouped.receiverLatency.report("L1", us: 220_000)
+        for member in ["L1", "R1"] {
+            regrouped.apply(.changed(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                    reason: nil, hints: [], target: "theater:9f00")))
+        }
+        let stillPlayedBy = regrouped.sessions(of: "pair:5f0c")
+        // covers: P176, S280, S284
+        check(stillPlayedBy == ["L1", "R1"] && regrouped.receiverLatency.estimateMs(of: stillPlayedBy) == 220,
+              "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater",
+              "\(stillPlayedBy) \(regrouped.receiverLatency.estimateMs(of: stillPlayedBy))")
 
         var estimate = NativeReceiverLatency()
         estimate.report("A1", us: 220_000)

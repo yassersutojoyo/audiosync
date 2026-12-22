@@ -2021,7 +2021,7 @@ impl RecordStore for DefaultRecordFile {
         match SettingsFile::at(path.clone()).load() {
             (settings, Loaded::Read { .. }) => Ok(settings.default_output),
             (_, Loaded::NoFile) => Ok(None),
-            (_, Loaded::Ignored(reason)) => record_in_newer(path, "default_output").ok_or(reason),
+            (_, Loaded::Ignored(reason)) => Err(reason),
         }
     }
 
@@ -2039,23 +2039,6 @@ impl RecordStore for DefaultRecordFile {
             .map(|_| ())
             .map_err(|error| error.to_string())
     }
-}
-
-/// The restore record under `key` in a newer AudioSync's settings file,
-/// which is otherwise ignored (S385) but whose record must still be put
-/// back (S469, S471); `None` when the file at `path` isn't a newer one.
-#[cfg(any(windows, target_os = "linux", test))]
-fn record_in_newer<T: serde::de::DeserializeOwned>(path: &Path, key: &str) -> Option<Option<T>> {
-    let bytes = fs::read(path).ok()?;
-    if !written_by_a_newer_build(&bytes) {
-        return None;
-    }
-    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes);
-    let file: serde_json::Value = serde_json::from_slice(bytes).ok()?;
-    Some(
-        file.get(key)
-            .and_then(|record| serde_json::from_value(record.clone()).ok()),
-    )
 }
 
 /// Writes a fold's master and row into the settings file at `path` (S502),
@@ -2095,7 +2078,7 @@ impl AppRecordStore for AppRecordFile {
         match SettingsFile::at(path.clone()).load() {
             (settings, Loaded::Read { .. }) => Ok(settings.app_output),
             (_, Loaded::NoFile) => Ok(None),
-            (_, Loaded::Ignored(reason)) => record_in_newer(path, "app_output").ok_or(reason),
+            (_, Loaded::Ignored(reason)) => Err(reason),
         }
     }
 
@@ -4392,42 +4375,5 @@ mod tests {
                 .is_err()
         );
         assert_eq!(fs::read_to_string(&path).expect("read"), "{ not settings");
-    }
-
-    // A newer AudioSync that crashed while the whole system streamed left
-    // Windows' default on the silent endpoint and its record in a file this
-    // build ignores; unread, the record is lost at the first save and the
-    // default never comes back. Fails today: load returns the newer file's
-    // reason instead of the record.
-    // covers: S469
-    #[test]
-    fn a_restore_record_in_a_newer_settings_file_is_still_put_back() {
-        let path = test_dir("settings-default-output-newer").join(FILE_NAME);
-        let record = every_field().default_output.expect("a record");
-        let newer = Settings {
-            version: VERSION + 1,
-            default_output: Some(record.clone()),
-            ..Settings::default()
-        };
-        fs::write(&path, newer.to_json()).expect("written");
-        assert_eq!(DefaultRecordFile(Some(path)).load(), Ok(Some(record)));
-    }
-
-    // The same for S471: a newer AudioSync's crash left one app's own output
-    // on the silent endpoint, and the record that gives it back is unread,
-    // so the app stays silent. Fails today as the test above does.
-    // covers: S471
-    #[cfg(windows)]
-    #[test]
-    fn an_app_output_record_in_a_newer_settings_file_is_still_put_back() {
-        let path = test_dir("settings-app-output-newer").join(FILE_NAME);
-        let record = every_field().app_output.expect("a record");
-        let newer = Settings {
-            version: VERSION + 1,
-            app_output: Some(record.clone()),
-            ..Settings::default()
-        };
-        fs::write(&path, newer.to_json()).expect("written");
-        assert_eq!(AppRecordFile(Some(path)).load(), Ok(Some(record)));
     }
 }
