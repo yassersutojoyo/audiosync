@@ -2017,6 +2017,29 @@ mod tests {
         }
     }
 
+    // covers: S386
+    #[test]
+    fn a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet() {
+        // Each cut leaves the lane where the next late packet is cut again.
+        for late_every in [10, 20, 25, 50] {
+            let mut mixer = StreamMixer::new(2);
+            run(&mut mixer, &[(0, 0.25, 1_920)]);
+            let mut mixed = Vec::new();
+            let mut held = 0;
+            for round in 1..=600 {
+                held += 480;
+                let comes = if round % late_every == 0 { 0 } else { held };
+                held -= comes;
+                let more = run(&mut mixer, &[(0, 0.25, 480), (1, 0.5, comes)]);
+                if round > 400 {
+                    mixed.extend(more);
+                }
+            }
+            let whole = mixed.iter().filter(|&&v| v == 0.75).count();
+            assert_eq!(whole, mixed.len(), "a late packet every {late_every}0 ms");
+        }
+    }
+
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
