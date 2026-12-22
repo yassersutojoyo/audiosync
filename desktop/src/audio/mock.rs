@@ -1042,6 +1042,7 @@ impl Driver for MockDriver {
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
+            hands_free: volume.hands_free,
         })
     }
 

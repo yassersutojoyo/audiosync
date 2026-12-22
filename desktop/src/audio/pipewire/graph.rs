@@ -318,6 +318,16 @@ impl Graph {
             })
     }
 
+    /// The name sink `name` is listed under: a headset's in call mode is
+    /// its stereo sink's (S512).
+    pub fn listed_name(&self, name: String) -> String {
+        self.sinks()
+            .find(|(_, node)| node.name() == name)
+            .and_then(|(_, node)| self.stand_in_for(node))
+            .map(str::to_owned)
+            .unwrap_or(name)
+    }
+
     /// Output `name`'s own volume.
     pub fn volume(&self, name: &str) -> Result<EndpointVolume, BackendError> {
         let (_, node) = self.named(name).ok_or(BackendError::DeviceGone)?;
@@ -1023,6 +1033,10 @@ mod tests {
         // The default sink is the hands-free one, by its own node name.
         graph.default_sink = Some("bluez_output.00_11_22_33_44_55.0".to_owned());
         assert!(graph.listing().endpoints[1].is_default);
+        let default = graph.default_sink.clone().unwrap();
+        assert_eq!(graph.listed_name(default), STEREO);
+        let speakers = "alsa_output.speakers";
+        assert_eq!(graph.listed_name(speakers.to_owned()), speakers);
         graph.nodes.get_mut(&3).unwrap().volume = Some(endpoint_volume(false, &[1.0]));
         assert!(graph.volume(STEREO).unwrap().hands_free);
         // The call plays in the headset, under the headset's row.

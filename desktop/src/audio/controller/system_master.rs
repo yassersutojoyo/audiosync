@@ -27,6 +27,8 @@ pub struct MasterReading {
     pub mute_known: bool,
     /// The lowest level above position 0, in dB.
     pub lowest_db: f64,
+    /// [`EndpointVolume::hands_free`](crate::audio::routing::EndpointVolume::hands_free).
+    pub hands_free: bool,
 }
 
 /// The default output the user hears.
@@ -640,6 +642,11 @@ impl<D: Driver> Controller<D> {
             .stored
             .as_ref()
             .is_some_and(|stored| stored.folded.contains(output));
+        // The stereo sink would keep the row this folds into the call's
+        // level, so the fold waits for a start on it (S512).
+        if found.hands_free && !folded {
+            return Err(BackendError::UnsupportedFormat);
+        }
         let arrival = Arrival {
             before,
             found: found.level,

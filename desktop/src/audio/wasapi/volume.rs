@@ -149,6 +149,7 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
         mute_known: muted.is_ok(),
         muted: muted.unwrap_or_default(),
         lowest_db: lowest,
+        hands_free: false,
     })
 }
 

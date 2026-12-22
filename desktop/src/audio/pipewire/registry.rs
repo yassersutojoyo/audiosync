@@ -402,9 +402,9 @@ impl SinkDefaults {
 
     fn configured(&self) -> Result<Option<String>, String> {
         let graph = self.graph()?;
-        Ok(locked(&self.shared.configured_sink)
-            .clone()
-            .or(graph.default_sink))
+        let name = locked(&self.shared.configured_sink).clone();
+        let name = name.or_else(|| graph.default_sink.clone());
+        Ok(name.map(|name| graph.listed_name(name)))
     }
 }
 

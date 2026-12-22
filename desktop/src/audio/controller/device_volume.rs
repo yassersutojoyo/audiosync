@@ -685,6 +685,31 @@ mod tests {
         assert_eq!(remembered.get(HEADPHONES), Some(&f64::from(0.6_f32)));
     }
 
+    /// Stopped while the headset changes mode, when its volume doesn't read:
+    /// the found level waits too.
+    // covers: S512
+    #[test]
+    fn a_found_level_waits_while_the_volume_does_not_read() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.hide_output_volume(HEADPHONES);
+        backend.stop();
+        backend.poll();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        backend.leave_call_mode(HEADPHONES, 0.6);
+        backend.poll();
+        let back = VolumeWrite::Level {
+            id: HEADPHONES.to_owned(),
+            level: 0.18,
+        };
+        assert_eq!(record.writes(), [back]);
+    }
+
     /// The found level a crash left isn't written to a headset in a call.
     // covers: S512
     #[test]
