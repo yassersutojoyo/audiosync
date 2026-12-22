@@ -72,28 +72,21 @@ enum MasterRowNote: Equatable {
 
 /// The speakers whose row a later switch-on keeps, by speaker key (S503).
 struct MetSpeakers: Equatable {
-    private(set) var keys: Set<String>
-    /// The first launch after an update can't tell a new speaker from one
-    /// that played at the default 60, so every speaker it lists counts as met.
-    private let countsListed: Bool
+    /// nil on an install updated from before they were kept: nothing there tells a new speaker from
+    /// one that played at the default 60, so none counts as new (S515).
+    private(set) var keys: Set<String>?
 
-    /// `known`: the speakers earlier settings name.
-    init(stored: Set<String>?, fresh: Bool, known: Set<String>) {
-        keys = stored ?? (fresh ? [] : known)
-        countsListed = stored == nil && !fresh
-    }
-
-    mutating func listed(_ keys: [String]) {
-        if countsListed { self.keys.formUnion(keys) }
+    init(stored: Set<String>?, fresh: Bool) {
+        keys = stored ?? (fresh ? [] : nil)
     }
 
     /// Whether `key` is new, as it is about to play; `hasRow`: its level is stored.
     mutating func switchedOn(_ key: String, hasRow: Bool) -> Bool {
-        keys.insert(key).inserted && !hasRow
+        keys?.insert(key).inserted == true && !hasRow
     }
 
     mutating func moved(_ old: String, to new: String) {
-        if keys.contains(old) { keys.insert(new) }
+        if keys?.contains(old) == true { keys?.insert(new) }
     }
 }
 

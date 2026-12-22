@@ -128,8 +128,9 @@ struct AppSettings: Equatable {
         /// True once a first install's device list was seen, whether or not
         /// it switched This Mac on (`SettingsStore.speakerOnAtInstall`).
         static let speakerOnAtInstall = "thisMacOnAtInstall"
-        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys.
-        static let metSpeakers = "metSpeakerKeys"
+        /// The speakers that aren't new any more (`MetSpeakers`, S503), as speaker keys; missing for good on
+        /// an updated install. Unreleased builds wrote "metSpeakerKeys" there too, so that name isn't read.
+        static let metSpeakers = "metSpeakerKeysSinceInstall"
         /// Every local output UID listed so far, for the Bluetooth seed's
         /// first listing (S455); missing until a build with the seed lists one.
         static let seenLocalOutputs = "seenLocalOutputUIDs"
@@ -230,18 +231,6 @@ struct AppSettings: Equatable {
     var foldedPresets: [SpeakerPreset] {
         guard masterMemory == nil else { return presets }
         return presets.map { $0.foldingMaster(at: master, zones: zones) }
-    }
-
-    /// The keys of the speakers these settings name; `seenLocal`: the outputs listed before.
-    func namedSpeakers(seenLocal: Set<String>) -> Set<String> {
-        var named = autoConnect.union(speakerNames.custom.keys)
-        for id in enabledAirPlay { named.insert(SpeakerKey.make(id: id, airplay: true)) }
-        for uid in enabledLocal.union(seenLocal).union(systemVolumesRemembered.keys) {
-            named.insert(SpeakerKey.make(id: uid, airplay: false))
-        }
-        named.formUnion(zones.flatMap(\.members) + groups.flatMap(\.members))
-        named.formUnion(presets.flatMap(\.members).map(\.key) + hiddenSpeakers.entries.map(\.key))
-        return named
     }
 
     /// The settings a launch starts from. `holdingSpeakersOff` (a debug launch

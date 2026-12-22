@@ -22796,35 +22796,21 @@ do {
     }
     // covers: S503 (which speakers are new)
     do {
-        var fresh = MetSpeakers(stored: nil, fresh: true, known: [])
-        fresh.listed(["airplay:a"])
+        var fresh = MetSpeakers(stored: nil, fresh: true)
         check(fresh.switchedOn("airplay:a", hasRow: false) && !fresh.switchedOn("airplay:a", hasRow: false),
               "new speakers: on a fresh install one is new the first time it is switched on, and only then")
         check(!fresh.switchedOn("airplay:b", hasRow: true), "new speakers: one whose level is stored isn't new")
-        var updated = MetSpeakers(stored: nil, fresh: false, known: ["local:usb"])
-        updated.listed(["airplay:a"])
-        check(!updated.switchedOn("airplay:a", hasRow: false) && !updated.switchedOn("local:usb", hasRow: false),
-              "new speakers: after the update the speakers known or listed in the first launch keep their 60")
-        var later = MetSpeakers(stored: updated.keys, fresh: false, known: [])
-        later.listed(["airplay:c"])
-        check(!later.switchedOn("airplay:a", hasRow: false) && !later.switchedOn("airplay:c", hasRow: false),
-              "new speakers: on an updated install none is new, nor at a later launch")
-        later.moved("airplay:c", to: "airplay:d")
-        check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
+        var relaunched = MetSpeakers(stored: fresh.keys, fresh: false)
+        check(!relaunched.switchedOn("airplay:a", hasRow: false) && relaunched.switchedOn("airplay:c", hasRow: false),
+              "new speakers: a later launch of a fresh install knows which ones are new")
+        relaunched.moved("airplay:c", to: "airplay:d")
+        check(!relaunched.switchedOn("airplay:d", hasRow: false),
+              "new speakers: one that comes back under another ID isn't new")
         // covers: S515
-        var absent = AppSettings()
-        absent.zones = [SpeakerZone(id: "z1", name: "Den", members: ["ap:zoned"], volume: 50)]
-        absent.presets = [SpeakerPreset(id: "p1", name: "Evening", members: [.init(key: "ap:preset", volume: nil)],
-                                        zones: [], master: nil, gains: [])]
-        absent.groups = [SpeakerGroup(id: "g1", name: "Room", members: ["ap:grouped"])]
-        absent.hiddenSpeakers.hide(key: "ap:hidden", name: "Attic", kind: "AirPlay")
-        absent.systemVolumesRemembered = ["tv": 0.4]
-        var returned = MetSpeakers(stored: nil, fresh: false, known: absent.namedSpeakers(seenLocal: []))
-        let takenAsNew = ["ap:zoned", "ap:preset", "ap:grouped", "ap:hidden", "lc:tv"]
-            .filter { returned.switchedOn($0, hasRow: false) }
-        check(takenAsNew.isEmpty,
-              "new speakers: one absent at the first launch after the update keeps its 60 when a zone, a preset, a group, "
-                + "the hidden list or the remembered volumes name it (taken as new: \(takenAsNew))")
+        var updated = MetSpeakers(stored: nil, fresh: false)
+        var later = MetSpeakers(stored: updated.keys, fresh: false)
+        check(!updated.switchedOn("airplay:a", hasRow: false) && !later.switchedOn("airplay:c", hasRow: false),
+              "new speakers: on an updated install none is new, nor at a later launch")
     }
 
     // covers: S493 (what the window and the panel say about the master)

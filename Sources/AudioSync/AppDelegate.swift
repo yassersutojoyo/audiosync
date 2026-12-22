@@ -54,7 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// What `systemMaster` starts with; a fresh install says so until it has streamed.
     let masterMemoryAtLaunch: MasterMemory
     var metSpeakers: MetSpeakers {
-        didSet { if metSpeakers != oldValue { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) } }
+        didSet {
+            if metSpeakers != oldValue, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
+        }
     }
     /// The outputs saved as on, so they were heard through AudioSync before this launch.
     let localOnAtLaunch: Set<String>
@@ -400,8 +402,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
         masterMemoryAtLaunch = masterMemory
         let metBefore = store.metSpeakers
-        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall,
-                                  known: saved.namedSpeakers(seenLocal: store.seenLocalOutputs ?? []))
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall)
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
@@ -431,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
         if presets != saved.presets { store.save(presets: presets) }
         if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
-        if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
+        if metBefore == nil, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
     }

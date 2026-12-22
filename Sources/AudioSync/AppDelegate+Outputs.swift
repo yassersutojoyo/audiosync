@@ -470,7 +470,6 @@ extension AppDelegate {
             if known.insert(device.uid).inserted { appeared.append(device.uid) }
         }
         localOrder = available.map(\.uid)
-        metSpeakers.listed(localOrder.map { SpeakerKey.make(id: $0, airplay: false) })
         syncLocalOutputs(available: available, origin: .automatic)
         autoConnect(appeared.map { SpeakerKey.make(id: $0, airplay: false) })
         pushModel()

@@ -678,9 +678,6 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// AirPlay speakers saved as on that the backend couldn't switch on at
     /// launch (no AirPlay sender): their saved settings stay as they are.
     airplay_unrestored: BTreeSet<String>,
-    /// The settings are from before the met speakers were kept, so every
-    /// speaker listed in this run counts as met (S503).
-    meets_listed: bool,
     /// The last fold the presets took, and their rows of its output before
     /// it, by preset (S516).
     preset_fold: Option<(RowFold, BTreeMap<String, f64>)>,
@@ -891,7 +888,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             must_save: false,
             view_restored: false,
             airplay_unrestored: BTreeSet::new(),
-            meets_listed: false,
             preset_fold: None,
             cast_unrestored: None,
             unsaved: None,
@@ -976,11 +972,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.log
             .log(|| master_volume_line(restored, restored, MasterSource::Restore));
         self.audio.set_local_volumes(saved.local_volumes.clone());
-        self.meets_listed = saved.met_speakers.is_none();
-        let met = saved.met_speakers.clone();
-        self.audio
-            .meet_speakers(met.unwrap_or_else(|| saved.named_speakers()));
-        self.meet_listed();
+        self.audio.restore_met_speakers(saved.met_speakers.clone());
         // A hidden speaker is never switched on, not even by the saved on-state.
         self.hidden = saved.hidden_speakers.clone();
         for (endpoint_id, pair) in &saved.input_pairs {
@@ -1339,7 +1331,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             app_output: self.audio.app_output_record(),
             local_volumes: self.audio.local_volumes(),
             system_master: self.audio.stored_master(),
-            met_speakers: Some(self.audio.met_speakers()),
+            met_speakers: self.audio.met_speakers(),
             other_fields: self.saved.other_fields.clone(),
         }
         .clamped()
@@ -3466,14 +3458,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
     }
 
-    fn meet_listed(&mut self) {
-        if self.meets_listed {
-            let outputs = self.listed.iter().map(|id| speaker_key(id));
-            let airplay = self.airplay_listed.iter().map(|id| airplay_key(id));
-            self.audio.meet_speakers(outputs.chain(airplay).collect());
-        }
-    }
-
     /// Takes in the outputs as last listed: remembers their names and kinds,
     /// hands what was set for a device that moved to its new endpoint ID,
     /// and switches on the auto-connect speakers that appeared.
@@ -3499,7 +3483,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             listed.insert(output.id.clone());
         }
         self.listed = listed;
-        self.meet_listed();
         // Listed again, an ID left behind is an output of its own once more.
         for id in &appeared {
             self.left_behind.remove(id);
@@ -3754,7 +3737,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             listed.insert(speaker.id);
         }
         self.airplay_listed = listed;
-        self.meet_listed();
         self.ptp_off.retain(|id| self.airplay_listed.contains(id));
         self.ptp_rows_changed();
         // One whose row went has left the sender (S222): nothing retries it.
@@ -20315,7 +20297,7 @@ mod tests {
         }
     }
 
-    // covers: S503, S515
+    // covers: S515
     #[test]
     fn on_an_updated_install_an_unknown_speaker_starts_at_60_at_every_launch() {
         let ids = [
@@ -20339,6 +20321,26 @@ mod tests {
             speaker_of(&adapter, id).volume
         });
         assert_eq!(rows, [60.0; 3], "the headphones, Kitchen and Late");
+    }
+
+    // covers: S515
+    #[test]
+    fn after_a_damaged_settings_file_an_unknown_speaker_starts_at_60() {
+        let dir = test_dir("adapter-damaged-settings-first-row");
+        let path = dir.join(settings::FILE_NAME);
+        std::fs::write(&path, "").expect("written");
+        let mut audio = launch_audio();
+        audio.read_decibels(false);
+        audio.set_default_output(SPEAKERS);
+        // Under full, so that a new speaker's row is above 60.
+        audio.set_output_level(SPEAKERS, 0.2);
+        let mut adapter = launch(audio, &path);
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        turn_on(&mut adapter, HEADPHONES);
+        assert_eq!(speaker_of(&adapter, &key(HEADPHONES)).volume, 60.0);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // covers: S515

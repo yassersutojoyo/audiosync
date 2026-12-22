@@ -960,8 +960,8 @@ pub struct Settings {
     /// in a file from before it was.
     #[serde(default, deserialize_with = "master_or_fresh")]
     pub system_master: Option<StoredMaster>,
-    /// The speakers that aren't new (spec S503), by key; none in a file from
-    /// before they were kept.
+    /// The speakers that aren't new (spec S503), by key; none for good on an
+    /// install updated from before they were kept (spec S515).
     #[serde(default, deserialize_with = "or_default")]
     pub met_speakers: Option<BTreeSet<String>>,
     /// The fields this build doesn't know, written back as read so a newer
@@ -1497,24 +1497,6 @@ impl Settings {
             // Capped as every list is, so a damaged file's thousands of stray keys aren't carried on.
             other_fields: self.other_fields.into_iter().take(MAX_ENTRIES).collect(),
         }
-    }
-
-    /// The speakers these settings hold anything for. One that was off at row
-    /// 60 has no entry of its own in a file from before `met_speakers` (S503).
-    pub fn named_speakers(&self) -> BTreeSet<String> {
-        let zones = self.speaker_zones.iter().flat_map(|zone| &zone.members);
-        let presets = self.speaker_presets.iter().flat_map(|p| &p.members);
-        let played = self.local_volumes.remembered.keys();
-        self.auto_connect
-            .iter()
-            .chain(self.speaker_names.keys())
-            .chain(self.hidden_speakers.iter().map(|entry| &entry.key))
-            .chain(self.groups.iter().flat_map(|group| &group.members))
-            .chain(zones)
-            .chain(presets.map(|member| &member.key))
-            .cloned()
-            .chain(played.map(|id| SpeakerKey::Local(id.clone()).to_string()))
-            .collect()
     }
 
     /// The one-time fold of the masters the presets keep from before the
@@ -3200,7 +3182,16 @@ mod tests {
         assert!(json.contains(r#""appearance": "light""#), "{json}");
     }
 
-    // covers: S385
+    /// What a file that is ignored reads as: the defaults, but of an updated
+    /// install.
+    fn ignored() -> Settings {
+        Settings {
+            met_speakers: None,
+            ..Settings::default()
+        }
+    }
+
+    // covers: S385, S515
     #[test]
     fn a_corrupted_file_is_ignored_and_replaced_by_the_next_save() {
         let path = test_dir("settings-corrupted").join(FILE_NAME);
@@ -3214,7 +3205,7 @@ mod tests {
         ] {
             fs::write(&path, contents).expect("written");
             let (loaded, found) = file.load();
-            assert_eq!(loaded, Settings::default(), "{contents:?}");
+            assert_eq!(loaded, ignored(), "{contents:?}");
             assert!(matches!(found, Loaded::Ignored(_)), "{contents:?}: {found}");
         }
         file.save(&sample()).expect("saved over it");
@@ -3230,7 +3221,7 @@ mod tests {
         newer.version = VERSION + 1;
         fs::write(&path, newer.to_json()).expect("written");
         let (loaded, found) = file.load();
-        assert_eq!(loaded, Settings::default());
+        assert_eq!(loaded, ignored());
         assert!(
             found.to_string().contains("a newer AudioSync wrote it"),
             "{found}"
@@ -3853,7 +3844,7 @@ mod tests {
         fs::create_dir(&path).expect("the folder is made");
         let file = SettingsFile::at(path.clone());
         let (loaded, found) = file.load();
-        assert_eq!(loaded, Settings::default());
+        assert_eq!(loaded, ignored());
         assert!(matches!(found, Loaded::Ignored(_)), "{found}");
         // Still unreadable: the save is refused, nothing replaced.
         assert!(file.save(&Settings::default()).is_err());
@@ -3891,7 +3882,7 @@ mod tests {
             fs::create_dir(&path).expect("the folder is made");
             let file = SettingsFile::at(path.clone());
             let (loaded, found) = file.load();
-            assert_eq!(loaded, Settings::default());
+            assert_eq!(loaded, ignored());
             assert!(matches!(found, Loaded::Ignored(_)), "{found}");
             fs::remove_dir(&path).expect("the folder is removed");
             fs::rename(&held, &path).expect("moved back");
