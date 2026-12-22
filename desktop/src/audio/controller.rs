@@ -8751,6 +8751,20 @@ mod tests {
         backend.stop();
     }
 
+    // covers: S486, S509
+    #[test]
+    fn a_call_is_left_out_at_the_notice_of_a_new_session_not_at_the_next_poll() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.listen(CALL_PID, true);
+        backend.open_session(CALL_PID, switch_fakes::CABLE);
+        backend.follow_new_sessions();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
     // covers: S480, S485
     #[cfg(windows)]
     #[test]

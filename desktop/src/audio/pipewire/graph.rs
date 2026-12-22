@@ -1691,6 +1691,24 @@ mod tests {
         }
     }
 
+    // covers: S509
+    #[test]
+    fn a_capture_stream_that_starts_recording_a_source_wakes_the_check_once() {
+        let (mut graph, _) = recording("call");
+        assert!(graph.take_new_recording());
+        assert!(!graph.take_new_recording(), "one wake per stream");
+        graph.nodes.get_mut(&30).unwrap().running = false;
+        assert!(
+            !graph.take_new_recording(),
+            "a stream that stops wakes nothing"
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        assert!(
+            graph.take_new_recording(),
+            "it wakes again when it runs again"
+        );
+    }
+
     // covers: S487
     #[test]
     fn an_effects_app_with_a_sink_or_source_of_its_own_is_no_app_listening() {
