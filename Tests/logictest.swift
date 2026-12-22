@@ -18244,6 +18244,21 @@ do {
     // covers: S13
     check(ownTapChange.contains("inPlace: false") && !ownTapChange.contains("updateTap("),
           "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it")
+    let ownFollow = ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {")
+    // covers: S162
+    check(ownFollow.contains("engine.startedOutputUIDs")
+            && ownBody("SyncEngine.swift", "func attachOutput(").contains("renderer.onStarted = ")
+            && ownBody("OutputRenderer.swift", "private func finishStart(").contains("onStarted?()"),
+          "own output: a local speaker counts as heard once its device has started, so one that refuses leaves it playing")
+    let ownTapSteps = ["guard self.tap == nil || self.retap(", "self.onSourceSilenced?()"]
+        .compactMap { ownTapChange.range(of: $0)?.lowerBound }
+    // covers: S502
+    check(ownBody("AppDelegate+Engine.swift", "private func startFinished(")
+            .contains("systemMaster.start(defaultOutput(), silenced: ownOutput.silent)")
+            && ownFollow.contains("if !ownOutput.silent { systemMaster.silences(false) }")
+            && ownBody("AppDelegate.swift", "private func handleEngineEvents() {").contains("systemMaster.silences(true)")
+            && ownTapSteps.count == 2 && ownTapSteps == ownTapSteps.sorted(),
+          "own output: the master's fold waits until a tap that mutes it is running")
     // covers: S13
     check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
           "own output: a tap moved to other processes stays as silent as it was")
@@ -21558,6 +21573,50 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S502 (no fold while the Mac's own sound still plays on the output)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers, silenced: false)
+        mac.change(41) { $0.position = 0.8 }
+        check(mac.volumeWrites == 0 && app.rows["built-in"] == 60 && app.notices.isEmpty && near(app.master.shown, 80),
+              "system master: a start with every speaker off leaves the Mac's volume and the row alone",
+              "\(app.master.shown) \(app.rows)")
+        check(near(app.others, 27) && near(app.loudness(of: "built-in"), 27 * 0.6),
+              "system master: until then a speaker joins at the gain it had before the update", "\(app.others)")
+        app.master.stop()
+        let next = app.relaunched()
+        next.master.start(speakers, silenced: false)
+        check(mac.volumeWrites == 0 && next.rows["built-in"] == 60 && near(next.others, 27),
+              "system master: a stop or a kill in between leaves the fold for later", "\(next.others) \(next.rows)")
+        next.master.silences(true)
+        check(near(-64.5 * (1 - (mac.outputs[41]?.position ?? 0)), -12.9 + db(27) + db(60)) && mac.volumeWrites == 1
+                && next.rows["built-in"] == 100 && near(next.others, 27) && next.notices.count == 1,
+              "system master: the fold runs from the volume then, once the tap mutes the Mac's own sound",
+              "\(String(describing: mac.outputs[41]?.position)) \(next.others) \(next.rows)")
+        next.master.silences(false)
+        next.master.silences(true)
+        next.master.stop()
+        next.master.start(speakers, silenced: false)
+        next.master.silences(true)
+        check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
+    }
+    // covers: S502, S506 (another default output while the Mac's own sound plays again)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 60])
+        app.master.start(speakers)
+        mac.change(41) { $0.muted = true }
+        app.master.silences(false)
+        app.master.follow(headphones)
+        check(mac.volumeWrites == 0 && app.rows["headphones"] == 60 && app.others == 0,
+              "system master: a default output met while the Mac's own sound plays keeps its volume and its row", "\(app.rows)")
+        mac.change(52) { $0.position = 0.5 }
+        app.master.silences(true)
+        check(mac.volumeWrites == 1 && app.rows["headphones"] == 100 && near(app.others, 100),
+              "system master: its fold waits for the tap, and a move meanwhile ends the others' silence", "\(app.others) \(app.rows)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)

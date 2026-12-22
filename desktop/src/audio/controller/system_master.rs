@@ -614,7 +614,11 @@ impl<D: Driver> Controller<D> {
 
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        if !self.policy.has_settings(id) || self.held_out().iter().any(|held| held == id) {
+        // At rest no speaker was on, so none was held out of the stream.
+        let streams = self.system_master.streams();
+        if !self.policy.has_settings(id)
+            || (streams && self.held_out().iter().any(|held| held == id))
+        {
             return None;
         }
         let chosen = self.policy.enabled_ids();

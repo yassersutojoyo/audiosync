@@ -297,6 +297,51 @@ fn the_first_start_after_the_update_folds_once_and_keeps_every_level() {
     }
 }
 
+// covers: S469, S502
+#[test]
+fn a_start_with_every_speaker_off_folds_nothing_until_the_first_one_is_switched_on() {
+    let mut backend = updated(27.0);
+    let (fake, _store) = with_stand_in(&mut backend);
+    backend.set_output_enabled(SPEAKERS, false).unwrap();
+    backend.set_output_enabled(DESK, false).unwrap();
+    for _ in 0..2 {
+        backend.start(&SourceId::WholeSystem).unwrap();
+        follow_default(&mut backend);
+        assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
+        near(level(&mut backend, SPEAKERS), 0.7);
+        near(backend.policy.settings(SPEAKERS).volume, 60.0);
+        assert_eq!(backend.master_view().notice, None);
+        backend.stop();
+        backend.poll();
+        near(level(&mut backend, SPEAKERS), 0.7);
+        assert!(backend.stored_master().is_none(), "the fold is still to come");
+    }
+
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_output_enabled(DESK, true).unwrap();
+    assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
+    near(gain_db(&backend, DESK), row_db(60.0, position_db(27.0)));
+    let before = position_db(70.0) + position_db(27.0) + position_db(60.0);
+    let now = position_db(level(&mut backend, SPEAKERS) * 100.0);
+    assert!(
+        now <= before + 0.01 && now > before - 0.76,
+        "{now} {before}"
+    );
+    near(backend.policy.settings(SPEAKERS).volume, 100.0);
+
+    // Off, the computer plays there itself again; on again, nothing folds.
+    let folded = level(&mut backend, SPEAKERS);
+    for on in [false, true] {
+        backend.set_output_enabled(DESK, on).unwrap();
+        follow_default(&mut backend);
+        let console = if on { CABLE } else { SPEAKERS };
+        assert_eq!(fake.0.borrow().console.as_deref(), Some(console));
+        near(level(&mut backend, SPEAKERS), folded);
+    }
+    near(gain_db(&backend, DESK), row_db(60.0, position_db(27.0)));
+}
+
 // covers: S507, S500
 #[test]
 fn a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_or_unmute() {

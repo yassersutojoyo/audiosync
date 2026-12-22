@@ -2171,16 +2171,30 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// Whether a speaker that can play is on. While none is, the computer
+    /// plays on its default output itself (S469).
+    fn has_speaker(&self) -> bool {
+        let listed = |id: &str| self.present.iter().any(|endpoint| endpoint.id == id);
+        self.policy.enabled_ids().into_iter().any(listed)
+            || !self.enabled_airplay().is_empty()
+            || self.cast_enabled().is_some()
+    }
+
+    /// A network speaker is switched on: if it is the stream's first speaker,
+    /// the fold runs and the default moves in one step (S469, S502).
+    fn take_over_default(&mut self) {
+        if let Some(source) = self.running_source() {
+            self.sync_master(true);
+            self.sync_default_output(moves_default(Some(&source)));
+        }
+    }
+
     /// Starts, checks or ends the default output's switch for a stream that
     /// is of the whole system or not (S469); one that plays to no output
     /// counts as not, since moving the default would silence the PC. The
     /// check runs every [`ROUTING_INTERVAL`].
     fn sync_default_output(&mut self, streams_system: bool) {
-        let listed = |id: &str| self.present.iter().any(|endpoint| endpoint.id == id);
-        let whole_system = streams_system
-            && (self.policy.enabled_ids().into_iter().any(listed)
-                || !self.enabled_airplay().is_empty()
-                || self.cast_enabled().is_some());
+        let whole_system = streams_system && self.has_speaker();
         let fading = !self.retiring.is_empty();
         let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
@@ -5735,7 +5749,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.end_session();
         self.sync_app_output(true);
         self.sync_default_output(moves_default(Some(source)));
-        self.sync_master(true);
+        self.sync_master(self.has_speaker());
         self.log
             .log(|| format!("starting: capturing {}", describe_source(source)));
         let started = match self.begin_session(source) {
@@ -5861,6 +5875,13 @@ impl<D: Driver> AudioBackend for Controller<D> {
             let state = if enabled { "on" } else { "off" };
             format!("output {} switched {state}", label(&self.names, id))
         });
+        let plays = self.session.is_some()
+            && enabled
+            && self.present.iter().any(|endpoint| endpoint.id == id);
+        if plays {
+            // Before it has settings, since one never heard has no row to fold (S502).
+            self.sync_master(true);
+        }
         if enabled && !self.policy.has_settings(id) {
             self.give_first_row(id, false);
         }
@@ -5894,6 +5915,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
         if enabled {
             self.refresh_if_needed(false);
+        }
+        if plays {
+            self.sync_default_output(moves_default(self.running_source().as_ref()));
         }
         let mut result = Ok(());
         for (failed, error) in self.sync_outputs() {
@@ -6107,6 +6131,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
         };
         let unmet = enabled && !airplay.has_settings(id);
         let result = airplay.set_enabled(id, enabled);
+        if enabled && result.is_ok() {
+            self.take_over_default();
+        }
         if unmet && result.is_ok() {
             self.give_first_row(id, true);
         }
@@ -6323,6 +6350,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
             };
         };
         let result = cast.set_enabled(id, enabled);
+        if enabled && result.is_ok() {
+            self.take_over_default();
+        }
         // An off and on inside one poll still reaches the policy (S482).
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
@@ -6761,7 +6791,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         ended.extend(self.forget_unlisted_unplayable());
         self.tick_fresh_restarts();
         self.sync_default_output(moves_default(self.running_source().as_ref()));
-        self.sync_master(self.running_source().is_some());
+        let plays = self.has_speaker() || !self.retiring.is_empty();
+        self.sync_master(plays && self.running_source().is_some());
         // Before the outputs, so one a captured app plays on is held out in
         // this pass (S470).
         let now = Instant::now();

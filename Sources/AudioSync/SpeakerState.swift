@@ -144,7 +144,7 @@ struct OwnOutput {
     /// listed. `heardAfterS`: how long after it starts the first of the
     /// playing speakers is heard; nil while none plays.
     mutating func update(present: Bool, heardAfterS: Double?, now: Double) {
-        let returns = present || heardAfterS != nil ? nil : LocalBriefLoss.holdSeconds
+        let returns: Double? = present || heardAfterS != nil ? nil : LocalBriefLoss.holdSeconds
         guard let wait = silent ? returns : heardAfterS else {
             dueAt = nil
             return
