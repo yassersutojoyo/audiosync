@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
-use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_RECEIVER};
+use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_MEDIA, NS_RECEIVER};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEnd, SessionEvent};
 use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, app};
 
@@ -123,6 +123,7 @@ fn a_relaunch_cut_off_before_its_answer_is_not_a_takeover() {
                 // for, and the channel drops before the status says so.
                 let started = app(DEFAULT_MEDIA_RECEIVER, "ours-late", "ours-late-transport");
                 let _ = commands.send(Command::SetApps(vec![started]));
+                let _ = commands.send(Command::AppMedia(None));
                 let _ = commands.send(Command::DropConnection);
                 return;
             }
@@ -141,6 +142,101 @@ fn a_relaunch_cut_off_before_its_answer_is_not_a_takeover() {
     );
     assert!(!session.is_ended(), "{seen:?}");
     session.stop();
+    device.join();
+}
+
+/// A relaunch whose LAUNCH starts the app `adopted-transport` and is cut
+/// off before its answer, the app then holding `media`; the events up to
+/// the end or the recovery.
+fn cut_off_relaunch(media: Option<&str>) -> (FakeDevice, CastSession, Feed, Vec<SessionEvent>) {
+    let device = FakeDevice::start(Behavior {
+        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
+        on_launch: OnLaunch::IgnoreOnce,
+        ..Behavior::default()
+    });
+    let (mut session, feed) = start(&device);
+    let log = Arc::clone(&device.log);
+    let commands = device.commands();
+    let media = media.map(str::to_owned);
+    let cutter = thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            let launched = log.lock().expect("log").iter().any(|message| {
+                message.namespace == NS_RECEIVER
+                    && message
+                        .payload_utf8
+                        .as_deref()
+                        .is_some_and(|text| text.contains("\"LAUNCH\""))
+            });
+            if launched {
+                let started = app(DEFAULT_MEDIA_RECEIVER, "adopted", "adopted-transport");
+                let _ = commands.send(Command::SetApps(vec![started]));
+                let _ = commands.send(Command::AppMedia(media));
+                let _ = commands.send(Command::DropConnection);
+                return;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    cutter.join().expect("cutter");
+    (device, session, feed, seen)
+}
+
+fn sent_to_adopted(device: &FakeDevice, kind: &str) -> usize {
+    device
+        .received()
+        .into_iter()
+        .filter(|(destination, ns, payload)| {
+            destination == "adopted-transport" && ns == NS_MEDIA && payload["type"] == kind
+        })
+        .count()
+}
+
+// covers: C81
+#[test]
+fn an_adopted_app_without_media_gets_our_load() {
+    let (device, mut session, _feed, seen) = cut_off_relaunch(None);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    assert_eq!(sent_to_adopted(&device, "LOAD"), 1, "{seen:?}");
+    assert!(!session.is_ended());
+    session.stop();
+    device.join();
+}
+
+// covers: C43, C81
+#[test]
+fn an_adopted_app_playing_other_content_was_taken_over() {
+    let (device, session, _feed, seen) = cut_off_relaunch(Some("http://192.0.2.9/elsewhere"));
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
+        "{seen:?}"
+    );
+    assert_eq!(
+        sent_to_adopted(&device, "LOAD"),
+        0,
+        "no LOAD to another's app"
+    );
+    assert_eq!(
+        sent_to_adopted(&device, "STOP"),
+        0,
+        "no STOP to another's app"
+    );
+    assert!(
+        !device
+            .payloads(NS_RECEIVER, "STOP")
+            .iter()
+            .any(|payload| payload["sessionId"] == "adopted"),
+        "no receiver STOP of another's app"
+    );
+    assert!(session.is_ended());
     device.join();
 }
 

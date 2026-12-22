@@ -253,6 +253,10 @@ pub enum Command {
     /// Set the level and mute without telling anyone, as a device that
     /// restarts at a volume of its own.
     SetVolume(f64, bool),
+    /// What a media `GET_STATUS` finds until the next `LOAD`: no media
+    /// session for `None`, one playing this content for `Some`, as an app
+    /// started on the device while the sender is cut off.
+    AppMedia(Option<String>),
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -399,6 +403,7 @@ impl FakeDevice {
             behavior,
             launches: 0,
             media_session: 0,
+            app_media: None,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
@@ -627,6 +632,8 @@ struct Device {
     apps: Vec<Value>,
     launches: u32,
     media_session: i64,
+    /// Set by [`Command::AppMedia`].
+    app_media: Option<Option<String>>,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
@@ -783,6 +790,22 @@ impl Device {
                     Some("CANCELLED"),
                 )]
             }
+            (NS_MEDIA, "GET_STATUS") if self.app_media.is_some() => {
+                let entries = match self.app_media.clone().flatten() {
+                    Some(content) => json!([{
+                        "mediaSessionId": self.media_session + 100,
+                        "playerState": "PLAYING",
+                        "media": {"contentId": content},
+                    }]),
+                    None => json!([]),
+                };
+                vec![json_message(
+                    &message.destination_id,
+                    &message.source_id,
+                    NS_MEDIA,
+                    json!({"type": "MEDIA_STATUS", "requestId": id, "status": entries}),
+                )]
+            }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
                 OnMediaStatus::Playing | OnMediaStatus::Paused => {
                     self.media_polls
@@ -834,6 +857,7 @@ impl Device {
     }
 
     fn load(&mut self, message: &CastMessage, payload: &Value, id: u64) -> Vec<CastMessage> {
+        self.app_media = None;
         let transport = message.destination_id.clone();
         let content_type = payload["media"]["contentType"].as_str().unwrap_or("");
         let on_load = match &self.behavior.on_load_of {
@@ -1111,6 +1135,7 @@ fn serve(
                 Ok(Command::FixVolume) => {
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
+                Ok(Command::AppMedia(media)) => device.app_media = Some(media),
                 Ok(Command::SetVolume(level, muted)) => {
                     device.behavior.volume["level"] = json!(level);
                     device.behavior.volume["muted"] = json!(muted);
