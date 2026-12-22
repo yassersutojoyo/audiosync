@@ -2536,8 +2536,10 @@ class Proof:
         for n, (at, when, what, output, following) in enumerate(self.changes, 1):
             following = min(following, closed)
             caller = host.recordings[output].call_heard(at, following)
+            elsewhere = [f"{name}:{10 * len(host.recordings[name].call_heard(at, following))}" for name in host.ids if name != output]
             self.line(f"CHANGE row={row} n={n} what={what} at={when} caller_on={output} "
                       f"caller_after_ms={1000 * (caller[0] - at) if caller else math.nan:.0f} caller_ms={10 * len(caller)} "
+                      f"caller_elsewhere_ms={'+'.join(elsewhere) or 'none'} "
                       f"r_call_ms={10 * len(receiver.call_heard(at, following))} r_played_ms={receiver.music_played(at, following)} "
                       f"r_lost_ms={receiver.music_lost(at, following, steady)} r_gap_ms={receiver.music_gap(at, following, steady)}")
         heard, first = receiver.call_heard(began, end), self.changes[0][0] if self.changes else end

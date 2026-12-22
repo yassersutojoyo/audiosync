@@ -83,8 +83,8 @@ def ways(rows, changes):
         passed &= counted >= needed and not heard and not lost
         bad += [f"  {way}, {where}: R plays {values['r_call_ms']} ms of the call from {values['r_call_from_ms']} ms"
                 for where, values in heard]
-        bad += [f"  {way}, {where}, {values.get('what', 'first sound')}: the caller on its output after {values[after]} ms, R plays "
-                f"{values['r_call_ms']} ms of it" for where, values in counts
+        bad += [f"  {way}, {where}, {values.get('what', 'first sound')}: the caller on its output after {values[after]} ms, elsewhere for "
+                f"{values.get('caller_elsewhere_ms', 'unknown')} ms, R plays {values['r_call_ms']} ms of it" for where, values in counts
                 if (where, values) in lost or not first and float(values["r_call_ms"]) > 0]
     late = rows["mic-first-late"]
     counted = sum(float(values["r_played_ms"]) >= BESIDE_A_CALL for _, values in late)
@@ -192,7 +192,7 @@ def self_test():
                         row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, **played)
                     for n in range(0 if way == "mic-first" else needed):
                         row(f"CHANGE row=12-{way}-{n // 10}", way, "change", n, what="default-to-C", caller_after_ms=200, r_call_ms=0,
-                            r_played_ms=1900, r_lost_ms=30)
+                            caller_elsewhere_ms="A:30", r_played_ms=1900, r_lost_ms=30)
                 for n in range(MICROPHONES):
                     row(f"ROW row=12-mic-first-late-{n}", "mic-first-late", "call", n, r_call_ms=60, r_played_ms=3900)
                     for which, holes in (("first", HOLES), ("second", 0)):
