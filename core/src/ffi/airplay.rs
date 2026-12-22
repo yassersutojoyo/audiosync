@@ -1326,9 +1326,10 @@ impl AscAirPlay {
                 if matches!(
                     event,
                     SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
-                ) && let Some(owner) = self.reporting_for(&id)
-                {
-                    self.on_demand.answered(&owner, &id);
+                ) {
+                    for row in self.rows_with(&id) {
+                        self.on_demand.answered(&row, &id);
+                    }
                 }
                 // P184 stops reads for one session only: the next one is
                 // asked again.
@@ -1493,6 +1494,17 @@ impl AscAirPlay {
             .iter()
             .find(|(_, added)| added.members.iter().any(|member| member == id))
             .map(|(target, _)| target.clone())
+    }
+
+    /// The added rows that have the receiver `id`, by ID: itself and every
+    /// target it is a member of (S482).
+    fn rows_with(&self, id: &str) -> Vec<String> {
+        let mut rows: Vec<String> = (self.added.iter())
+            .filter(|(row, added)| *row == id || added.members.iter().any(|member| member == id))
+            .map(|(row, _)| row.clone())
+            .collect();
+        rows.sort();
+        rows
     }
 
     /// A volume read answered `db` (S291): read after the host last set the
@@ -1963,22 +1975,21 @@ impl AscAirPlay {
     /// of a speaker or of a target's member (P249, S482).
     fn takeover(&mut self, key: DeviceKey, report: TakeoverReport, at: Instant) {
         let id = receiver_id(&key);
-        let Some(owner) = self.reporting_for(&id) else {
-            return;
-        };
         let now = self.demand_now(at);
-        match report {
-            TakeoverReport::ClosedByReceiver => {
-                self.on_demand.closed_by_receiver(&owner, &id);
-                self.closed_keys.insert(id, key);
-            }
-            TakeoverReport::Taken { .. } => {
-                self.on_demand.taken(&owner, now);
-                self.let_go(owner, true);
-            }
-            TakeoverReport::NoEvidence => {
-                let action = self.on_demand.no_evidence(&owner, &id, now);
-                self.carry_out(action.into_iter().collect());
+        for row in self.rows_with(&id) {
+            match report {
+                TakeoverReport::ClosedByReceiver => {
+                    self.on_demand.closed_by_receiver(&row, &id);
+                    self.closed_keys.insert(id.clone(), key.clone());
+                }
+                TakeoverReport::Taken { .. } => {
+                    self.on_demand.taken(&row, now);
+                    self.let_go(row, true);
+                }
+                TakeoverReport::NoEvidence => {
+                    let action = self.on_demand.no_evidence(&row, &id, now);
+                    self.carry_out(action.into_iter().collect());
+                }
             }
         }
     }
@@ -12175,8 +12186,11 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
-    /// The let-go or yielded (true) and take-back (false) events waiting now.
+    /// The let-go or yielded (true) and take-back (false) events waiting now,
+    /// after the receiver changes, which a host takes first and events wait
+    /// behind.
     fn demand_events(handle: *mut AscAirPlay) -> Vec<(String, bool)> {
+        while next_now(handle).is_some() {}
         std::iter::from_fn(|| take_event(handle))
             .filter(|e| {
                 [
@@ -12423,6 +12437,48 @@ mod tests {
         assert_eq!(demand_events(handle), [(pair_id, true)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// Adds the home theater group of the members of the pair `pair_id`, as
+    /// the user does before switching the old pair off, and returns its ID.
+    fn add_group_of(handle: *mut AscAirPlay, pair_id: &str) -> String {
+        let mut group = inside(handle).targets[pair_id].clone();
+        group.id.kind = audiosync_airplay::targets::TargetKind::HomeTheater;
+        let group_id = group.id.to_string();
+        inside(handle).take_in(SenderEvent::Receiver(ReceiverEvent::Target(
+            TargetChange::Updated(Box::new(group)),
+        )));
+        let c_id = c_string(&group_id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        assert!(unsafe { asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0) });
+        group_id
+    }
+
+    // A pair and the home theater group of the same speakers are both on:
+    // when one member is lost to another sender both yield, the pair first,
+    // or the one left on would play on one side.
+    // covers: P181, S482
+    #[test]
+    fn every_added_target_that_holds_a_taken_speaker_yields_in_id_order() {
+        for quiet_close in [false, true] {
+            let (mut handle, pair_id, [left, _]) = pair_playing_music();
+            let group_id = add_group_of(handle, &pair_id);
+            if quiet_close {
+                let mut at = inside(handle).created_at + Duration::from_secs(8);
+                feed_for(handle, &mut at, 10.0, 0.0);
+                take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+                take_over(handle, &left, TakeoverReport::NoEvidence);
+            } else {
+                take_over(handle, &left, TakeoverReport::Taken { group: None });
+            }
+            assert_eq!(
+                demand_events(handle),
+                [(pair_id, true), (group_id, true)],
+                "closed while quiet: {quiet_close}"
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
     }
 
     // The Mac row says "In use by another device" from the kind of the

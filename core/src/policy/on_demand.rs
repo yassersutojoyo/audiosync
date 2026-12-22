@@ -235,19 +235,22 @@ impl<K: Ord + Clone> OnDemand<K> {
 
     /// The evidence window of the receiver `member` of `key`, `key` itself
     /// for a single speaker, ended with no evidence: closed while Quiet the
-    /// speaker waits, while Playing that receiver starts again (S482). A
-    /// report with no close before it changes nothing.
+    /// speaker waits, while Playing that receiver starts again, and so does a
+    /// pair's member once anything sounded since the close (S482). A report
+    /// with no close before it changes nothing.
     pub fn no_evidence(&mut self, key: &K, member: &K, now: Seconds) -> Option<Action<K>> {
         let open = self.windows_open.get_mut(key)?.remove(member);
         let status = self.speakers.get_mut(key)?;
+        // The pair's other members play it.
+        let heard = member != key && self.last_audible > self.closed_at.get(key).copied();
         match *status {
-            Status::Closed { playing: false } => {
+            Status::Closed { playing: false } if !heard => {
                 let since = self.closed_at.remove(key).unwrap_or(now);
                 *status = Status::Waiting { since };
                 Some(Action::Release(key.clone()))
             }
             // Active when another member's window ended first.
-            Status::Closed { playing: true } | Status::Active if open => {
+            Status::Closed { .. } | Status::Active if open => {
                 *status = Status::Active;
                 Some(if member == key {
                     Action::Start(key.clone())
@@ -545,6 +548,40 @@ mod tests {
             policy.status(&"pair"),
             Some(Status::Waiting { .. })
         ));
+    }
+
+    // Left closes while nothing plays and music starts inside its window: Right
+    // plays the song, so only Left is started again when the window ends,
+    // however soon after the close it began. Sound from before the close alone
+    // lets the pair go.
+    // covers: S482
+    #[test]
+    fn a_pair_member_closed_while_quiet_is_started_alone_once_anything_sounds() {
+        for (quiet, sound) in [(0.0, 10.0), (1.0, 9.0), (3.0, 7.0), (9.9, 0.1)] {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("pair");
+            feed(&mut policy, &mut now, 20.0, 0.0);
+            policy.closed_by_receiver(&"pair", &"left");
+            feed(&mut policy, &mut now, quiet, 0.0);
+            assert_eq!(feed(&mut policy, &mut now, sound, LOUD), []);
+            assert_eq!(
+                policy.no_evidence(&"pair", &"left", now),
+                Some(Action::Retry("left")),
+                "music {quiet} s after the close"
+            );
+            assert_eq!(policy.status(&"pair"), Some(Status::Active));
+        }
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.switched_on("pair");
+        feed(&mut policy, &mut now, 2.0, LOUD);
+        policy.closed_by_receiver(&"pair", &"left");
+        feed(&mut policy, &mut now, 10.0, 0.0);
+        assert_eq!(
+            policy.no_evidence(&"pair", &"left", now),
+            Some(Action::Release("pair"))
+        );
     }
 
     // After a noticed wake each member of a pair is proven by its own answer

@@ -636,6 +636,42 @@ fn a_busy_pair_member_after_the_pairs_take_back_is_still_taken() {
     rig.sender.shutdown();
 }
 
+// A pair and the home theater group of the same speakers are both on and
+// another sender takes one member: once the pair lets it go the group plays
+// the other one only, until the host starts the group itself.
+// covers: P181, P249
+#[test]
+fn a_taken_member_is_left_alone_by_every_other_target_that_has_it() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let mut rig = playing_pair(window);
+    let mut group = rig.pair.clone();
+    group.id.kind = TargetKind::HomeTheater;
+    let target = group.clone();
+    rig.sender.add_target(target, pair_options(), |_, _| {});
+    rig.receivers[0].kill();
+    rig.watch(window + Duration::from_secs(1));
+    let mut behavior = rig.receivers[0].behavior();
+    behavior.status.insert("ANNOUNCE".to_owned(), 453);
+    drop(behavior);
+    rig.sender.retry_closed(&rig.keys[0]);
+    rig.watch(Duration::from_secs(2));
+    let taken = TakeoverReport::Taken { group: None };
+    assert_eq!(rig.takeovers(0).last(), Some(&taken));
+
+    let seen = rig.seen(0);
+    rig.sender.remove_target(&rig.pair.id);
+    assert!(rig.plays(1, 2), "{:?}", rig.events.of(&rig.keys[1]));
+    rig.watch(Duration::from_secs(1));
+    assert_eq!(rig.states(0, seen), [SpeakerState::Stopped]);
+
+    rig.sender.remove_target(&group.id);
+    rig.receivers[0].behavior().status.remove("ANNOUNCE");
+    rig.sender.add_target(group, pair_options(), |_, _| {});
+    assert!(rig.plays(0, 2), "{:?}", rig.events.of(&rig.keys[0]));
+    rig.sender.shutdown();
+}
+
 // The user switches the speaker off and on after a close with no
 // evidence: the close is forgotten, so a Busy answer is the ordinary one,
 // retried (P249, P142).

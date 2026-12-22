@@ -224,3 +224,33 @@ fn a_pair_with_one_member_taken_yields_as_a_whole() {
         Some(Status::Waiting { .. })
     ));
 }
+
+// The pair and the home theater group of the same speakers are both on: when
+// another sender takes one member both are let go, or the one left on would
+// play on one side.
+// covers: P181, S482
+#[test]
+fn a_pair_and_its_group_both_yield_a_taken_member() {
+    let (mut backend, fake, pair, [left, _]) = playing_pair();
+    let mut group = stereo_pair().0;
+    group.id.kind = audiosync_airplay::targets::TargetKind::HomeTheater;
+    let theater = group.id.to_string();
+    fake.target(&group);
+    backend.poll();
+    backend.set_airplay_enabled(&theater, true).unwrap();
+    backend.poll();
+    fake.take_calls();
+    reported(
+        &mut backend,
+        &fake,
+        &left,
+        TakeoverReport::Taken { group: None },
+    );
+    let calls = fake.take_calls();
+    let removed: Vec<&Call> = calls
+        .iter()
+        .filter(|call| matches!(call, Call::RemoveTarget(_)))
+        .collect();
+    let both = [Call::RemoveTarget(pair), Call::RemoveTarget(theater)];
+    assert_eq!(removed, both.iter().collect::<Vec<_>>());
+}

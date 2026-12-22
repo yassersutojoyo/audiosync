@@ -167,6 +167,7 @@ impl Driver {
             }
             return;
         }
+        self.taken.remove(&key);
         self.insert_speaker(id, device, options, counters);
         self.start_session(&key, kind, now);
     }
@@ -335,9 +336,9 @@ impl Driver {
     }
 
     /// A member of a target the host plays came into view, or was let go by
-    /// what held it: it joins (P181).
+    /// what held it: it joins, unless another sender took it (P181).
     pub(super) fn rejoin_member(&mut self, key: &DeviceKey, now: Instant) {
-        if self.speakers.contains_key(key) || self.stopping.is_some() {
+        if self.speakers.contains_key(key) || self.taken.contains(key) || self.stopping.is_some() {
             return;
         }
         let Some((id, (options, counters), given)) = self.driven.iter().find_map(|(id, run)| {

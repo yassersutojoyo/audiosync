@@ -455,6 +455,9 @@ pub(crate) struct Driver {
     /// Speakers removed after the receiver closed them, so a Busy answer
     /// once the host takes them back is still Taken (P249).
     closed_removed: BTreeSet<DeviceKey>,
+    /// Speakers last reported Taken: no target takes them up until the host
+    /// starts them (P181).
+    taken: BTreeSet<DeviceKey>,
     /// The `GET /info` probes waiting for an answer (P249 (b)).
     info_probes: HashMap<SessionKey, DeviceKey>,
     /// How often an AirPlay 2 session posts its feedback (P132).
@@ -573,6 +576,7 @@ impl Driver {
             evidence_window: Some(crate::takeover::EVIDENCE_WINDOW),
             own_groups: BTreeSet::new(),
             closed_removed: BTreeSet::new(),
+            taken: BTreeSet::new(),
             info_probes: HashMap::new(),
             feedback_interval: crate::ap2::session::FEEDBACK_INTERVAL,
             ap2_sessions: super::AIRPLAY2_SESSIONS,
@@ -1699,8 +1703,14 @@ impl Driver {
             }
             TakeoverReport::ClosedByReceiver
         } else {
-            TakeoverReport::Taken { group: None }
+            return self.report_taken(key, None);
         };
+        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+    }
+
+    fn report_taken(&mut self, key: &DeviceKey, group: Option<String>) {
+        self.taken.insert(key.clone());
+        let report = TakeoverReport::Taken { group };
         self.emit_speaker(key, SpeakerEvent::Takeover(report));
     }
 
@@ -1795,8 +1805,7 @@ impl Driver {
         speaker.phase = Phase::Failed;
         speaker.after_loss = None;
         let place = std::mem::take(&mut speaker.ap2_retry);
-        let report = TakeoverReport::Taken { group: Some(group) };
-        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+        self.report_taken(key, Some(group));
         if place {
             self.wake_ap2_waiter(now);
         }
@@ -1842,8 +1851,7 @@ impl Driver {
             return;
         };
         speaker.evidence = None;
-        let report = TakeoverReport::Taken { group: Some(group) };
-        self.emit_speaker(key, SpeakerEvent::Takeover(report));
+        self.report_taken(key, Some(group));
     }
 
     /// A teardown finished.
@@ -2344,6 +2352,7 @@ impl Driver {
             return;
         }
         let key = device.key.clone();
+        self.taken.remove(&key);
         let Some(speaker) = self.speakers.get_mut(&key) else {
             let take_back = options.take_back;
             let mut speaker = Speaker::new(device, options, counters, None, self.retry_unit);

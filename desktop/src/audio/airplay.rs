@@ -3370,6 +3370,19 @@ impl AirPlaySpeakers {
         self.added_target_of(id)
     }
 
+    /// The added rows that have the speaker `id`, by ID: itself and every
+    /// target it is a member of; `id` when none has it (S482).
+    fn rows_with(&self, id: &str) -> Vec<String> {
+        let rows: Vec<String> = (self.added.iter())
+            .filter(|(row, added)| *row == id || added.members.contains_key(id))
+            .map(|(row, _)| row.clone())
+            .collect();
+        if rows.is_empty() {
+            return vec![id.to_owned()];
+        }
+        rows
+    }
+
     /// A read answered `db` (S291): read after the volume was last set and
     /// not during a drag, the first reading near a level sent is its echo
     /// and the baseline; any other reading away from the baseline is a
@@ -4752,8 +4765,8 @@ impl AirPlaySpeakers {
             event,
             SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
         ) {
-            let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
-            self.answered.push((row, id.to_owned()));
+            let rows = self.rows_with(id).into_iter();
+            self.answered.extend(rows.map(|row| (row, id.to_owned())));
         }
         // P184 stops reads for one session only: the next one is asked again.
         if let SpeakerEvent::State(state) = &event
@@ -4973,8 +4986,9 @@ impl AirPlaySpeakers {
             SpeakerEvent::Takeover(report) => {
                 self.log
                     .log(|| format!("AirPlay speaker {}: {report:?}", self.label(id)));
-                let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
-                self.takeovers.push((row, id.to_owned(), report));
+                for row in self.rows_with(id) {
+                    self.takeovers.push((row, id.to_owned(), report.clone()));
+                }
                 false
             }
             SpeakerEvent::Methods(_) | SpeakerEvent::AudioJack(_) | SpeakerEvent::Path(_) => false,
