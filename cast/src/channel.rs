@@ -432,7 +432,9 @@ impl Channel {
     /// sends it no `STOP`.
     pub fn disown_app(&mut self) {
         self.app = None;
-        self.phase = Phase::Ready;
+        if self.phase == Phase::Running {
+            self.phase = Phase::Ready;
+        }
     }
 
     /// Asks the running app for all its media sessions (C81).

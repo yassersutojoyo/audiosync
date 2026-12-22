@@ -925,6 +925,8 @@ impl CastClient {
             }
             self.step((until - now).min(READ_SLICE));
         }
+        // A write that failed between two runs ended the channel unreported.
+        self.collect_events();
     }
 
     /// The end of the channel, once it ended.
@@ -991,6 +993,10 @@ impl CastClient {
         }
         self.channel.tick(Instant::now());
         self.flush();
+        self.collect_events();
+    }
+
+    fn collect_events(&mut self) {
         while let Some(event) = self.channel.poll_event() {
             if let Event::Ended(reason) = &event {
                 self.ended.get_or_insert_with(|| reason.clone());

@@ -1464,30 +1464,15 @@ impl CastSession {
                     asked,
                     muted: self.last_volume.as_ref().is_some_and(|volume| volume.muted),
                 });
-                match self.client.launch() {
+                match self.launch_or_adopt(own_launch) {
                     Ok(app) => {
                         launch_unanswered = false;
                         self.app = app;
-                        match own_launch.then(|| self.client.media_sessions()).transpose() {
-                            // Media of other content: the app was someone else's (C43).
-                            Ok(Some(sessions))
-                                if sessions.iter().any(|media| {
-                                    media.media_session_id.is_some()
-                                        && media.content_id.as_deref()
-                                            != Some(self.load.url.as_str())
-                                }) =>
-                            {
-                                self.client.disown_app();
-                                return self.end(SessionEnd::TakenOver);
-                            }
-                            Ok(_) => self
-                                .load_until_playing()
-                                .map(|()| true)
-                                .map_err(SessionError::from),
-                            Err(error) => Err(error.into()),
-                        }
+                        self.load_until_playing()
+                            .map(|()| true)
+                            .map_err(SessionError::from)
                     }
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(error),
                 }
             };
             match result {
@@ -1529,6 +1514,31 @@ impl CastSession {
 }
 
 impl CastSession {
+    /// The app a relaunch loads on. One that `adopt` takes over from our
+    /// cut-off `LAUNCH` may be another sender's until its media is known, so
+    /// a failure before that leaves it alone and unrecorded (C43, C81).
+    fn launch_or_adopt(&mut self, adopt: bool) -> Result<AppSession, SessionError> {
+        let launched = self.client.launch().map_err(SessionError::from);
+        if !adopt {
+            return launched;
+        }
+        let adopted = launched.and_then(|app| {
+            let sessions = self.client.media_sessions()?;
+            let other_content = sessions.iter().any(|media| {
+                media.media_session_id.is_some()
+                    && media.content_id.as_deref() != Some(self.load.url.as_str())
+            });
+            if other_content {
+                return Err(MediaError::Ended(EndReason::TakenOver).into());
+            }
+            Ok(app)
+        });
+        if adopted.is_err() {
+            self.client.disown_app();
+        }
+        adopted
+    }
+
     /// Connects again, spaced by [`ReconnectPacer`] while the device stays
     /// selected (C81). The device is resolved afresh before every attempt: a
     /// group's leader may have handed over (C90, C97), a single device may

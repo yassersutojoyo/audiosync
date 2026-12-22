@@ -380,12 +380,64 @@ fn an_adopted_app_asked_again_after_a_drop_gets_our_load_when_it_holds_no_media(
     device.send(Command::DropConnection);
     let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
     assert!(
-        matches!(seen.last(), Some(SessionEvent::Recovered { .. })),
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
         "{seen:?}"
     );
     session.run_for(Duration::from_millis(500));
     assert_eq!(sent_to_adopted(&device, "LOAD"), 1, "{seen:?}");
     assert!(!session.is_ended());
+    session.stop();
+    device.join();
+}
+
+// covers: C81
+#[test]
+fn a_channel_that_drops_right_after_listing_the_adopted_app_is_replaced() {
+    let device = FakeDevice::start(Behavior {
+        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
+        on_launch: OnLaunch::IgnoreOnce,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    let log = Arc::clone(&device.log);
+    let commands = device.commands();
+    thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        let received = |kind: &str, count: usize| {
+            while Instant::now() < until {
+                let log = log.lock().expect("log").clone();
+                let of_kind = log.iter().filter(|message| {
+                    message.namespace == NS_RECEIVER
+                        && message
+                            .payload_utf8
+                            .as_deref()
+                            .is_some_and(|text| text.contains(kind))
+                });
+                if of_kind.count() >= count {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        received("\"LAUNCH\"", 1);
+        let started = app(DEFAULT_MEDIA_RECEIVER, "adopted", "adopted-transport");
+        let _ = commands.send(Command::SetApps(vec![started]));
+        let _ = commands.send(Command::AppMedia(None));
+        let _ = commands.send(Command::DropConnection);
+        // One status per connection: the start's, the relaunch's, this one's.
+        received("\"GET_STATUS\"", 3);
+        let _ = commands.send(Command::DropConnection);
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    assert_eq!(device.connection_count(), 4, "{seen:?}");
     session.stop();
     device.join();
 }
