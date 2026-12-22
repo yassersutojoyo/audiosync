@@ -337,6 +337,18 @@ fn ordered(addresses: &[IpAddr]) -> Vec<IpAddr> {
     list
 }
 
+/// The addresses of the device's records, `worked` first when it is one of
+/// them and the device is no group (C16, C90).
+fn in_use(device: &CastDevice, worked: SocketAddr) -> Vec<SocketAddr> {
+    let mut addresses = device.socket_addresses();
+    if device.kind != DeviceKind::Group
+        && let Some(at) = addresses.iter().position(|&known| known == worked)
+    {
+        addresses[..=at].rotate_right(1);
+    }
+    addresses
+}
+
 /// The most devices the list holds (C108). Far above the Cast devices of a
 /// home, and it keeps a host announcing made-up ones from growing the list,
 /// and each event's lookup in it, without end.
@@ -361,8 +373,7 @@ pub struct Entry {
     pub addresses: Vec<SocketAddr>,
     pub online: bool,
     pub in_session: bool,
-    /// The address a device added by address was typed as; no record adds
-    /// another to a single device (C116).
+    /// The address a device added by address was typed as.
     typed: Option<SocketAddr>,
 }
 
@@ -441,9 +452,9 @@ pub struct DeviceList {
     /// How many times a session opened or closed on each device added by
     /// address.
     session_changes: Vec<(SocketAddr, u64)>,
-    /// By the address it was typed as, each group added by address that a
-    /// browse found: its `id`, and where a session last reached it (C90).
-    typed_groups: BTreeMap<SocketAddr, (DeviceId, SocketAddr)>,
+    /// By the address it was typed as, each device added by address that a
+    /// browse found: its `id`, and where a session last reached it (C18).
+    found: BTreeMap<SocketAddr, (DeviceId, SocketAddr)>,
 }
 
 impl DeviceList {
@@ -473,29 +484,27 @@ impl DeviceList {
 
     /// Adds a device by address, keyed by that address (C18), offline until
     /// [`DeviceList::set_reachable`] says a check reached it: no record
-    /// vouches for it. An address and port a listed device already has
-    /// names that device instead: `Updated` with its key, and nothing is
-    /// added (C16).
+    /// vouches for it. An address and port a listed device already has, or
+    /// was added by before, names that device instead: `Updated` with its
+    /// key, and nothing is added (C16).
     pub fn add_manual(&mut self, address: SocketAddr) -> ListEvent {
-        if let Some(entry) = self
-            .entries
-            .iter_mut()
-            .find(|entry| entry.typed == Some(address) || entry.addresses.contains(&address))
-        {
-            if let DeviceKey::Id(id) = entry.key
-                && entry.is_group()
-                && entry.typed.is_none()
-            {
-                entry.typed = Some(address);
-                self.typed_groups.insert(address, (id, address));
+        let found = (self.found.get(&address)).map(|&(id, _)| DeviceKey::Id(id));
+        let index = (self.entries.iter())
+            .position(|entry| entry.typed == Some(address) || Some(entry.key) == found)
+            .or_else(|| (self.entries.iter()).position(|entry| entry.addresses.contains(&address)));
+        if let Some(index) = index {
+            let key = self.entries[index].key;
+            if let DeviceKey::Id(id) = key {
+                self.found_as(address, id);
+                self.entries[index].typed.get_or_insert(address);
             }
-            return ListEvent::Updated(entry.key);
+            return ListEvent::Updated(key);
         }
         let key = DeviceKey::Manual(address);
         self.entries.push(Entry {
             key,
             device: None,
-            addresses: self.without_records(address),
+            addresses: self.where_is(address, None),
             online: false,
             in_session: false,
             typed: Some(address),
@@ -503,14 +512,18 @@ impl DeviceList {
         ListEvent::Added(key)
     }
 
-    /// Where the device added as `typed` is while no record says: the
-    /// address a group's session last reached, then the typed one (C90).
-    fn without_records(&self, typed: SocketAddr) -> Vec<SocketAddr> {
-        let mut addresses = vec![typed];
-        if let Some(&(_, reached)) = self.typed_groups.get(&typed)
-            && reached != typed
-        {
-            addresses.insert(0, reached);
+    /// Where the device added as `typed` is: where its records in view say,
+    /// then where a session last reached it, then where it was typed (C18).
+    /// A group is only where its records say, while there are any (C90).
+    fn where_is(&self, typed: SocketAddr, records: Option<&CastDevice>) -> Vec<SocketAddr> {
+        let reached = (self.found.get(&typed)).map_or(typed, |&(_, reached)| reached);
+        let mut addresses = records.map_or_else(Vec::new, |device| in_use(device, reached));
+        if records.is_none_or(|device| device.kind != DeviceKind::Group) {
+            for known in [reached, typed] {
+                if !addresses.contains(&known) {
+                    addresses.push(known);
+                }
+            }
         }
         addresses
     }
@@ -533,8 +546,8 @@ impl DeviceList {
     /// one a browse found stays, keyed by its `id` (C18), and is from then
     /// on where its records say (C15).
     pub fn remove_manual(&mut self, address: SocketAddr) -> Option<ListEvent> {
+        self.found.remove(&address);
         let index = (self.entries.iter()).position(|entry| entry.typed == Some(address))?;
-        self.typed_groups.remove(&address);
         let entry = &mut self.entries[index];
         if let Some(device) = &entry.device {
             entry.addresses = device.socket_addresses();
@@ -581,25 +594,23 @@ impl DeviceList {
     }
 
     /// Moves the address that worked to the front (C16). A group keeps the
-    /// order of its records, which follow its leader; one added by address
-    /// is there again once they expire (C90).
+    /// order of its records, which follow its leader (C90), and a device
+    /// added by address the order of C18.
     pub fn remember_address(&mut self, key: DeviceKey, address: SocketAddr) {
         let Some(index) = self.entries.iter().position(|entry| entry.key == key) else {
             return;
         };
         let entry = &mut self.entries[index];
-        if !entry.is_group() {
+        if let Some(typed) = entry.typed {
+            if let Some((_, reached)) = self.found.get_mut(&typed) {
+                *reached = address;
+            }
+            let entry = &self.entries[index];
+            let records = entry.device.as_ref().filter(|_| entry.online);
+            self.entries[index].addresses = self.where_is(typed, records);
+        } else if !entry.is_group() {
             entry.addresses.retain(|&known| known != address);
             entry.addresses.insert(0, address);
-            return;
-        }
-        if let Some(typed) = entry.typed
-            && let Some((_, reached)) = self.typed_groups.get_mut(&typed)
-        {
-            *reached = address;
-            if entry.device.is_none() || !entry.online {
-                self.entries[index].addresses = self.without_records(typed);
-            }
         }
     }
 
@@ -638,7 +649,7 @@ impl DeviceList {
         let manual = self.entries.iter().position(|entry| match entry.key {
             DeviceKey::Manual(address) => {
                 fresh.contains(&address)
-                    || (self.typed_groups.get(&address)).is_some_and(|&(known, _)| known == id)
+                    || (self.found.get(&address)).is_some_and(|&(known, _)| known == id)
             }
             DeviceKey::Id(_) => false,
         });
@@ -651,46 +662,17 @@ impl DeviceList {
             let DeviceKey::Manual(from) = entry.key else {
                 unreachable!("position matched a manual key");
             };
-            if entry.is_group() {
-                entry.addresses = fresh;
-                let known = self.typed_groups.entry(from).or_insert((id, from));
-                if known.0 != id {
-                    *known = (id, from);
-                }
-            }
             if let Some(known) = known {
                 entry.typed = known.typed.or(entry.typed);
                 entry.in_session |= known.in_session;
             }
             entry.key = key;
-            entry.device = Some(device);
-            entry.online = true;
+            self.found_as(from, id);
+            self.take_records(key, device);
             return ListEvent::Identified { from, id };
         }
-        if let Some(entry) = self.get_mut(key) {
-            if entry.typed.is_some() && !entry.is_group() {
-                entry.device = Some(device);
-                entry.online = true;
-                return ListEvent::Updated(key);
-            }
-            if device.kind == DeviceKind::Group {
-                entry.addresses = fresh;
-                entry.device = Some(device);
-                entry.online = true;
-                return ListEvent::Updated(key);
-            }
-            let mut addresses = entry.addresses.clone();
-            // The address that worked stays first; the rest follow the
-            // records, which are the current truth.
-            let remembered = addresses.first().copied().filter(|a| fresh.contains(a));
-            addresses = fresh;
-            if let Some(first) = remembered {
-                addresses.retain(|&a| a != first);
-                addresses.insert(0, first);
-            }
-            entry.addresses = addresses;
-            entry.device = Some(device);
-            entry.online = true;
+        if listed.is_some() {
+            self.take_records(key, device);
             return ListEvent::Updated(key);
         }
         if self.entries.len() >= MAX_DEVICES {
@@ -707,6 +689,28 @@ impl DeviceList {
         ListEvent::Added(key)
     }
 
+    /// A browse found the device added as `typed` to be `id`.
+    fn found_as(&mut self, typed: SocketAddr, id: DeviceId) {
+        let found = self.found.entry(typed).or_insert((id, typed));
+        if found.0 != id {
+            *found = (id, typed);
+        }
+    }
+
+    /// Puts the device listed under `key` where its latest records say.
+    fn take_records(&mut self, key: DeviceKey, device: CastDevice) {
+        let typed = self.get(key).and_then(|entry| entry.typed);
+        let typed = typed.map(|typed| self.where_is(typed, Some(&device)));
+        if let Some(entry) = self.get_mut(key) {
+            entry.addresses = typed.unwrap_or_else(|| match entry.addresses.first() {
+                Some(&worked) => in_use(&device, worked),
+                None => device.socket_addresses(),
+            });
+            entry.device = Some(device);
+            entry.online = true;
+        }
+    }
+
     fn removed(&mut self, fullname: &str) -> ListEvent {
         let Some(index) = self.entries.iter().position(|entry| {
             entry
@@ -720,7 +724,7 @@ impl DeviceList {
         if self.entries[index].in_session {
             self.entries[index].online = false;
             if let Some(typed) = self.entries[index].typed {
-                self.entries[index].addresses = self.without_records(typed);
+                self.entries[index].addresses = self.where_is(typed, None);
             }
             ListEvent::Offline(key)
         } else {

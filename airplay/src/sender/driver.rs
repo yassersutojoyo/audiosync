@@ -3893,6 +3893,66 @@ mod tests {
         );
     }
 
+    // A fresh browse asks for every receiver again. One that went without a
+    // goodbye never answers it and leaves the list after ten seconds, a
+    // speaker that is on once it is off; a session that plays is an answer.
+    // covers: P18
+    #[test]
+    fn a_receiver_that_does_not_answer_a_fresh_browse_leaves_after_ten_seconds_unless_it_is_on() {
+        use crate::discovery::{BrowseEvent, ServiceKind};
+        let now = Instant::now();
+        let (stream, _writer) = Stream::new(StreamConfig::default(), SenderClock::new(now), now);
+        let (inputs, receiver) = mpsc::channel();
+        let (events, seen) = mpsc::sync_channel(MAX_SENDER_EVENTS);
+        let latency = Arc::new(AtomicU32::new(0));
+        let mut driver = Driver::new(stream, receiver, inputs, events, latency);
+        let browse = |driver: &mut Driver, answering: &[u8], at: Instant| {
+            let records = answering
+                .iter()
+                .map(|&n| {
+                    BrowseEvent::Resolved(crate::discovery::ServiceRecord {
+                        instance: format!("02005E0053{n:02X}@Speaker {n}"),
+                        ..place_record(ServiceKind::Raop, n, 7000)
+                    })
+                })
+                .collect();
+            driver.command(Command::StartDiscovery(Box::new(Held(records))), at);
+        };
+        let listed = |driver: &Driver| -> Vec<u8> {
+            (1..=4)
+                .filter(|&n| driver.directory.device(&place_key(n)).is_some())
+                .collect()
+        };
+        browse(&mut driver, &[1, 2, 3, 4], now);
+        for on in [4, 3] {
+            let device = place_device(on, 7000, true, false);
+            driver.add_speaker(device, place_options(), place_counters(), now);
+        }
+        let playing = driver.speakers.get_mut(&place_key(4)).expect("on");
+        let Phase::Active(active) = &mut playing.phase else {
+            panic!("no session");
+        };
+        active.played = true;
+
+        browse(&mut driver, &[1], now);
+        driver.run_timers(now + Duration::from_millis(9_900));
+        assert_eq!(listed(&driver), [1, 2, 3, 4], "ten seconds to answer");
+        driver.run_timers(now + Duration::from_secs(10));
+        assert_eq!(listed(&driver), [1, 3, 4]);
+        let gone: Vec<DeviceKey> = seen
+            .try_iter()
+            .filter_map(|event| match event {
+                SenderEvent::Receiver(ReceiverEvent::Gone(key)) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gone, [place_key(2)]);
+
+        driver.speakers.clear();
+        driver.run_timers(now + Duration::from_secs(11));
+        assert_eq!(listed(&driver), [1, 4]);
+    }
+
     fn place_options() -> SpeakerOptions {
         SpeakerOptions::new(Volume::Db(-20.0))
     }

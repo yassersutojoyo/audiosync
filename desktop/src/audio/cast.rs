@@ -900,8 +900,8 @@ impl CastSpeakers {
     }
 
     /// Lists each speaker added by address whose address no entry has, so
-    /// it shows again after the device a browse found is gone. A group added
-    /// while a browse lists it stays that group when its leader changes.
+    /// it shows again after the device a browse found is gone. One added while
+    /// a browse lists it stays that device when its records move.
     fn keep_manual_listed(&mut self) {
         for manual in &mut self.manual {
             let Some(socket) = manual.resolved else {
@@ -909,10 +909,7 @@ impl CastSpeakers {
             };
             match self.list.add_manual(socket) {
                 ListEvent::Added(_) => self.pending.push(BackendEvent::CastChanged),
-                ListEvent::Updated(key @ DeviceKey::Id(id))
-                    if manual.found.is_none()
-                        && self.list.get(key).is_some_and(Entry::is_group) =>
-                {
+                ListEvent::Updated(DeviceKey::Id(id)) if manual.found.is_none() => {
                     manual.found = Some(id);
                 }
                 _ => {}

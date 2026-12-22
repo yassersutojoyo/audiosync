@@ -515,6 +515,40 @@ fn a_playing_device_back_under_a_new_instance_name_is_online_again() {
     assert!(list.get(key).is_some(), "it stays when the session ends");
 }
 
+// Refresh Devices asks for every device again: one that went without a
+// goodbye never answers, one that did not go does.
+// covers: C134
+#[test]
+fn a_device_that_does_not_answer_a_fresh_browse_is_reported_gone_after_ten_seconds() {
+    let (send, receive) = mpsc::channel();
+    let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+    let den = "4f2a8c41d27e4b8f9a06c1d5e7f80b12";
+    let start = Instant::now();
+    let kitchen = resolved("Kitchen", 8009, &[v4(10)], &[("id", ID)]);
+    send.send(kitchen).expect("send");
+    let den = || resolved("Den", 8009, &[v4(11)], &[("id", den)]);
+    send.send(den()).expect("send");
+    while browser.poll_event_at(start).is_some() {}
+
+    browser.browse_again();
+    assert_eq!(browser.poll_event_at(start), None);
+    send.send(den()).expect("send");
+    let almost = start + CONFIRM_WAIT - Duration::from_millis(1);
+    assert!(matches!(
+        browser.poll_event_at(almost),
+        Some(BrowseEvent::Resolved(_))
+    ));
+    assert_eq!(browser.poll_event_at(almost), None, "ten seconds to answer");
+    let due = start + CONFIRM_WAIT;
+    assert_eq!(
+        browser.poll_event_at(due),
+        Some(BrowseEvent::Removed {
+            fullname: format!("Kitchen.{SERVICE_TYPE}")
+        })
+    );
+    assert_eq!(browser.poll_event_at(due), None);
+}
+
 // covers: C134
 #[test]
 fn a_held_goodbye_is_reported_after_thirty_seconds_even_while_a_flood_holds_the_query() {
