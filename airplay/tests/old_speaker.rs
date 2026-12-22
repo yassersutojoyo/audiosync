@@ -284,3 +284,37 @@ fn the_debug_log_shows_each_request_and_answer_and_no_password_or_address() {
     }
     assert!(traces(&events.of(&keys[1])).is_empty(), "the switch is off");
 }
+
+/// Such a speaker plays once an ANNOUNCE carries a key and its IV. The
+/// sender can't write that form (P59), so both tests fail until it can.
+fn plays_with_a_key(dies_on: DiesOn, away_after: Option<(usize, Duration)>) {
+    let receiver = NetReceiver::start(Behavior {
+        dies_on: Some(dies_on),
+        away_after,
+        server: Some(SERVER.to_owned()),
+        ..Behavior::default()
+    });
+    let (sender, _host) = start();
+    let device = receiver.device(1, &txt("cn=0,1", "et=0,1"));
+    let key = device.key.clone();
+    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    let mut events = Events::default();
+    let playing = events.wait_state(&sender, &key, 1, LONG, |state| {
+        *state == SpeakerState::Playing
+    });
+    assert!(playing.is_some(), "{:?}", events.of(&key));
+    assert!(
+        wait_until(LONG, || !receiver.log().audio.is_empty()),
+        "packets reach it"
+    );
+}
+
+#[test]
+fn a_speaker_that_dies_on_an_announce_without_a_key_plays_with_one() {
+    plays_with_a_key(DiesOn::PlainAnnounce, Some((2, AWAY)));
+}
+
+#[test]
+fn a_speaker_that_answers_an_announce_without_a_key_and_then_dies_plays_with_one() {
+    plays_with_a_key(DiesOn::PlainAnnounceAnswered, None);
+}

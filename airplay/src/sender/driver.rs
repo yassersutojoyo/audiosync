@@ -33,7 +33,9 @@ use crate::discovery::{
     Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features, ProtocolPath,
     ScopedAddr, Verdict,
 };
-use crate::error::{ErrorKind, SessionError, UnsupportedReason, UserReason, Warning};
+use crate::error::{
+    ErrorKind, SessionError, UnreachableCause, UnsupportedReason, UserReason, Warning,
+};
 use crate::homekit::{HomeKitCredentials, SrpDone, SrpWork};
 use crate::ids::{Entropy, OsEntropy, SessionIds};
 use crate::latency::ReportedLatency;
@@ -1626,7 +1628,15 @@ impl Driver {
             Some(speaker.backoff.on_receiver_state(wait, now))
         } else if error.own_network() {
             Some(speaker.backoff.on_own_network(now))
+        } else if !was_ap2
+            && error.unreachable == Some(UnreachableCause::Refused)
+            && let Some(at) = speaker.backoff.on_refused_connect(now)
+        {
+            Some(at)
         } else {
+            if !was_ap2 && !played && error.closed_by_receiver() {
+                speaker.backoff.on_closed_in_setup(now);
+            }
             speaker.backoff.on_failure(error.kind, now)
         };
         speaker.ap2_retry = was_ap2 && retry_at.is_some() && !fallback;
@@ -4638,8 +4648,6 @@ mod tests {
     // covers: P268
     #[test]
     fn a_speaker_that_closed_in_setup_and_starts_again_is_tried_within_5_s_of_being_back() {
-        use crate::error::UnreachableCause;
-
         let mut closed = SessionError::new(ErrorKind::Lost);
         closed.detail = Some("connection closed");
         let mut refused = SessionError::new(ErrorKind::Unreachable);
