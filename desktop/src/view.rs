@@ -26724,6 +26724,36 @@ pub(crate) mod tests {
         assert_eq!(app.snapshot().equalizer_curves.len(), 1, "Return saved it");
     }
 
+    /// The tray panel's AirPlay line can go while its Retry has the focus
+    /// (the sender came back): Escape then still closes the panel.
+    // covers: S519
+    #[test]
+    fn escape_closes_the_flyout_once_its_airplay_retry_went() {
+        let mut backend = MockBackend::new();
+        backend.post("airplay", NoticeMessage::AirPlayStopped, "09.40");
+        let app = app_over(backend);
+        let retries = Rc::new(Cell::new(0));
+        let counted = retries.clone();
+        app.flyout
+            .on_notice_retry_requested(move |_| counted.set(counted.get() + 1));
+        app.flyout.show().expect("the flyout shows headless");
+        app.flyout.invoke_take_focus();
+        draw_frames();
+        let window = app.flyout.window();
+        // Back past Exit and Open AudioSync.
+        for _ in 0..3 {
+            press(window, Key::Backtab);
+        }
+        press(window, " ");
+        assert_eq!(retries.get(), 1, "Retry has the focus");
+
+        app.dismiss_notice(app.snapshot().notices[0].id);
+        draw_frames();
+        assert_eq!(app.flyout.get_airplay_problem(), "", "the line went");
+        press(window, Key::Escape);
+        assert!(!window.is_visible(), "Escape closed the flyout");
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a
