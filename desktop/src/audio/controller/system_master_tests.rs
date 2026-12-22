@@ -3092,7 +3092,10 @@ impl Walk {
         if self.random.coin() {
             self.backend.poll();
         }
-        let first = arrived && self.folded.insert(self.default);
+        // Speakers the system won't give up keep their row for a later stream
+        // to fold (S470, S502).
+        let kept = self.fake.is_some() && self.default == SPEAKERS && self.shown() != CABLE;
+        let first = arrived && !kept && self.folded.insert(self.default);
         let fold = self.written((left, before), first.then_some(found));
         if arrived {
             self.arrives(fold.or(jack));

@@ -3215,9 +3215,9 @@ impl AirPlaySpeakers {
         }
         for (id, volume) in own {
             let volume = sanitize_own(*volume);
-            let settings = self.settings(id);
-            if settings.volume != volume || settings.held_level.is_some() {
-                let entry = self.entry(id);
+            // As in `set_volume`, given the level it has it still isn't new.
+            let entry = self.entry(id);
+            if entry.volume != volume || entry.held_level.is_some() {
                 entry.volume = volume;
                 entry.held_level = None;
                 self.log_row(id);
