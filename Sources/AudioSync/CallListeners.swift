@@ -44,10 +44,14 @@ final class CallListenerWatch {
         Set([own] + leftOut.compactMap { pid_t($0) }.flatMap(processesOf)).sorted()
     }
 
-    /// The process objects whose running-input flag wakes the poll (S514):
-    /// every listed one but AudioSync's own, once each.
-    static func inputsToWatch(listed: [AudioObjectID], own: AudioObjectID) -> [AudioObjectID] {
-        Set(listed).subtracting([own]).sorted()
+    /// Has `wake` run when a listed process other than AudioSync's own starts
+    /// or stops reading an input (S514); `listen` adds one property listener.
+    static func wakeOnInputs(listed: [AudioObjectID], own: AudioObjectID,
+                             listen: (AudioObjectID, AudioObjectPropertySelector, @escaping () -> Void) -> Void,
+                             wake: @escaping () -> Void) {
+        for object in Set(listed).subtracting([own]).sorted() {
+            listen(object, kAudioProcessPropertyIsRunningInput, wake)
+        }
     }
 
     /// The set whose in-place change was last refused, so a retry doesn't log it again.

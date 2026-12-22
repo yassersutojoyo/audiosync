@@ -577,12 +577,13 @@ final class SourceCapture {
     private func watchCallInputs(_ mark: UInt64) {
         guard let own = AudioProcesses.processObject(for: getpid()) else { return }
         callInputListeners.removeAll()
-        for object in CallListenerWatch.inputsToWatch(listed: AudioProcesses.processObjects(), own: own) {
-            callInputListeners.add(object, kAudioProcessPropertyIsRunningInput) { [weak self] in
+        CallListenerWatch.wakeOnInputs(
+            listed: AudioProcesses.processObjects(), own: own,
+            listen: { callInputListeners.add($0, $1, $2) },
+            wake: { [weak self] in
                 guard let self, self.isCurrent(mark) else { return }
                 self.pollCalls()
-            }
-        }
+            })
     }
 
     /// Feeds the apps listening now to the core's rule and changes the tap

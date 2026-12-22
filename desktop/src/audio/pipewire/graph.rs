@@ -217,7 +217,8 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// The node name `default.audio.source` holds.
     pub default_source: Option<String>,
-    /// The capture streams recording a source at the last [`Graph::take_new_recording`].
+    /// The capture streams recording a source, and the playback streams beside
+    /// them, at the last [`Graph::take_new_recording`].
     recording: BTreeSet<u32>,
     /// The node name of each Bluetooth device's stereo sink seen in this
     /// run, by `device.id`: its hands-free sink stands in for it (S512).
@@ -462,7 +463,8 @@ impl Graph {
     }
 
     /// Whether a capture stream started recording a source since the last
-    /// call, so a call is left out at once rather than at the next poll (S514).
+    /// call, or a playback stream came while one records, so a call is left
+    /// out at once rather than at the next poll (S514).
     pub fn take_new_recording(&mut self) -> bool {
         let sources: BTreeSet<u32> = self
             .nodes
@@ -470,13 +472,16 @@ impl Graph {
             .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
             .map(|(&id, _)| id)
             .collect();
-        let recording: BTreeSet<u32> = self
+        let mut recording: BTreeSet<u32> = self
             .nodes
             .iter()
             .filter(|(_, node)| node.class() == INPUT_STREAM_CLASS && node.running)
             .map(|(&id, _)| id)
             .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
             .collect();
+        if !recording.is_empty() {
+            recording.extend(self.streams());
+        }
         let new = !recording.is_subset(&self.recording);
         self.recording = recording;
         new
@@ -679,8 +684,9 @@ impl Graph {
 
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
-    /// of them plays in the default output, that output's monitor would carry
-    /// it, so each other stream is linked instead (S473).
+    /// of them plays in a real default output, each other stream is linked
+    /// instead of that output's monitor (S473). AudioSync's own sink, which
+    /// calls are moved off, keeps its monitor: a new route cuts 10 ms of music.
     pub fn capture_links_leaving_out(
         &self,
         capture: u32,
@@ -690,9 +696,12 @@ impl Graph {
         processes: &ProcessTable,
     ) -> BTreeSet<Link> {
         let streams = self.streams_of(left_out, processes);
-        self.capture_links(capture, whole_system, |id| {
-            !streams.contains(&id) && takes(id)
-        })
+        let own_sink = self.default_sink.as_deref() == Some(OWN_SINK);
+        let mut links = self.capture_links(capture, whole_system, |id| {
+            (own_sink || !streams.contains(&id)) && takes(id)
+        });
+        links.retain(|link| !streams.contains(&link.output_node));
+        links
     }
 
     /// The default output's monitor into `capture`, while it holds none of
@@ -1418,6 +1427,9 @@ mod tests {
     #[test]
     fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
         let (mut graph, processes) = monitored_graph();
+        graph.nodes.get_mut(&1).unwrap().props =
+            props(&[("media.class", SINK_CLASS), ("node.name", OWN_SINK)]);
+        graph.default_sink = Some(OWN_SINK.to_owned());
         let capture = |graph: &Graph| -> BTreeSet<u32> {
             graph
                 .capture_links_leaving_out(
@@ -1431,8 +1443,8 @@ mod tests {
                 .map(|link| link.output_node)
                 .collect()
         };
-        // Not moved yet: the default output's monitor would carry the call.
-        assert_eq!(capture(&graph), BTreeSet::from([23]));
+        // Not moved yet: the rest of the default output keeps its route.
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
         for link in graph.links.values_mut() {
             if link.output_node == 22 {
                 link.input_node = 2;
@@ -1850,6 +1862,24 @@ mod tests {
             graph.take_new_recording(),
             "it wakes again when it runs again"
         );
+    }
+
+    // Until it is pointed at the call's output, a call's stream that starts
+    // after its microphone opened plays into the monitor the capture takes.
+    // covers: S487, S514
+    #[test]
+    fn a_playback_stream_that_starts_during_a_recording_wakes_the_check_once() {
+        let started = |graph: &mut Graph, id: u32| {
+            let voice = props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
+            graph.add(id, Kind::Node, voice);
+            graph.take_new_recording()
+        };
+        let (mut graph, _) = recording("call");
+        assert!(graph.take_new_recording());
+        assert!(started(&mut graph, 24));
+        assert!(!graph.take_new_recording(), "one wake per stream");
+        graph.nodes.get_mut(&30).unwrap().running = false;
+        assert!(!started(&mut graph, 25), "nothing is recorded");
     }
 
     // covers: S487
