@@ -997,6 +997,21 @@ do {
     sessionList.forget()
     check(uids(sessionList.list(all, showVirtual: false, keep: [])) == ["builtin", "usb"],
           "devices: Show Virtual Devices changing forgets the virtual devices listed this session")
+    do {
+        let den = SpeakerZone(id: "z1", name: "Den", members: ["lc:meeting", "ap:auto"], volume: 100)
+        let evening = SpeakerPreset(id: "p1", name: "Evening",
+                                    members: [.init(key: "lc:loopback", volume: 40), .init(key: "ap:auto", volume: 60)],
+                                    zones: [], master: nil, gains: Array(repeating: 0, count: 10))
+        // covers: S151
+        check(SpeakerKey.chosenOutputs(on: ["usb"], autoConnect: ["lc:multi", "ap:auto"], zones: [den], presets: [])
+                == ["usb", "multi", "meeting"],
+              "devices: an output that is on, set to auto-connect or in a zone counts as chosen")
+        let presetOnly = SpeakerKey.chosenOutputs(on: [], autoConnect: [], zones: [], presets: [evening])
+        // covers: S151
+        check(uids(AudioDevices.listed(all, showVirtual: false, keep: presetOnly)) == ["builtin", "loopback", "usb"],
+              "devices: a virtual output only a preset holds is listed after a relaunch, and one nobody chose stays hidden",
+              "\(presetOnly)")
+    }
     check(AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 1)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 0)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceNameKey: "Multi-Output Device"]),
@@ -9185,6 +9200,9 @@ do {
                 && PresetInUse.resolve(chosen: "e", presets: editedThenPlayed, scene: evening) == .exact("e")
                 && chosenBeforeNothing,
               "presets in use: recalling a preset the room already plays makes it the one in use, though the recall changes nothing")
+        // covers: S252
+        check(recallBody.contains("setCastOwnVolume(") && !recallBody.contains("uted(") && !recallBody.contains("nmute"),
+              "presets: a recall mutes and unmutes no speaker")
 
         let renamedInUse = PresetCore.rows(PresetEdit.renaming("e", to: "Dinner", in: inUseList), louder, chosen: "e",
                                            picked: "e")
@@ -14541,6 +14559,20 @@ do {
             && refusedLevel.apply(.commandFailed(attempt: 3, error: .volume)) == nil
             && refusedLevel.volumes[kitchen]?.muted == true,
           "cast: a level the device refuses after a mute leaves the mute shown")
+    for (ours, name) in [(false, "cast: a preset's level keeps a mute set on the device"),
+                         (true, "cast: a preset's level keeps a mute set in AudioSync")] {
+        var recalled = m   // muted on the device
+        if ours {
+            _ = recalled.apply(.volume(attempt: 3, CastVolume(level: 0.4, muted: false, fixed: false)))
+            _ = recalled.setMuted(kitchen, true)
+        }
+        let sent = recalled.setVolume(kitchen, position: 70)
+        let kept = recalled.volumes[kitchen]?.muted == true
+        _ = recalled.apply(.volume(attempt: 3, CastVolume(level: 0.7, muted: true, fixed: false)))
+        // covers: S252
+        check(sent == 0.7 && kept && recalled.volumes[kitchen]?.muted == true
+                && approx(recalled.volume(of: kitchen), 70, 1e-9), name)
+    }
     var ignoredMute = m
     _ = ignoredMute.apply(.volume(attempt: 3, CastVolume(level: 0.4, muted: false, fixed: false)))
     // covers: C70

@@ -180,10 +180,10 @@ struct UiState {
 
 /// The virtual outputs the speaker lists have shown this session. With Show
 /// Virtual Devices off, a virtual output is listed while it is on, set to
-/// auto-connect or in a zone; once listed, it stays listed for the rest of
-/// the session (until the app restarts or Show Virtual Devices changes), so
-/// turning it off doesn't remove its row from under the keyboard focus, and
-/// the lists never change shape later on their own.
+/// auto-connect, in a zone or in a preset; once listed, it stays listed for
+/// the rest of the session (until the app restarts or Show Virtual Devices
+/// changes), so turning it off doesn't remove its row from under the keyboard
+/// focus, and the lists never change shape later on their own.
 #[derive(Default)]
 struct ListedVirtual {
     ids: HashSet<String>,
@@ -195,7 +195,11 @@ impl ListedVirtual {
         for speaker in &state.speakers {
             let chosen = speaker.is_listed(show_virtual)
                 || speaker.auto_connect
-                || state.zone_of(&speaker.id).is_some();
+                || state.zone_of(&speaker.id).is_some()
+                || state
+                    .presets
+                    .iter()
+                    .any(|preset| preset.members.contains(&speaker.id));
             if speaker.kind == ui_model::SpeakerKind::Virtual && chosen {
                 self.ids.insert(speaker.id.clone());
             }
@@ -17483,6 +17487,34 @@ pub(crate) mod tests {
         listed.note(&state, false);
         assert!(listed.lists(&zoned, false), "a zone member keeps its row");
         assert!(listed.lists(&auto, false), "auto-connect keeps its row");
+    }
+
+    // covers: S151
+    #[test]
+    fn a_virtual_output_only_a_preset_holds_is_listed_after_a_restart() {
+        let mut state = MockBackend::new().snapshot();
+        let mut held = state.speaker("local:desk").unwrap().clone();
+        held.kind = ui_model::SpeakerKind::Virtual;
+        held.enabled = false;
+        held.auto_connect = false;
+        held.id = "local:cable".into();
+        let mut nobodys = held.clone();
+        nobodys.id = "local:other".into();
+        state.speakers = vec![held.clone(), nobodys.clone()];
+        state.presets = vec![ui_model::PresetItem {
+            id: "preset:1".into(),
+            name: "Evening".into(),
+            current: false,
+            members: vec![held.id.clone()],
+            master: None,
+        }];
+        let mut listed = ListedVirtual::default();
+        listed.note(&state, false);
+        assert!(listed.lists(&held, false), "a preset member keeps its row");
+        assert!(
+            !listed.lists(&nobodys, false),
+            "one nobody chose stays hidden"
+        );
     }
 
     /// Every opening of the flyout plays its rise, not only the first: the

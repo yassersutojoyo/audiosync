@@ -18973,6 +18973,57 @@ mod tests {
         assert_eq!(speaker_of(&adapter, &cc(CAST_KITCHEN)).volume, 30.0);
     }
 
+    // covers: S252
+    #[test]
+    fn a_recall_gives_a_muted_cast_speaker_its_level_and_keeps_the_mute() {
+        let reports = |adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast, level, muted| {
+            fake.report(HostEvent::Session {
+                attempt: AttemptId(1),
+                device: cast_device(CAST_KITCHEN),
+                event: SessionEvent::Volume(
+                    audiosync_cast::status::DeviceVolume {
+                        level,
+                        has_level: true,
+                        muted,
+                        ..Default::default()
+                    },
+                    false,
+                ),
+            });
+            adapter.poll();
+        };
+        for (case, on_before, ours) in [
+            ("on the device", true, false),
+            ("on the device while it was off", false, false),
+            ("in AudioSync", true, true),
+        ] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.restore(Settings {
+                speaker_presets: vec![saved_preset(&[(cc(CAST_KITCHEN), Some(30.0))])],
+                ..Settings::default()
+            });
+            if on_before {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+                reports(&mut adapter, &fake, 0.8, !ours);
+            }
+            if ours {
+                adapter.set_speaker_muted(&cc(CAST_KITCHEN), true);
+            }
+            adapter.recall_preset("preset:1");
+            if !on_before {
+                reports(&mut adapter, &fake, 0.8, true);
+            }
+            let level = *fake.state().volumes.last().expect("a Cast volume");
+            assert!((level - 0.3).abs() < 1e-9, "muted {case}: {level}");
+            reports(&mut adapter, &fake, 0.3, true);
+            let row = speaker_of(&adapter, &cc(CAST_KITCHEN));
+            assert_eq!(row.volume, 30.0, "muted {case}");
+            assert!(row.cast.unwrap().muted, "muted {case}: stays muted");
+            let unmutes = fake.state().mutes.contains(&false);
+            assert!(!unmutes, "muted {case}: no unmute is sent");
+        }
+    }
+
     // covers: S251
     #[test]
     fn a_preset_skips_the_volume_of_a_cast_speaker_that_never_reported_one() {
@@ -20127,6 +20178,33 @@ mod tests {
             .gain;
         let first_gain = adapter.audio.driver().start_gains().last().cloned();
         assert_eq!(first_gain, Some((HEADPHONES.to_owned(), preset_gain)));
+    }
+
+    // covers: S252
+    #[test]
+    fn a_recall_never_unmutes_an_output_muted_in_the_system() {
+        use crate::audio::mock::VolumeWrite;
+        for on_before in [false, true] {
+            let mut adapter = adapter();
+            adapter.restore(Settings {
+                speaker_presets: vec![saved_preset(&[(key(HEADPHONES), Some(20.0))])],
+                ..Settings::default()
+            });
+            adapter.poll();
+            if on_before {
+                turn_on(&mut adapter, HEADPHONES);
+            }
+            adapter.audio_mut().mute_output(HEADPHONES, true);
+            adapter.poll();
+            adapter.recall_preset("preset:1");
+            adapter.poll();
+            assert_eq!(speaker_of(&adapter, &key(HEADPHONES)).volume, 20.0);
+            let writes = adapter.audio_mut().volume_record().writes();
+            let unmutes = writes
+                .iter()
+                .any(|write| matches!(write, VolumeWrite::Unmute { .. }));
+            assert!(!unmutes, "on before {on_before}: {writes:?}");
+        }
     }
 
     // covers: S252, S253

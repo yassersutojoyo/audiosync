@@ -448,12 +448,8 @@ extension AppDelegate {
         }
         migrateLocalDelays(listed: outputs)   // once, before auto-connect below (S179)
         if let uid = store.speakerOnAtInstall(listed: outputs, firstInstall: freshInstall) { enabledLocal.insert(uid) }
-        // Virtual devices are hidden unless asked for, or the user chose them:
-        // on, auto-connect, or in a zone.
-        var chosen = enabledLocal
-        for key in autoConnect.union(zones.flatMap(\.members)) {
-            if let (id, airplay) = SpeakerKey.parse(key), !airplay { chosen.insert(id) }
-        }
+        // Virtual devices are hidden unless asked for, or the user chose them.
+        let chosen = SpeakerKey.chosenOutputs(on: enabledLocal, autoConnect: autoConnect, zones: zones, presets: presets)
         if !keepListed { listedThisSession.forget() }
         let available = listedThisSession.list(outputs, showVirtual: showVirtualDevices, keep: chosen)
         followMovedOutputs(available.filter { !localOrder.contains($0.uid) }, listed: Set(outputs.map(\.uid)))
