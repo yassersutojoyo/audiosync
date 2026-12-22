@@ -171,6 +171,9 @@ extension AppDelegate {
                     return
                 }
                 clearNotices([member.key])
+                if origin == .user, let receiver = NativeAirPlayID.receiver(member.appID) {
+                    nativeAirPlay?.model.picked(receiver)
+                }
                 enabledAirPlay.insert(member.appID)
                 attempts.append(member.appID)
             } else {

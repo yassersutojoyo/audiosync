@@ -128,3 +128,50 @@ fn an_off_and_on_between_two_polls_brings_a_waiting_cast_speaker_back() {
         "and the row no longer reads as in use by another device"
     );
 }
+
+// A zone click while streaming is off switches a Cast member that is already
+// on again, which the Mac takes as picking it again: the sender starts it and
+// the policy holds it Active (`CastModel.turnOn`, `syncCast`). Here the
+// sender starts it too, so the policy must not keep it waiting.
+// covers: S482
+#[test]
+fn a_waiting_cast_speaker_picked_again_by_a_zone_click_is_active_as_on_the_mac() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+    });
+    backend.poll();
+    backend.poll();
+    assert!(!backend.on_demand_taken.is_empty());
+    backend.stop();
+
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    let mut events = backend.poll();
+    events.extend(backend.poll());
+
+    assert_eq!(
+        backend.on_demand.status(&KITCHEN.to_owned()),
+        Some(Status::Active),
+        "the pick starts a new session, so the policy holds it Active"
+    );
+    assert_eq!(
+        taken(&events),
+        Some(BTreeSet::new()),
+        "and the row no longer reads as in use by another device"
+    );
+}

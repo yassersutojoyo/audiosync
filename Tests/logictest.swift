@@ -4077,6 +4077,14 @@ do {
     // covers: S482
     check(zoneOff.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"],
           "native airplay: a let-go speaker switched off and on another way (its zone) joins again", "\(zoneOff.letGo)")
+    var zonePick = model
+    zonePick.letGo.insert("A1")
+    zonePick.taken.insert("A1")
+    zonePick.removed("A1")
+    zonePick.picked("A1")
+    // covers: S482
+    check(zonePick.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"] && zonePick.taken.isEmpty,
+          "native airplay: a let-go speaker still on that the user's zone click picks again joins", "\(zonePick.letGo)")
 
     // covers: S222
     check(model.apply(.state(id: "A1", .connecting, retryMs: nil)) == nil
