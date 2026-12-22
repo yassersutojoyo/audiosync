@@ -2129,6 +2129,7 @@ impl<D: Driver> Controller<D> {
             let Some((endpoints, store)) = self.app_output.as_mut() else {
                 // The driver skips the streams it already moved.
                 self.driver.target_streams(&pids(exe), Some(target));
+                self.calls_refused.retain(|refused| refused != exe);
                 continue;
             };
             // Windows refuses an app with no audio session, so the pin
@@ -2150,6 +2151,7 @@ impl<D: Driver> Controller<D> {
                 silent.as_deref().unwrap_or_default(),
             ) {
                 lines.extend(said);
+                self.calls_refused.retain(|refused| refused != exe);
                 self.calls_released.push(exe.to_owned());
                 continue;
             }
@@ -8956,7 +8958,25 @@ mod tests {
             .borrow_mut()
             .endpoints
             .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
+        backend.disconnect_output(switch_fakes::SPEAKERS);
         backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
+    }
+
+    // covers: S509
+    #[test]
+    fn a_running_call_lists_the_outputs_only_once_they_changed() {
+        let mut backend = backend();
+        let (_, _, switch) = with_a_pinned_call(&mut backend);
+        // The switch's own check lists them on its own clock.
+        backend.default_checked = Some(Instant::now() + Duration::from_secs(60));
+        let listings = || switch.0.borrow().listings;
+        backend.poll();
+        let before = listings();
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_eq!(listings(), before, "listed again with nothing changed");
+        backend.stop();
     }
 
     // covers: S486, S509
@@ -9021,6 +9041,7 @@ mod tests {
         assert!(backend.calls_stayed.is_empty());
         assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
         switch.0.borrow_mut().endpoints.push(headset);
+        backend.connect_output(switch_fakes::HEADSET, "Headset");
         backend.poll();
         assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
         assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
@@ -9077,7 +9098,6 @@ mod tests {
         let (apps, _, switch) = with_a_pinned_call(&mut backend);
         let real = outputs_leave(&switch);
         original_leaves(&mut backend, &switch);
-        backend.disconnect_output(switch_fakes::SPEAKERS);
         backend.poll();
         assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
         // The headset comes back, and the user picks it for the call first.
@@ -9150,6 +9170,7 @@ mod tests {
                 endpoint.communications = endpoint.id == switch_fakes::HEADSET;
             }
         }
+        backend.disconnect_output(switch_fakes::SPEAKERS);
         backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
         backend.poll();
         let hands_free = render_interface(switch_fakes::HEADSET);

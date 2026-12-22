@@ -663,6 +663,8 @@ pub(crate) mod tests {
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
+        /// How often the endpoints were listed.
+        pub(crate) listings: usize,
     }
 
     impl Fake {
@@ -684,6 +686,7 @@ pub(crate) mod tests {
                 refuse: None,
                 ignored: false,
                 broken: false,
+                listings: 0,
             }
         }
 
@@ -715,6 +718,7 @@ pub(crate) mod tests {
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
+            self.listings += 1;
             Ok(self.endpoints.clone())
         }
     }
