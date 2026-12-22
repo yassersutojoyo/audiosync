@@ -102,7 +102,7 @@ use super::default_output::{
 };
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
-    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
+    Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
 #[cfg(test)]
 use super::outputs::OutputParams;
@@ -4682,8 +4682,10 @@ impl<D: Driver> Controller<D> {
         let reading = self.track_info.latest().and_then(|(session, _)| session);
         match wake_resume::noted(true, streaming, reading) {
             Some(noted) => {
-                self.log
-                    .log(|| format!("resume after sleep: noted {} playing", noted.app_id));
+                self.log.log(|| {
+                    let player = app_label(&noted.app_id);
+                    format!("resume after sleep: noted {player} playing")
+                });
                 self.wake_resume = Some(Pending {
                     noted,
                     woke_at: None,
@@ -4768,7 +4770,7 @@ impl<D: Driver> Controller<D> {
         if verdict == Verdict::Wait {
             return;
         }
-        let player = pending.noted.app_id.clone();
+        let player = app_label(&pending.noted.app_id).to_owned();
         self.wake_resume = None;
         match verdict {
             Verdict::Resume => {
@@ -14078,6 +14080,37 @@ mod tests {
                 "resume after sleep: noted Spotify.exe playing",
                 "resume after sleep: play sent to Spotify.exe",
             ],
+        );
+    }
+
+    // covers: S170 (no line holds a path under the user's profile)
+    #[test]
+    fn the_log_names_the_player_of_a_wake_whose_id_is_a_path_by_its_file() {
+        const PLAYER: &str = r"D:\Profiles\me\player.exe";
+        let (mut backend, reader, log, dir) =
+            streaming_with_spotify("controller-wake-resume-path", true);
+        reader.read(Some(track(PLAYER, "Other Song", true, None)));
+        backend.poll();
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+        backend.notify_power(PowerNotice::Resume);
+        for _ in 0..2 {
+            reader.read(Some(track(PLAYER, "Other Song", false, None)));
+            backend.poll();
+        }
+        assert_eq!(reader.take_sent(), [Transport::Play]);
+        let said = logged(&log, &dir);
+        assert_in_order(
+            &said,
+            &[
+                "from the session of player.exe",
+                "resume after sleep: noted player.exe playing",
+                "resume after sleep: play sent to player.exe",
+            ],
+        );
+        assert!(
+            !said.iter().any(|line| line.contains("Profiles")),
+            "{said:#?}"
         );
     }
 

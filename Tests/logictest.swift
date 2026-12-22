@@ -16707,6 +16707,25 @@ do {
     }
 }
 
+// MARK: Google Cast device memory: the log says why a save failed without the file's path
+// covers: S170 (no line holds a path under the home folder)
+do {
+    let refusedDir = FileManager.default.temporaryDirectory.appendingPathComponent("audiosync-cast-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: refusedDir) }
+    let refusedURL = CastMemoryFile.file(in: refusedDir)
+    // A file in its folder's place refuses the save, whoever runs the test.
+    try? FileManager.default.createDirectory(at: refusedDir, withIntermediateDirectories: true)
+    try? Data().write(to: refusedURL.deletingLastPathComponent())
+    var refusedStore = CastMemoryStore(url: refusedURL)
+    var refusedWhy = ""
+    do { _ = try refusedStore.save("{}") } catch { refusedWhy = CastMemoryStore.whyUnsaved(error) }
+    let unreadCause = CocoaError(.fileReadNoPermission, userInfo: [NSFilePathErrorKey: refusedURL.path])
+    let unreadWhy = CastMemoryStore.whyUnsaved(CastMemoryStore.Problem.unreadable(unreadCause))
+    check([refusedWhy, unreadWhy].allSatisfy { $0.contains("NSCocoaErrorDomain") && !$0.contains(refusedDir.lastPathComponent) },
+          "cast memory: the log says why a save failed by domain and code, never with the file's path",
+          "\(refusedWhy); \(unreadWhy)")
+}
+
 // MARK: Google Cast device memory: a file unread at launch is merged into the memory before the first save
 // covers: S367
 do {

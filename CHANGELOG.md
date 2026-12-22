@@ -116,6 +116,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, uninstalling AudioSync while it streams asks it to quit first, so every output gets its own volume back, also an output other than the default one and also when someone else's administrator password starts the uninstall. A folder name with a curly apostrophe no longer keeps the uninstaller from stopping the running copy. If the installer of 0.9.4 or older set up your AudioSync, run the new installer once to get this, since Install Update leaves the old uninstaller in place.
 - On Windows, uninstalling AudioSync takes its Launch at Sign-In entry along, and no longer waits up to 10 minutes when a VB-CABLE install ended early.
 - On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
+- On the Mac, Windows and Linux, the debug log no longer gives the folder of a player or of a file it couldn't read or save, because that folder can hold your account name.
 
 ### Security
 

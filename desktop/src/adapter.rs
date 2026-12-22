@@ -2536,10 +2536,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     self.audio.set_cast_file_unread(false);
                     if let Some(copy) = kept {
                         self.log.log(|| {
-                            format!(
-                                "Cast: the speakers' file didn't read; kept aside as {}",
-                                copy.display()
-                            )
+                            let file = copy.file_name().unwrap_or_default().to_string_lossy();
+                            format!("Cast: the speakers' file didn't read; kept aside as {file}")
                         });
                     }
                     // Merged, not refused: the memory started empty, so whatever it holds
@@ -23413,6 +23411,29 @@ mod tests {
         adapter.set_speaker_delay(&cc(CAST_KITCHEN), 300.0);
         adapter.save_settings();
         assert_eq!(kept().len(), 1, "one copy a run");
+    }
+
+    // covers: S170 (a line names no folder of the user's profile)
+    #[test]
+    fn the_log_names_a_cast_speakers_file_kept_aside_without_its_folder() {
+        let (mut adapter, _fake) = cast_adapter();
+        let folder = test_dir("cast-memory-kept-aside-log");
+        let file = folder.join("cast-speakers.json");
+        std::fs::write(&file, b"{ not json").expect("written");
+        let log = folder.join(FILE_NAME);
+        adapter.log = DebugLog::new(Some(log.clone()));
+        adapter.set_cast_file(Some(file), false);
+
+        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 250.0);
+        adapter.save_settings();
+        assert!(adapter.log.flush(TEST_FLUSH));
+        let messages = read_messages(&log);
+        let line = messages
+            .iter()
+            .find(|message| message.contains("kept aside"))
+            .expect("the copy is logged");
+        assert!(line.contains("cast-speakers.ignored-"), "{line}");
+        assert!(!line.contains("cast-memory-kept-aside-log"), "{line}");
     }
 
     // covers: S385
