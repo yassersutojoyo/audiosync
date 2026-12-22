@@ -17076,6 +17076,41 @@ do {
           "cast model: a level set on a speaker whose zone is 0 stays on its row when a browse finds the speaker",
           "\(rowHeld) \(rowMoved)")
 
+    var foundZoned = CastModel()
+    foundZoned.addedManually(manualID, address: lounge)
+    foundZoned.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundZoned.setZones([manualID: 0, realID: 50])
+    _ = foundZoned.turnOn(manualID)
+    foundZoned.startSent(manualID)
+    _ = foundZoned.started(manualID, attempt: 7, refusal: 0)
+    _ = foundZoned.apply(.playing(attempt: 7))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    foundZoned.apply(.gone(id: manualID))
+    if let browsed { foundZoned.apply(browsed) }
+    let zonedRow = foundZoned.rowVolume(of: realID), zonedOwn = foundZoned.volume(of: realID)
+    // covers: S341, S415
+    check(zonedRow == 40 && abs(zonedOwn - 80) < 1e-9 && foundZoned.takeLevelDue() == nil,
+          "cast model: a level set on a speaker whose zone is 0 is the loudness it keeps in its id's own zone",
+          "\(zonedRow) \(zonedOwn)")
+
+    var foundOutrun = CastModel()
+    foundOutrun.addedManually(manualID, address: lounge)
+    foundOutrun.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundOutrun.turnOn(manualID)
+    foundOutrun.startSent(manualID)
+    _ = foundOutrun.started(manualID, attempt: 7, refusal: 0)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.5, muted: false, fixed: false)))
+    _ = foundOutrun.setVolume(manualID, position: 80)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.3, muted: false, fixed: false)))
+    foundOutrun.apply(.gone(id: manualID))
+    if let browsed { foundOutrun.apply(browsed) }
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.8, muted: false, fixed: false)))
+    // covers: S341, C70
+    check(foundOutrun.rowVolume(of: realID) == 80,
+          "cast model: the late answer to a level sent before a browse found the speaker still moves its row",
+          "\(foundOutrun.rowVolume(of: realID))")
+
     var lost = CastModel()
     lost.addedManually(manualID, address: lounge)
     lost.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))

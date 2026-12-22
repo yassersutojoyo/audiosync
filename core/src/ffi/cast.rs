@@ -3296,7 +3296,7 @@ mod tests {
 
     // CAST_SPEC: C95
     #[test]
-    fn a_member_first_listed_after_the_member_list_came_reaches_the_host() {
+    fn a_member_no_browse_has_listed_yet_crosses_with_its_device_id() {
         let handle = create();
         let group = "fedcba9876543210fedcba9876543210";
         let downstairs = record(group, "Downstairs", 32_000, Ipv4Addr::new(192, 0, 2, 6));
@@ -3304,7 +3304,7 @@ mod tests {
         devices(handle);
         let (attempt, _) = start(handle, group);
         assert!(attempt > 0);
-        let reported = inside(handle).take_in(HostEvent::Session {
+        inside(handle).take_in(HostEvent::Session {
             attempt: AttemptId(attempt - 1),
             device: DeviceId::parse(group).unwrap(),
             event: SessionEvent::Members(vec![GroupMember {
@@ -3313,16 +3313,16 @@ mod tests {
                 name: Some("Kitchen speaker".to_owned()),
             }]),
         });
-        inside(handle).events.push_back(reported);
-        let of_members = |event: &Pending| event.kind == CAST_EVENT_MEMBERS;
-        assert!(waiting(handle).iter().any(of_members));
-        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
-        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
-        devices(handle);
-        let events = waiting(handle);
-        assert!(
-            events.iter().any(of_members),
-            "the host reads the members only at a members event: {events:?}"
+        let mut found = AscCastMember {
+            id: ptr::null(),
+            name: ptr::null(),
+        };
+        // SAFETY: a live handle and a writable member.
+        assert!(unsafe { asc_cast_member(handle, 0, &mut found) });
+        assert_eq!(
+            (text(found.id), text(found.name)),
+            (KITCHEN.to_owned(), "Kitchen speaker".to_owned()),
+            "the host matches it once a browse lists the device"
         );
         // SAFETY: a live handle.
         unsafe { asc_cast_stop(handle) };

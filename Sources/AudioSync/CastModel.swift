@@ -481,7 +481,7 @@ struct CastModel {
 
     struct Attempt: Equatable {
         let number: UInt64
-        let device: String
+        var device: String
         var status: CastStatus
         /// The `ASC_CAST_FORMAT_` code it plays in; 0 until the session reports it.
         var format: Int32 = 0
@@ -696,15 +696,14 @@ struct CastModel {
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
-        if let current = attempt, current.device == old {
-            attempt = Attempt(number: current.number, device: new, status: current.status,
-                              heardVolume: current.heardVolume, connectFailures: current.connectFailures)
-        }
+        if attempt?.device == old { attempt?.device = new }
         if let volume = volumes.removeValue(forKey: old), !reportedUnderNew { volumes[new] = volume }
         if let level = levels.removeValue(forKey: old) { levels[new] = level }
         let playedZone = zoneLevels.removeValue(forKey: old)
         if let playedZone, zoneLevels[new] == nil { zoneLevels[new] = playedZone }
         if let wanted = requested, wanted.id == old { requested = (new, wanted.level) }
+        if outrun == old { outrun = new }
+        if let level = held?.level, held?.id == old { held = (new, level) }
         // As the sender: it moves the offset over none or 0 ms (a cleared one), and keeps any other.
         if offsets[new] == nil, let offset = offsets.removeValue(forKey: old) { offsets[new] = offset }
         return keptLoudness(new, playedZone: playedZone ?? 1)
@@ -716,7 +715,8 @@ struct CastModel {
     private mutating func keptLoudness(_ id: String, playedZone: Double) -> Double? {
         let zone = self.zone(of: id)
         guard attempt?.device == id, zone != playedZone, let own = ownLevel(of: id) else { return nil }
-        let played = asc_cast_zone_level(playedZone, own)
+        let played = held?.level ?? asc_cast_zone_level(playedZone, own)
+        held = nil
         let kept = asc_cast_zone_own_level(played, zone, own)
         if requested?.id == id { requested = (id, kept) } else { levels[id] = kept }
         if asc_cast_level_answers(asc_cast_zone_level(zone, kept), played) { return nil }
