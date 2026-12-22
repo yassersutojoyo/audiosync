@@ -1422,6 +1422,9 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
+/* The row a preset keeps for the arriving output, `row` before (S516): asc_master_settle's for that row; 0 stays 0. */
+double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
+
 /* The row of a speaker added for the first time, network or local, under gain_db, the others' gain now. */
 double asc_master_first_row(bool network, double gain_db);
 
@@ -1614,6 +1617,15 @@ void asc_preset_levels(double *volumes, size_t count, double *zone_volumes, size
  * thread.
  */
 double asc_preset_master(uint32_t model, double master);
+
+/*
+ * The own volume a preset keeps once its master `saved_at` is gone (S516):
+ * lowered by what `saved_at` was below `old_master`, the master at the
+ * update, never raised. `zone` is the zone's volume in the preset, 100
+ * without one; only a `network` (AirPlay or Cast) speaker uses it. Pure
+ * function for the control thread.
+ */
+double asc_preset_folded_row(bool network, double row, double zone, double saved_at, double old_master);
 
 /*
  * The plan of a preset recall (S252), a full scene: an ASC_PRESET_RECALL_

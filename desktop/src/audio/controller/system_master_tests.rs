@@ -269,7 +269,7 @@ fn the_first_start_after_the_update_folds_once_and_keeps_every_level() {
     }
 }
 
-// covers: S502
+// covers: S502, S515
 #[test]
 fn the_fold_counts_row_60_of_a_default_output_that_played_before_the_update_and_is_off() {
     let mut backend = MockBackend::empty();
@@ -877,7 +877,7 @@ type Disk = Arc<Mutex<Option<(StoredMaster, f64)>>>;
 fn save_folds_on(backend: &mut MockBackend) -> Disk {
     let disk = Disk::default();
     let saved = disk.clone();
-    backend.set_fold_saver(Box::new(move |master, row| {
+    backend.set_fold_saver(Box::new(move |master, row, _| {
         *saved.lock().unwrap() = Some((master.clone(), row));
         Ok(())
     }));

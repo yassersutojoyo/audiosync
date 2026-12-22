@@ -229,7 +229,11 @@ struct AppSettings: Equatable {
     func namedSpeakers(seenLocal: Set<String>) -> Set<String> {
         var named = autoConnect.union(speakerNames.custom.keys)
         for id in enabledAirPlay { named.insert(SpeakerKey.make(id: id, airplay: true)) }
-        for uid in enabledLocal.union(seenLocal) { named.insert(SpeakerKey.make(id: uid, airplay: false)) }
+        for uid in enabledLocal.union(seenLocal).union(systemVolumesRemembered.keys) {
+            named.insert(SpeakerKey.make(id: uid, airplay: false))
+        }
+        named.formUnion(zones.flatMap(\.members) + groups.flatMap(\.members))
+        named.formUnion(presets.flatMap(\.members).map(\.key) + hiddenSpeakers.entries.map(\.key))
         return named
     }
 

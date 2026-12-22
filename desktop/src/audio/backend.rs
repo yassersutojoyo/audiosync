@@ -21,7 +21,7 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
 use super::outputs::OutputSettings;
 use super::routing::DirectPath;
-use super::system_master::{MasterView, StoredMaster};
+use super::system_master::{MasterView, RowFold, StoredMaster};
 
 /// The standby marks and the names of their receivers, by receiver ID (P263).
 pub type StoredStandby = (BTreeMap<String, StandbyMarks>, BTreeMap<String, String>);
@@ -1088,6 +1088,10 @@ pub trait AudioBackend {
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
     fn set_stored_master(&mut self, stored: Option<StoredMaster>);
+
+    /// The folds since the last call, for the presets' rows of their outputs
+    /// (S516).
+    fn take_row_folds(&mut self) -> Vec<RowFold>;
 
     /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
     /// that reads only once the app runs: the system's volume never moves.
