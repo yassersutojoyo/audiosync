@@ -26857,6 +26857,59 @@ pub(crate) mod tests {
         );
     }
 
+    /// Narrator can press the System value while the focus is in the slider
+    /// it folds away: the row keeps the focus, so the Menu key still opens
+    /// this speaker's menu.
+    // covers: S519
+    #[test]
+    fn a_row_keeps_the_focus_when_its_system_slider_folds_away() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = main_window_over(MockBackend::new());
+        let strings = app.strings();
+        let window = app.main.window();
+        let reference = || {
+            app.snapshot()
+                .speakers
+                .into_iter()
+                .find(ui_model::Speaker::is_reference)
+                .expect("the reference")
+        };
+        let level = || reference().system_volume.and_then(|v| v.percent());
+        let toggle = || {
+            ElementHandle::find_by_accessible_label(&app.main, &strings.get_system_volume_button())
+                .next()
+                .expect("the System value")
+                .invoke_accessible_default_action();
+            advance_clock(Duration::from_millis(400));
+            draw_frames();
+            draw_frames();
+        };
+        hold_clock();
+        toggle();
+        app.main.set_focus_speaker_part(RowPart::Options);
+        app.main
+            .set_focus_speaker_id(reference().id.as_str().into());
+        draw_frames();
+        let before = level();
+        for _ in 0..6 {
+            tab(window, 1);
+            press(window, Key::RightArrow);
+            if level() > before {
+                break;
+            }
+        }
+        assert!(level() > before, "the System slider has the focus");
+
+        toggle();
+        press(window, Key::Menu);
+        assert!(
+            ElementHandle::find_by_accessible_label(&app.main, &strings.get_rename_speaker())
+                .next()
+                .is_some(),
+            "the row's menu opened"
+        );
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a

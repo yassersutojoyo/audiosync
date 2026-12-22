@@ -4071,6 +4071,14 @@ export component SpeakerRow inherits Rectangle {
             root.sync-focused = false;
         }
     }
+    // The status's info button goes the same way.
+    property <bool> info-focused;
+    changed has-info => {
+        if !self.has-info && root.info-focused {
+            root.info-focused = false;
+            options.focus();
+        }
+    }
     property <RowPart> focused-part: self.name-focused ? RowPart.name : self.sync-focused ? RowPart.sync : self.options-focused ? RowPart.options : self.delay-focused ? RowPart.delay : volume-slider.slider-focused || self.fix-focused || self.mute-focused || self.resync-focused ? RowPart.volume : self.badge-focused ? RowPart.toggle : RowPart.none;
     // A Google Cast speaker that connects or plays: its volume, Mute and
     // Resync reach it.
@@ -4422,6 +4430,7 @@ export component SpeakerRow inherits Rectangle {
                                             self.toggle();
                                         }
                                         focus-changed(focused) => {
+                                            root.info-focused = focused;
                                             if !focused && StatusPop.id == root.item.id {
                                                 StatusPop.close(false);
                                             }
