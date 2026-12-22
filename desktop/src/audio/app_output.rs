@@ -575,7 +575,7 @@ pub(crate) mod tests {
         calls: Calls,
         exes: BTreeMap<u32, String>,
         outputs: BTreeMap<(String, &'static str), String>,
-        pub(crate) failing: Option<Role>,
+        failing: Option<Role>,
         ignored: Option<Role>,
         /// Processes without an audio session, which the calls refuse.
         pub(crate) sessionless: Vec<u32>,

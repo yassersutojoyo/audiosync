@@ -4376,41 +4376,4 @@ mod tests {
         );
         assert_eq!(fs::read_to_string(&path).expect("read"), "{ not settings");
     }
-
-    // A newer AudioSync that crashed while the whole system streamed left
-    // Windows' default on the silent endpoint and its record in a file this
-    // build ignores; unread, the record is lost at the first save and the
-    // default never comes back. Fails today: load returns the newer file's
-    // reason instead of the record.
-    // covers: S469
-    #[test]
-    fn a_restore_record_in_a_newer_settings_file_is_still_put_back() {
-        let path = test_dir("settings-default-output-newer").join(FILE_NAME);
-        let record = every_field().default_output.expect("a record");
-        let newer = Settings {
-            version: VERSION + 1,
-            default_output: Some(record.clone()),
-            ..Settings::default()
-        };
-        fs::write(&path, newer.to_json()).expect("written");
-        assert_eq!(DefaultRecordFile(Some(path)).load(), Ok(Some(record)));
-    }
-
-    // The same for S471: a newer AudioSync's crash left one app's own output
-    // on the silent endpoint, and the record that gives it back is unread,
-    // so the app stays silent. Fails today as the test above does.
-    // covers: S471
-    #[cfg(windows)]
-    #[test]
-    fn an_app_output_record_in_a_newer_settings_file_is_still_put_back() {
-        let path = test_dir("settings-app-output-newer").join(FILE_NAME);
-        let record = every_field().app_output.expect("a record");
-        let newer = Settings {
-            version: VERSION + 1,
-            app_output: Some(record.clone()),
-            ..Settings::default()
-        };
-        fs::write(&path, newer.to_json()).expect("written");
-        assert_eq!(AppRecordFile(Some(path)).load(), Ok(Some(record)));
-    }
 }

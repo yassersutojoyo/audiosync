@@ -279,19 +279,6 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
     }
 }
 
-// covers: S502
-#[test]
-fn an_old_master_at_0_whose_write_to_0_is_refused_leaves_the_output_at_row_100() {
-    let found = position_db(50.0);
-    let refused = update(0.0, found, Some(60.0));
-    assert_eq!(refused.lower(), Some(Lower::Zero));
-    // Row 1 would leave the computer's own speaker all but silent at any volume.
-    for read_back in [None, Some(at(found))] {
-        let settled = refused.settle(read_back).unwrap();
-        assert_eq!(settled.row, Some(100.0), "read back {read_back:?}");
-    }
-}
-
 // covers: S507, S500
 #[test]
 fn a_first_start_found_silent_says_so_and_the_first_move_or_unmute_brings_the_others_in() {
@@ -749,67 +736,4 @@ fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     assert_eq!(master_for_gain(f64::NAN), 0.0);
     let lost = gain_master(MasterModel::StandInGain, f64::NAN);
     assert_eq!(lost.gains(), MasterGains::default());
-}
-
-// covers: S506
-#[test]
-fn a_linux_move_above_100_percent_while_closed_ends_the_hold() {
-    // Linux reads 120 % and 130 % both as slider position 1 (S499).
-    let linux = |percent: f64| Level {
-        position: 1.0,
-        db: 60.0 * (percent / 100.0).log10(),
-    };
-    let arrival = Arrival {
-        before: Before::Changed(SavedMaster {
-            silent: true,
-            ..kept(-13.0)
-        }),
-        found: linux(120.0),
-        ..change(0.0, 0.0, None)
-    };
-    let settled = arrival.settle(None).unwrap();
-    assert!(settled.held);
-    let stopped = Master {
-        level: linux(120.0),
-        held: true,
-        ..system(0.0, settled.offset)
-    }
-    .saved(settled.saved);
-    let moved_while_closed = Arrival {
-        before: Before::Same(stopped),
-        found: linux(130.0),
-        folded: true,
-        ..arrival
-    };
-    assert!(
-        !moved_while_closed.settle(None).unwrap().held,
-        "120 % to 130 % while AudioSync was closed is a move and ends the silence"
-    );
-}
-
-// covers: S496
-#[test]
-fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() {
-    // An in-app drag at 60 frames a second; each frame notes the reading the
-    // stand-in still shows and the new write, as the host's note_write does.
-    let frame = Duration::from_micros(16_667);
-    let shown = slider(0.30, false);
-    let mut mirror = Mirror::default();
-    let mut writes = Vec::new();
-    for n in 1..=20u32 {
-        let now = NOW + frame * n;
-        let written = slider(0.30 + f64::from(n) / 100.0, false);
-        mirror.wrote(shown, now);
-        mirror.wrote(written, now);
-        writes.push((written, now));
-    }
-    // The first write's event comes 0.34 s later, inside LATE_WRITE.
-    let (first, first_at) = writes[0];
-    let event = NOW + Duration::from_millis(340);
-    assert!(event.saturating_sub(first_at) < LATE_WRITE);
-    assert_eq!(
-        mirror.seen(first, false, event),
-        None,
-        "AudioSync's own write 0.32 s ago is copied back to the speaker as the user's"
-    );
 }

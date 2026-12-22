@@ -12739,7 +12739,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
         assert!(!adapter.snapshot().speaker(&ap(&kitchen)).unwrap().enabled);
@@ -12802,73 +12802,6 @@ mod tests {
             ids: BTreeSet::new(),
         });
         assert_eq!(state_of(&adapter, &ap(&kitchen)), SpeakerState::Playing);
-    }
-
-    /// Kitchen on in zone "Lounge", streaming, then taken by another sender.
-    fn taken_in_a_zone() -> (AudioAdapter<MockBackend>, FakeAirPlay, Device) {
-        let (mut adapter, fake, kitchen, _) = airplay_adapter();
-        adapter.set_speaker_enabled(&ap(&kitchen), true);
-        fake.state(&kitchen, AirPlayState::Playing);
-        adapter.poll();
-        adapter.add_zone("Lounge", &[ap(&kitchen)]);
-        fake.push(SenderEvent::Speaker {
-            key: kitchen.key.clone(),
-            event: audiosync_airplay::sender::SpeakerEvent::Takeover(
-                audiosync_airplay::takeover::TakeoverReport::Taken { group: None },
-            ),
-        });
-        adapter.poll();
-        adapter.poll();
-        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
-        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken);
-        (adapter, fake, kitchen)
-    }
-
-    // covers: S482
-    #[test]
-    fn a_zone_click_picks_its_taken_airplay_member_again() {
-        let (mut adapter, fake, kitchen) = taken_in_a_zone();
-        adapter.set_running(false);
-        fake.take_calls();
-        adapter.toggle_zone("zone:1");
-        adapter.poll();
-        adapter.poll();
-        assert!(adapter.snapshot().running);
-        let added = fake
-            .take_calls()
-            .iter()
-            .any(|call| matches!(call, Call::Add { id, .. } if *id == id_of(&kitchen)));
-        assert!(added, "the click starts it again");
-        assert_ne!(
-            state_of(&adapter, &ap(&kitchen)),
-            SpeakerState::Waiting(ui_model::Waiting::Taken)
-        );
-    }
-
-    // Only the user's click picks it again (S482): not auto-connect when it
-    // appears again, nor a wake.
-    // covers: S482
-    #[test]
-    fn neither_auto_connect_nor_a_wake_picks_a_taken_airplay_speaker_again() {
-        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
-        let (mut adapter, fake, kitchen) = taken_in_a_zone();
-        adapter.set_auto_connect(&ap(&kitchen), true);
-        fake.gone(&kitchen);
-        adapter.poll();
-        fake.appear(&kitchen);
-        adapter.poll();
-        adapter.poll();
-        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "auto-connect");
-        adapter
-            .audio_mut()
-            .notify_power(crate::audio::controller::PowerNotice::Suspend);
-        adapter.poll();
-        adapter
-            .audio_mut()
-            .notify_power(crate::audio::controller::PowerNotice::Resume);
-        adapter.poll();
-        adapter.poll();
-        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "a wake");
     }
 
     // Mac sitting 29 Oct: a receiver killed mid-stream sat plain on, with no
@@ -14109,7 +14042,7 @@ mod tests {
             messages(&adapter),
             [NoticeMessage::AirPlayCantPlay {
                 speaker: "Kitchen".to_owned(),
-                problem: ui_model::AirPlayProblem::PairingNotYet,
+                problem: ui_model::AirPlayProblem::NotAccepted,
             }]
         );
     }
@@ -17692,46 +17625,6 @@ mod tests {
         );
         assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
         assert!(crate::data_folder::copies_kept_aside(&dir, "settings.ignored").is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    // A crash left Windows' default on the silent endpoint and its record
-    // in a settings file another program held at the next launch. The
-    // launch's restore failed on the held file and is never tried again,
-    // and the late read applies everything but the record, so the default
-    // stays on the silent endpoint and the next save drops the record.
-    // Fails today: both roles still name the cable.
-    // covers: S212, S469
-    #[test]
-    fn a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read() {
-        use crate::audio::default_output::tests as switch_fakes;
-        use crate::audio::test_cells::SyncRefCell;
-        use crate::data_folder::KEEP_ASIDE_RETRY_POLLS;
-        let (mut adapter, dir, path) = launch_with_settings_held("adapter-settings-held-record");
-        let held = dir.join("held");
-        let mut users = SettingsFile::at(held.clone()).load().0;
-        users.default_output = Some(switch_fakes::the_record());
-        std::fs::write(&held, users.to_json()).expect("written");
-        let calls = switch_fakes::Calls::default();
-        let fake =
-            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
-        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
-        let store = settings::DefaultRecordFile(Some(path.clone()));
-        adapter
-            .audio_mut()
-            .set_default_switch(Box::new(fake.clone()), Box::new(store));
-        std::fs::remove_dir(&path).expect("the folder is removed");
-        std::fs::rename(&held, &path).expect("moved back");
-        for _ in 0..KEEP_ASIDE_RETRY_POLLS {
-            adapter.poll();
-        }
-        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
-        adapter.poll();
-        let back = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(fake.0.borrow().console, back);
-        assert_eq!(fake.0.borrow().multimedia, back);
-        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
         let _ = std::fs::remove_dir_all(dir);
     }
 

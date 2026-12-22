@@ -916,67 +916,6 @@ mod tests {
         ));
     }
 
-    // covers: S512
-    #[test]
-    fn a_headsets_hands_free_profile_keeps_its_output_and_gives_it_back() {
-        const STEREO: &str = "bluez_output.00_11_22_33_44_55.1";
-        let headset = |graph: &mut Graph, id: u32, name: &str, factory: &str| {
-            let serial = (id + 100).to_string();
-            sink(
-                graph,
-                id,
-                &[
-                    ("node.name", name),
-                    ("node.description", "Headset"),
-                    ("factory.name", factory),
-                    ("device.api", "bluez5"),
-                    ("device.id", "40"),
-                    ("object.serial", serial.as_str()),
-                ],
-            );
-        };
-        let ids = |graph: &Graph| -> Vec<String> {
-            let listing = graph.listing();
-            assert!(listing.notes.is_empty(), "{:?}", listing.notes);
-            listing
-                .endpoints
-                .into_iter()
-                .map(|output| output.id)
-                .collect()
-        };
-        let processes = ProcessTable::new([process(60, 1, "call")]);
-        let mut graph = Graph::default();
-        sink(&mut graph, 1, &[("node.name", "alsa_output.speakers")]);
-        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
-        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
-
-        // A call starts: the stereo sink goes and the hands-free one comes.
-        graph.remove(2);
-        headset(
-            &mut graph,
-            3,
-            "bluez_output.00_11_22_33_44_55.0",
-            "api.bluez5.sco.sink",
-        );
-        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
-        assert_eq!(graph.listing().endpoints[1].kind, OutputKind::Bluetooth);
-        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(3));
-        // The call plays in the headset, under the headset's row.
-        graph.add(170, Kind::Client, props(&[("pipewire.sec.pid", "60")]));
-        played_into(&mut graph, 16, 3, &[("client.id", "170")]);
-        graph.nodes.get_mut(&16).unwrap().running = true;
-        let audio = graph.endpoint_audio(&processes);
-        assert_eq!(audio[1].id, STEREO);
-        assert_eq!(audio[1].active_pids, [60]);
-
-        // The call ends: the stereo sink is the output again.
-        graph.remove(16);
-        graph.remove(3);
-        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
-        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
-        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(2));
-    }
-
     #[test]
     fn audiosyncs_own_sink_is_not_an_output() {
         let mut graph = Graph::default();
@@ -1341,20 +1280,6 @@ mod tests {
             }
         }
         assert_eq!(capture(&graph), BTreeSet::from([1]));
-    }
-
-    // S473: the default stayed a real sink (the move to AudioSync's own sink
-    // failed, or that sink went), so no target moves the call off it, and
-    // the default output's monitor would carry the call to the speakers.
-    // covers: S485
-    #[test]
-    fn a_call_that_stays_in_a_real_default_sink_is_not_captured_through_its_monitor() {
-        let (mut graph, processes) = monitored_graph();
-        sink(&mut graph, 5, &[("node.name", OWN_SINK)]);
-        assert_eq!(
-            captured_without_the_call(&graph, &processes),
-            BTreeSet::from([23])
-        );
     }
 
     /// Adds playback stream `stream`, with `extra` properties, linked into

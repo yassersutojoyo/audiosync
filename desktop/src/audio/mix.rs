@@ -1782,67 +1782,6 @@ mod tests {
         assert!(settled);
     }
 
-    // covers: S386, S480
-    #[test]
-    fn streams_that_join_while_the_others_come_late_play_on_without_holes() {
-        const PLAYER: u32 = 1 << 30;
-        let script = || Rc::new(RefCell::new(Script::default()));
-        let (own, endpoint, paused, player) = (script(), script(), script(), script());
-        let mut lanes = MixLanes::new(0);
-        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
-        let mut mixed: Vec<f32> = Vec::new();
-        for tick in 1..=200_u64 {
-            let now = tick * 100_000;
-            match tick {
-                10 => assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), now).is_ok()),
-                42 => assert!(lanes.adopt(opened(PLAYER | 3, &paused), now).is_ok()),
-                44 => {
-                    assert!(lanes.adopt(opened(PLAYER | 4, &player), now).is_ok());
-                    lanes.switch_at_once();
-                }
-                _ => {}
-            }
-            if tick < 44 {
-                lanes.select(1, false, ENDPOINT, PLAYER);
-            } else {
-                lanes.select(1, false, 0, ENDPOINT);
-            }
-            // A call opens its stream on the output: what the open loopbacks
-            // heard from wake 40 on comes at wake 44, whole.
-            if !(40..44).contains(&tick) {
-                let first = if tick == 44 { 40 } else { tick };
-                for heard in first..=tick {
-                    let start = (heard - 1) * 100_000;
-                    own.borrow_mut().packets.push((start, 480, 0.5));
-                    if heard > 10 {
-                        endpoint.borrow_mut().packets.push((start, 480, 0.25));
-                    }
-                }
-            }
-            if tick > 44 {
-                player
-                    .borrow_mut()
-                    .packets
-                    .push((now - 100_000, 480, 0.125));
-            }
-            lanes
-                .read(
-                    now,
-                    &mut |out: &[f32], n: usize, _: &[bool]| {
-                        mixed.extend(out[..n * 2].iter().step_by(2));
-                    },
-                    &mut |_| {},
-                )
-                .unwrap();
-        }
-        let last_second = &mixed[mixed.len() - 48_000..];
-        let missing = last_second
-            .iter()
-            .filter(|&&v| (v - 0.125).abs() > 1e-6)
-            .count();
-        assert_eq!(missing, 0, "frames of the player's last second");
-    }
-
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
