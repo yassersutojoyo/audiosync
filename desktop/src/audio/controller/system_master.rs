@@ -548,6 +548,15 @@ impl<D: Driver> Controller<D> {
         Ok(reading)
     }
 
+    /// Output `id`'s reading, unless it is the level the system gave a headset
+    /// for a call, which is no move of the user's (S512).
+    fn read_move(&mut self, id: &str, muted: bool) -> Option<MasterReading> {
+        let reading = self.read_master(id, muted).ok()?;
+        let state = &self.system_master;
+        let written = state.asked.is_some() && !state.awaits_other_than(reading.level.position);
+        (!reading.hands_free || written).then_some(reading)
+    }
+
     /// Nothing streams: the master only shows the system volume. `first`: the
     /// stored level is from before this launch.
     fn master_rests(
@@ -663,6 +672,11 @@ impl<D: Driver> Controller<D> {
     /// The arrival of S502 and S506 on a readable output: the fold's one
     /// write, the row, the offset and the notice.
     fn settle(&mut self, heard: &Heard, found: MasterReading) -> Result<Live, BackendError> {
+        // A headset's call level is the system's own, and a row folded into
+        // it would stay full on the stereo sink (S512).
+        if found.hands_free {
+            return Err(BackendError::UnsupportedFormat);
+        }
         let output = &heard.output;
         if let Some(live) = self.resume_fold(heard, found) {
             return Ok(live);
@@ -673,11 +687,6 @@ impl<D: Driver> Controller<D> {
             .stored
             .as_ref()
             .is_some_and(|stored| stored.folded.contains(output));
-        // The stereo sink would keep the row this folds into the call's
-        // level, so the fold waits for a start on it (S512).
-        if found.hands_free && !folded {
-            return Err(BackendError::UnsupportedFormat);
-        }
         let arrival = Arrival {
             before,
             found: found.level,
@@ -1047,7 +1056,7 @@ impl<D: Driver> Controller<D> {
             at_rest: !live.heard.streaming,
             at,
         });
-        if let Ok(reading) = self.read_master(&output, muted) {
+        if let Some(reading) = self.read_move(&output, muted) {
             self.heard_reads(live, reading);
         }
         true
@@ -1175,7 +1184,7 @@ impl<D: Driver> Controller<D> {
         if live.heard.output != id || live.master.model != MasterModel::SystemVolume {
             return false;
         }
-        let Ok(reading) = self.read_master(id, live.still_muted) else {
+        let Some(reading) = self.read_move(id, live.still_muted) else {
             return false;
         };
         let mirrored = live.heard.stand_in.is_some();
@@ -1340,7 +1349,7 @@ impl<D: Driver> Controller<D> {
         }
         if (asked || fold.is_some())
             && live.master.model == MasterModel::SystemVolume
-            && let Ok(reading) = self.read_master(&live.heard.output, live.still_muted)
+            && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
         {
             match fold {
                 Some(fold) if !fold.closed && fold.arrival.found != reading.level => {
@@ -1458,7 +1467,7 @@ impl<D: Driver> Controller<D> {
     /// the others keep the gain in `kept`, and nothing is written to it.
     fn port_arrives(&mut self, live: &mut Live, kept: SavedMaster) -> bool {
         let output = live.heard.output.clone();
-        let Ok(reading) = self.read_master(&output, live.still_muted) else {
+        let Some(reading) = self.read_move(&output, live.still_muted) else {
             return false;
         };
         let state = &mut self.system_master;
