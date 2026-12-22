@@ -35,6 +35,10 @@ pub const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 /// The shortest gap between two `SET_VOLUME` levels while dragging (C70).
 pub const VOLUME_INTERVAL: Duration = Duration::from_millis(100);
 
+/// The unanswered levels kept: more than a drag sends before the channel
+/// counts as dead, [`DEAD_AFTER`] at one per [`VOLUME_INTERVAL`].
+const MAX_UNANSWERED_VOLUMES: usize = 256;
+
 static NEXT_VOLUME_ASK: AtomicU64 = AtomicU64::new(1);
 
 /// A volume ask id no other ask in this process has, so a report on one
@@ -222,9 +226,9 @@ pub struct Channel {
     /// The ask and level a drag asked for inside [`VOLUME_INTERVAL`]; the
     /// latest wins (C70).
     volume_queued: Option<(u64, f64)>,
-    /// The request id, ask and level last sent, until a `RECEIVER_STATUS`
-    /// answers that request or reports that level.
-    volume_unconfirmed: Option<(u32, u64, f64)>,
+    /// The request id, ask and level of every level sent that no
+    /// `RECEIVER_STATUS` has answered yet, oldest first (C70).
+    volume_unconfirmed: VecDeque<(u32, u64, f64)>,
     /// The volume the previous channel to the device knew, for a first
     /// status that leaves it out (C37).
     assumed_volume: Option<DeviceVolume>,
@@ -252,7 +256,7 @@ impl Channel {
             volume_sent: None,
             volume_interval: VOLUME_INTERVAL,
             volume_queued: None,
-            volume_unconfirmed: None,
+            volume_unconfirmed: VecDeque::new(),
             assumed_volume: None,
             multizone: false,
         };
@@ -536,16 +540,12 @@ impl Channel {
     /// level asked for.
     pub fn step_volume(&mut self, now: Instant, up: bool) -> Result<f64, VolumeError> {
         let status = self.volume_check()?;
-        let step = status
-            .volume
-            .step_interval
-            .filter(|step| step.is_finite() && *step > 0.0)
-            .ok_or(VolumeError::NoStep)?;
+        let step = status.volume.step_interval.ok_or(VolumeError::NoStep)?;
         // Steps pressed faster than the device reports build on each other.
         let base = self
             .volume_queued
             .map(|(_, level)| level)
-            .or(self.volume_unconfirmed.map(|(_, _, level)| level))
+            .or(self.volume_unconfirmed.back().map(|&(_, _, level)| level))
             .or(status.volume.has_level.then_some(status.volume.level))
             .ok_or(VolumeError::NotReady)?;
         let level = if up { base + step } else { base - step }.clamp(0.0, 1.0);
@@ -568,11 +568,10 @@ impl Channel {
     /// Takes the level still waiting for its interval, or else the one sent
     /// and not yet answered, for the channel that replaces this one (C70, C81).
     pub fn take_unanswered_volume(&mut self) -> Option<(u64, f64)> {
-        let unconfirmed = self
-            .volume_unconfirmed
-            .take()
-            .map(|(_, ask, level)| (ask, level));
-        self.volume_queued.take().or(unconfirmed)
+        self.volume_queued.take().or_else(|| {
+            let (_, ask, level) = self.volume_unconfirmed.pop_back()?;
+            Some((ask, level))
+        })
     }
 
     fn volume_check(&self) -> Result<&ReceiverStatus, VolumeError> {
@@ -594,17 +593,23 @@ impl Channel {
             Namespace::Receiver,
             json!({"type": "SET_VOLUME", "volume": {"level": level}}),
         );
-        // A device reports only changes, so the level it already has gets no answer (C104).
-        let current = self.status.as_ref().map(|status| &status.volume);
-        let reported = current.is_some_and(|current| answers_volume(level, current));
-        let repeated = self
-            .volume_unconfirmed
-            .is_some_and(|(_, _, sent)| sent == level);
-        if repeated || (reported && self.volume_unconfirmed.is_none()) {
+        let moot = match self.volume_unconfirmed.back() {
+            Some(&(_, _, sent)) => sent == level,
+            // A device reports only changes, so the level it already has gets no answer (C104).
+            None => self
+                .status
+                .as_ref()
+                .is_some_and(|status| answers_volume(level, &status.volume)),
+        };
+        if moot {
             self.events
                 .push_back(Event::VolumeUnanswered { level, ask });
+            return;
         }
-        self.volume_unconfirmed = (!reported).then_some((id, ask, level));
+        if self.volume_unconfirmed.len() == MAX_UNANSWERED_VOLUMES {
+            self.volume_unconfirmed.pop_front();
+        }
+        self.volume_unconfirmed.push_back((id, ask, level));
     }
 
     /// Tears the session down (C44, C87): media `STOP` for the sender's
@@ -1058,12 +1063,16 @@ impl Channel {
                     .push_back(Event::VolumeUnanswered { level, ask });
             }
         }
-        // The answer to an older level leaves the newer one unanswered (C70); a
+        // The answer to an older level leaves the newer ones unanswered (C70); a
         // device that rounds to its step may answer without the request id.
-        if self.volume_unconfirmed.is_some_and(|(request, _, level)| {
-            request == id || answers_volume(level, &status.volume)
-        }) {
-            self.volume_unconfirmed = None;
+        let sent = &self.volume_unconfirmed;
+        let by_id = sent.iter().position(|&(request, ..)| request == id);
+        let by_level = sent
+            .iter()
+            .position(|&(_, _, level)| answers_volume(level, &status.volume));
+        let settled = by_id.max(by_level);
+        if let Some(settled) = settled {
+            self.volume_unconfirmed.drain(..=settled);
         }
         self.status = Some(status.clone());
         self.events.push_back(Event::Status(status.clone()));

@@ -106,6 +106,12 @@ pub fn answers_level(sent: f64, reported: f64) -> bool {
     (sent - reported).abs() <= ANSWER_TOLERANCE
 }
 
+/// Whether a `stepInterval` is one: any other than above 0 and at most 1
+/// counts as missing (C69).
+fn usable_step(step: &f64) -> bool {
+    *step > 0.0 && *step <= 1.0
+}
+
 /// [`answers_level`], or within half the `stepInterval` of a device that
 /// rounds to its step (C70).
 pub fn answers_volume(sent: f64, volume: &DeviceVolume) -> bool {
@@ -113,7 +119,7 @@ pub fn answers_volume(sent: f64, volume: &DeviceVolume) -> bool {
         && (answers_level(sent, volume.level)
             || volume
                 .step_interval
-                .filter(|step| step.is_finite())
+                .filter(usable_step)
                 .is_some_and(|step| (sent - volume.level).abs() < step / 2.0))
 }
 
@@ -179,7 +185,10 @@ impl ReceiverStatus {
                     other => ControlType::Other(device_text(other)),
                 };
             }
-            volume.step_interval = object.get("stepInterval").and_then(Value::as_f64);
+            volume.step_interval = object
+                .get("stepInterval")
+                .and_then(Value::as_f64)
+                .filter(usable_step);
         }
         let applications = status
             .get("applications")
