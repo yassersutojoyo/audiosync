@@ -16,6 +16,8 @@ final class PermissionSetupModel: ObservableObject {
     /// Each player's Automation answer, in `PermissionSetup.players` order.
     @Published var players: [AutomationConsent.Verdict] = []
     @Published var volumeKeys = true
+    /// The volume keys move the master without Accessibility access (S493).
+    @Published var keysNeedNoAccess = false
     /// Opened from Check Setup…: a summary in place of the first install's
     /// explanation, and Done in place of Skip for Now.
     @Published var checking = false
@@ -29,7 +31,7 @@ final class PermissionSetupModel: ObservableObject {
     init(text: UIStrings) { self.text = text }
 
     var finished: Bool { PermissionSetup.next(rows) == nil }
-    var summary: SetupSummary { PermissionSetup.summary(rows, volumeKeys: volumeKeys) }
+    var summary: SetupSummary { PermissionSetup.summary(rows, volumeKeys: volumeKeys && !keysNeedNoAccess) }
 
     private func flash(from old: [Permission: SetupRowState]) {
         let lit = Set(Permission.allCases.filter { old[$0] != nil && old[$0] != .allowed && rows[$0] == .allowed })
@@ -183,7 +185,7 @@ struct PermissionSetupView: View {
             }
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
-            if let state, PermissionSetup.offersSettings(state) {
+            if let state, PermissionSetup.offersSettings(permission, state) {
                 Button(t.openSettings) { model.actions.openSettings(permission) }
                     .controlSize(.small)
                     .accessibilityLabel(t.setupOpenSettings(permission))

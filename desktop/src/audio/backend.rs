@@ -21,6 +21,7 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
 use super::outputs::OutputSettings;
 use super::routing::DirectPath;
+use super::system_master::{MasterView, StoredMaster};
 
 /// The standby marks and the names of their receivers, by receiver ID (P263).
 pub type StoredStandby = (BTreeMap<String, StandbyMarks>, BTreeMap<String, String>);
@@ -569,6 +570,8 @@ pub struct CastMember {
 /// Something the UI should know about, from [`AudioBackend::poll`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BackendEvent {
+    /// The master moved outside the app, or what it is changed (S493).
+    MasterChanged,
     /// Outputs were connected or disconnected, renamed, or the default output
     /// changed: list them again.
     OutputsChanged,
@@ -1061,8 +1064,38 @@ pub trait AudioBackend {
     /// started later starts at it.
     fn set_zone_volumes(&mut self, zones: ZoneVolumes);
 
-    /// The master volume slider position.
+    /// The master volume slider position: the default output's own volume
+    /// where it is the master (S493).
     fn master_volume(&self) -> f64;
+
+    /// Mutes or unmutes the computer where its volume is the master; the
+    /// position stays.
+    fn mute_master(&mut self, muted: bool);
+
+    /// Whose volume the master is, why speakers are silent, and the one-time
+    /// notice.
+    fn master_view(&self) -> MasterView;
+
+    fn dismiss_master_notice(&mut self);
+
+    /// AudioSync's own master position, which only an output without a
+    /// readable volume uses (S505), to save it.
+    fn in_app_master(&self) -> f64;
+
+    /// What to save of the master as the system volume (S506).
+    fn stored_master(&self) -> Option<StoredMaster>;
+
+    /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
+    /// from before the update.
+    fn set_stored_master(&mut self, stored: Option<StoredMaster>);
+
+    /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
+    /// that reads only once the app runs: the system's volume never moves.
+    fn restore_in_app_master(&mut self, position: f64);
+
+    /// Follows the volume changes the system reported since the last call,
+    /// at once instead of at the next poll (S501).
+    fn follow_volumes(&mut self);
 
     /// Sets the equalizer, live: it changes the captured audio once, before
     /// the ring, so every output hears the same equalized sound. The
@@ -1389,6 +1422,15 @@ pub trait AudioBackend {
     /// changing state since the last call, at once instead of at the next poll
     /// (S470, S471); the UI calls it when Windows reports one.
     fn follow_new_sessions(&mut self) {}
+
+    /// Runs what [`AudioBackend::poll`] does for a new default output while
+    /// the whole system streams, at once instead of at the next poll: the
+    /// old one's copy starts, the new one's stops (S470). Returns whether a
+    /// copy still waits for the capture to leave its output, so the UI calls
+    /// again soon.
+    fn follow_outputs(&mut self) -> bool {
+        false
+    }
 
     /// Quit's teardown: the outputs fade out, the AirPlay and Cast senders
     /// stop. A later call, or the drop, does nothing more.

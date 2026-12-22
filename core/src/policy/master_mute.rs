@@ -62,9 +62,44 @@ impl MasterUnmute {
     }
 }
 
+/// How far unmuting raises the system's volume from 0 when no level of it is
+/// known.
+pub const SYSTEM_UNMUTE_STEP: f64 = 3.0;
+
+/// Whether unmuting the system's volume (S493) may bring back `level`, which
+/// it reached or, with `muting`, had at a mute press that takes it to 0. The
+/// host keeps the last such level of each output and of the master.
+pub fn system_unmute_keeps(level: f64, muting: bool) -> bool {
+    level >= if muting { MUTED_UNDER } else { UNMUTE_FLOOR }
+}
+
+/// Where unmuting takes a system volume at 0: to the last level kept of
+/// `this_output`, else of the `master` on any output, else one step up.
+/// Never to a level of AudioSync's own master.
+pub fn system_unmute_to(this_output: Option<f64>, master: Option<f64>) -> f64 {
+    this_output
+        .or(master)
+        .map_or(SYSTEM_UNMUTE_STEP, |level| level.min(100.0))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // covers: S493
+    #[test]
+    fn the_systems_volume_at_0_comes_back_to_a_level_of_its_own_or_one_step_up() {
+        assert_eq!(system_unmute_to(Some(64.0), Some(30.0)), 64.0);
+        assert_eq!(system_unmute_to(None, Some(30.0)), 30.0);
+        assert_eq!(system_unmute_to(None, None), 3.0);
+    }
+
+    // covers: S493
+    #[test]
+    fn a_drag_to_0_keeps_no_level_under_5_and_a_mute_press_keeps_its_own() {
+        assert!(system_unmute_keeps(5.0, false) && !system_unmute_keeps(4.9, false));
+        assert!(system_unmute_keeps(2.0, true) && !system_unmute_keeps(0.0, true));
+    }
 
     fn after(moves: &[f64], muted_at: Option<f64>) -> f64 {
         let mut unmute = MasterUnmute::default();

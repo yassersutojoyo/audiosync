@@ -6,6 +6,9 @@
 //! without a daemon.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::Instant;
+
+use audiosync_core::policy::system_volume::{LATE_WRITE, Level, position_db};
 
 use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::outputs::{
@@ -20,6 +23,11 @@ pub const OWN_SINK: &str = "audiosync-silent";
 pub const STREAM_CLASS: &str = "Stream/Output/Audio";
 const INPUT_STREAM_CLASS: &str = "Stream/Input/Audio";
 const SOURCE_CLASSES: [&str; 2] = ["Audio/Source", "Audio/Source/Virtual"];
+
+/// Whether a node of `class` is followed for whether it runs.
+pub fn follows_state(class: &str) -> bool {
+    [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS].contains(&class)
+}
 
 /// The factories of Bluetooth hands-free nodes, for calls only: opening one
 /// switches the headset out of its stereo profile.
@@ -47,8 +55,13 @@ pub struct Node {
     pub running: bool,
     /// An output's own mute and volume, once its `Props` param came.
     pub volume: Option<EndpointVolume>,
+    /// Its loudest channel volume, which is above 1 past 100 %.
+    pub loudest: f32,
     /// The rate and channels its `Format` param last said.
     pub format: Option<(u32, u16)>,
+    /// Whether `props` are its info's, which hold `node.link-group`; the
+    /// registry's copy doesn't.
+    pub described: bool,
 }
 
 impl Node {
@@ -409,13 +422,20 @@ impl Graph {
     }
 
     /// The owners of every running capture stream linked from a source:
-    /// the apps listening to a microphone (S487).
+    /// the apps listening to a microphone (S487). A noise filter or an
+    /// equalizer is none: the daemon runs it, or it owns a sink or a source.
     pub fn listening_pids(&self, processes: &ProcessTable) -> Vec<u32> {
         let sources: BTreeSet<u32> = self
             .nodes
             .iter()
             .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
             .map(|(&id, _)| id)
+            .collect();
+        let effects: BTreeSet<u32> = self
+            .sinks()
+            .map(|(id, _)| id)
+            .chain(sources.iter().copied())
+            .filter_map(|id| self.owner_pid(id, processes))
             .collect();
         let pids: BTreeSet<u32> = self
             .nodes
@@ -424,6 +444,12 @@ impl Graph {
             .map(|(&id, _)| id)
             .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
             .filter_map(|id| self.owner_pid(id, processes))
+            .filter(|pid| {
+                !effects.contains(pid)
+                    && processes.get(*pid).is_some_and(|entry| {
+                        !DAEMON_EXECUTABLES.contains(&entry.executable.as_str())
+                    })
+            })
             .collect();
         pids.into_iter().collect()
     }
@@ -511,25 +537,83 @@ impl Graph {
     /// The links a capture keeps, `takes` saying which streams it records:
     /// for the whole system (`whole_system`) the default output's monitor
     /// while it holds none of AudioSync's streams, else each stream's own
-    /// links.
+    /// links. The whole system never takes a filter's playback (S479).
     pub fn capture_links(
         &self,
         capture: u32,
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
     ) -> BTreeSet<Link> {
-        if whole_system && let Some(links) = self.monitor_links(capture, &takes) {
+        // A filter's output side (an equalizer sink's playback) shares a link
+        // group with its sink or reads the sink's monitor: it plays audio
+        // that arrives once already, a call or AudioSync's own copy with it.
+        let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
+        let groups: BTreeSet<&str> = self
+            .sinks()
+            .filter_map(|(_, node)| node.prop("node.link-group"))
+            .collect();
+        let filter = |id: u32| {
+            self.nodes
+                .get(&id)
+                .and_then(|node| node.prop("node.link-group"))
+                .is_some_and(|group| groups.contains(group))
+                || self.links.values().any(|link| {
+                    link.input_node == id
+                        && sinks.contains(&link.output_node)
+                        && self
+                            .ports
+                            .get(&link.output_port)
+                            .is_some_and(|port| port.monitor)
+                })
+        };
+        // Until its info and its sinks' have come, a stream of a client that
+        // also made a sink may be one: it waits, about one round trip.
+        let waits = |id: u32| {
+            whole_system
+                && self.nodes.get(&id).is_some_and(|node| {
+                    node.prop("client.id").is_some_and(|client| {
+                        self.sinks().any(|(_, sink)| {
+                            sink.prop("client.id") == Some(client)
+                                && !(sink.described && node.described)
+                        })
+                    })
+                })
+        };
+        let takes = |id: u32| takes(id) && !waits(id) && !(whole_system && filter(id));
+        if whole_system && let Some(links) = self.monitor_links(capture, &takes, &waits) {
             return links;
         }
         self.wanted_links(capture, takes)
+    }
+
+    /// Takes info `props` for node `id`: all its properties.
+    pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) {
+        if let Some(node) = self.nodes.get_mut(&id) {
+            node.props = props;
+            node.described = true;
+        }
+    }
+
+    /// Takes the links of the streams owned by `pids` out of a capture's
+    /// `links`: a call plays on the original output and nowhere else (S487).
+    /// The default output's monitor stays, so nothing else changes route.
+    pub fn leave_out(&self, links: &mut BTreeSet<Link>, pids: &[u32], processes: &ProcessTable) {
+        let streams = self.streams_of(pids, processes);
+        links.retain(|link| !streams.contains(&link.output_node));
     }
 
     /// The default output's monitor into `capture`, while it holds none of
     /// AudioSync's streams: each of those plays into another output, or
     /// names one by `target.object` before it is linked. A taken stream
     /// that plays only into other outputs is linked beside it. A stream in
-    /// the default output reaches the capture from its first buffer.
-    fn monitor_links(&self, capture: u32, takes: &impl Fn(u32) -> bool) -> Option<BTreeSet<Link>> {
+    /// the default output reaches the capture from its first buffer. A
+    /// stream that `waits` changes nothing yet.
+    fn monitor_links(
+        &self,
+        capture: u32,
+        takes: &impl Fn(u32) -> bool,
+        waits: &impl Fn(u32) -> bool,
+    ) -> Option<BTreeSet<Link>> {
         let (default, node) = self.named(self.default_sink.as_deref()?)?;
         let serial = node.prop("object.serial");
         let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
@@ -537,7 +621,7 @@ impl Graph {
         if links.is_empty() {
             return None;
         }
-        for stream in self.streams().filter(|&id| id != capture) {
+        for stream in self.streams().filter(|&id| id != capture && !waits(id)) {
             let outputs: BTreeSet<u32> = self
                 .links
                 .values()
@@ -644,17 +728,109 @@ impl Filter {
 /// An output's mute and volume from its `Props` param: the loudest channel,
 /// on the cubic scale desktop sliders show.
 pub fn endpoint_volume(muted: bool, channel_volumes: &[f32]) -> EndpointVolume {
-    let linear = channel_volumes.iter().copied().fold(0.0_f32, f32::max);
     EndpointVolume {
         muted,
-        level: linear.max(0.0).cbrt().min(1.0),
+        level: loudest(channel_volumes).cbrt().min(1.0),
     }
+}
+
+pub fn loudest(channel_volumes: &[f32]) -> f32 {
+    channel_volumes.iter().copied().fold(0.0_f32, f32::max)
 }
 
 /// The linear channel volume for a slider `level`.
 pub fn linear_volume(level: f32) -> f32 {
     let level = level.clamp(0.0, 1.0);
     level * level * level
+}
+
+/// The balance between an output's channels, which every level set keeps.
+/// Learned from the user's changes alone: what the device makes of AudioSync's
+/// own writes, rounded or late, would let it drift.
+#[derive(Debug, Default)]
+pub struct Balance {
+    /// The last channel volumes that weren't all 0.
+    channels: Vec<f32>,
+    last: Vec<f32>,
+    written: Option<(Instant, Vec<f32>)>,
+}
+
+impl Balance {
+    /// The output reads `volumes`.
+    pub fn seen(&mut self, volumes: &[f32], now: Instant) {
+        if self.last == volumes {
+            return;
+        }
+        self.last = volumes.to_vec();
+        let ours = self.recent(now).is_some();
+        let heard = volumes.iter().any(|volume| *volume > 0.0);
+        if self.channels.len() != volumes.len() || (heard && !ours) {
+            self.channels = volumes.to_vec();
+        }
+    }
+
+    /// The last write, while it may still show.
+    fn recent(&self, now: Instant) -> Option<&Vec<f32>> {
+        let (at, channels) = self.written.as_ref()?;
+        (now.duration_since(*at) <= LATE_WRITE).then_some(channels)
+    }
+
+    /// The channel volumes to write for the slider `level`: as they are when
+    /// they read as it already, also above 100 %.
+    pub fn write(&mut self, level: f32, now: Instant) -> Vec<f32> {
+        let stands = self.recent(now).unwrap_or(&self.last);
+        let same = (endpoint_volume(false, stands).level - level).abs() < 1e-6;
+        let channels = if same && !stands.is_empty() {
+            stands.clone()
+        } else {
+            balanced(&self.channels, level)
+        };
+        self.written = Some((now, channels.clone()));
+        channels
+    }
+
+    #[cfg(test)]
+    pub fn at(&self, level: f32) -> Vec<f32> {
+        balanced(&self.channels, level)
+    }
+}
+
+/// The channel volumes that put the loudest at the slider `level` and keep
+/// the ratio of `balance`, the last ones that weren't all 0.
+fn balanced(balance: &[f32], level: f32) -> Vec<f32> {
+    let linear = linear_volume(level);
+    let loudest = loudest(balance);
+    if loudest <= 0.0 {
+        return vec![linear; balance.len().max(1)];
+    }
+    balance
+        .iter()
+        .map(|channel| channel / loudest * linear)
+        .collect()
+}
+
+/// The slider level a write of `level` reads as.
+pub fn reads_back(level: f32) -> f32 {
+    endpoint_volume(false, &[linear_volume(level)]).level
+}
+
+/// A slider level with its 20 log10 of the channel volume (S499).
+pub fn system_level(level: f32) -> Level {
+    let position = f64::from(level);
+    Level {
+        position,
+        db: position_db(position * 100.0),
+    }
+}
+
+/// [`system_level`] of an output whose loudest channel volume is `loudest`:
+/// past 100 % the slider stops and the dB go on.
+pub fn heard_level(level: f32, loudest: f32) -> Level {
+    let mut heard = system_level(level);
+    if loudest > 1.0 {
+        heard.db = 20.0 * f64::from(loudest).log10();
+    }
+    heard
 }
 
 #[cfg(test)]
@@ -1085,6 +1261,267 @@ mod tests {
         assert_eq!(routed(&graph, &processes, &filter), BTreeSet::from([1]));
     }
 
+    // covers: S479, S487
+    #[test]
+    fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
+        let (mut graph, processes) = monitored_graph();
+        let capture = |graph: &Graph| -> BTreeSet<u32> {
+            let mut links = graph.capture_links(90, true, |id| {
+                Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
+            });
+            graph.leave_out(&mut links, &[60], &processes);
+            links.into_iter().map(|link| link.output_node).collect()
+        };
+        // Not moved yet: the rest of the default output keeps its route.
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
+        for link in graph.links.values_mut() {
+            if link.output_node == 22 {
+                link.input_node = 2;
+            }
+        }
+        assert_eq!(capture(&graph), BTreeSet::from([1]));
+    }
+
+    /// Adds playback stream `stream`, with `extra` properties, linked into
+    /// sink `into`.
+    fn played_into(graph: &mut Graph, stream: u32, into: u32, extra: &[(&str, &str)]) {
+        let mut all = props(&[("media.class", STREAM_CLASS)]);
+        all.extend(props(extra));
+        graph.add(stream, Kind::Node, all);
+        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
+            let port = stream * 10 + index as u32;
+            graph.add(
+                port,
+                Kind::Port,
+                props(&[
+                    ("node.id", &stream.to_string()),
+                    ("port.direction", "out"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                port + 6000,
+                Kind::Link,
+                props(&[
+                    ("link.output.node", &stream.to_string()),
+                    ("link.output.port", &port.to_string()),
+                    ("link.input.node", &into.to_string()),
+                    ("link.input.port", "78"),
+                ]),
+            );
+        }
+    }
+
+    /// The sources of [`monitored_graph`]'s whole-system capture with app 60
+    /// left out.
+    fn captured_without_the_call(graph: &Graph, processes: &ProcessTable) -> BTreeSet<u32> {
+        let mut links = graph.capture_links(90, true, |id| {
+            Filter::Except(50).takes(graph.owner_pid(id, processes), processes)
+        });
+        graph.leave_out(&mut links, &[60], processes);
+        links.iter().map(|link| link.output_node).collect()
+    }
+
+    // An equalizer sink that was the default: its playback stream, the other
+    // half of the filter, plays AudioSync's copy and the call on to the
+    // device. A filter-chain's two halves share a link group in their info
+    // (Ubuntu 24.04, PipeWire 1.0.5); another filter reads the sink's
+    // monitor.
+    // covers: S479, S487
+    #[test]
+    fn an_equalizers_own_playback_is_never_captured() {
+        let equalizer = || {
+            let (mut graph, processes) = monitored_graph();
+            for link in graph.links.values_mut() {
+                if link.output_node == 21 || link.output_node == 22 {
+                    link.input_node = 3;
+                }
+            }
+            (graph, processes)
+        };
+        let (mut graph, processes) = equalizer();
+        let half = |name: &'static str, serial: &'static str| {
+            [
+                ("object.serial", serial),
+                ("factory.id", "6"),
+                ("client.id", "72"),
+                ("node.description", "Equalizer"),
+                ("node.name", name),
+            ]
+        };
+        sink(&mut graph, 3, &half("proof-eq", "89"));
+        played_into(&mut graph, 30, 2, &half("proof-eq-output", "90"));
+        for id in [3, 30] {
+            info(
+                &mut graph,
+                id,
+                &[("node.link-group", "filter-chain-4647-8")],
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+        let (mut graph, processes) = equalizer();
+        sink(&mut graph, 3, &[("node.name", "eq")]);
+        played_into(&mut graph, 30, 2, &[]);
+        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
+            let (monitor, input) = (380 + index as u32, 390 + index as u32);
+            graph.add(
+                monitor,
+                Kind::Port,
+                props(&[
+                    ("node.id", "3"),
+                    ("port.direction", "out"),
+                    ("port.monitor", "true"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                input,
+                Kind::Port,
+                props(&[
+                    ("node.id", "30"),
+                    ("port.direction", "in"),
+                    ("audio.channel", channel),
+                ]),
+            );
+            graph.add(
+                6500 + index as u32,
+                Kind::Link,
+                props(&[
+                    ("link.output.node", "3"),
+                    ("link.output.port", &monitor.to_string()),
+                    ("link.input.node", "30"),
+                    ("link.input.port", &input.to_string()),
+                ]),
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    /// The node's info event: all its properties, past the registry's.
+    fn info(graph: &mut Graph, id: u32, extra: &[(&str, &str)]) {
+        let mut all = graph.nodes[&id].props.clone();
+        all.extend(props(extra));
+        graph.described(id, all);
+    }
+
+    // The registry announces a filter-chain's halves with no link group and
+    // with descriptions of their own; the link group comes in each node's
+    // info a moment later. The playback stays out before and after.
+    // covers: S479, S487
+    #[test]
+    fn an_equalizers_playback_stays_out_before_and_after_its_info() {
+        let (mut graph, processes) = monitored_graph();
+        for link in graph.links.values_mut() {
+            if link.output_node == 21 || link.output_node == 22 {
+                link.input_node = 3;
+            }
+        }
+        let announced = |name: &'static str, description: &'static str| {
+            [
+                ("factory.id", "6"),
+                ("client.id", "72"),
+                ("node.description", description),
+                ("node.name", name),
+            ]
+        };
+        sink(&mut graph, 3, &announced("proof-eq", "Equalizer"));
+        played_into(
+            &mut graph,
+            30,
+            2,
+            &announced("proof-eq-output", "Equalizer output"),
+        );
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+        for id in [3, 30] {
+            info(
+                &mut graph,
+                id,
+                &[("node.link-group", "filter-chain-4647-8")],
+            );
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // A line-in loopback the PulseAudio server made on the client that holds
+    // a null sink of its own: it plays into the default output, so the
+    // monitor carries it.
+    // covers: S479
+    #[test]
+    fn a_loopback_beside_a_sink_of_the_same_client_is_captured() {
+        let (mut graph, processes) = monitored_graph();
+        graph.add(130, Kind::Client, props(&[("pipewire.sec.pid", "7")]));
+        sink(
+            &mut graph,
+            3,
+            &[
+                ("node.name", "null"),
+                ("node.description", "Null Output"),
+                ("client.id", "130"),
+            ],
+        );
+        graph.add(
+            31,
+            Kind::Node,
+            props(&[
+                ("media.class", INPUT_STREAM_CLASS),
+                ("client.id", "130"),
+                ("node.link-group", "line-in"),
+            ]),
+        );
+        played_into(
+            &mut graph,
+            30,
+            1,
+            &[
+                ("client.id", "130"),
+                ("node.description", "Loopback of line-in"),
+                ("node.link-group", "line-in"),
+            ],
+        );
+        for id in [3, 30] {
+            info(&mut graph, id, &[]);
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // A phone playing to the computer over Bluetooth: the session manager
+    // makes that stream and every hardware sink.
+    // covers: S479
+    #[test]
+    fn a_stream_of_the_session_managers_client_is_captured() {
+        let (mut graph, processes) = monitored_graph();
+        graph.add(140, Kind::Client, props(&[("pipewire.sec.pid", "8")]));
+        graph
+            .nodes
+            .get_mut(&2)
+            .unwrap()
+            .props
+            .insert("client.id".to_owned(), "140".to_owned());
+        played_into(&mut graph, 32, 1, &[("client.id", "140")]);
+        for id in [2, 32] {
+            info(&mut graph, id, &[]);
+        }
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
     // covers: S479
     #[test]
     fn links_into_the_capture_itself_keep_the_monitor_route_open() {
@@ -1133,6 +1570,96 @@ mod tests {
         assert_eq!(input_channels("RL"), ["FL"]);
         assert_eq!(input_channels("SR"), ["FR"]);
         assert!(input_channels("LFE").is_empty());
+    }
+
+    // covers: S487
+    #[test]
+    fn capture_streams_are_followed_for_whether_they_run() {
+        for class in [SINK_CLASS, STREAM_CLASS, INPUT_STREAM_CLASS] {
+            assert!(follows_state(class), "{class}");
+        }
+        assert!(!follows_state(SOURCE_CLASSES[0]));
+    }
+
+    // covers: S487
+    #[test]
+    fn a_running_capture_of_an_outputs_monitor_is_no_app_listening() {
+        let (mut graph, processes) = playing_graph();
+        graph.add(
+            30,
+            Kind::Node,
+            props(&[("media.class", INPUT_STREAM_CLASS), ("client.id", "122")]),
+        );
+        graph.add(
+            3001,
+            Kind::Link,
+            props(&[
+                ("link.output.node", "1"),
+                ("link.output.port", "10"),
+                ("link.input.node", "30"),
+                ("link.input.port", "32"),
+            ]),
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
+    }
+
+    /// `graph` with app 60's client recording a microphone, its process
+    /// named `executable`.
+    fn recording(executable: &str) -> (Graph, ProcessTable) {
+        let (mut graph, _) = playing_graph();
+        let processes = ProcessTable::new([process(60, 1, executable)]);
+        graph.add(
+            122,
+            Kind::Client,
+            props(&[("pipewire.sec.pid", "60"), ("application.process.id", "60")]),
+        );
+        graph.add(3, Kind::Node, props(&[("media.class", "Audio/Source")]));
+        graph.add(
+            30,
+            Kind::Node,
+            props(&[("media.class", INPUT_STREAM_CLASS), ("client.id", "122")]),
+        );
+        graph.add(
+            3001,
+            Kind::Link,
+            props(&[
+                ("link.output.node", "3"),
+                ("link.output.port", "31"),
+                ("link.input.node", "30"),
+                ("link.input.port", "32"),
+            ]),
+        );
+        graph.nodes.get_mut(&30).unwrap().running = true;
+        (graph, processes)
+    }
+
+    // covers: S487
+    #[test]
+    fn a_noise_filter_the_daemon_runs_is_no_app_listening() {
+        for executable in DAEMON_EXECUTABLES {
+            let (graph, processes) = recording(executable);
+            assert_eq!(graph.listening_pids(&processes), Vec::<u32>::new());
+        }
+    }
+
+    // covers: S487
+    #[test]
+    fn an_effects_app_with_a_sink_or_source_of_its_own_is_no_app_listening() {
+        for class in [SINK_CLASS, SOURCE_CLASSES[0], SOURCE_CLASSES[1]] {
+            let (mut graph, processes) = recording("effects");
+            assert_eq!(graph.listening_pids(&processes), vec![60]);
+            graph.add(
+                40,
+                Kind::Node,
+                props(&[("media.class", class), ("client.id", "122")]),
+            );
+            assert_eq!(
+                graph.listening_pids(&processes),
+                Vec::<u32>::new(),
+                "{class}"
+            );
+        }
     }
 
     // covers: S487
@@ -1206,6 +1733,71 @@ mod tests {
         assert!(audio[0].virtual_device);
         assert!(!audio[0].audible());
         assert_eq!(graph.session_pids(&processes), [50, 51, 60, 61]);
+    }
+
+    // covers: S499, S496
+    #[test]
+    fn a_written_slider_reads_back_as_predicted_and_in_the_db_of_its_channel_volume() {
+        for percent in 0..=100_u8 {
+            let level = f32::from(percent) / 100.0;
+            let read = endpoint_volume(false, &[linear_volume(level); 2]).level;
+            assert_eq!(reads_back(level), read);
+            let db = 20.0 * f64::from(linear_volume(level)).log10();
+            let reading = system_level(read);
+            assert!(percent == 0 || (reading.db - db).abs() < 1e-3, "{percent}");
+        }
+    }
+
+    // covers: S496
+    #[test]
+    fn a_level_set_keeps_the_balance_of_the_channels() {
+        assert_eq!(balanced(&[0.5, 0.125], 1.0), [1.0, 0.25]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.5), [0.125, 0.03125]);
+        assert_eq!(balanced(&[0.5, 0.125], 0.0), [0.0, 0.0]);
+        assert_eq!(balanced(&[0.0, 0.0], 1.0), [1.0, 1.0]);
+        assert_eq!(balanced(&[], 1.0), [1.0]);
+    }
+
+    // covers: S496
+    #[test]
+    fn the_balance_is_learned_from_the_user_and_never_from_a_write_of_ours() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        balance.seen(&[0.5, 0.125], start);
+        assert_eq!(balance.write(0.01, start), [1e-6, 2.5e-7]);
+        // The device rounds the quiet channel to 0, and says so twice.
+        let later = start + LATE_WRITE * 2;
+        balance.seen(&[1e-6, 0.0], start);
+        balance.seen(&[1e-6, 0.0], later);
+        assert_eq!(balance.write(1.0, later), [1.0, 0.25]);
+        let user = later + LATE_WRITE * 2;
+        balance.seen(&[0.25, 0.5], user);
+        assert_eq!(balance.write(1.0, user), [0.5, 1.0]);
+    }
+
+    // covers: S498
+    #[test]
+    fn a_level_the_channels_already_read_as_writes_them_as_they_are() {
+        let start = Instant::now();
+        let mut balance = Balance::default();
+        let over = [3.375, 1.0];
+        balance.seen(&over, start);
+        assert_eq!(balance.write(1.0, start), over);
+        let lower = balance.write(0.5, start);
+        assert!((lower[0] - 0.125).abs() < 1e-6, "{lower:?}");
+        // The last write counts before it shows, and no longer than that.
+        assert_eq!(balance.write(0.5, start), lower);
+        assert_eq!(balance.write(1.0, start)[0], 1.0);
+        assert_eq!(balance.write(1.0, start + LATE_WRITE * 2), over);
+    }
+
+    // covers: S499
+    #[test]
+    fn past_100_percent_the_slider_stops_and_the_decibels_go_on() {
+        let over = heard_level(1.0, 3.375);
+        assert_eq!(over.position, 1.0);
+        assert!((over.db - 10.57).abs() < 0.01, "{}", over.db);
+        assert_eq!(heard_level(0.5, 0.125), system_level(0.5));
     }
 
     #[test]

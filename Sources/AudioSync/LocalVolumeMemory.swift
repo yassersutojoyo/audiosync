@@ -70,6 +70,15 @@ struct LocalVolumeMemory: Equatable {
         if unread.remove(uid) != nil { playing.remove(uid) }
     }
 
+    /// Output `uid` is macOS's default and its volume is the master: the level
+    /// it has is the user's, so nothing is put back or set again (S494).
+    mutating func released(_ uid: String) {
+        playing.remove(uid)
+        unread.remove(uid)
+        found[uid] = nil
+        left[uid] = nil
+    }
+
     /// The device refused the level `switchedOn` returned: it keeps its own,
     /// so there is nothing to put back.
     mutating func refused(_ uid: String) {

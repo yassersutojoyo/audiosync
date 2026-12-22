@@ -30,7 +30,6 @@ impl App {
             on_launch_at_login_toggled => invoke_launch_at_login_toggled(on),
             on_resume_after_sleep_toggled => invoke_resume_after_sleep_toggled(on),
             on_release_when_quiet_changed => invoke_release_when_quiet_changed(on, minutes),
-            on_volume_keys_toggled => invoke_volume_keys_toggled(on),
             on_show_virtual_devices_toggled => invoke_show_virtual_devices_toggled(on),
             on_speaker_unhide_requested => invoke_speaker_unhide_requested(id),
             on_check_updates_automatically_toggled => invoke_check_updates_automatically_toggled(on),
@@ -122,8 +121,6 @@ impl App {
         s.set_resume_after_sleep(m.get_resume_after_sleep());
         s.set_release_when_quiet(m.get_release_when_quiet());
         s.set_release_minutes(m.get_release_minutes());
-        s.set_volume_keys_available(m.get_volume_keys_available());
-        s.set_volume_keys(m.get_volume_keys());
         s.set_show_virtual_devices(m.get_show_virtual_devices());
         s.set_hidden_speakers(m.get_hidden_speakers());
         s.set_updater_available(m.get_updater_available());

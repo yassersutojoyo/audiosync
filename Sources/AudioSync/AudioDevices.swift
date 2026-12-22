@@ -39,8 +39,8 @@ struct AudioDevices: Sendable {
     /// Devices with at least one input channel, in Core Audio's order.
     func allInputDevices() -> [Device] { devices(withChannelsIn: kAudioObjectPropertyScopeInput) }
 
-    /// The output macOS currently plays to, if any. Nothing in a session follows
-    /// it: renderers are bound to their own devices (S145).
+    /// The output macOS currently plays to, if any. In a session only the
+    /// master follows it (S493): renderers are bound to their own devices (S145).
     func defaultOutputDevice() -> Device? {
         let system = AudioObjectID(kAudioObjectSystemObject)
         guard let id = HALProperty.uint32(of: system, kAudioHardwarePropertyDefaultOutputDevice),

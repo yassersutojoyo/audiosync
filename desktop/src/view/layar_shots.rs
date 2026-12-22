@@ -149,6 +149,7 @@ impl Backend for Stage {
         self.0.borrow_mut().master_volume = volume;
     }
     fn keep_master_unmute(&mut self, _level: f64) {}
+    fn mute_master(&mut self, _muted: bool) {}
     fn set_speaker_enabled(&mut self, _id: &str, _on: bool) {}
     fn set_speaker_volume(&mut self, _id: &str, _volume: f64) {}
     fn set_speaker_delay(&mut self, _id: &str, _ms: f64) {}
@@ -1235,7 +1236,6 @@ fn b04() -> Vec<Row> {
             click(&s.app.main, "Options")?;
             s.main()
         }),
-        row("B04", "LEVEL-POPUP", level_popup),
         row("B04", "TRAY-SOURCE-MENU", |s| {
             let win = s.flyout()?;
             click(&s.app.flyout, "Audio Source")?;
@@ -1727,9 +1727,7 @@ fn b11() -> Vec<Row> {
             Ok(Win(Shown::About, (360.0, 351.0)))
         }),
         row("B11", "MAIN-SETTINGS", |s| {
-            // As the Mac's photos: Volume Keys on, the light one on Match System.
-            s.app.main.set_volume_keys_available(true);
-            s.app.main.set_volume_keys(true);
+            // As the Mac's photos: the light one on Match System.
             let win = s.settings()?;
             s.light_on_match_system();
             Ok(win)
@@ -1745,8 +1743,6 @@ fn b11() -> Vec<Row> {
             main.set_check_updates_automatically(false);
             main.set_launch_at_login(false);
             main.set_resume_after_sleep(false);
-            main.set_volume_keys_available(true);
-            main.set_volume_keys(false);
             let win = s.settings()?;
             s.light_on_match_system();
             Ok(win)
@@ -1955,32 +1951,6 @@ fn layar_photos_of_the_headless_rows() {
         for line in &missed {
             println!("  {line}");
         }
-    }
-}
-
-/// The volume keys' level pop-up (volume_keys/popup.rs), the Mac's
-/// LevelPopup, at a level between its MUTED and FULL rows.
-fn level_popup(s: &Scene) -> Result<Win, String> {
-    #[cfg(not(windows))]
-    return Err(format!(
-        "{}: only the Windows keyboard hook takes the volume keys",
-        s.app.strings().get_volume_popup_name()
-    ));
-    #[cfg(windows)]
-    {
-        let strings = s.app.strings();
-        let level = 64.0;
-        let (width, height, rgba) = crate::volume_keys::popup::picture(
-            level,
-            super::volume_waves(level),
-            s.app.shows_dark(),
-            &strings.get_volume_popup_name(),
-            &strings.invoke_volume_popup_announcement(level as i32),
-            2.0,
-        );
-        let window = serde_json::json!({ "window": [width / 2, height / 2], "elements": [] });
-        *s.drawn.borrow_mut() = Some((png(width, height, &rgba), window.to_string()));
-        Ok(Win(Shown::Main, MAIN))
     }
 }
 

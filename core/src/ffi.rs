@@ -14,6 +14,8 @@
 //! - [`sync`]: the AirPlay sync rule and the delay helpers (S3, S79, S124, S172 to S179).
 //! - [`device_volume`]: what an output device's own volume and mute mean for
 //!   its row, and what the one-click fix writes (S192-S202).
+//! - [`system_volume`]: the master as the default output's system volume
+//!   (S493-S507).
 //! - [`calibrate`]: the microphone calibration's test signal and estimate
 //!   (S232-S234).
 //! - [`calibrate_all`]: Calibrate All Speakers, a run the host drives step
@@ -69,6 +71,7 @@ pub mod ring;
 pub mod source_quit;
 pub mod standby;
 pub mod sync;
+pub mod system_volume;
 pub mod zones;
 
 pub use self::airplay::*;
@@ -84,6 +87,7 @@ pub use self::ring::*;
 pub use self::source_quit::*;
 pub use self::standby::*;
 pub use self::sync::*;
+pub use self::system_volume::*;
 pub use self::zones::*;
 
 /// Version of this C interface, bumped on any incompatible change; the header's
@@ -670,7 +674,7 @@ mod tests {
     const HEADER: &str = include_str!("../include/audiosync_core.h");
 
     /// Every source file of the C interface, by its path under `src/`.
-    const SOURCES: [(&str, &str); 15] = [
+    const SOURCES: [(&str, &str); 16] = [
         ("ffi.rs", include_str!("ffi.rs")),
         ("ffi/airplay.rs", include_str!("ffi/airplay.rs")),
         ("ffi/calibrate.rs", include_str!("ffi/calibrate.rs")),
@@ -688,6 +692,7 @@ mod tests {
         ("ffi/source_quit.rs", include_str!("ffi/source_quit.rs")),
         ("ffi/standby.rs", include_str!("ffi/standby.rs")),
         ("ffi/sync.rs", include_str!("ffi/sync.rs")),
+        ("ffi/system_volume.rs", include_str!("ffi/system_volume.rs")),
         ("ffi/zones.rs", include_str!("ffi/zones.rs")),
     ];
 
@@ -1548,6 +1553,28 @@ mod tests {
                 "ASC_DEVICE_VOLUME_MUTED_AND_LOW",
                 DEVICE_VOLUME_MUTED_AND_LOW.to_string(),
             ),
+            ("ASC_MASTER_SYSTEM_VOLUME", MASTER_SYSTEM_VOLUME.to_string()),
+            ("ASC_MASTER_STAND_IN_GAIN", MASTER_STAND_IN_GAIN.to_string()),
+            ("ASC_MASTER_IN_APP", MASTER_IN_APP.to_string()),
+            (
+                "ASC_MASTER_ARRIVAL_FRESH_INSTALL",
+                MASTER_ARRIVAL_FRESH_INSTALL.to_string(),
+            ),
+            (
+                "ASC_MASTER_ARRIVAL_UPDATE",
+                MASTER_ARRIVAL_UPDATE.to_string(),
+            ),
+            ("ASC_MASTER_ARRIVAL_SAME", MASTER_ARRIVAL_SAME.to_string()),
+            (
+                "ASC_MASTER_ARRIVAL_CHANGED",
+                MASTER_ARRIVAL_CHANGED.to_string(),
+            ),
+            ("ASC_MASTER_NOTICE_NONE", MASTER_NOTICE_NONE.to_string()),
+            (
+                "ASC_MASTER_NOTICE_LOWER_NUMBER",
+                MASTER_NOTICE_LOWER_NUMBER.to_string(),
+            ),
+            ("ASC_MASTER_NOTICE_SILENT", MASTER_NOTICE_SILENT.to_string()),
             ("ASC_CALIBRATION_ACCEPTED", CALIBRATION_ACCEPTED.to_string()),
             (
                 "ASC_CALIBRATION_TOO_SHORT",

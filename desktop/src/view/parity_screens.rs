@@ -378,7 +378,7 @@ fn the_tray_panel_is_300_wide_with_the_macs_padding_and_rows() {
     let panel = component(&source, "TrayFlyout");
     assert!(panel.contains("width: 300px;"));
     assert!(panel.contains("padding: 14px;\n            padding-bottom: 8px;"));
-    assert!(component(&source, "FlyoutRow").contains("min-height: 36px;"));
+    assert!(component(&source, "FlyoutRow").contains("min-height: max(36px, line.min-height);"));
     assert!(panel.contains("max(6 * 36px, list.preferred-height - root.list-cut)"));
 }
 

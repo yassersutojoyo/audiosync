@@ -149,6 +149,22 @@ mod tests {
         assert!(script.contains("Do step 2 before you enter the code"));
     }
 
+    // covers: S256, S376
+    #[test]
+    fn a_silent_master_says_why_and_only_the_mute_offers_unmute() {
+        let script = only_element(PAGE, "script").unwrap();
+        for text in [
+            "silentMuted: \"The computer is muted, so every speaker is silent.\",",
+            "silentZero: \"The computer's volume is 0%, so every speaker is silent. Raise Master Volume to hear them.\",",
+            "silentHeld: \"Other speakers are silent until you move Master Volume.\",",
+            "ui.unmute.hidden = state !== \"muted\";",
+            "if (focused && ui.unmute.hidden) { ui.master.focus(); }",
+            "change({ unmute: true })",
+        ] {
+            assert!(script.contains(text), "{text}");
+        }
+    }
+
     // covers: S340
     #[test]
     fn a_paused_track_and_a_zone_with_no_member_here_read_as_on_the_mac() {

@@ -774,7 +774,22 @@ impl Updater {
             polled.changed = true;
             self.apply(event, &mut polled);
         }
+        self.let_worker_end();
         polled
+    }
+
+    /// The worker drops its `env` just after its last event; only then can
+    /// a test change the updater's own.
+    #[cfg(test)]
+    fn let_worker_end(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while Arc::strong_count(&self.env) > 1 {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the worker still holds its env"
+            );
+            std::thread::yield_now();
+        }
     }
 }
 

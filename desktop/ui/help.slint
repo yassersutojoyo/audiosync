@@ -106,7 +106,6 @@ export component HelpWindow inherits Window {
     private property <string> airplay-body: Platform.os == OperatingSystemType.linux ? Strings.help-airplay-linux : Strings.help-airplay;
     private property <string> start-body: Platform.os == OperatingSystemType.linux ? Strings.help-start-linux : Strings.help-start;
     private property <string> sync-body: Strings.help-sync;
-    private property <string> volume-keys: Strings.help-more-volume-keys;
     private property <string> source-quits: "\n\n" + Strings.help-more-source-quits;
     private property <string> tune-body: Strings.help-sync-tune;
     private property <string> bluetooth-body: Strings.help-bluetooth;
@@ -325,7 +324,7 @@ export component HelpWindow inherits Window {
                             }
 
                             HelpList {
-                                items: root.items(Platform.os == OperatingSystemType.linux ? root.linux-more-body + root.resume-paragraph + root.source-quits : root.more-body + root.resume-paragraph + "\n\n" + root.volume-keys + root.source-quits);
+                                items: root.items(Platform.os == OperatingSystemType.linux ? root.linux-more-body + root.resume-paragraph + root.source-quits : root.more-body + root.resume-paragraph + root.source-quits);
                             }
                         }
 

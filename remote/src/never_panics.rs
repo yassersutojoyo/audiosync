@@ -561,7 +561,7 @@ fn check_bodies(body: &[u8]) {
     if let Ok(change) = state::speaker_change_from_body(body) {
         assert!(change.on.is_some() || change.volume.is_some() || change.delay_ms.is_some());
     }
-    let _ = state::master_volume_from_body(body);
+    let _ = state::master_change_from_body(body);
     if let Ok(change) = state::zone_change_from_body(body) {
         assert!(change.toggle || change.volume.is_some());
     }

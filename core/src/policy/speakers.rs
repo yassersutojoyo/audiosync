@@ -336,6 +336,8 @@ pub enum NoticeSubject {
     /// The speaker pairings' file couldn't be read at launch and was kept
     /// aside before the first write over it (Windows).
     PairingsKeptAside,
+    /// The one-time notice that the master is the system volume (S507).
+    Master,
     /// The system's sound outputs as a whole: none is active (Windows).
     SoundOutput,
     /// One Google Cast speaker, by device ID (Windows).

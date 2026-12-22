@@ -28,6 +28,9 @@ use audiosync_core::calibrate_all::{AirPlayMoves, AirPlayShared, Class, EndReaso
 pub use crate::audio::backend::{CastMembers, InTarget, ProductKind};
 use crate::audio::calibration::{Failure, Missing, Phase};
 pub use crate::audio::outputs::MicKind;
+#[cfg(any(test, feature = "mock-backend"))]
+use crate::audio::system_master::MasterSilence;
+use crate::audio::system_master::MasterView;
 
 pub use crate::settings::Appearance;
 
@@ -782,6 +785,14 @@ pub enum NoticeMessage {
     /// could be read again, it was kept aside as `file`, in the app's data
     /// folder, before the first write over it.
     PairingsKeptAside { file: String },
+    /// The master became the system volume and reads `now` instead of
+    /// `before` at the same loudness (S507).
+    MasterLowerNumber { before: i32, now: i32 },
+    /// The first start with the system volume as the master found the
+    /// computer muted.
+    MasterStartsMuted,
+    /// The same at volume 0.
+    MasterStartsAtZero,
     /// Windows has no active sound output while an AirPlay or Cast speaker is
     /// on, so apps have nowhere to play and nothing reaches the speaker.
     /// Clears itself once an output is back or no AirPlay or Cast speaker is
@@ -851,6 +862,9 @@ impl NoticeMessage {
             Self::SourceSwitched { started: true, .. }
                 | Self::WaitingForAudio { .. }
                 | Self::GroupsBecameZones
+                | Self::MasterLowerNumber { .. }
+                | Self::MasterStartsMuted
+                | Self::MasterStartsAtZero
                 | Self::Update(
                     UpdaterNotice::Available { .. }
                         | UpdaterNotice::Checking
@@ -977,6 +991,7 @@ pub fn current_preset(
         on,
         zones: &zones,
         master: state.master_volume,
+        master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
     presets
@@ -1004,6 +1019,7 @@ pub fn capture_preset(id: &str, name: &str, state: &AppState) -> Option<Preset> 
         on: &on,
         zones: &zones,
         master: state.master_volume,
+        master_model: state.master.model(),
         gains_db: state.equalizer.gains_db,
     };
     Some(Preset::capture(id, name, &scene))
@@ -1027,7 +1043,7 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            master: preset.master.round() as i32,
+            master: preset.master.map(|master| master.round() as i32),
         })
         .collect();
 }
@@ -1107,6 +1123,8 @@ pub struct AppState {
     pub mix_all_except: bool,
     /// 0 to 100.
     pub master_volume: f64,
+    /// Whose volume the master is, and why speakers are silent (S493).
+    pub master: MasterView,
     /// The level the master's unmute brings back, as last kept (S489).
     pub master_unmute: Option<f64>,
     /// The speakers listed; a hidden one never is.
@@ -1178,8 +1196,9 @@ pub struct PresetItem {
     pub current: bool,
     /// The stored members' keys, in order.
     pub members: Vec<String>,
-    /// Its master volume, 0 to 100, rounded as the Presets list shows it.
-    pub master: i32,
+    /// Its master volume, 0 to 100, rounded as the Presets list shows it;
+    /// none where a recall leaves the master as it is (S503).
+    pub master: Option<i32>,
 }
 
 /// Calibrate All Speakers (spec S235 to S240): where a run stands and the
@@ -1711,8 +1730,6 @@ pub enum PresetError {
 /// What moved the master volume, named in the debug log with the Mac's words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MasterSource {
-    /// The keyboard's volume keys (Windows only: Linux takes no keys).
-    Key,
     /// The speaker button beside the master slider.
     Mute,
     Slider,
@@ -1725,7 +1742,6 @@ pub enum MasterSource {
 impl MasterSource {
     pub fn word(self) -> &'static str {
         match self {
-            MasterSource::Key => "key",
             MasterSource::Mute => "mute",
             MasterSource::Slider => "slider",
             MasterSource::Remote => "remote",
@@ -1773,6 +1789,14 @@ pub trait Backend {
     /// [`Backend::set_master_volume`], naming the source for the debug log.
     fn set_master_volume_by(&mut self, volume: f64, _by: MasterSource) {
         self.set_master_volume(volume);
+    }
+    /// Mutes or unmutes the computer where its volume is the master (S496).
+    fn mute_master(&mut self, muted: bool);
+    /// Follows the volume changes the system just reported, and says
+    /// whether anything shown changed (S501).
+    #[cfg_attr(test, allow(dead_code))]
+    fn follow_volumes(&mut self) -> bool {
+        false
     }
     /// Keeps the level the master's unmute brings back, to save it (S489).
     fn keep_master_unmute(&mut self, level: f64);
@@ -1989,6 +2013,15 @@ pub trait Backend {
     #[cfg_attr(any(test, not(windows)), allow(dead_code))]
     fn follow_new_sessions(&mut self) {}
 
+    /// Starts and stops the copies a new default output asks for while the
+    /// whole system streams (S470, S473); the UI calls it when Windows or
+    /// PipeWire reports a change of the outputs, and again soon while it
+    /// returns true.
+    #[cfg_attr(test, allow(dead_code))]
+    fn follow_outputs(&mut self) -> bool {
+        false
+    }
+
     /// While an input device is captured, the largest sample magnitude
     /// since the last call (1 is full scale), for the level meter; `None`
     /// for any other source and while stopped. The UI calls it every
@@ -2116,8 +2149,6 @@ pub struct ViewSettings {
     pub remote: crate::remote::RemoteSettings,
     /// Settings > Check for Updates Automatically.
     pub check_updates_automatically: bool,
-    /// Settings > Volume Keys Control AudioSync.
-    pub volume_keys: bool,
     /// The last update check that read the appcast, Unix seconds.
     pub last_update_check: Option<u64>,
     pub update_record: Option<UpdateRecord>,
@@ -2402,6 +2433,7 @@ impl MockBackend {
             ],
             mix_all_except: false,
             master_volume: volume::DEFAULT_MASTER_POSITION,
+            master: MasterView::default(),
             master_unmute: None,
             speakers,
             hidden: Vec::new(),
@@ -2502,6 +2534,33 @@ impl MockBackend {
         self.password_on = Some(id.into());
     }
 
+    /// The computer's own volume as the master (S493), `silent` for a reason
+    /// or not, and the output it belongs to.
+    #[cfg(test)]
+    pub fn set_system_master(&mut self, output: Option<&str>, silence: MasterSilence) {
+        self.state.master = MasterView {
+            system: output.is_some(),
+            output: output.map(str::to_owned),
+            silence,
+            ..MasterView::default()
+        };
+    }
+
+    /// AudioSync's own master (S505) over the default output `output`.
+    #[cfg(test)]
+    pub fn set_own_master(&mut self, output: &str) {
+        self.state.master = MasterView {
+            own: Some(output.to_owned()),
+            ..MasterView::default()
+        };
+    }
+
+    /// How far under their rows the other speakers play under that master.
+    #[cfg(test)]
+    pub fn set_others_under_db(&mut self, db: i32) {
+        self.state.master.others_under_db = Some(db);
+    }
+
     /// AirPlay discovery has found nothing for a while: Connected Speakers
     /// shows its note.
     #[cfg(test)]
@@ -2573,7 +2632,7 @@ impl MockBackend {
                 })
                 .collect(),
             zones: Vec::new(),
-            master: self.state.master_volume,
+            master: Some(self.state.master_volume),
             gains_db: self.state.equalizer.gains_db,
         });
     }
@@ -2924,6 +2983,19 @@ impl Backend for MockBackend {
 
     fn set_master_volume(&mut self, position: f64) {
         self.state.master_volume = volume::clamp_position(position);
+    }
+
+    fn mute_master(&mut self, muted: bool) {
+        // Like the controller, with no level of the system's known.
+        if !muted && self.state.master.silence == MasterSilence::Zero {
+            self.state.master_volume =
+                audiosync_core::policy::master_mute::system_unmute_to(None, None);
+        }
+        self.state.master.silence = if muted {
+            MasterSilence::Muted
+        } else {
+            MasterSilence::None
+        };
     }
 
     fn keep_master_unmute(&mut self, level: f64) {
@@ -3303,7 +3375,10 @@ impl Backend for MockBackend {
                     zones.set_volume(&zone, volume);
                 }
             });
-            self.state.master_volume = preset.master;
+            if let Some(master) = policy_presets::recall_master(&preset, self.state.master.model())
+            {
+                self.state.master_volume = master;
+            }
             self.state.equalizer.gains_db = preset.gains_db;
             self.state.running = true;
         }
@@ -3775,6 +3850,17 @@ mod tests {
     #[test]
     fn only_notices_that_report_a_change_show_the_info_glyph() {
         assert!(NoticeMessage::GroupsBecameZones.reports_a_change());
+        // As on the Mac (AppDelegate+Outputs.swift:156).
+        for master in [
+            NoticeMessage::MasterLowerNumber {
+                before: 64,
+                now: 38,
+            },
+            NoticeMessage::MasterStartsMuted,
+            NoticeMessage::MasterStartsAtZero,
+        ] {
+            assert!(master.reports_a_change(), "{master:?}");
+        }
         assert!(
             NoticeMessage::SourceSwitched {
                 source: SourceName::Named("Spotify".into()),

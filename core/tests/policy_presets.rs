@@ -4,8 +4,9 @@
 use audiosync_core::policy::presets::{
     LeftOff, Preset, PresetMember, PresetZone, RecallAction, RecallMember, RecallOther, RecallStep,
     Saved, Scene, SpeakerNow, current, from_stored, migrate, new_preset_name, presets_from_groups,
-    recall_plan, recall_zone_volumes, renamed_preset,
+    recall_master, recall_plan, recall_zone_volumes, renamed_preset,
 };
+use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{MemberKind, SavedGroup, Zone, Zones};
 
 const GAINS: [f64; 10] = [3.0, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 3.5];
@@ -85,6 +86,7 @@ fn a_preset_stores_on_set_volumes_master_and_gains_never_delays() {
         on: &speakers,
         zones: &zones,
         master: 90.0,
+        master_model: MasterModel::InAppMaster,
         gains_db: [0.3, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 30.0],
     };
     let preset = Preset::capture("preset:1", "Evening", &scene);
@@ -111,7 +113,7 @@ fn a_preset_stores_on_set_volumes_master_and_gains_never_delays() {
                 id: "z1".to_owned(),
                 volume: 70.0
             }],
-            master: 90.0,
+            master: Some(90.0),
             gains_db: [0.5, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 12.0],
         },
         "list order, one zone volume per zone, gains on the controls' steps"
@@ -152,7 +154,7 @@ fn a_preset_stores_on_set_volumes_master_and_gains_never_delays() {
                 volume: 50.0,
             },
         ],
-        master: f64::NAN,
+        master: Some(f64::NAN),
         gains_db: [f64::NAN; 10],
     }
     .sanitized();
@@ -172,7 +174,7 @@ fn a_preset_stores_on_set_volumes_master_and_gains_never_delays() {
             volume: 0.0
         }]
     );
-    assert_eq!((stored.master, stored.gains_db), (100.0, [0.0; 10]));
+    assert_eq!((stored.master, stored.gains_db), (Some(100.0), [0.0; 10]));
 }
 
 // covers: S251, S290
@@ -197,7 +199,7 @@ fn an_airplay_members_own_volume_may_pass_100() {
             },
         ],
         zones: Vec::new(),
-        master: 63.0,
+        master: Some(63.0),
         gains_db: [0.0; 10],
     }
     .sanitized();
@@ -228,6 +230,7 @@ fn a_preset_keeps_at_most_one_cast_key() {
             on: &speakers,
             zones: &zones,
             master: 100.0,
+            master_model: MasterModel::InAppMaster,
             gains_db: [0.0; 10],
         },
     );
@@ -240,6 +243,7 @@ fn a_preset_keeps_at_most_one_cast_key() {
             on: &speakers[3..],
             zones: &zones,
             master: 100.0,
+            master_model: MasterModel::InAppMaster,
             gains_db: [0.0; 10],
         },
     );
@@ -447,7 +451,7 @@ fn recall_with_no_member_present_changes_nothing() {
                 volume: 15.0,
             },
         ],
-        master: 100.0,
+        master: Some(100.0),
         gains_db: [0.0; 10],
     };
     assert_eq!(recall_zone_volumes(&preset, &zones()), [("z2", 15.0)]);
@@ -462,6 +466,7 @@ fn evening(zones: &Zones) -> (Vec<SpeakerNow>, Preset) {
             on: &speakers,
             zones,
             master: 80.0,
+            master_model: MasterModel::InAppMaster,
             gains_db: GAINS,
         },
     );
@@ -478,6 +483,7 @@ fn any_change_breaks_the_match() {
             on,
             zones,
             master,
+            master_model: MasterModel::InAppMaster,
             gains_db: gains,
         })
     };
@@ -521,6 +527,7 @@ fn preamp_and_a_fixed_cast_volume_do_not_break_the_match() {
         on: &speakers,
         zones: &zones,
         master: 80.0,
+        master_model: MasterModel::InAppMaster,
         gains_db: GAINS,
     }));
 
@@ -534,6 +541,7 @@ fn preamp_and_a_fixed_cast_volume_do_not_break_the_match() {
         on: &speakers,
         zones: &zones,
         master: 80.0,
+        master_model: MasterModel::InAppMaster,
         gains_db: GAINS,
     };
     assert_eq!(
@@ -632,7 +640,7 @@ fn an_overlapping_group_becomes_a_preset_with_its_full_members() {
             },
         ]
     );
-    assert_eq!((preset.master, preset.gains_db), (75.0, GAINS));
+    assert_eq!((preset.master, preset.gains_db), (Some(75.0), GAINS));
 }
 
 // covers: S254
@@ -664,4 +672,39 @@ fn migrating_presets_twice_changes_nothing() {
     assert_eq!(keys(&renamed), ["lc:desk", "ap:native:AABBCCDDEE01"]);
     renamed.rename_key("lc:desk", "ap:native:AABBCCDDEE01");
     assert_eq!(keys(&renamed), ["ap:native:AABBCCDDEE01"]);
+}
+
+// covers: S251, S252, S253
+#[test]
+fn a_preset_never_stores_sets_or_compares_the_system_volume() {
+    use MasterModel::{InAppMaster, StandInGain, SystemVolume};
+    let zones = zones();
+    let speakers = [on("lc:desk", Some(30.0))];
+    let scene = |master_model, master| Scene {
+        on: &speakers,
+        zones: &zones,
+        master,
+        master_model,
+        gains_db: GAINS,
+    };
+    let saved = |model| Preset::capture("p", "P", &scene(model, 80.0));
+    assert_eq!(saved(SystemVolume).master, None);
+    for own in [InAppMaster, StandInGain] {
+        // Saved, recalled, the master the recall sets, whether the master counts in the match.
+        for (from, to, set, counts) in [
+            (own, own, Some(80.0), true),
+            (own, SystemVolume, None, false),
+            (SystemVolume, own, None, false),
+            (SystemVolume, SystemVolume, None, false),
+        ] {
+            let preset = saved(from);
+            let pair = format!("{from:?} to {to:?}");
+            assert_eq!(recall_master(&preset, to), set, "{pair}");
+            assert!(preset.is_current(&scene(to, 80.0)), "{pair}");
+            assert_eq!(preset.is_current(&scene(to, 79.0)), !counts, "{pair}");
+        }
+    }
+    let kept = saved(InAppMaster).sanitized();
+    assert_eq!(kept.master, Some(80.0), "it stays in the file");
+    assert_eq!(saved(SystemVolume).sanitized().master, None);
 }

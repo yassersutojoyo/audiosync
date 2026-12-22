@@ -802,7 +802,7 @@ enum PanelSizing: Equatable {
 enum PanelChrome {
     static func height(notices: Int, permissionCard: Bool = false, airPlayNote: Bool = false,
                        presets: Bool = false, liveInputHint: Bool = false,
-                       noSpeakerOn: Bool = false) -> CGFloat {
+                       noSpeakerOn: Bool = false, masterSilence: Bool = false, masterLine: Bool = false) -> CGFloat {
         var height: CGFloat = 280   // the hero, with a song and its art, and the 36 pt This Mac row
         // The compact panel shows the newest notice, with a footer line when others wait.
         if notices > 0 { height += 90 }
@@ -812,6 +812,8 @@ enum PanelChrome {
         if presets { height += 38 }
         if liveInputHint { height += 48 }
         if noSpeakerOn { height += 32 }
+        if masterSilence { height += 34 }
+        if masterLine { height += 18 }
         return height
     }
 }

@@ -8,8 +8,9 @@ use std::ffi::c_void;
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_ContainerId;
 use windows::Win32::Foundation::ERROR_NOT_FOUND;
 use windows::Win32::Media::Audio::{
-    AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionManager2,
-    IMMDevice, IMMDeviceEnumerator, eCapture, eCommunications, eConsole, eMultimedia, eRender,
+    AudioSessionStateActive, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IAudioSessionControl2,
+    IAudioSessionManager2, IMMDevice, IMMDeviceEnumerator, eCapture, eCommunications, eConsole,
+    eMultimedia, eRender,
 };
 use windows::Win32::System::Com::StructuredStorage::PropVariantClear;
 use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance, STGM_READ};
@@ -18,7 +19,7 @@ use windows::core::{GUID, HRESULT, HSTRING, IUnknown, Interface, PCWSTR};
 
 use super::com::Apartment;
 use super::devices::{device_id, enumerator, oem_channels, properties};
-use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
+use crate::audio::default_output::{Candidate, DefaultEndpoints, Role, cable_used_beside};
 use crate::audio::outputs::output_kind;
 
 /// `CPolicyConfigClient`.
@@ -65,10 +66,18 @@ impl DefaultEndpoints for WasapiDefaults {
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
         let _apartment = Apartment::enter().map_err(|error| error.to_string())?;
         let enumerator = enumerator().map_err(|error| error.to_string())?;
-        let recorded: Vec<GUID> = active_devices(&enumerator, eCapture)?
+        let captures = active_devices(&enumerator, eCapture)?;
+        let recorded: Vec<GUID> = captures
             .iter()
-            .filter(|device| records(device))
+            .filter(|device| !session_pids(device).is_empty())
             .filter_map(container)
+            .collect();
+        let renders = active_devices(&enumerator, eRender)?;
+        let cable: Vec<(String, Vec<Option<u32>>)> = captures
+            .iter()
+            .chain(&renders)
+            .filter(|device| properties(device).is_ok_and(|properties| properties.vb_cable))
+            .filter_map(|device| Some((device_id(device).ok()?, session_pids(device))))
             .collect();
         // SAFETY: a call on the live enumerator; no endpoint with the role is
         // an error, which leaves it empty.
@@ -76,7 +85,7 @@ impl DefaultEndpoints for WasapiDefaults {
             unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eCommunications) }
                 .ok()
                 .and_then(|device| device_id(&device).ok());
-        Ok(active_devices(&enumerator, eRender)?
+        Ok(renders
             .iter()
             .filter_map(|device| {
                 let id = device_id(device).ok()?;
@@ -87,11 +96,14 @@ impl DefaultEndpoints for WasapiDefaults {
                     properties.display_port,
                 );
                 let listened = container(device).is_some_and(|guid| recorded.contains(&guid));
+                let relayed =
+                    properties.vb_cable && cable_used_beside(&id, &cable, std::process::id());
                 Some(Candidate {
                     communications: communications.as_deref() == Some(id.as_str()),
                     id,
                     kind,
                     listened,
+                    relayed,
                     vb_cable: properties.vb_cable,
                     channels: properties.channels,
                     oem_channels: oem_channels(device),
@@ -151,24 +163,32 @@ fn active_devices(
     }
 }
 
-/// Whether an app records from the capture endpoint now.
-fn records(device: &IMMDevice) -> bool {
+/// The process of each active session on the endpoint, `None` where it
+/// can't be read.
+fn session_pids(device: &IMMDevice) -> Vec<Option<u32>> {
     // SAFETY: calls on live COM objects this function owns; only reads.
     unsafe {
         let Ok(manager) = device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) else {
-            return false;
+            return Vec::new();
         };
         let Ok(sessions) = manager.GetSessionEnumerator() else {
-            return false;
+            return Vec::new();
         };
         let count = sessions.GetCount().unwrap_or(0);
-        (0..count).any(|index| {
-            sessions.GetSession(index).is_ok_and(|session| {
+        (0..count)
+            .filter_map(|index| sessions.GetSession(index).ok())
+            .filter(|session| {
                 session
                     .GetState()
                     .is_ok_and(|state| state == AudioSessionStateActive)
             })
-        })
+            .map(|session| {
+                session
+                    .cast::<IAudioSessionControl2>()
+                    .and_then(|control| control.GetProcessId())
+                    .ok()
+            })
+            .collect()
     }
 }
 

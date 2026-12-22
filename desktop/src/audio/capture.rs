@@ -287,29 +287,37 @@ pub struct SystemRoute {
     /// The processes playing on other endpoints, each captured with its
     /// tree by process loopback, in the order found.
     pub apps: Vec<u32>,
+    /// While an app left out for a call plays on the endpoint, the other
+    /// processes playing there, each heard from its own process loopback
+    /// instead of the endpoint's; `None` otherwise.
+    pub players: Option<Vec<u32>>,
 }
 
 /// The route of the whole system (S480): endpoint loopback of the default
 /// render endpoint, or of `named` (an endpoint's ID or name) when given,
 /// whatever plays where and at any volume, which the capture undoes; and
-/// process loopback of each process that plays on another endpoint. `None`,
-/// process loopback without AudioSync's tree, when that endpoint isn't
+/// process loopback of each process that plays on another endpoint, but
+/// those of `left_out` (a call's, S486) and relays of another endpoint's
+/// sound. While one of `left_out` but a relay plays on that endpoint, the other
+/// processes there are taken by process loopback too, when their trees are
+/// apart from every other one taken, from AudioSync's and from `left_out`'s.
+/// `None`, process loopback without AudioSync's tree, when that endpoint isn't
 /// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
-/// captured on its own also plays there, or the trees would not fit one mix.
+/// captured on its own also plays there or holds AudioSync, or the trees
+/// would not fit one mix.
 pub fn system_route(
     audio: &[EndpointAudio],
     own_pid: u32,
     processes: &ProcessTable,
     local_outputs: &[String],
     named: Option<&str>,
+    left_out: &[u32],
 ) -> Option<SystemRoute> {
-    let players = |endpoint: &EndpointAudio| -> Vec<u32> {
-        endpoint
-            .active_pids
-            .iter()
-            .copied()
-            .filter(|&pid| !processes.in_tree(pid, own_pid) && !endpoint.mix_pids.contains(&pid))
-            .collect()
+    let relays = relays(audio, processes);
+    let players = |endpoint: &EndpointAudio| {
+        let mut pids = players_on(endpoint, own_pid, processes);
+        pids.retain(|pid| !relays.contains(pid));
+        pids
     };
     let endpoint = audio.iter().find(|endpoint| match named {
         Some(named) => endpoint.id == named || endpoint.name == named,
@@ -322,34 +330,97 @@ pub fn system_route(
     let mut apps: Vec<u32> = Vec::new();
     for other in audio.iter().filter(|other| other.id != endpoint.id) {
         for pid in players(other) {
-            if apps.contains(&pid) {
+            if apps.contains(&pid) || left_out.contains(&pid) {
                 continue;
             }
-            if there.iter().any(|&played| processes.in_tree(played, pid)) {
+            if !processes.contains(own_pid)
+                || processes.in_tree(own_pid, pid)
+                || there.iter().any(|&played| processes.in_tree(played, pid))
+            {
                 return None;
             }
             apps.push(pid);
         }
     }
+    let call_there = endpoint
+        .active_pids
+        .iter()
+        .any(|pid| left_out.contains(pid) && !relays.contains(pid));
+    let players: Vec<u32> = there
+        .iter()
+        .copied()
+        .filter(|pid| !left_out.contains(pid))
+        .collect();
+    let heard: Vec<u32> = apps.iter().chain(&players).copied().collect();
+    let apart = players.iter().all(|&player| {
+        let others = heard.iter().chain(left_out).chain([&own_pid]);
+        others
+            .filter(|&&other| other != player)
+            .all(|&other| !processes.in_tree(other, player) && !processes.in_tree(player, other))
+    });
+    let players = (call_there && apart && heard.len() + 2 <= MAX_MIX_APPS).then_some(players);
     (apps.len() + 2 <= MAX_MIX_APPS).then(|| SystemRoute {
         endpoint: endpoint.id.clone(),
         apps,
+        players,
     })
 }
 
-/// The endpoints of `audio` a process outside AudioSync's tree plays on,
-/// recorders of an endpoint's mix left out (S480).
+/// The processes that look like a recorder of one endpoint passing its sound
+/// on to another, as an equalizer on a virtual cable does: active on two
+/// endpoints or more, at the whole mix of one where another tree sounds too
+/// while sounding on another, or silent on all. What they record is captured
+/// already (S480).
+fn relays(audio: &[EndpointAudio], processes: &ProcessTable) -> Vec<u32> {
+    let mut pids: Vec<u32> = audio
+        .iter()
+        .flat_map(|endpoint| endpoint.active_pids.iter().copied())
+        .collect();
+    pids.sort_unstable();
+    pids.dedup();
+    pids.retain(|&pid| {
+        let on: Vec<&EndpointAudio> = audio
+            .iter()
+            .filter(|endpoint| endpoint.active_pids.contains(&pid))
+            .collect();
+        let sounding = |endpoint: &EndpointAudio| !endpoint.silent_pids.contains(&pid);
+        on.len() >= 2
+            && (!on.iter().any(|endpoint| sounding(endpoint))
+                || on.iter().any(|recorded| {
+                    recorded.mix_pids.contains(&pid)
+                        && recorded.active_pids.iter().any(|&other| {
+                            !processes.in_tree(other, pid) && !recorded.silent_pids.contains(&other)
+                        })
+                        && on
+                            .iter()
+                            .any(|other| other.id != recorded.id && sounding(other))
+                }))
+    });
+    pids
+}
+
+/// The processes outside AudioSync's tree with an active session on
+/// `endpoint`. Recorders count too: no level tells one from an app that
+/// plays alone, and capturing a recorder adds only silence.
+fn players_on(endpoint: &EndpointAudio, own_pid: u32, processes: &ProcessTable) -> Vec<u32> {
+    endpoint
+        .active_pids
+        .iter()
+        .copied()
+        .filter(|&pid| !processes.in_tree(pid, own_pid))
+        .collect()
+}
+
+/// The endpoints of `audio` a process outside AudioSync's tree has an active
+/// session on (S480).
 pub fn playing_endpoints<'a>(
     audio: &'a [EndpointAudio],
     own_pid: u32,
     processes: &'a ProcessTable,
 ) -> impl Iterator<Item = &'a EndpointAudio> {
-    audio.iter().filter(move |endpoint| {
-        endpoint
-            .active_pids
-            .iter()
-            .any(|&pid| !processes.in_tree(pid, own_pid) && !endpoint.mix_pids.contains(&pid))
-    })
+    audio
+        .iter()
+        .filter(move |endpoint| !players_on(endpoint, own_pid, processes).is_empty())
 }
 
 /// The name to show for an executable: its file name without `.exe`, with a
@@ -1211,6 +1282,15 @@ impl GapFill {
         }
     }
 
+    /// A tracker at `rate` for a stream that takes over from this one's: it
+    /// goes on where this one's frames end, and skips what it has from before.
+    pub fn taken_over(&self, rate: u32, now: u64) -> GapFill {
+        GapFill {
+            before_first: false,
+            ..GapFill::started(rate, self.end().unwrap_or(now))
+        }
+    }
+
     /// When the frame after the last one written is due.
     pub(crate) fn end(&self) -> Option<u64> {
         self.anchor
@@ -1891,7 +1971,7 @@ mod tests {
         named: Option<&str>,
     ) -> Option<SystemRoute> {
         let local: Vec<String> = local.iter().map(|id| (*id).to_owned()).collect();
-        system_route(audio, OWN_PID, &desktop(), &local, named)
+        system_route(audio, OWN_PID, &desktop(), &local, named, &[])
     }
 
     // covers: S480
@@ -1906,6 +1986,7 @@ mod tests {
             Some(SystemRoute {
                 endpoint: "speakers".to_owned(),
                 apps: vec![200, 201],
+                players: None,
             }),
         );
         let quiet = [render("speakers", true, &[]), render("cable", false, &[])];
@@ -1918,12 +1999,13 @@ mod tests {
     fn a_named_endpoint_stands_in_for_the_default() {
         let mut cable = render("cable-id", false, &[]);
         cable.name = "Cable".to_owned();
-        let audio = [render("speakers", true, &[300]), cable];
+        let audio = [render("speakers", true, &[500]), cable];
         assert_eq!(
             full_route(&audio, &[], Some("Cable")),
             Some(SystemRoute {
                 endpoint: "cable-id".to_owned(),
-                apps: vec![300],
+                apps: vec![500],
+                players: None,
             }),
         );
         assert_eq!(
@@ -1936,8 +2018,8 @@ mod tests {
     // covers: S480
     #[test]
     fn an_app_on_another_endpoint_is_captured_by_its_own_process_loopback() {
-        let mut headphones = render("headphones", false, &[300]);
-        headphones.silent_pids = vec![300];
+        let mut headphones = render("headphones", false, &[500]);
+        headphones.silent_pids = vec![500];
         let audio = [
             render("speakers", true, &[]),
             render("cable", false, &[200]),
@@ -1947,7 +2029,8 @@ mod tests {
             full_route(&audio, &[], None),
             Some(SystemRoute {
                 endpoint: "speakers".to_owned(),
-                apps: vec![200, 300],
+                apps: vec![200, 500],
+                players: None,
             }),
         );
         // The browser's helper plays on the speakers: its tree can't be
@@ -1958,19 +2041,216 @@ mod tests {
         assert_eq!(full_route(&shared, &[], None), None);
     }
 
+    // covers: S480, S486
+    #[test]
+    fn an_app_left_out_for_a_call_neither_joins_the_route_nor_ends_it() {
+        // The browser (200) plays the call on the headphones while its
+        // helper (202) is still on the endpoint.
+        let audio = [
+            render("speakers", true, &[202]),
+            render("headphones", false, &[200, 500]),
+        ];
+        assert_eq!(
+            system_route(&audio, OWN_PID, &desktop(), &[], None, &[200, 202]),
+            Some(SystemRoute {
+                endpoint: "speakers".to_owned(),
+                apps: vec![500],
+                players: Some(Vec::new()),
+            }),
+        );
+    }
+
     // covers: S480
     #[test]
-    fn audiosyncs_tree_and_recorders_do_not_count_as_playing() {
-        let mut cable = render("cable", false, &[200, 777]);
-        cable.mix_pids = vec![777];
-        let audio = [cable, render("speakers", true, &[OWN_PID, 401])];
+    fn an_app_that_plays_on_what_it_records_from_an_endpoint_is_left_out() {
+        // An equalizer (600) records the cable, the user's default, and
+        // plays it on the speakers, as on the CI runners in run 50318029127;
+        // `beside` plays on the cable and 500 on the speakers on its own.
+        let relay = |default: bool, beside: u32, sounding: bool| {
+            let mut cable = render("cable", default, &[600, beside]);
+            let mut speakers = render("speakers", false, &[600, 500]);
+            if sounding {
+                cable.mix_pids = vec![600];
+            } else {
+                cable.silent_pids = vec![600, beside];
+                speakers.silent_pids = vec![600];
+            }
+            [cable, speakers]
+        };
+        for sounding in [true, false] {
+            assert_eq!(
+                full_route(&relay(true, 202, sounding), &[], None),
+                Some(SystemRoute {
+                    endpoint: "cable".to_owned(),
+                    apps: vec![500],
+                    players: None,
+                }),
+            );
+            // S469 moved the default to a silent endpoint, and AudioSync's
+            // copy plays on the cable.
+            let [cable, speakers] = relay(false, OWN_PID, sounding);
+            let moved = [render("stand-in", true, &[200]), cable, speakers];
+            assert_eq!(
+                full_route(&moved, &[], None),
+                Some(SystemRoute {
+                    endpoint: "stand-in".to_owned(),
+                    apps: vec![500],
+                    players: None,
+                }),
+            );
+        }
+        // A game silent on the default while it plays on the headphones
+        // records nothing: it still plays on the endpoint.
+        let mut speakers = render("speakers", true, &[700]);
+        speakers.silent_pids = vec![700];
+        let mut headphones = render("headphones", false, &[700]);
+        headphones.mix_pids = vec![700];
+        assert_eq!(full_route(&[speakers, headphones], &[], None), None);
+        // Nor does one whose music is all the default plays while its
+        // voice plays on the headset.
+        let mut speakers = render("speakers", true, &[700]);
+        speakers.mix_pids = vec![700];
+        let headset = render("headset", false, &[700, 500]);
+        assert_eq!(full_route(&[speakers, headset], &[], None), None);
+    }
+
+    // covers: S480
+    #[test]
+    fn a_call_on_the_captured_endpoint_has_the_apps_there_heard_on_their_own() {
+        // A call (700) on the default with the browser's helper (202), as
+        // under S470's fallback, where no switch moved the call away.
+        let audio = |there: &[u32]| {
+            [
+                render("speakers", true, there),
+                render("headset", false, &[500]),
+            ]
+        };
+        let route = |there: &[u32], call: &[u32]| {
+            system_route(&audio(there), OWN_PID, &desktop(), &[], None, call)
+        };
+        let players = |there: &[u32], call: &[u32]| route(there, call).and_then(|r| r.players);
+        assert_eq!(
+            route(&[202, 700], &[700]),
+            Some(SystemRoute {
+                endpoint: "speakers".to_owned(),
+                apps: vec![500],
+                players: Some(vec![202]),
+            }),
+        );
+        assert_eq!(players(&[700], &[700]), Some(Vec::new()), "the call alone");
+        assert_eq!(players(&[202, 700], &[]), None, "no call");
+        assert_eq!(players(&[202], &[700]), None, "the call elsewhere");
+        // Trees that overlap would be heard twice, and the terminal's
+        // holds AudioSync: the endpoint stays heard.
+        assert_eq!(players(&[200, 202, 700], &[700]), None);
+        assert_eq!(players(&[300, 700], &[700]), None);
+    }
+
+    // covers: S480, S485
+    #[test]
+    fn a_relay_left_out_for_recording_a_cable_is_no_call_on_the_endpoint() {
+        // An equalizer (600) records the cable's recording side, so it is
+        // left out as a call, and the cable it plays from to the speakers.
+        let audio = |call: &[u32]| {
+            let mut there = vec![600, 202];
+            there.extend(call);
+            let mut cable = render("cable", true, &there);
+            cable.mix_pids = vec![600];
+            [cable, render("speakers", false, &[600])]
+        };
+        let players = |call: &[u32], left_out: &[u32]| {
+            system_route(&audio(call), OWN_PID, &desktop(), &[], None, left_out)
+                .and_then(|route| route.players)
+        };
+        assert_eq!(players(&[], &[600]), None);
+        assert_eq!(players(&[700], &[600, 700]), Some(vec![202]));
+    }
+
+    // covers: S480
+    #[test]
+    fn the_app_that_started_audiosync_playing_elsewhere_keeps_process_loopback() {
+        // The terminal's tree holds AudioSync, so taken on its own it would
+        // bring back what AudioSync plays.
+        let elsewhere = [
+            render("speakers", true, &[]),
+            render("cable", false, &[300]),
+        ];
+        assert_eq!(full_route(&elsewhere, &[], None), None);
+        let both = [
+            render("speakers", true, &[]),
+            render("cable", false, &[200, 300]),
+        ];
+        assert_eq!(full_route(&both, &[], None), None);
+        // A list without AudioSync can't show that a tree leaves it out.
+        let browser = [
+            render("speakers", true, &[]),
+            render("cable", false, &[200]),
+        ];
+        assert_eq!(
+            system_route(&browser, OWN_PID, &ProcessTable::default(), &[], None, &[]),
+            None,
+        );
+        // On the endpoint itself only the endpoint is captured, with no tree.
+        let there = [
+            render("speakers", true, &[300]),
+            render("cable", false, &[]),
+        ];
+        assert_eq!(
+            full_route(&there, &[], None),
+            Some(SystemRoute {
+                endpoint: "speakers".to_owned(),
+                apps: Vec::new(),
+                players: None,
+            }),
+        );
+    }
+
+    // covers: S480
+    #[test]
+    fn audiosyncs_tree_does_not_count_as_playing() {
+        let audio = [
+            render("cable", false, &[200, OWN_PID]),
+            render("speakers", true, &[OWN_PID, 401]),
+        ];
         assert_eq!(
             full_route(&audio, &[], Some("speakers")),
             Some(SystemRoute {
                 endpoint: "speakers".to_owned(),
                 apps: vec![200],
+                players: None,
             }),
         );
+    }
+
+    // covers: S480
+    #[test]
+    fn an_app_at_the_level_of_another_endpoints_mix_is_playing() {
+        // Alone, an app's level is the endpoint's level; beside a quieter
+        // app, the loudest one's is. AudioSync reads it too where its own
+        // copy is silent, since its process loopback taps every endpoint.
+        let processes = desktop();
+        for (players, mix) in [
+            (vec![200], vec![200]),
+            (vec![200, 500], vec![500]),
+            (vec![200], vec![200, OWN_PID]),
+        ] {
+            let mut headphones = render("headphones", false, &players);
+            headphones.active_pids.push(OWN_PID);
+            headphones.mix_pids = mix;
+            let audio = [render("speakers", true, &[]), headphones];
+            assert_eq!(
+                full_route(&audio, &[], None),
+                Some(SystemRoute {
+                    endpoint: "speakers".to_owned(),
+                    apps: players,
+                    players: None,
+                }),
+            );
+            let playing: Vec<&str> = playing_endpoints(&audio, OWN_PID, &processes)
+                .map(|endpoint| endpoint.id.as_str())
+                .collect();
+            assert_eq!(playing, ["headphones"]);
+        }
     }
 
     // covers: S480

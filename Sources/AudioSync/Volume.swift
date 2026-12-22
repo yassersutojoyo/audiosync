@@ -158,9 +158,10 @@ enum VolumeKeys {
         return (key, (data1 & 0xFF00) >> 8 == 0x0A)
     }
 
-    /// Whether the keys move the master rather than the system's volume.
-    static func taken(switchOn: Bool, streaming: Bool) -> Bool {
-        switchOn && streaming
+    /// Whether the keys move the master rather than the system's volume. They
+    /// stay with macOS while the master is that volume (S493).
+    static func taken(switchOn: Bool, streaming: Bool, systemVolume: Bool) -> Bool {
+        switchOn && streaming && !systemVolume
     }
 }
 

@@ -50,6 +50,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     let localNetworkProbe = LocalNetworkProbe()
     /// The own volume and mute of the local outputs that are on (`+DeviceVolume`).
     private(set) lazy var deviceVolumes = makeDeviceVolumes()
+    private(set) lazy var systemMaster = makeSystemMaster()
+    /// What `systemMaster` starts with; a fresh install says so until it has streamed.
+    let masterMemoryAtLaunch: MasterMemory
+    var metSpeakers: MetSpeakers {
+        didSet { if metSpeakers != oldValue { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) } }
+    }
+    /// The outputs saved as on, so they were heard through AudioSync before this launch.
+    let localOnAtLaunch: Set<String>
     /// Each local output's remembered and found macOS volume (`LocalVolumeMemory`).
     var localVolumeMemory = LocalVolumeMemory()
     /// Every user-facing text.
@@ -387,6 +395,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         enabledAirPlay = saved.enabledAirPlay.filter { !saved.hiddenSpeakers.contains(SpeakerKey.make(id: $0, airplay: true)) }
         enabledLocal = saved.enabledLocal.filter { !saved.hiddenSpeakers.contains(SpeakerKey.make(id: $0, airplay: false)) }
         hiddenSpeakers = saved.hiddenSpeakers
+        localOnAtLaunch = saved.enabledLocal
+        let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
+        masterMemoryAtLaunch = masterMemory
+        let metBefore = store.metSpeakers
+        var known = saved.autoConnect.union(saved.speakerNames.custom.keys)
+        for id in saved.enabledAirPlay { known.insert(SpeakerKey.make(id: id, airplay: true)) }
+        for uid in saved.enabledLocal.union(store.seenLocalOutputs ?? []) { known.insert(SpeakerKey.make(id: uid, airplay: false)) }
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall, known: known)
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
@@ -414,6 +430,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         super.init()
         // didSet doesn't run in init, so the moved Cast names are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
+        if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
+        if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
     }
@@ -480,6 +498,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         observeSecondLaunch()
         observeWindowClose()
 
+        systemMaster.follow(defaultOutput())   // before the recovery, which leaves the master's output alone
         recoverLocalVolumes()   // before anything plays
         reconcileLocal()   // lists the local speakers; auto-connect may start streaming
         startSafetyNet()
@@ -716,21 +735,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     /// Logs every change of macOS's default output and input: a source app
     /// that follows the default re-routes then, which can pause what it plays.
+    /// The master follows the output (S506).
     private func observeDefaultDevices() {
         for (selector, role) in [(kAudioHardwarePropertyDefaultOutputDevice, "output"),
                                  (kAudioHardwarePropertyDefaultInputDevice, "input")] {
-            let logChange = { [weak self] in
-                guard let line = self?.defaultDevices.note(role, uid: DefaultDeviceLog.uid(selector)) else { return }
+            let changed = { [weak self] in
+                guard let self, let line = self.defaultDevices.note(role, uid: DefaultDeviceLog.uid(selector)) else { return }
                 DebugTrace.log("[AudioSync] " + line)
+                if selector == kAudioHardwarePropertyDefaultOutputDevice { self.defaultOutputChanged() }
             }
             var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeGlobal,
                                                      mElement: kAudioObjectPropertyElementMain)
-            let listener: AudioObjectPropertyListenerBlock = { _, _ in logChange() }
+            let listener: AudioObjectPropertyListenerBlock = { _, _ in changed() }
             let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address,
                                                              DispatchQueue.main, listener)
             if status == noErr { systemListeners.append((selector, listener)) }
             if status != noErr { DebugTrace.log("[AudioSync] default \(role) device listener not added: \(status)") }
-            logChange()
+            changed()
         }
     }
 
@@ -748,6 +769,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             self.removeSystemListeners()
             self.observeDeviceList()
             self.deviceVolumes.restarted()
+            self.systemMaster.restarted()
             self.dataSourceWatch.stop()
             self.nameWatch.stop()
             self.engine.serviceRestarted()

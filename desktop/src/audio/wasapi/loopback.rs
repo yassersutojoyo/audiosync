@@ -160,7 +160,9 @@ impl CaptureHandle for LoopbackCapture {
         let Some(mix) = self.mix.as_ref().filter(|mix| mix.own != 0) else {
             return;
         };
+        mix.retry_reopen();
         let Some(route) = route else {
+            mix.players.store(0, Ordering::Release);
             mix.selected.store(mix.own, Ordering::Release);
             return;
         };
@@ -179,12 +181,38 @@ impl CaptureHandle for LoopbackCapture {
         };
         let mut plan = vec![mix.own, key];
         plan.extend(&route.apps);
+        let players = route.players.as_deref();
+        plan.extend(players.into_iter().flatten().map(|pid| PLAYER_KEY | pid));
+        // The mix leaves the players' own streams before a plan without them
+        // comes, and goes to them only once it has read the plan that has them.
+        if players.is_none() {
+            mix.players.store(0, Ordering::Release);
+        }
         if self.mix_pids != plan {
             mix.plan.set(&plan);
             mix.wake.set();
             self.mix_pids = plan;
+        } else {
+            mix.retry_missing(&plan);
+        }
+        if players.is_some() {
+            mix.players.store(mix.plan.version(), Ordering::Release);
         }
         mix.selected.store(ALL_BUT_OWN, Ordering::Release);
+    }
+
+    fn leave_out(&mut self, pids: &[u32]) {
+        if let Some(mix) = &self.mix {
+            mix.app_left_out.store(!pids.is_empty(), Ordering::Relaxed);
+        }
+    }
+
+    fn format_changed(&mut self) {
+        if let Some(mix) = self.mix.as_ref() {
+            mix.retry_missing(&self.mix_pids);
+            mix.reopen_own.store(true, Ordering::Release);
+            mix.wake.set();
+        }
     }
 
     fn left_route(&self) -> bool {
@@ -263,10 +291,18 @@ pub(super) fn start(
     };
     let mix_pids = match &target {
         CaptureTarget::Mix(activations) => pids_of(activations),
+        CaptureTarget::Loopback(activation) if activation.mode == LoopbackMode::IncludeTree => {
+            vec![activation.target_pid]
+        }
         _ => Vec::new(),
     };
     let mix = match target {
-        CaptureTarget::Mix(_) => {
+        // One app is a mix of one, so it is opened again as several are (S480).
+        CaptureTarget::Mix(_)
+        | CaptureTarget::Loopback(Activation {
+            mode: LoopbackMode::IncludeTree,
+            ..
+        }) => {
             let share = MixShare::new(0)?;
             share.plan.set(&mix_pids);
             Some(Arc::new(share))
@@ -629,6 +665,13 @@ fn heard_layout(endpoint: Option<&str>) -> (Vec<CaptureAttempt>, u32) {
         Some(mix) if mix.channel_mask != 0 => (fold_attempts(mix.channels), mix.channel_mask),
         _ => (Vec::new(), 0),
     }
+}
+
+/// The speaker mask a loopback opened on a layout [`heard_layout`] read is
+/// folded by, as [`MixShare::note_fold`] keeps it.
+fn heard_fold((attempts, mask): (Vec<CaptureAttempt>, u32)) -> u32 {
+    // Nothing folds at two channels or fewer, whatever the mask.
+    if attempts.is_empty() { 0 } else { mask }
 }
 
 /// An `IAudioClient` for the input device of capture endpoint `endpoint_id`:
@@ -1005,8 +1048,16 @@ const ALL_BUT_OWN: u32 = 0;
 /// process IDs stay below it.
 const ENDPOINT_KEY: u32 = 1 << 31;
 
+/// The bit that marks a whole-system lane's key as the process loopback of
+/// an app on the endpoint, heard instead of it while a call plays there.
+const PLAYER_KEY: u32 = 1 << 30;
+
 /// How often the opener looks at the plan when nothing wakes it, in ms.
 const OPENER_WAIT_MS: u32 = 50;
+
+/// How long AudioSync's process loopback, opened again, runs before it takes
+/// the old one's place: past a late wake of the mix, within its own buffer.
+const REOPEN_OVERLAP: std::time::Duration = std::time::Duration::from_millis(40);
 
 /// Slots of a mix's retired mailbox: every lane that can reach it between
 /// two sweeps of the opener, those held, those ready and those one round
@@ -1035,11 +1086,26 @@ impl LoopbackLane {
         frequency: i64,
         counters: &Arc<CaptureCounters>,
     ) -> Result<Box<Opened<LoopbackLane>>, BackendError> {
-        if share.own == 0 || key & ENDPOINT_KEY == 0 && key != share.own {
+        if share.own == 0 {
+            let lane =
+                LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters)?;
+            share.note_fold(share.own, lane.stream.stream.fold);
+            return Ok(lane);
+        }
+        if key & PLAYER_KEY != 0 && key & ENDPOINT_KEY == 0 {
+            let pid = key & !PLAYER_KEY;
+            let lane =
+                LoopbackLane::open(pid, LoopbackMode::IncludeTree, None, frequency, counters)?;
+            return Ok(Box::new(Opened { pid: key, ..*lane }));
+        }
+        if key & ENDPOINT_KEY == 0 && key != share.own {
             return LoopbackLane::open(key, LoopbackMode::IncludeTree, None, frequency, counters);
         }
         if key == share.own {
-            return LoopbackLane::open(key, LoopbackMode::ExcludeTree, None, frequency, counters);
+            let lane =
+                LoopbackLane::open(key, LoopbackMode::ExcludeTree, None, frequency, counters)?;
+            share.note_fold(key, lane.stream.stream.fold);
+            return Ok(lane);
         }
         let endpoint = share
             .endpoint
@@ -1055,6 +1121,7 @@ impl LoopbackLane {
             frequency,
             counters,
         )?;
+        share.note_fold(key, lane.stream.stream.fold);
         lane.stream.levels = LevelsWatch::open(&endpoint.1, frequency);
         Ok(Box::new(Opened { pid: key, ..*lane }))
     }
@@ -1123,6 +1190,25 @@ impl LaneStream for LoopbackLane {
     }
 }
 
+/// What the mix's thread asks of a stream besides its sound.
+trait MixStream: LaneStream {
+    /// Set when a packet is ready; closed once the stream is dropped.
+    fn event(&self) -> HANDLE;
+
+    /// The volume of the endpoint it hears, if it is an endpoint loopback.
+    fn levels(&self) -> Option<&EndpointLevels>;
+}
+
+impl MixStream for LoopbackLane {
+    fn event(&self) -> HANDLE {
+        self.stream.event.raw()
+    }
+
+    fn levels(&self) -> Option<&EndpointLevels> {
+        self.levels.as_ref().map(|watch| &*watch.levels)
+    }
+}
+
 /// `ENDPOINT_HARDWARE_SUPPORT_VOLUME` of `endpointvolume.h`, which the
 /// windows crate leaves out.
 const HARDWARE_VOLUME: u32 = 1;
@@ -1139,14 +1225,19 @@ struct EndpointLevels {
     /// The version the mix last read.
     taken: AtomicU64,
     software: AtomicBool,
+    muted: AtomicBool,
     /// When the volume changed, in 100 ns units.
     at: AtomicU64,
     /// Held by a writer; the mix thread never takes it.
     writing: Mutex<()>,
 }
 
+/// The levels, the loudest since the last reading, whether they are applied
+/// in software, when they changed, and whether the endpoint is muted.
+type LevelsReading = ([f32; 2], [f32; 2], bool, u64, bool);
+
 impl EndpointLevels {
-    fn write(&self, db: [f32; 2], software: bool, at: u64) {
+    fn write(&self, db: [f32; 2], software: bool, at: u64, muted: bool) {
         let _writing = self
             .writing
             .lock()
@@ -1164,13 +1255,14 @@ impl EndpointLevels {
             loudest.store(level.to_bits(), Ordering::Relaxed);
         }
         self.software.store(software, Ordering::Relaxed);
+        self.muted.store(muted, Ordering::Relaxed);
         self.at.store(at, Ordering::Relaxed);
         self.version.fetch_add(1, Ordering::Release);
     }
 
     /// The reading written after `seen`, which it moves on; called on the
     /// mix's real-time thread.
-    fn read(&self, seen: &mut u64) -> Option<([f32; 2], [f32; 2], bool, u64)> {
+    fn read(&self, seen: &mut u64) -> Option<LevelsReading> {
         let version = self.version.load(Ordering::Acquire);
         if version == *seen || version % 2 == 1 {
             return None;
@@ -1184,6 +1276,7 @@ impl EndpointLevels {
             .each_ref()
             .map(|slot| f32::from_bits(slot.load(Ordering::Relaxed)));
         let software = self.software.load(Ordering::Relaxed);
+        let muted = self.muted.load(Ordering::Relaxed);
         let at = self.at.load(Ordering::Relaxed);
         fence(Ordering::Acquire);
         if self.version.load(Ordering::Relaxed) != version {
@@ -1191,12 +1284,63 @@ impl EndpointLevels {
         }
         *seen = version;
         self.taken.store(version, Ordering::Release);
-        Some((db, loudest, software, at))
+        Some((db, loudest, software, at, muted))
+    }
+}
+
+/// Keeps the endpoint loopback of a mix at the level of its source (S480).
+#[derive(Default)]
+struct EndpointLeveler {
+    undo: VolumeUndo,
+    /// The lane `undo` is for.
+    key: u32,
+    /// Whether the endpoint is muted, its volume applied in software.
+    muted: bool,
+    /// From a mute until the unmute is past: nothing tells which recorded
+    /// frame is the first that carries the volume again.
+    around_mute: bool,
+}
+
+impl EndpointLeveler {
+    /// Levels the endpoint loopback in `lanes`, whose volume `levels` gives;
+    /// returns whether AudioSync's process loopback is to be heard alone
+    /// instead. Called on the mix's real-time thread.
+    fn level<S: LaneStream>(
+        &mut self,
+        lanes: &mut MixLanes<S>,
+        levels: impl Fn(&S) -> Option<&EndpointLevels>,
+        app_left_out: bool,
+    ) -> bool {
+        let Some((key, lane)) = lanes.find(|pid| pid & ENDPOINT_KEY != 0) else {
+            return self.around_mute;
+        };
+        let levels = levels(lane);
+        let mut seen = levels.map_or(0, |levels| levels.taken.load(Ordering::Relaxed));
+        // A lane opened again under the same key starts with readings of its own.
+        if key != self.key || seen == 0 {
+            (self.undo, self.key, self.muted) = (VolumeUndo::default(), key, false);
+        }
+        let reading = levels.and_then(|levels| levels.read(&mut seen));
+        if let Some((db, loudest, software, at, muted)) = reading {
+            self.undo.change(db, loudest, software, at);
+            self.muted = muted;
+        }
+        let gains = self.undo.gains(lanes.position(key));
+        lanes.compensate(key, gains);
+        // Back only in a pause, where the change of side can't be heard; at
+        // once when an app is left out, which process loopback plays (S485).
+        let past = self.undo.settled() && (app_left_out || lanes.is_quiet());
+        if app_left_out && self.around_mute && !self.muted && past {
+            lanes.switch_at_once();
+        }
+        self.around_mute = self.muted || self.around_mute && !past;
+        self.undo.floored() || self.around_mute
     }
 }
 
 /// Reads a render endpoint's volume into [`EndpointLevels`]: in software
-/// only when the endpoint has no hardware volume and every call worked.
+/// only when the endpoint has no hardware volume and every call worked. A
+/// muted endpoint's loopback comes at full level, whatever its volume.
 struct LevelsReader {
     control: IAudioEndpointVolume,
     levels: Arc<EndpointLevels>,
@@ -1206,20 +1350,26 @@ struct LevelsReader {
 impl LevelsReader {
     fn read(&self, at: u64) {
         let mut channels = Vec::new();
-        let mut software = false;
+        let (mut software, mut muted) = (false, false);
         // SAFETY: calls on a live volume control.
         unsafe {
-            if let (Ok(count), Ok(mask)) = (
+            if let (Ok(count), Ok(mask), Ok(mute)) = (
                 self.control.GetChannelCount(),
                 self.control.QueryHardwareSupport(),
+                self.control.GetMute(),
             ) {
                 channels = (0..count)
                     .map_while(|channel| self.control.GetChannelVolumeLevel(channel).ok())
                     .collect();
                 software = mask & HARDWARE_VOLUME == 0 && channels.len() == count as usize;
+                muted = software && mute.as_bool();
+                if muted {
+                    channels.fill(0.0);
+                }
             }
         }
-        self.levels.write(stereo_levels(&channels), software, at);
+        self.levels
+            .write(stereo_levels(&channels), software, at, muted);
     }
 }
 
@@ -1288,21 +1438,21 @@ impl IAudioEndpointVolumeCallback_Impl for LevelsListener_Impl {
 }
 
 /// An app's loopback on its way into or out of a mix.
-type LanePtr = AtomicPtr<Opened<LoopbackLane>>;
+type LanePtr<S> = AtomicPtr<Opened<S>>;
 
 /// What a mix's capture thread shares with the backend and with its
 /// opener thread, all without locks. The opener does what can block:
 /// activating a new app's loopback, and stopping one the mix let go; the
 /// capture thread only moves the ready boxes in and out.
-pub(super) struct MixShare {
+struct MixShare<S = LoopbackLane> {
     /// The apps the backend wants.
     plan: MixPlan,
     /// The apps whose loopbacks are in the mix.
     held: MixPlan,
     /// Loopbacks opened for the mix to take in.
-    ready: [LanePtr; MAX_MIX_APPS],
+    ready: [LanePtr<S>; MAX_MIX_APPS],
     /// Loopbacks the mix let go, for the opener to stop and free.
-    retired: [LanePtr; RETIRED_SLOTS],
+    retired: [LanePtr<S>; RETIRED_SLOTS],
     /// Wakes the opener.
     wake: Event,
     quit: AtomicBool,
@@ -1314,17 +1464,64 @@ pub(super) struct MixShare {
     selected: AtomicU32,
     /// The value of `selected` the mix last played in full.
     settled: AtomicU32,
+    /// The speaker mask `own`'s process loopback is folded by (the apps' in
+    /// a mix of apps), 0 without a fold, and whether it has to be opened
+    /// again for another one (S480).
+    own_fold: AtomicU32,
+    reopen_own: AtomicBool,
+    /// Whether it couldn't be, for the next route check to try again.
+    reopen_failed: AtomicBool,
+    /// Whether an app is left out for a call (S485).
+    app_left_out: AtomicBool,
+    /// The version of `plan` from which on the whole system is heard from
+    /// the endpoint's apps' own process loopback instead of the endpoint's;
+    /// 0 while it isn't.
+    players: AtomicU64,
     /// The endpoint loopback's key and render endpoint; only the backend
     /// and the opener take the lock.
     endpoint: Mutex<Option<(u32, String)>>,
 }
 
-impl MixShare {
-    fn new(own: u32) -> Result<MixShare, BackendError> {
+impl<S> MixShare<S> {
+    /// Has AudioSync's process loopback opened again if that failed last.
+    fn retry_reopen(&self) {
+        if self.reopen_failed.swap(false, Ordering::AcqRel) {
+            self.reopen_own.store(true, Ordering::Release);
+            self.wake.set();
+        }
+    }
+
+    /// Has the opener try the apps of the plan `pids` again when the mix
+    /// doesn't hold them all.
+    fn retry_missing(&self, pids: &[u32]) {
+        if !pids.is_empty() && !self.holds_all(pids) {
+            self.plan.set(pids);
+            self.wake.set();
+        }
+    }
+
+    /// Lane `key` opened folded by speaker mask `fold`. When the endpoint's
+    /// differs from AudioSync's process loopback's, that one converts for an
+    /// output the sound no longer plays on, up to 13.5 dB too quiet (S492).
+    fn note_fold(&self, key: u32, fold: Option<u32>) {
+        let fold = fold.unwrap_or(0);
+        if key == self.own {
+            self.own_fold.store(fold, Ordering::Relaxed);
+        } else if fold != self.own_fold.load(Ordering::Relaxed) {
+            self.reopen_own.store(true, Ordering::Release);
+        }
+    }
+
+    fn new(own: u32) -> Result<MixShare<S>, BackendError> {
         Ok(MixShare {
             own,
             selected: AtomicU32::new(if own == 0 { NOT_SELECTED } else { own }),
             settled: AtomicU32::new(own),
+            own_fold: AtomicU32::new(0),
+            reopen_own: AtomicBool::new(false),
+            reopen_failed: AtomicBool::new(false),
+            app_left_out: AtomicBool::new(false),
+            players: AtomicU64::new(0),
             endpoint: Mutex::new(None),
             plan: MixPlan::default(),
             held: MixPlan::default(),
@@ -1336,7 +1533,7 @@ impl MixShare {
     }
 
     /// Frees every box left in `slots`, stopping its stream.
-    fn sweep(slots: &[LanePtr]) {
+    fn sweep(slots: &[LanePtr<S>]) {
         for slot in slots {
             let lane = slot.swap(ptr::null_mut(), Ordering::AcqRel);
             if !lane.is_null() {
@@ -1349,6 +1546,18 @@ impl MixShare {
         }
     }
 
+    /// Whether the mix holds every app of `pids`, as far as can be told
+    /// now.
+    pub(super) fn holds_all(&self, pids: &[u32]) -> bool {
+        let mut held = [0; MAX_MIX_APPS];
+        match self.held.read(u64::MAX, &mut held) {
+            Some((count, _)) => pids.iter().all(|pid| held[..count].contains(pid)),
+            None => true,
+        }
+    }
+}
+
+impl MixShare {
     /// Hands `lane` over through the first free slot of `slots`; gives it
     /// back when none is free.
     fn post<T>(slots: &[AtomicPtr<T>], lane: Box<T>) -> Result<usize, Box<T>> {
@@ -1365,19 +1574,9 @@ impl MixShare {
         // nowhere.
         Err(unsafe { Box::from_raw(raw) })
     }
-
-    /// Whether the mix holds every app of `pids`, as far as can be told
-    /// now.
-    pub(super) fn holds_all(&self, pids: &[u32]) -> bool {
-        let mut held = [0; MAX_MIX_APPS];
-        match self.held.read(u64::MAX, &mut held) {
-            Some((count, _)) => pids.iter().all(|pid| held[..count].contains(pid)),
-            None => true,
-        }
-    }
 }
 
-impl Drop for MixShare {
+impl<S> Drop for MixShare<S> {
     fn drop(&mut self) {
         Self::sweep(&self.ready);
         Self::sweep(&self.retired);
@@ -1385,11 +1584,14 @@ impl Drop for MixShare {
 }
 
 /// The opener thread of a mix: opens the loopback of each app the plan
-/// names that the mix doesn't hold yet, once per plan, and stops the ones
-/// the mix let go, until the mix quits.
+/// names that the mix doesn't hold yet, once per plan, and AudioSync's own
+/// again when the endpoint's channels changed, or in a mix of apps every app
+/// when `layout`, the default output's speaker mask, changed, and stops the
+/// ones the mix let go, until the mix quits.
 fn opener(
     share: &MixShare,
     mut open: impl FnMut(u32) -> Result<Box<Opened<LoopbackLane>>, BackendError>,
+    layout: impl Fn() -> u32,
 ) {
     let _apartment = Apartment::enter();
     let (mut seen, mut count) = (0, 0);
@@ -1411,6 +1613,9 @@ fn opener(
             tried.clear();
         }
         if let Some((holding, _)) = share.held.read(u64::MAX, &mut held) {
+            // Windows ends an endpoint loopback whose output changes its
+            // format, so one that was in the mix is opened again at once.
+            tried.retain(|pid| pid & ENDPOINT_KEY == 0 || !held[..holding].contains(pid));
             for &pid in &planned[..count] {
                 // Each open may hang for seconds; a stop waits for one at most.
                 if share.quit.load(Ordering::Acquire) {
@@ -1427,6 +1632,35 @@ fn opener(
                     && let Ok(index) = MixShare::post(&share.ready, lane)
                 {
                     posted[index] = pid;
+                }
+            }
+            if share.reopen_own.swap(false, Ordering::AcqRel) && !share.quit.load(Ordering::Acquire)
+            {
+                let own = [share.own];
+                // A notice of an input, or of another output, leaves the apps as they are.
+                let again = if share.own != 0 {
+                    &own[..]
+                } else if layout() != share.own_fold.load(Ordering::Relaxed) {
+                    &held[..holding]
+                } else {
+                    &[]
+                };
+                let mut lanes = Vec::new();
+                for &pid in again {
+                    match open(pid) {
+                        Ok(lane) => lanes.push(lane),
+                        Err(_) => share.reopen_failed.store(true, Ordering::Release),
+                    }
+                }
+                if !lanes.is_empty() {
+                    // The old streams play on until the new ones hold all that comes after them.
+                    thread::sleep(REOPEN_OVERLAP);
+                }
+                for lane in lanes {
+                    let pid = lane.pid;
+                    if let Ok(index) = MixShare::post(&share.ready, lane) {
+                        posted[index] = pid;
+                    }
                 }
             }
         }
@@ -1506,9 +1740,11 @@ fn run_mix(
         thread::Builder::new()
             .name("audiosync-mix-opener".into())
             .spawn(move || {
-                opener(&share, |pid| {
-                    LoopbackLane::open_in(&share, pid, frequency, &counters)
-                })
+                opener(
+                    &share,
+                    |pid| LoopbackLane::open_in(&share, pid, frequency, &counters),
+                    || heard_fold(heard_layout(None)),
+                )
             })
     };
     let opener_thread = match opener_thread {
@@ -1544,9 +1780,9 @@ fn run_mix(
 /// the plan left out, reads each stream's packets and gap silence into its
 /// lane, and hands on what the mixer has ready. Never allocates, frees,
 /// locks, blocks or logs: streams come and go as boxes through `share`.
-fn mix_loop(
-    lanes: &mut MixLanes<LoopbackLane>,
-    share: &MixShare,
+fn mix_loop<S: MixStream>(
+    lanes: &mut MixLanes<S>,
+    share: &MixShare<S>,
     converter: &mut CaptureConverter,
     stop: &Event,
     frequency: i64,
@@ -1561,7 +1797,8 @@ fn mix_loop(
         converter.push_mixed(as_bytes(stereo), frames, filled);
     };
     let mut handed = |lane| retire(&share.retired, lane);
-    let (mut undo, mut undo_key, mut levels_seen) = (VolumeUndo::default(), 0, 0);
+    let mut leveler = EndpointLeveler::default();
+    let mut on_players = false;
     loop {
         // SAFETY: every handle lives as long as its stream, which lives
         // until the handles are taken again below.
@@ -1577,8 +1814,6 @@ fn mix_loop(
         let had = lanes.held(&mut before);
         if let Some((apps, version)) = share.plan.read(seen, &mut planned) {
             (seen, wanted) = (version, apps);
-            let keep = &planned[..wanted];
-            lanes.retire_unless(|pid| keep.contains(&pid), &mut handed);
         }
         for slot in &share.ready {
             let lane = slot.swap(ptr::null_mut(), Ordering::AcqRel);
@@ -1594,26 +1829,20 @@ fn mix_loop(
                 handed(lane);
             }
         }
-        let mut floored = false;
-        if let Some((key, lane)) = lanes.find(|pid| pid & ENDPOINT_KEY != 0) {
-            if key != undo_key {
-                (undo, undo_key, levels_seen) = (VolumeUndo::default(), key, 0);
-            }
-            let reading = lane
-                .levels
-                .as_ref()
-                .and_then(|watch| watch.levels.read(&mut levels_seen));
-            if let Some((db, loudest, software, at)) = reading {
-                undo.change(db, loudest, software, at);
-            }
-            floored = undo.floored();
-            let gains = undo.gains(lanes.position(key));
-            lanes.compensate(key, gains);
-        }
+        let own_alone = leveler.level(
+            lanes,
+            MixStream::levels,
+            share.app_left_out.load(Ordering::Relaxed),
+        );
         let selected = share.selected.load(Ordering::Acquire);
-        if selected != NOT_SELECTED {
-            lanes.select(share.own, selected != ALL_BUT_OWN || floored, ENDPOINT_KEY);
-        }
+        select_side(
+            lanes,
+            share,
+            (selected, own_alone),
+            (&planned[..wanted], seen),
+            &mut on_players,
+            &mut handed,
+        );
         lanes.read(now, &mut sink, &mut handed).map_err(HRESULT)?;
         if selected != NOT_SELECTED && lanes.settled() {
             share.settled.store(selected, Ordering::Release);
@@ -1622,9 +1851,51 @@ fn mix_loop(
         if before[..had] != after[..has] {
             share.held.set(&after[..has]);
             share.wake.set();
-            count = wait_handles(lanes, stop, &mut handles);
         }
+        // At every wake: a stream opened again takes the old one's place under
+        // the same ID, and the opener closes the old one's event.
+        count = wait_handles(lanes, stop, &mut handles);
     }
+}
+
+/// Selects the side of the whole system `selected` (as [`MixShare::selected`]
+/// read) and `own_alone` ask for (S480), and lets go of every lane the plan
+/// `planned`, of version `seen`, no longer holds. The endpoint's apps' own
+/// streams are heard, as `on_players` keeps, once each one planned is in
+/// the mix, so none is missing from the switch on. Called on the mix's
+/// real-time thread.
+fn select_side<S: LaneStream>(
+    lanes: &mut MixLanes<S>,
+    share: &MixShare<S>,
+    (selected, own_alone): (u32, bool),
+    (planned, seen): (&[u32], u64),
+    on_players: &mut bool,
+    handed: &mut impl FnMut(Box<Opened<S>>),
+) {
+    let from = share.players.load(Ordering::Acquire);
+    let was = *on_players;
+    *on_players = from != 0
+        && selected == ALL_BUT_OWN
+        && (*on_players
+            || from <= seen
+                && planned
+                    .iter()
+                    .all(|&key| key & PLAYER_KEY == 0 || lanes.holds(key)));
+    if *on_players {
+        // A call sounds meanwhile, so no pause is waited for.
+        if !was {
+            lanes.switch_at_once();
+        }
+        lanes.select(share.own, false, 0, ENDPOINT_KEY);
+    } else if selected != NOT_SELECTED {
+        lanes.select(
+            share.own,
+            selected != ALL_BUT_OWN || own_alone,
+            ENDPOINT_KEY,
+            PLAYER_KEY,
+        );
+    }
+    lanes.retire_unless(|pid| planned.contains(&pid), handed);
 }
 
 /// Hands `lane`, which the mix let go, to the opener through `retired`;
@@ -1638,15 +1909,15 @@ fn retire<T>(retired: &[AtomicPtr<T>], lane: Box<T>) {
 
 /// Fills `handles` with the stop event and each open stream's packet event;
 /// returns how many it holds.
-fn wait_handles(
-    lanes: &MixLanes<LoopbackLane>,
+fn wait_handles<S: MixStream>(
+    lanes: &MixLanes<S>,
     stop: &Event,
     handles: &mut [HANDLE; MAX_MIX_APPS + 1],
 ) -> usize {
     handles[0] = stop.raw();
     let mut count = 1;
     for (slot, lane) in handles[1..].iter_mut().zip(lanes.streams()) {
-        *slot = lane.stream.event.raw();
+        *slot = lane.event();
         count += 1;
     }
     count
@@ -1658,33 +1929,39 @@ mod o1_b3_sweep;
 
 #[cfg(test)]
 mod tests {
+    use std::cell::Cell;
+    use std::rc::Rc;
     use std::sync::mpsc;
     use std::thread;
     use std::time::{Duration, Instant};
 
     use audiosync_core::ring::Ring;
+    use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume_Impl;
     use windows::Win32::System::Threading::INFINITE;
+    use windows::core::{BOOL, GUID};
+    use windows_core::ComObject;
 
     use super::super::com::{READY_TIMEOUT, StuckThreads, spawn_worker_within};
     use super::*;
 
     use crate::audio::SESSION_RATE;
+    use crate::audio::mix::UNDO_FLOOR_DB;
 
     // covers: S480
     #[test]
     fn levels_keep_the_loudest_reading_the_mix_has_not_seen() {
         let levels = EndpointLevels::default();
         let mut seen = 0;
-        levels.write([-20.0, -20.0], true, 1);
+        levels.write([-20.0, -20.0], true, 1, false);
         assert_eq!(
             levels.read(&mut seen).map(|read| read.1),
             Some([-20.0, -20.0])
         );
-        levels.write([0.0, -3.0], true, 2);
-        levels.write([-20.0, -30.0], true, 3);
+        levels.write([0.0, -3.0], true, 2, false);
+        levels.write([-20.0, -30.0], true, 3, false);
         let read = levels.read(&mut seen).unwrap();
         assert_eq!((read.0, read.1), ([-20.0, -30.0], [0.0, -3.0]));
-        levels.write([-30.0, -30.0], true, 4);
+        levels.write([-30.0, -30.0], true, 4, false);
         assert_eq!(
             levels.read(&mut seen).map(|read| read.1),
             Some([-30.0, -30.0])
@@ -1697,10 +1974,796 @@ mod tests {
     fn a_reading_older_than_the_stored_one_is_dropped() {
         let levels = EndpointLevels::default();
         let mut seen = 0;
-        levels.write([0.0, 0.0], true, 20);
-        levels.write([-20.0, -20.0], true, 10);
+        levels.write([0.0, 0.0], true, 20, false);
+        levels.write([-20.0, -20.0], true, 10, false);
         let read = levels.read(&mut seen).unwrap();
         assert_eq!((read.0, read.1, read.3), ([0.0, 0.0], [0.0, 0.0], 20));
+    }
+
+    /// A stereo endpoint whose volume is applied in software. Its loopback
+    /// carries that volume, but comes at full level while it is muted.
+    #[implement(IAudioEndpointVolume)]
+    struct SoftwareVolume {
+        db: f32,
+        muted: Arc<AtomicBool>,
+    }
+
+    impl SoftwareVolume {
+        fn loopback_db(&self) -> f32 {
+            if self.muted.load(Ordering::Relaxed) {
+                0.0
+            } else {
+                self.db
+            }
+        }
+    }
+
+    impl IAudioEndpointVolume_Impl for SoftwareVolume_Impl {
+        fn GetChannelCount(&self) -> windows_core::Result<u32> {
+            Ok(2)
+        }
+        fn GetChannelVolumeLevel(&self, _: u32) -> windows_core::Result<f32> {
+            Ok(self.db)
+        }
+        fn GetMute(&self) -> windows_core::Result<BOOL> {
+            Ok(self.muted.load(Ordering::Relaxed).into())
+        }
+        fn QueryHardwareSupport(&self) -> windows_core::Result<u32> {
+            Ok(0)
+        }
+        fn RegisterControlChangeNotify(
+            &self,
+            _: Ref<IAudioEndpointVolumeCallback>,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn UnregisterControlChangeNotify(
+            &self,
+            _: Ref<IAudioEndpointVolumeCallback>,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetMasterVolumeLevel(&self, _: f32, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetMasterVolumeLevelScalar(&self, _: f32, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetMasterVolumeLevel(&self) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn GetMasterVolumeLevelScalar(&self) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn SetChannelVolumeLevel(
+            &self,
+            _: u32,
+            _: f32,
+            _: *const GUID,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn SetChannelVolumeLevelScalar(
+            &self,
+            _: u32,
+            _: f32,
+            _: *const GUID,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetChannelVolumeLevelScalar(&self, _: u32) -> windows_core::Result<f32> {
+            unimplemented!()
+        }
+        fn SetMute(&self, _: BOOL, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetVolumeStepInfo(&self, _: *mut u32, _: *mut u32) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn VolumeStepUp(&self, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn VolumeStepDown(&self, _: *const GUID) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+        fn GetVolumeRange(
+            &self,
+            _: *mut f32,
+            _: *mut f32,
+            _: *mut f32,
+        ) -> windows_core::Result<()> {
+            unimplemented!()
+        }
+    }
+
+    /// How loud the capture gets, in dB over the source, over a second with
+    /// the mute as `muted` gives it per ms, and how loud it is at the end.
+    fn captured_over_source(db: f32, muted: impl Fn(u64) -> bool) -> (f32, f32) {
+        const MS: u64 = 10_000;
+        const MIX_LAG_MS: u64 = 60;
+        const MIX_WAKES_MS: u64 = 10;
+        let mute = Arc::new(AtomicBool::new(muted(0)));
+        let endpoint = ComObject::new(SoftwareVolume {
+            db,
+            muted: Arc::clone(&mute),
+        });
+        let reader = LevelsReader {
+            control: endpoint.to_interface(),
+            levels: Arc::default(),
+            frequency: 0,
+        };
+        let (mut undo, mut seen) = (VolumeUndo::default(), 0);
+        let mut recorded = Vec::new();
+        let (mut loudest, mut last) = (f32::MIN, f32::MIN);
+        for ms in 0..1_000 {
+            if ms == 0 || muted(ms) != mute.load(Ordering::Relaxed) {
+                mute.store(muted(ms), Ordering::Relaxed);
+                reader.read(1 + ms * MS);
+            }
+            recorded.push(endpoint.loopback_db());
+            if ms % MIX_WAKES_MS != 0 {
+                continue;
+            }
+            if let Some((db, loudest, software, at, _)) = reader.levels.read(&mut seen) {
+                undo.change(db, loudest, software, at);
+            }
+            let gain = 20.0 * undo.gains(Some(1 + ms * MS))[0].log10();
+            let waiting = &recorded[ms.saturating_sub(MIX_LAG_MS) as usize..];
+            last = gain + waiting.iter().copied().fold(f32::MIN, f32::max);
+            loudest = loudest.max(last);
+        }
+        (loudest, last)
+    }
+
+    // covers: S480
+    #[test]
+    fn a_muted_output_is_never_captured_louder_than_its_source() {
+        // About 70 % and 20 % of Windows' slider.
+        for db in [-5.41, -24.0] {
+            for (case, from, to) in [
+                ("muted before the capture, then unmuted", 0, 500),
+                ("muted and unmuted", 300, 600),
+                ("muted for a moment", 300, 320),
+                ("muted between two wakes of the mix", 303, 306),
+                ("muted to the end", 300, 1_000),
+            ] {
+                let (loudest, last) = captured_over_source(db, |ms| (from..to).contains(&ms));
+                assert!(loudest < 0.01, "{case} at {db} dB: {loudest:+.2} dB");
+                assert!(last.abs() < 0.01, "{case} at {db} dB ends at {last:+.2} dB");
+            }
+        }
+    }
+
+    /// A lane of the whole system's mix: 10 ms at the level it was last
+    /// given at each wake, and the levels of the endpoint it hears.
+    struct FakeLane {
+        level: Rc<Cell<f32>>,
+        wake: u64,
+        levels: Option<Arc<EndpointLevels>>,
+    }
+
+    impl LaneStream for FakeLane {
+        fn drain(
+            &mut self,
+            gaps: &mut GapFill,
+            deliver: &mut dyn FnMut(&[u8], usize, bool),
+        ) -> Result<usize, i32> {
+            gaps.packet(self.wake * WAKE_HNS, WAKE_FRAMES, false);
+            self.wake += 1;
+            let samples = [self.level.get(); WAKE_FRAMES * 2];
+            deliver(as_bytes(&samples), WAKE_FRAMES, false);
+            Ok(1)
+        }
+
+        fn app_exited(&self) -> bool {
+            false
+        }
+    }
+
+    const WAKE_HNS: u64 = 100_000;
+    const WAKE_FRAMES: usize = SESSION_RATE as usize / 100;
+
+    fn fake_lane(
+        pid: u32,
+        levels: Option<Arc<EndpointLevels>>,
+    ) -> (Box<Opened<FakeLane>>, Rc<Cell<f32>>) {
+        let level = Rc::new(Cell::new(0.0));
+        let format = StreamFormat {
+            sample: SampleType::F32,
+            rate: SESSION_RATE,
+            channels: 2,
+        };
+        let lane = Opened {
+            pid,
+            stream: FakeLane {
+                level: Rc::clone(&level),
+                wake: 0,
+                levels,
+            },
+            input: LaneInput::new(format).unwrap(),
+            rate: SESSION_RATE,
+        };
+        (Box::new(lane), level)
+    }
+
+    // covers: S480, S485
+    #[test]
+    fn an_app_left_out_leaves_the_mix_once_the_unmute_is_past() {
+        for db in [-5.41, -24.0] {
+            for late in 0..3 {
+                let mixed = mixed_around_a_mute(db, 40..80, late, 0.25);
+                let told = 80 + late as usize;
+                // 165 ms of it at most, then the change of side.
+                for (wake, &(low, high)) in mixed.iter().enumerate().take(150).skip(told + 17) {
+                    assert!(
+                        high < 0.501,
+                        "{db} dB, told at {told}: {high} at wake {wake}"
+                    );
+                    assert!(
+                        low > 0.499 || wake == told + 17,
+                        "{db} dB, told at {told}: {low} at wake {wake}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A lane with nothing but a real event, which Windows closes with it.
+    struct EventLane(Event);
+
+    impl LaneStream for EventLane {
+        fn drain(
+            &mut self,
+            _: &mut GapFill,
+            _: &mut dyn FnMut(&[u8], usize, bool),
+        ) -> Result<usize, i32> {
+            Ok(0)
+        }
+
+        fn app_exited(&self) -> bool {
+            false
+        }
+    }
+
+    impl MixStream for EventLane {
+        fn event(&self) -> HANDLE {
+            self.0.raw()
+        }
+
+        fn levels(&self) -> Option<&EndpointLevels> {
+            None
+        }
+    }
+
+    // covers: S480
+    #[test]
+    fn a_process_loopback_opened_again_keeps_the_mix_running_once_the_old_one_is_closed() {
+        const OWN: u32 = 7;
+        let lane = || {
+            Box::new(Opened {
+                pid: OWN,
+                stream: EventLane(Event::auto_reset().expect("an event")),
+                input: LaneInput::new(MIX_FORMAT).expect("an input"),
+                rate: SESSION_RATE,
+            })
+        };
+        let share = MixShare::<EventLane>::new(OWN).expect("a share");
+        let ring = Ring::for_rate(SESSION_RATE).expect("a ring");
+        let writer = ring.writer().expect("the only writer");
+        let (_control, equalizer) = audiosync_core::eq::equalizer();
+        let mut converter =
+            CaptureConverter::new(MIX_FORMAT, writer, equalizer, Feeds::default()).unwrap();
+        let mut frequency = 0_i64;
+        // SAFETY: writes one integer.
+        let _ = unsafe { QueryPerformanceFrequency(&mut frequency) };
+        let now = now_hns(frequency);
+        let mut lanes = MixLanes::new(now);
+        assert!(lanes.adopt(lane(), now).is_ok());
+        lanes.select(OWN, true, ENDPOINT_KEY, 0);
+        assert!(MixShare::post(&share.ready, lane()).is_ok());
+        let stop = Event::manual_reset().expect("an event");
+        let mixed = thread::scope(|scope| {
+            scope.spawn(|| {
+                let started = Instant::now();
+                let left = || {
+                    share
+                        .retired
+                        .iter()
+                        .any(|slot| !slot.load(Ordering::Acquire).is_null())
+                };
+                while !left() && started.elapsed() < READY_TIMEOUT {
+                    thread::sleep(Duration::from_millis(1));
+                }
+                // As the opener frees it, its event with it.
+                MixShare::sweep(&share.retired);
+                thread::sleep(Duration::from_millis(100));
+                stop.set();
+            });
+            mix_loop(&mut lanes, &share, &mut converter, &stop, frequency)
+        });
+        assert_eq!(mixed, Ok(()));
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_that_failed_to_open_again_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        let share = MixShare::new(OWN).expect("a share");
+        share.held.set(&[OWN]);
+        share.plan.set(&[OWN, ENDPOINT_KEY]);
+        let tries = AtomicU32::new(0);
+        let tried = || {
+            // Longer than the opener waits between two looks at the share.
+            thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+            tries.load(Ordering::Relaxed)
+        };
+        let seen = thread::scope(|scope| {
+            scope.spawn(|| {
+                opener(
+                    &share,
+                    |pid| {
+                        if pid == ENDPOINT_KEY {
+                            share.note_fold(pid, Some(0x63f));
+                        } else {
+                            tries.fetch_add(1, Ordering::Relaxed);
+                        }
+                        Err(BackendError::NotResponding)
+                    },
+                    || 0,
+                );
+            });
+            let first = tried();
+            share.retry_reopen();
+            let seen = [first, tried(), tried()];
+            share.quit.store(true, Ordering::Release);
+            seen
+        });
+        assert_eq!(seen, [1, 2, 2]);
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_default_output_with_other_channels_opens_the_process_loopback_again() {
+        const OWN: u32 = 7;
+        let opened_for = |folds: [u32; 2]| {
+            let share = MixShare::new(OWN).expect("a share");
+            share.note_fold(OWN, Some(folds[0]).filter(|&mask| mask != 0));
+            share.held.set(&[OWN]);
+            share.plan.set(&[OWN, ENDPOINT_KEY]);
+            let mut opens = Vec::new();
+            opener(
+                &share,
+                |pid| {
+                    opens.push(pid);
+                    if pid == ENDPOINT_KEY {
+                        share.note_fold(pid, Some(folds[1]).filter(|&mask| mask != 0));
+                    }
+                    if pid == OWN || folds[0] == folds[1] {
+                        share.quit.store(true, Ordering::Release);
+                    }
+                    Err(BackendError::NotResponding)
+                },
+                || 0,
+            );
+            opens
+        };
+        assert_eq!(opened_for([0, 0x63f]), [ENDPOINT_KEY, OWN]);
+        assert_eq!(opened_for([0x63f, 0]), [ENDPOINT_KEY, OWN]);
+        assert_eq!(opened_for([0x63f, 0x63f]), [ENDPOINT_KEY]);
+        assert_eq!(opened_for([0, 0]), [ENDPOINT_KEY]);
+    }
+
+    /// Ends the opener when a test ends, also by a failed assertion, which
+    /// would wait for the opener's thread for ever.
+    struct QuitOpener<'a>(&'a MixShare);
+
+    impl Drop for QuitOpener<'_> {
+        fn drop(&mut self) {
+            self.0.quit.store(true, Ordering::Release);
+        }
+    }
+
+    /// The lanes the opener of a mix holding `lanes` opens, none of which
+    /// opens but for its `folds`, while `script` runs: a whole-system
+    /// capture's, or a mix of apps' when `own` is 0, whose default output
+    /// has speaker mask `layout`. Each step of the script gives them up to
+    /// then.
+    fn opened_while(
+        own: u32,
+        lanes: &[u32],
+        layout: u32,
+        fold: impl Fn(usize) -> u32 + Sync,
+        script: impl FnOnce(&mut LoopbackCapture, &dyn Fn() -> Vec<u32>),
+    ) {
+        static STUCK: StuckThreads = StuckThreads::new();
+        let (thread, ()) = spawn_worker_within("audiosync-test", READY_TIMEOUT, &STUCK, |ready| {
+            let _ = ready.ok(());
+        })
+        .expect("it starts");
+        let share = Arc::new(MixShare::new(own).expect("a share"));
+        share.note_fold(own, Some(fold(0)).filter(|&mask| mask != 0));
+        share.held.set(lanes);
+        share.plan.set(lanes);
+        let mut capture = LoopbackCapture {
+            stop: Arc::new(Event::manual_reset().expect("an event")),
+            failure: Arc::new(AtomicI32::new(0)),
+            ended: Arc::new(AtomicBool::new(false)),
+            counters: Arc::new(CaptureCounters::default()),
+            thread,
+            sources: Vec::new(),
+            watch_refused: None,
+            mix: Some(Arc::clone(&share)),
+            mix_pids: Vec::new(),
+            setup: CAPTURE_ATTEMPTS[0],
+            call: "process loopback capture",
+            input: false,
+        };
+        let opens = Mutex::new(Vec::new());
+        thread::scope(|scope| {
+            let _quit = QuitOpener(&share);
+            scope.spawn(|| {
+                opener(
+                    &share,
+                    |key| {
+                        let mut opens = opens.lock().unwrap();
+                        opens.push(key);
+                        if key != own {
+                            let tries = opens.iter().filter(|&&open| open == key).count();
+                            share.note_fold(key, Some(fold(tries - 1)).filter(|&mask| mask != 0));
+                        }
+                        Err(BackendError::NotResponding)
+                    },
+                    || layout,
+                );
+            });
+            script(&mut capture, &|| {
+                // Longer than the opener waits between two looks at the share.
+                thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+                opens.lock().unwrap().clone()
+            });
+        });
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn an_output_whose_channels_change_while_it_is_captured_is_captured_in_the_new_ones() {
+        const OWN: u32 = 7;
+        let route = SystemRoute {
+            endpoint: "the default output".to_owned(),
+            apps: Vec::new(),
+            players: None,
+        };
+        for (before, after) in [(0, 0x63f), (0x63f, 0)] {
+            let fold = move |tries| if tries == 0 { before } else { after };
+            opened_while(OWN, &[OWN], 0, fold, |capture, opened| {
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                let held = &capture.mix.as_ref().unwrap().held;
+                held.set(&[OWN, ENDPOINT_KEY]);
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                // Windows ends the endpoint loopback; process loopback plays on.
+                held.set(&[OWN]);
+                assert_eq!(opened(), [ENDPOINT_KEY, ENDPOINT_KEY, OWN]);
+            });
+        }
+    }
+
+    // covers: S480
+    #[test]
+    fn an_endpoint_loopback_that_failed_to_open_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        let route = SystemRoute {
+            endpoint: "the default output".to_owned(),
+            apps: Vec::new(),
+            players: None,
+        };
+        opened_while(
+            OWN,
+            &[OWN],
+            0,
+            |_| 0,
+            |capture, opened| {
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY]);
+                capture.route(Some(&route));
+                assert_eq!(opened(), [ENDPOINT_KEY, ENDPOINT_KEY]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_alone_is_opened_again_when_an_outputs_format_changes() {
+        const OWN: u32 = 7;
+        opened_while(
+            OWN,
+            &[OWN],
+            0,
+            |_| 0,
+            |capture, opened| {
+                capture.route(None);
+                assert!(opened().is_empty());
+                capture.format_changed();
+                assert_eq!(opened(), [OWN]);
+                assert_eq!(opened(), [OWN]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_process_loopback_alone_that_failed_to_open_again_is_tried_at_the_next_route_check() {
+        const OWN: u32 = 7;
+        opened_while(
+            OWN,
+            &[OWN],
+            0,
+            |_| 0,
+            |capture, opened| {
+                capture.route(None);
+                capture.format_changed();
+                assert_eq!(opened(), [OWN]);
+                capture.route(None);
+                assert_eq!(opened(), [OWN, OWN]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn the_apps_of_a_mix_are_opened_again_when_the_default_outputs_channels_change() {
+        opened_while(
+            0,
+            &[11, 12],
+            0x63f,
+            |_| 0,
+            |capture, opened| {
+                assert!(opened().is_empty());
+                capture.format_changed();
+                assert_eq!(opened(), [11, 12]);
+                assert_eq!(opened(), [11, 12]);
+            },
+        );
+    }
+
+    // covers: S480, S492
+    #[test]
+    fn a_stereo_output_counts_as_no_fold_and_a_surround_one_as_its_mask() {
+        assert_eq!(heard_fold((fold_attempts(2), 0x3)), 0);
+        assert_eq!(heard_fold((Vec::new(), 0)), 0);
+        assert_eq!(heard_fold((fold_attempts(8), 0x63f)), 0x63f);
+    }
+
+    // covers: S480
+    #[test]
+    fn a_format_notice_that_leaves_the_default_outputs_channels_opens_no_app_again() {
+        opened_while(
+            0,
+            &[11, 12],
+            0,
+            |_| 0,
+            |capture, opened| {
+                capture.format_changed();
+                assert!(opened().is_empty());
+            },
+        );
+    }
+
+    // covers: S480
+    #[test]
+    fn an_endpoint_loopback_opened_again_is_levelled_from_its_own_readings() {
+        let mut leveler = EndpointLeveler::default();
+        let mut lanes = MixLanes::new(0);
+        for (db, muted) in [([0.0, 0.0], true), ([-20.0, -20.0], false)] {
+            let levels = Arc::new(EndpointLevels::default());
+            levels.write(db, true, 1, muted);
+            lanes.retire_unless(|_| false, &mut drop);
+            lanes.read(0, &mut |_, _, _| {}, &mut drop).unwrap();
+            let (lane, _) = fake_lane(ENDPOINT_KEY, Some(levels));
+            assert!(lanes.adopt(lane, 0).is_ok());
+            leveler.level(&mut lanes, |lane| lane.levels.as_deref(), false);
+            assert_eq!(leveler.muted, muted);
+        }
+    }
+
+    /// What the whole system's mix hands on over 2 s, the first channel
+    /// sample by sample, while music plays at 0.5 and a call left out at
+    /// `call`, but for silence in the wakes of `pause`. AudioSync's process
+    /// loopback and the endpoint's carry both, the player's own the music
+    /// alone. From wake 50 to wake 150 the plan asks for the player's own,
+    /// which opens 3 wakes later. Also whether the mix still holds it.
+    fn mixed_around_a_call(call: f32, pause: std::ops::Range<u64>) -> (Vec<f32>, bool) {
+        const OWN: u32 = 7;
+        const PLAYER: u32 = PLAYER_KEY | 202;
+        let share = MixShare::new(OWN).expect("a share");
+        share.selected.store(ALL_BUT_OWN, Ordering::Release);
+        let mut lanes = MixLanes::new(0);
+        let [own, endpoint] = [OWN, ENDPOINT_KEY].map(|pid| {
+            let (lane, level) = fake_lane(pid, None);
+            assert!(lanes.adopt(lane, 0).is_ok());
+            level
+        });
+        let (mut player_lane, player) = fake_lane(PLAYER, None);
+        let mut player_lane = Some({
+            player_lane.stream.wake = 53;
+            player_lane
+        });
+        let (mut seen, mut planned, mut wanted) = (0, [0_u32; MAX_MIX_APPS], 0);
+        let mut on_players = false;
+        let mut mixed = Vec::new();
+        for wake in 0..200 {
+            let now = (wake + 1) * WAKE_HNS;
+            let (music, call) = if pause.contains(&wake) {
+                (0.0, 0.0)
+            } else {
+                (0.5, call)
+            };
+            own.set(music + call);
+            endpoint.set(music + call);
+            player.set(music);
+            match wake {
+                0 => share.plan.set(&[OWN, ENDPOINT_KEY]),
+                50 => {
+                    share.plan.set(&[OWN, ENDPOINT_KEY, PLAYER]);
+                    share.players.store(share.plan.version(), Ordering::Release);
+                }
+                53 => assert!(lanes.adopt(player_lane.take().unwrap(), now).is_ok()),
+                150 => {
+                    share.players.store(0, Ordering::Release);
+                    share.plan.set(&[OWN, ENDPOINT_KEY]);
+                }
+                _ => {}
+            }
+            if let Some((apps, version)) = share.plan.read(seen, &mut planned) {
+                (seen, wanted) = (version, apps);
+            }
+            select_side(
+                &mut lanes,
+                &share,
+                (ALL_BUT_OWN, false),
+                (&planned[..wanted], seen),
+                &mut on_players,
+                &mut drop,
+            );
+            let mut sink = |out: &[f32], frames: usize, _: &[bool]| {
+                mixed.extend(out[..frames * 2].iter().step_by(2));
+            };
+            lanes
+                .read(now, &mut sink, &mut |_| panic!("no stream fails"))
+                .unwrap();
+        }
+        (mixed, lanes.holds(PLAYER))
+    }
+
+    /// The samples of `mixed` from `wakes` that are below the music's 0.5,
+    /// past the streams' own fade in at the start.
+    fn dipped(mixed: &[f32], wakes: std::ops::Range<usize>) -> usize {
+        let frames = wakes.start.max(5) * WAKE_FRAMES..(wakes.end * WAKE_FRAMES).min(mixed.len());
+        mixed[frames].iter().filter(|&&v| v < 0.499).count()
+    }
+
+    // covers: S480
+    #[test]
+    fn a_call_on_the_endpoint_is_left_out_by_the_players_own_streams_never_twice() {
+        let (mixed, held) = mixed_around_a_call(0.25, 0..0);
+        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
+        let call_out = 100 * WAKE_FRAMES..150 * WAKE_FRAMES;
+        assert!(
+            mixed[call_out].iter().all(|&v| (v - 0.5).abs() < 1e-3),
+            "the call left out"
+        );
+        assert!(mixed[180 * WAKE_FRAMES..].iter().all(|&v| v > 0.749));
+        // No silence comes, so each way fades out over 5 ms, stays silent
+        // for the rest of that wake and fades in over 5 ms: 13.3 ms below.
+        let fades = 3 * WAKE_FRAMES / 2;
+        assert!(dipped(&mixed, 0..100) <= fades, "into the players' own");
+        assert!(dipped(&mixed, 100..200) <= fades, "back to the endpoint");
+        assert!(!held, "the player's own let go once the endpoint is heard");
+    }
+
+    // covers: S480
+    #[test]
+    fn a_call_on_the_endpoint_is_left_out_as_soon_as_the_players_own_streams_open() {
+        let (mixed, _) = mixed_around_a_call(0.25, 0..0);
+        assert!(
+            mixed[55 * WAKE_FRAMES..100 * WAKE_FRAMES]
+                .iter()
+                .all(|&v| v < 0.501),
+            "no wait for silence while the call sounds"
+        );
+    }
+
+    // covers: S480
+    #[test]
+    fn a_switch_back_to_the_endpoint_after_a_call_waits_for_silence() {
+        let (mixed, held) = mixed_around_a_call(0.25, 160..163);
+        assert!(mixed.iter().all(|&v| v < 0.751), "never twice");
+        assert!(
+            dipped(&mixed, 100..200) <= 3 * WAKE_FRAMES,
+            "only in the pause"
+        );
+        assert!(mixed[180 * WAKE_FRAMES..].iter().all(|&v| v > 0.749));
+        assert!(!held);
+    }
+
+    /// What the whole system's mix hands on per wake over 2 s, as the
+    /// quietest and loudest sample, while the source plays at 0.5 but for a
+    /// pause in wakes 150 to 154. The endpoint is at `db`; its loopback comes
+    /// at full level in the `muted` wakes, and Windows tells `late` wakes
+    /// after. From wake 155 on process loopback gives only silence. An app
+    /// left out plays at `call`, which only process loopback hears.
+    fn mixed_around_a_mute(
+        db: f32,
+        muted: std::ops::Range<u64>,
+        late: u64,
+        call: f32,
+    ) -> Vec<(f32, f32)> {
+        const OWN: u32 = 7;
+        let mute = Arc::new(AtomicBool::new(false));
+        let endpoint = ComObject::new(SoftwareVolume {
+            db,
+            muted: Arc::clone(&mute),
+        });
+        let reader = LevelsReader {
+            control: endpoint.to_interface(),
+            levels: Arc::default(),
+            frequency: 0,
+        };
+        reader.read(0);
+        let mut lanes = MixLanes::new(0);
+        let [own, heard] = [OWN, ENDPOINT_KEY].map(|pid| {
+            let levels = (pid == ENDPOINT_KEY).then(|| Arc::clone(&reader.levels));
+            let (lane, level) = fake_lane(pid, levels);
+            assert!(lanes.adopt(lane, 0).is_ok());
+            level
+        });
+        let mut leveler = EndpointLeveler::default();
+        let mut mixed = Vec::new();
+        for wake in 0..200 {
+            let now = (wake + 1) * WAKE_HNS;
+            let source = if (150..155).contains(&wake) { 0.0 } else { 0.5 };
+            let volume = if muted.contains(&wake) { 0.0 } else { db };
+            own.set(if wake < 155 { source + call } else { 0.0 });
+            heard.set(source * 10_f32.powf(volume / 20.0));
+            let told = wake >= late && muted.contains(&(wake - late));
+            if told != mute.swap(told, Ordering::Relaxed) {
+                reader.read(now);
+            }
+            let own_alone = leveler.level(&mut lanes, |lane| lane.levels.as_deref(), call > 0.0);
+            lanes.select(OWN, own_alone, ENDPOINT_KEY, 0);
+            let mut range = (f32::MAX, f32::MIN);
+            let mut sink = |out: &[f32], frames: usize, _: &[bool]| {
+                for &sample in &out[..frames * 2] {
+                    range = (range.0.min(sample), range.1.max(sample));
+                }
+            };
+            lanes
+                .read(now, &mut sink, &mut |_| panic!("no stream fails"))
+                .unwrap();
+            mixed.push(range);
+        }
+        mixed
+    }
+
+    // covers: S480
+    #[test]
+    fn an_unmuted_output_comes_back_at_one_level() {
+        // About 70 % and 20 % of Windows' slider, and one past the floor.
+        for db in [-5.41, -24.0, -50.0] {
+            for late in 0..3 {
+                for muted in [0..80, 40..80] {
+                    let case = format!("{db} dB, muted in {muted:?}, told {late} wakes late");
+                    let mixed = mixed_around_a_mute(db, muted, late, 0.0);
+                    for wake in (60..150).chain(160..200) {
+                        let (low, high) = mixed[wake];
+                        assert!(
+                            low > 0.499 && high < 0.501 || db < UNDO_FLOOR_DB && wake >= 155,
+                            "{case}: {low} to {high} at wake {wake}"
+                        );
+                    }
+                }
+            }
+        }
     }
 
     /// How long the fake Windows audio hangs before it answers again.
@@ -1770,12 +2833,16 @@ mod tests {
         let share = MixShare::new(0).expect("a share");
         share.plan.set(&[1, 2, 3]);
         let mut tried = Vec::new();
-        opener(&share, |pid| {
-            tried.push(pid);
-            // The mix stops while Windows audio hangs in this open.
-            share.quit.store(true, Ordering::Release);
-            Err(BackendError::NotResponding)
-        });
+        opener(
+            &share,
+            |pid| {
+                tried.push(pid);
+                // The mix stops while Windows audio hangs in this open.
+                share.quit.store(true, Ordering::Release);
+                Err(BackendError::NotResponding)
+            },
+            || 0,
+        );
         assert_eq!(tried, [1]);
     }
 

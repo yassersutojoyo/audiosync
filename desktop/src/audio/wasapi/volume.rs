@@ -17,10 +17,12 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::Duration;
 
+use audiosync_core::policy::system_volume::{Level, Lower, fold_step_down};
 use windows::Win32::Foundation::E_FAIL;
 use windows::Win32::Media::Audio::AUDIO_VOLUME_NOTIFICATION_DATA;
 use windows::Win32::Media::Audio::Endpoints::{
@@ -28,7 +30,7 @@ use windows::Win32::Media::Audio::Endpoints::{
 };
 use windows::Win32::Media::Audio::IMMDeviceEnumerator;
 use windows::Win32::System::Com::CLSCTX_ALL;
-use windows::core::HSTRING;
+use windows::core::{GUID, HSTRING};
 use windows_core::implement;
 
 use super::com::{
@@ -37,7 +39,26 @@ use super::com::{
 };
 use super::devices::enumerator;
 use crate::audio::backend::BackendError;
+use crate::audio::controller::{MasterReading, VolumeChange};
 use crate::audio::routing::EndpointVolume;
+
+/// Marks AudioSync's own writes, so the mirror doesn't take one for the
+/// user's (S496).
+const OWN_WRITE: GUID = GUID::from_u128(0x7e0c_5f52_3a1b_4f0e_9d67_2c41_b8a9_60d3);
+
+/// An endpoint's flag: changed since the last look, and by someone else.
+const CHANGED: u8 = 1;
+const BY_OTHERS: u8 = 2;
+
+/// Called on Windows' thread after each change of a followed endpoint.
+static ON_CHANGE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `notify` called after each change, so the gains follow at once
+/// (S501); only the first call counts.
+#[cfg_attr(test, expect(dead_code, reason = "only the app has a UI thread"))]
+pub fn on_volume_change(notify: fn()) {
+    let _ = ON_CHANGE.set(notify);
+}
 
 /// The volume control of the endpoint `id`. COM must be initialized on the
 /// calling thread.
@@ -56,11 +77,14 @@ fn control(
     }
 }
 
-/// The two reads of an endpoint's volume control: on Windows'
+/// The reads of an endpoint's volume control: on Windows'
 /// `IAudioEndpointVolume`, or a fake in the tests.
 trait VolumeControl {
     fn muted(&self) -> Result<bool, BackendError>;
     fn level(&self) -> Result<f32, BackendError>;
+    fn db(&self) -> Result<f64, BackendError>;
+    /// The lowest level and the step, in dB.
+    fn range(&self) -> Result<(f64, f64), BackendError>;
 }
 
 impl VolumeControl for IAudioEndpointVolume {
@@ -77,6 +101,21 @@ impl VolumeControl for IAudioEndpointVolume {
             device_error("IAudioEndpointVolume::GetMasterVolumeLevelScalar", &error)
         })
     }
+
+    fn db(&self) -> Result<f64, BackendError> {
+        // SAFETY: a read on a live volume control.
+        unsafe { self.GetMasterVolumeLevel() }
+            .map(f64::from)
+            .map_err(|error| device_error("IAudioEndpointVolume::GetMasterVolumeLevel", &error))
+    }
+
+    fn range(&self) -> Result<(f64, f64), BackendError> {
+        let (mut lowest, mut highest, mut step) = (0.0_f32, 0.0_f32, 0.0_f32);
+        // SAFETY: three live out pointers for a read on a live volume control.
+        unsafe { self.GetVolumeRange(&mut lowest, &mut highest, &mut step) }
+            .map_err(|error| device_error("IAudioEndpointVolume::GetVolumeRange", &error))?;
+        Ok((f64::from(lowest), f64::from(step)))
+    }
 }
 
 /// The control's mute and master volume. Either read failing fails both, so
@@ -87,12 +126,69 @@ fn read_control(control: &impl VolumeControl) -> Result<EndpointVolume, BackendE
     Ok(EndpointVolume { muted, level })
 }
 
+/// The control's level and range in dB beside its position and mute (S499),
+/// also when the mute alone fails to read. At position 0 the sound is off
+/// whatever the dB says, or fails to.
+fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendError> {
+    let muted = control.muted();
+    let level = control.level()?;
+    let (db, (lowest, _)) = if level > 0.0 {
+        (control.db()?, control.range()?)
+    } else {
+        (f64::NEG_INFINITY, control.range().unwrap_or_default())
+    };
+    Ok(MasterReading {
+        level: Level {
+            position: f64::from(level),
+            db,
+        },
+        mute_known: muted.is_ok(),
+        muted: muted.unwrap_or_default(),
+        lowest_db: lowest,
+    })
+}
+
+/// How often and how long apart a write is read back until it shows.
+const READ_BACKS: usize = 20;
+const READ_BACK_PAUSE: Duration = Duration::from_millis(10);
+
+/// Lowers the control from `found` to the highest level at or below
+/// `target`, down to `lowest` (S502 step 2). `read` pauses before each read
+/// after the first. A write that doesn't show in time is left to its
+/// notification.
+fn lower_db(
+    target: f64,
+    found: f64,
+    (lowest, step): (f64, f64),
+    mut write: impl FnMut(f64) -> Result<(), BackendError>,
+    mut read: impl FnMut(usize) -> Result<f64, BackendError>,
+) -> Result<(), BackendError> {
+    let mut shown = |before: f64| {
+        for attempt in 0..READ_BACKS {
+            let now = read(attempt)?;
+            if now != before {
+                return Ok(Some(now));
+            }
+        }
+        Ok(None)
+    };
+    write(target)?;
+    let Some(now) = shown(found)? else {
+        return Ok(());
+    };
+    if let Some(under) = fold_step_down(target, now, step, lowest) {
+        write(under)?;
+        shown(now)?;
+    }
+    Ok(())
+}
+
 /// What the listener thread is asked to do.
 enum Command {
     /// Register a listener for the endpoint that raises `flag`, and answer.
     Watch {
         id: String,
-        flag: Arc<AtomicBool>,
+        flag: Arc<AtomicU8>,
         reply: Reply<()>,
     },
     /// Unregister the endpoint's listener.
@@ -108,8 +204,23 @@ enum Command {
         level: f32,
         reply: Reply<()>,
     },
-    /// Unmute the endpoint, and answer.
-    Unmute { id: String, reply: Reply<()> },
+    /// Mute or unmute the endpoint, and answer.
+    SetMute {
+        id: String,
+        muted: bool,
+        reply: Reply<()>,
+    },
+    /// Read the endpoint's volume in dB too, and answer.
+    ReadMaster {
+        id: String,
+        reply: Reply<MasterReading>,
+    },
+    /// Lower the endpoint's volume, and answer with where it is.
+    Lower {
+        id: String,
+        lower: Lower,
+        reply: Reply<Level>,
+    },
 }
 
 /// Where the listener thread answers a call. The call counts as returned
@@ -136,7 +247,7 @@ trait Endpoints {
     type Listener;
 
     /// Registers a change listener on the endpoint `id` that raises `flag`.
-    fn listen(&self, id: &str, flag: Arc<AtomicBool>) -> Result<Self::Listener, BackendError>;
+    fn listen(&self, id: &str, flag: Arc<AtomicU8>) -> Result<Self::Listener, BackendError>;
 
     /// The endpoint's mute and master volume; an error when its volume
     /// control can't be activated or read (S194).
@@ -145,8 +256,13 @@ trait Endpoints {
     /// Sets the endpoint's master volume, 0 to 1.
     fn set_level(&self, id: &str, level: f32) -> Result<(), BackendError>;
 
-    /// Unmutes the endpoint.
-    fn unmute(&self, id: &str) -> Result<(), BackendError>;
+    fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError>;
+
+    /// The endpoint's volume in dB too (S499).
+    fn read_master(&self, id: &str) -> Result<MasterReading, BackendError>;
+
+    /// The fold's write (S502), and the level after it.
+    fn lower(&self, id: &str, lower: Lower) -> Result<Level, BackendError>;
 }
 
 /// The endpoints as Windows has them, through the listener thread's own
@@ -156,7 +272,7 @@ struct Windows(IMMDeviceEnumerator);
 impl Endpoints for Windows {
     type Listener = Registration;
 
-    fn listen(&self, id: &str, flag: Arc<AtomicBool>) -> Result<Registration, BackendError> {
+    fn listen(&self, id: &str, flag: Arc<AtomicU8>) -> Result<Registration, BackendError> {
         Registration::new(&self.0, id, flag)
     }
 
@@ -166,17 +282,47 @@ impl Endpoints for Windows {
 
     fn set_level(&self, id: &str, level: f32) -> Result<(), BackendError> {
         let control = control(&self.0, id)?;
-        // SAFETY: one write on a live volume control; no event context.
-        unsafe { control.SetMasterVolumeLevelScalar(level, std::ptr::null()) }.map_err(|error| {
+        // SAFETY: one write on a live volume control, with a static context.
+        unsafe { control.SetMasterVolumeLevelScalar(level, &OWN_WRITE) }.map_err(|error| {
             device_error("IAudioEndpointVolume::SetMasterVolumeLevelScalar", &error)
         })
     }
 
-    fn unmute(&self, id: &str) -> Result<(), BackendError> {
+    fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
         let control = control(&self.0, id)?;
-        // SAFETY: one write on a live volume control; no event context.
-        unsafe { control.SetMute(false, std::ptr::null()) }
+        // SAFETY: one write on a live volume control, with a static context.
+        unsafe { control.SetMute(muted, &OWN_WRITE) }
             .map_err(|error| device_error("IAudioEndpointVolume::SetMute", &error))
+    }
+
+    fn read_master(&self, id: &str) -> Result<MasterReading, BackendError> {
+        read_master(&control(&self.0, id)?)
+    }
+
+    fn lower(&self, id: &str, lower: Lower) -> Result<Level, BackendError> {
+        let control = control(&self.0, id)?;
+        match lower {
+            Lower::Zero => self.set_level(id, 0.0)?,
+            Lower::To(target) => lower_db(
+                target,
+                control.db()?,
+                control.range()?,
+                |db| {
+                    // SAFETY: one write on a live volume control, with a
+                    // static context.
+                    unsafe { control.SetMasterVolumeLevel(db as f32, &OWN_WRITE) }.map_err(
+                        |error| device_error("IAudioEndpointVolume::SetMasterVolumeLevel", &error),
+                    )
+                },
+                |attempt| {
+                    if attempt > 0 {
+                        std::thread::sleep(READ_BACK_PAUSE);
+                    }
+                    control.db()
+                },
+            )?,
+        }
+        read_master(&control).map(|reading| reading.level)
     }
 }
 
@@ -198,7 +344,7 @@ impl Endpoints for Windows {
 pub(super) struct VolumeWatcher {
     commands: Option<mpsc::Sender<Command>>,
     /// The flag of each endpoint followed.
-    flags: BTreeMap<String, Arc<AtomicBool>>,
+    flags: BTreeMap<String, Arc<AtomicU8>>,
     /// How long an answer is waited for.
     answer_timeout: Duration,
     /// Where a call given up is counted.
@@ -281,7 +427,7 @@ impl VolumeWatcher {
     /// the endpoint isn't followed when that fails.
     pub(super) fn watch(&mut self, id: &str) -> Result<(), BackendError> {
         self.unwatch(id);
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Arc::new(AtomicU8::new(0));
         let watched = self.ask(|reply| Command::Watch {
             id: id.to_owned(),
             flag: Arc::clone(&flag),
@@ -310,11 +456,16 @@ impl VolumeWatcher {
     }
 
     /// The endpoints whose listener was called since the last call.
-    pub(super) fn take_changed(&self) -> Vec<String> {
+    pub(super) fn take_changed(&self) -> Vec<VolumeChange> {
         self.flags
             .iter()
-            .filter(|(_, flag)| flag.swap(false, Ordering::AcqRel))
-            .map(|(id, _)| id.clone())
+            .filter_map(|(id, flag)| {
+                let marks = flag.swap(0, Ordering::AcqRel);
+                (marks != 0).then(|| VolumeChange {
+                    id: id.clone(),
+                    own: marks & BY_OTHERS == 0,
+                })
+            })
             .collect()
     }
 
@@ -338,10 +489,28 @@ impl VolumeWatcher {
         })
     }
 
-    /// Unmutes the endpoint ([`Self::ask`]): the fix the user clicked.
-    pub(super) fn unmute(&mut self, id: &str) -> Result<(), BackendError> {
-        self.ask(|reply| Command::Unmute {
+    /// [`Endpoints::read_master`] ([`Self::ask`]).
+    pub(super) fn read_master(&mut self, id: &str) -> Result<MasterReading, BackendError> {
+        self.ask(|reply| Command::ReadMaster {
             id: id.to_owned(),
+            reply,
+        })
+    }
+
+    /// [`Endpoints::lower`] ([`Self::ask`]).
+    pub(super) fn lower(&mut self, id: &str, lower: Lower) -> Result<Level, BackendError> {
+        self.ask(|reply| Command::Lower {
+            id: id.to_owned(),
+            lower,
+            reply,
+        })
+    }
+
+    /// Mutes or unmutes the endpoint ([`Self::ask`]).
+    pub(super) fn set_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
+        self.ask(|reply| Command::SetMute {
+            id: id.to_owned(),
+            muted,
             reply,
         })
     }
@@ -463,8 +632,14 @@ fn serve<E: Endpoints>(commands: &mpsc::Receiver<Command>, endpoints: &E) {
             Command::SetLevel { id, level, reply } => {
                 let _ = reply.send(endpoints.set_level(&id, level));
             }
-            Command::Unmute { id, reply } => {
-                let _ = reply.send(endpoints.unmute(&id));
+            Command::SetMute { id, muted, reply } => {
+                let _ = reply.send(endpoints.set_mute(&id, muted));
+            }
+            Command::ReadMaster { id, reply } => {
+                let _ = reply.send(endpoints.read_master(&id));
+            }
+            Command::Lower { id, lower, reply } => {
+                let _ = reply.send(endpoints.lower(&id, lower));
             }
         }
     }
@@ -482,7 +657,7 @@ impl Registration {
     fn new(
         enumerator: &IMMDeviceEnumerator,
         id: &str,
-        flag: Arc<AtomicBool>,
+        flag: Arc<AtomicU8>,
     ) -> Result<Registration, BackendError> {
         let control = control(enumerator, id)?;
         let listener: IAudioEndpointVolumeCallback = VolumeListener { flag }.into();
@@ -504,17 +679,23 @@ impl Drop for Registration {
 
 /// Raises its endpoint's flag when Windows reports a change of the mute or
 /// a volume. Windows calls it on a system thread and asks it to return
-/// quickly, so it doesn't read the data it is given: the poll reads both
-/// parts afresh (S202). `#[implement]` objects are agile, like the device
+/// quickly, so it only looks at whose change it is: the read afterwards
+/// takes both parts afresh (S202). `#[implement]` objects are agile, like the device
 /// listener.
 #[implement(IAudioEndpointVolumeCallback)]
 struct VolumeListener {
-    flag: Arc<AtomicBool>,
+    flag: Arc<AtomicU8>,
 }
 
 impl IAudioEndpointVolumeCallback_Impl for VolumeListener_Impl {
-    fn OnNotify(&self, _data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows_core::Result<()> {
-        self.flag.store(true, Ordering::Release);
+    fn OnNotify(&self, data: *mut AUDIO_VOLUME_NOTIFICATION_DATA) -> windows_core::Result<()> {
+        // SAFETY: Windows passes its data for the length of the call, or null.
+        let own = unsafe { data.as_ref() }.is_some_and(|data| data.guidEventContext == OWN_WRITE);
+        let marks = if own { CHANGED } else { CHANGED | BY_OTHERS };
+        self.flag.fetch_or(marks, Ordering::AcqRel);
+        if let Some(notify) = ON_CHANGE.get() {
+            notify();
+        }
         Ok(())
     }
 }
@@ -612,11 +793,7 @@ mod tests {
     impl Endpoints for Hanging {
         type Listener = FakeRegistration;
 
-        fn listen(
-            &self,
-            id: &str,
-            _flag: Arc<AtomicBool>,
-        ) -> Result<FakeRegistration, BackendError> {
+        fn listen(&self, id: &str, _flag: Arc<AtomicU8>) -> Result<FakeRegistration, BackendError> {
             self.call(format!("+{id}"))?;
             Ok(FakeRegistration {
                 id: id.to_owned(),
@@ -634,8 +811,17 @@ mod tests {
             self.call(format!("level {id} {level}"))
         }
 
-        fn unmute(&self, id: &str) -> Result<(), BackendError> {
+        fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
+            assert!(!muted, "nothing here mutes");
             self.call(format!("unmute {id}"))
+        }
+
+        fn read_master(&self, _id: &str) -> Result<MasterReading, BackendError> {
+            Err(BackendError::UnsupportedFormat)
+        }
+
+        fn lower(&self, _id: &str, _lower: Lower) -> Result<Level, BackendError> {
+            Err(BackendError::UnsupportedFormat)
         }
     }
 
@@ -752,6 +938,41 @@ mod tests {
 
     /// The System slider's backend call on a real, muted endpoint: the
     /// default output is muted through Windows, its row switched on, then
+    // covers: S502
+    #[test]
+    fn a_fold_a_driver_rounds_up_takes_one_step_more_and_stops_at_the_lowest() {
+        // A write shows at the read after `late` others.
+        let taken_late = |target: f64, rounds: fn(f64) -> f64, late: usize| {
+            let (now, set) = (std::cell::Cell::new(0.0), std::cell::Cell::new(0.0));
+            lower_db(
+                target,
+                0.0,
+                (-65.25, 0.75),
+                |db| {
+                    set.set(rounds(db));
+                    Ok(())
+                },
+                |attempt| {
+                    if attempt >= late {
+                        now.set(set.get());
+                    }
+                    Ok(now.get())
+                },
+            )
+            .unwrap();
+            set.get()
+        };
+        let taken = |target, rounds| taken_late(target, rounds, 0);
+        let down = |db: f64| (db / 0.75).floor() * 0.75;
+        let up = |db: f64| (db / 0.75).ceil() * 0.75;
+        assert_eq!(taken(-52.76, down), -53.25);
+        assert_eq!(taken(-52.76, up), -53.25);
+        assert_eq!(taken(-65.25, up), -65.25);
+        for late in [5, READ_BACKS] {
+            assert_eq!(taken_late(-52.76, down, late), -53.25);
+        }
+    }
+
     /// `set_device_volume` must leave it unmuted at the level, as Windows
     /// reads it back. It mutes the default output, so it runs only with
     /// AUDIOSYNC_CI_MUTE_OUTPUT=1, which only the Stranger runner sets.
@@ -805,7 +1026,7 @@ mod tests {
         assert!((after.level - 0.4).abs() < 0.01, "{after:?}");
     }
 
-    /// A volume control whose two reads answer as set.
+    /// A volume control whose mute and level answer as set, without a dB.
     struct FakeControl {
         muted: Result<bool, BackendError>,
         level: Result<f32, BackendError>,
@@ -819,6 +1040,44 @@ mod tests {
         fn level(&self) -> Result<f32, BackendError> {
             self.level.clone()
         }
+
+        fn db(&self) -> Result<f64, BackendError> {
+            Err(BackendError::UnsupportedFormat)
+        }
+
+        fn range(&self) -> Result<(f64, f64), BackendError> {
+            Err(BackendError::UnsupportedFormat)
+        }
+    }
+
+    // covers: S499, S500
+    #[test]
+    fn position_0_is_silence_without_a_level_in_db() {
+        let at = |level: f32| {
+            read_master(&FakeControl {
+                muted: Ok(false),
+                level: Ok(level),
+            })
+        };
+        let silent = at(0.0).expect("position 0 is enough");
+        assert_eq!(silent.level.position, 0.0);
+        assert_eq!(at(0.5), Err(BackendError::UnsupportedFormat));
+    }
+
+    // covers: S499
+    #[test]
+    fn a_mute_that_doesnt_read_leaves_the_masters_level_readable() {
+        let failed = BackendError::System {
+            call: "IAudioEndpointVolume::GetMute",
+            code: 0x8000_4005_u32 as i32,
+        };
+        let reading = read_master(&FakeControl {
+            muted: Err(failed),
+            level: Ok(0.0),
+        });
+        let reading = reading.expect("the level reads");
+        assert_eq!(reading.level.position, 0.0);
+        assert!(!reading.mute_known);
     }
 
     // covers: S194
@@ -924,7 +1183,10 @@ mod tests {
             watcher.set_level("speakers", 0.75),
             Err(BackendError::NotResponding)
         );
-        assert_eq!(watcher.unmute("speakers"), Err(BackendError::NotResponding));
+        assert_eq!(
+            watcher.set_mute("speakers", false),
+            Err(BackendError::NotResponding)
+        );
         assert_eq!(watcher.read("headphones"), Err(BackendError::NotResponding));
         assert_eq!(
             watcher.watch("headphones"),
@@ -941,7 +1203,7 @@ mod tests {
         }
         assert_eq!(watcher.read("headphones"), Ok(FAKE_VOLUME));
         assert_eq!(watcher.set_level("headphones", 0.75), Ok(()));
-        assert_eq!(watcher.unmute("headphones"), Ok(()));
+        assert_eq!(watcher.set_mute("headphones", false), Ok(()));
         done.wait_for(&[
             "read speakers",
             "read headphones",
@@ -1117,7 +1379,7 @@ mod tests {
         // While that start still hangs, the next output's call fails at
         // once, without a thread of its own.
         let asked = Instant::now();
-        let tried = Arc::new(AtomicBool::new(false));
+        let tried = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let also = Arc::clone(&tried);
         let again = volumes
             .watcher_with(TIMEOUT, &STUCK, move |_, ready| {

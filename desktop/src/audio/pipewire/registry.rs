@@ -10,9 +10,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, mpsc};
 use std::thread::JoinHandle;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use pipewire as pw;
 use pw::client::{Client as ClientProxy, ClientChangeMask, ClientListener};
@@ -29,7 +29,7 @@ use pw::spa::utils::SpaTypes;
 use pw::spa::utils::dict::DictRef;
 use pw::types::ObjectType;
 
-use super::graph::{self, Graph, Kind, OWN_SINK, SINK_CLASS, STREAM_CLASS};
+use super::graph::{self, Graph, Kind, OWN_SINK, SINK_CLASS};
 use crate::audio::backend::BackendError;
 use crate::audio::backend::OutputKind;
 use crate::audio::default_output::{Candidate, DefaultEndpoints, Role};
@@ -101,6 +101,37 @@ pub fn follow_client(
     })
 }
 
+/// A node followed for its info, which lives while this does.
+pub struct FollowedNode {
+    _proxy: NodeProxy,
+    _listener: NodeListener,
+}
+
+/// Binds node `global` and hands its info's properties to `changed` each
+/// time they change: the registry's copy lacks some, `node.link-group` among
+/// them.
+pub fn follow_node(
+    registry: &pw::registry::RegistryRc,
+    global: &pw::registry::GlobalObject<&DictRef>,
+    changed: impl Fn(BTreeMap<String, String>) + 'static,
+) -> Option<FollowedNode> {
+    let proxy: NodeProxy = registry.bind(global).ok()?;
+    let listener = proxy
+        .add_listener_local()
+        .info(move |info| {
+            if info.change_mask().contains(NodeChangeMask::PROPS)
+                && let Some(props) = info.props()
+            {
+                changed(owned(props));
+            }
+        })
+        .register();
+    Some(FollowedNode {
+        _proxy: proxy,
+        _listener: listener,
+    })
+}
+
 /// What the controller shares with the graph thread.
 #[derive(Default)]
 struct Shared {
@@ -113,6 +144,27 @@ struct Shared {
     /// The node name `default.configured.audio.sink` holds: the user's
     /// choice, or S477's move.
     configured_sink: Mutex<Option<String>>,
+    /// The active route of each device's card profile devices.
+    routes: Mutex<HashMap<(u32, i32), i32>>,
+}
+
+impl Shared {
+    fn note_outputs(&self) {
+        if !self.outputs_changed.swap(true, Ordering::AcqRel)
+            && let Some(wake) = WAKE.get()
+        {
+            wake();
+        }
+    }
+}
+
+static WAKE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `wake` called on the graph thread when the outputs or the default one
+/// change and no change was waiting to be taken (S473). The first call wins.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_outputs_changed(wake: fn()) {
+    let _ = WAKE.set(wake);
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -121,9 +173,19 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+/// Called on the graph thread after each change of a followed output.
+static ON_CHANGE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `notify` called after each change, so the gains follow at once
+/// (S501); only the first call counts.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_volume_change(notify: fn()) {
+    let _ = ON_CHANGE.set(notify);
+}
+
 /// A change to an output's own volume.
 enum Change {
-    Unmute,
+    Mute(bool),
     Level(f32),
 }
 
@@ -235,10 +297,22 @@ impl Registry {
             .collect()
     }
 
+    /// The active route of output `id`, the jack or port it plays through.
+    pub fn route(&self, id: &str) -> Option<i32> {
+        let device = card_device(self.graph().ok()?.named(id)?.1)?;
+        locked(&self.shared.routes).get(&device).copied()
+    }
+
     pub fn volume(&self, id: &str) -> Result<EndpointVolume, BackendError> {
         let graph = self.graph()?;
         let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
         node.volume.ok_or(BackendError::NotResponding)
+    }
+
+    pub fn loudest(&self, id: &str) -> Result<f32, BackendError> {
+        let graph = self.graph()?;
+        let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
+        Ok(node.loudest)
     }
 
     fn set_volume(&self, id: &str, change: Change) -> Result<(), BackendError> {
@@ -259,17 +333,17 @@ impl Registry {
         self.set_volume(id, Change::Level(level))
     }
 
-    pub fn unmute(&self, id: &str) -> Result<(), BackendError> {
-        self.set_volume(id, Change::Unmute)
+    pub fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
+        self.set_volume(id, Change::Mute(muted))
     }
 }
 
-/// A node the thread bound: its proxy, its listener, and the channel count
-/// of its last `Props` param.
+/// A node the thread bound: its proxy, its listener, and its channels'
+/// balance.
 struct Bound {
     proxy: NodeProxy,
     _listener: NodeListener,
-    channels: Rc<RefCell<usize>>,
+    balance: Rc<RefCell<graph::Balance>>,
 }
 
 /// The mute and channel volumes in a `Props` param, when it has them.
@@ -373,6 +447,7 @@ impl DefaultEndpoints for SinkDefaults {
             .into_iter()
             .map(|endpoint| Candidate {
                 listened: endpoint.kind == OutputKind::Virtual,
+                relayed: false,
                 communications: false,
                 kind: endpoint.kind,
                 id: endpoint.id,
@@ -387,6 +462,7 @@ impl DefaultEndpoints for SinkDefaults {
                 id: OWN_SINK.to_owned(),
                 kind: OutputKind::Virtual,
                 listened: false,
+                relayed: false,
                 communications: false,
                 vb_cable: false,
                 channels: None,
@@ -561,7 +637,7 @@ fn connect(
             move |global| {
                 let Some(props) = global.props else { return };
                 if global.type_ == ObjectType::Device {
-                    if let Some(routes) = follow_routes(&registry, global) {
+                    if let Some(routes) = follow_routes(&registry, global, &shared) {
                         devices.borrow_mut().insert(global.id, routes);
                     }
                     return;
@@ -580,7 +656,7 @@ fn connect(
                 let props = owned(props);
                 let class = props.get("media.class").cloned().unwrap_or_default();
                 if locked(&shared.graph).add(global.id, kind, props) {
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
                 if kind == Kind::Client {
                     let id = global.id;
@@ -593,9 +669,8 @@ fn connect(
                     }
                     return;
                 }
-                let followed = class == SINK_CLASS || class == STREAM_CLASS;
                 if kind == Kind::Node
-                    && followed
+                    && graph::follows_state(&class)
                     && let Some(node) = bind_node(&registry, global, &shared, class == SINK_CLASS)
                 {
                     bound.borrow_mut().insert(global.id, node);
@@ -611,10 +686,11 @@ fn connect(
             move |id| {
                 bound.borrow_mut().remove(&id);
                 devices.borrow_mut().remove(&id);
+                locked(&shared.routes).retain(|(device, _), _| *device != id);
                 clients.borrow_mut().remove(&id);
                 defaults.borrow_mut().removed(id);
                 if locked(&shared.graph).remove(id) {
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
             }
         })
@@ -640,7 +716,7 @@ fn connect(
                 if bound {
                     shared.synced.store(true, Ordering::Release);
                     shared.failed.store(false, Ordering::Release);
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                     let _ = ready.send(Ok(()));
                 } else if let Ok(next) = core.sync(0) {
                     pending.set((next, true));
@@ -653,7 +729,7 @@ fn connect(
             move |id, _seq, res, _message| {
                 if super::connection_lost(id, res) {
                     // Before `failed`, so whoever sees the failure finds the change too.
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                     shared.failed.store(true, Ordering::Release);
                     lost.set(true);
                 }
@@ -675,12 +751,19 @@ fn connect(
     })
 }
 
-/// A device the thread follows: its proxy, its listener, and the index of
-/// the active route of each of its card profile devices.
+/// A device the thread follows for its active routes: its proxy and its
+/// listener.
 struct Routes {
     proxy: DeviceProxy,
     _listener: DeviceListener,
-    active: Rc<RefCell<HashMap<i32, i32>>>,
+}
+
+/// The device and card profile device node `node` plays through.
+fn card_device(node: &graph::Node) -> Option<(u32, i32)> {
+    Some((
+        node.prop("device.id")?.parse().ok()?,
+        node.prop("card.profile.device")?.parse().ok()?,
+    ))
 }
 
 /// The route index and card profile device of a `Route` param.
@@ -707,19 +790,25 @@ fn read_route(param: &Pod) -> Option<(i32, i32)> {
 fn follow_routes(
     registry: &pw::registry::RegistryRc,
     global: &pw::registry::GlobalObject<&DictRef>,
+    shared: &Arc<Shared>,
 ) -> Option<Routes> {
     let proxy: DeviceProxy = registry.bind(global).ok()?;
-    let active: Rc<RefCell<HashMap<i32, i32>>> = Rc::default();
+    let id = global.id;
     let listener = proxy
         .add_listener_local()
         .param({
-            let active = Rc::clone(&active);
+            let shared = Arc::clone(shared);
             move |_seq, kind, _index, _next, param| {
                 if kind != ParamType::Route {
                     return;
                 }
                 if let Some((index, device)) = param.and_then(read_route) {
-                    active.borrow_mut().insert(device, index);
+                    let before = locked(&shared.routes).insert((id, device), index);
+                    if before.is_some_and(|before| before != index)
+                        && let Some(notify) = ON_CHANGE.get()
+                    {
+                        notify();
+                    }
                 }
             }
         })
@@ -728,7 +817,6 @@ fn follow_routes(
     Some(Routes {
         proxy,
         _listener: listener,
-        active,
     })
 }
 
@@ -768,30 +856,21 @@ fn set_volume(
     let (id, route) = {
         let graph = locked(&shared.graph);
         let (id, node) = graph.named(name).ok_or(BackendError::DeviceGone)?;
-        let device = node.prop("device.id").and_then(|id| id.parse::<u32>().ok());
-        let profile = node
-            .prop("card.profile.device")
-            .and_then(|device| device.parse::<i32>().ok());
-        let route = device.zip(profile).and_then(|(device, profile)| {
-            let routes = devices.get(&device)?;
-            let index = routes.active.borrow().get(&profile).copied()?;
+        let route = card_device(node).and_then(|(device, profile)| {
+            let index = *locked(&shared.routes).get(&(device, profile))?;
             Some((device, index, profile))
         });
         (id, route)
     };
     let node = bound.get(&id).ok_or(BackendError::DeviceGone)?;
     let property = match *change {
-        Change::Unmute => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(false)),
-        Change::Level(level) => {
-            let channels = (*node.channels.borrow()).max(1);
-            Property::new(
-                spa::sys::SPA_PROP_channelVolumes,
-                Value::ValueArray(ValueArray::Float(vec![
-                    graph::linear_volume(level);
-                    channels
-                ])),
-            )
-        }
+        Change::Mute(muted) => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(muted)),
+        Change::Level(level) => Property::new(
+            spa::sys::SPA_PROP_channelVolumes,
+            Value::ValueArray(ValueArray::Float(
+                node.balance.borrow_mut().write(level, Instant::now()),
+            )),
+        ),
     };
     if let Some((device, index, profile)) = route
         && let Some(routes) = devices.get(&device)
@@ -817,7 +896,7 @@ fn bind_node(
 ) -> Option<Bound> {
     let proxy: NodeProxy = registry.bind(global).ok()?;
     let id = global.id;
-    let channels = Rc::new(RefCell::new(0));
+    let balance = Rc::new(RefCell::new(graph::Balance::default()));
     let listener = proxy
         .add_listener_local()
         .info({
@@ -835,7 +914,7 @@ fn bind_node(
                         let props = owned(props);
                         if node.props != props {
                             node.props = props;
-                            shared.outputs_changed.store(true, Ordering::Release);
+                            shared.note_outputs();
                         }
                     }
                 }
@@ -843,7 +922,7 @@ fn bind_node(
         })
         .param({
             let shared = Arc::clone(shared);
-            let channels = Rc::clone(&channels);
+            let balance = Rc::clone(&balance);
             move |_seq, kind, _index, _next, param| {
                 let Some(param) = param else { return };
                 let mut graph = locked(&shared.graph);
@@ -863,13 +942,15 @@ fn bind_node(
                             return;
                         };
                         let previous = node.volume;
+                        let previous_loudest = node.loudest;
                         let mut muted = previous.is_some_and(|volume| volume.muted);
                         if let Some(mute) = mute {
                             muted = mute;
                         }
                         let volume = match volumes {
                             Some(volumes) if !volumes.is_empty() => {
-                                *channels.borrow_mut() = volumes.len();
+                                balance.borrow_mut().seen(&volumes, Instant::now());
+                                node.loudest = graph::loudest(&volumes);
                                 graph::endpoint_volume(muted, &volumes)
                             }
                             _ => EndpointVolume {
@@ -878,11 +959,14 @@ fn bind_node(
                             },
                         };
                         node.volume = Some(volume);
-                        if previous != Some(volume) {
+                        if previous != Some(volume) || previous_loudest != node.loudest {
                             let name = node.name().to_owned();
                             drop(graph);
                             if locked(&shared.watched).contains(&name) {
                                 locked(&shared.volume_changes).insert(name);
+                                if let Some(notify) = ON_CHANGE.get() {
+                                    notify();
+                                }
                             }
                         }
                     }
@@ -897,13 +981,17 @@ fn bind_node(
     Some(Bound {
         proxy,
         _listener: listener,
-        channels,
+        balance,
     })
 }
 
 /// AudioSync's own null sink (S477): low in priority, so the session
 /// manager never makes it the default by itself, and gone with the
-/// connection that made it.
+/// connection that made it. It asks for the capture's quantum, since on
+/// PipeWire 1.0.5 a player can go silent or crash after the capture changes
+/// the one it has there. It locks the quantum while it runs: a call's
+/// stream that S487 moves out took the quantum down with it, and the rise
+/// after cost every speaker 10 to 20 ms of music.
 fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
     let properties = pw::properties::properties! {
         "factory.name" => "support.null-audio-sink",
@@ -913,6 +1001,8 @@ fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
         "audio.position" => "FL,FR",
         "priority.session" => "0",
         "priority.driver" => "0",
+        "node.latency" => super::stream::NODE_LATENCY,
+        "node.lock-quantum" => "true",
         "object.linger" => "false",
     };
     core.create_object::<NodeProxy>("adapter", &properties).ok()
@@ -966,7 +1056,7 @@ fn follow_defaults(
                 Some("default.audio.sink") => {
                     if graph.default_sink != name {
                         graph.default_sink = name;
-                        shared.outputs_changed.store(true, Ordering::Release);
+                        shared.note_outputs();
                     }
                 }
                 Some("default.audio.source") => graph.default_source = name,
@@ -976,7 +1066,7 @@ fn follow_defaults(
                     graph.default_sink = None;
                     *locked(&shared.configured_sink) = None;
                     graph.default_source = None;
-                    shared.outputs_changed.store(true, Ordering::Release);
+                    shared.note_outputs();
                 }
                 _ => {}
             }

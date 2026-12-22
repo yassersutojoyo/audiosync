@@ -34,11 +34,30 @@ pub const ROLES: [Role; 2] = [Role::Console, Role::Multimedia];
 
 /// What a restore needs: each role's default before the switch, and the
 /// silent endpoint it moved to.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Record {
     pub console: String,
     pub multimedia: String,
     pub silent: String,
+    /// The silent endpoint's own volume before the mirror's first write
+    /// (S495); none where it couldn't be read and in older files.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stand_in: Option<StandInVolume>,
+}
+
+/// An endpoint's own slider position, 0 to 1, and mute.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct StandInVolume {
+    pub level: f64,
+    pub muted: bool,
+}
+
+/// What happens to the silent endpoint's own volume around the move (S495).
+pub trait MirrorStart {
+    /// The volume the silent endpoint `silent` has now, for the record.
+    fn found(&mut self, silent: &str) -> Option<StandInVolume>;
+    /// Runs once the record is on disk, right before the default moves.
+    fn before_move(&mut self, record: &Record);
 }
 
 impl Record {
@@ -58,6 +77,10 @@ pub struct Candidate {
     /// Whether something records the same device's input side, as with a
     /// loopback cable an app listens to: such an endpoint is taken last.
     pub listened: bool,
+    /// Whether a process other than AudioSync has an active session on
+    /// another endpoint of its VB-CABLE, as an equalizer that records the
+    /// cable does: such an endpoint is never the silent one (S469).
+    pub relayed: bool,
     /// Whether it holds Windows' communications role, where a call plays:
     /// such an endpoint is never the silent one (S486).
     pub communications: bool,
@@ -89,7 +112,7 @@ pub trait RecordStore: Send {
     fn save(&mut self, record: Option<&Record>) -> Result<(), String>;
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 enum State {
     /// The whole system isn't streaming.
     #[default]
@@ -113,6 +136,8 @@ pub struct DefaultSwitch {
     /// AudioSync is installing VB-CABLE, whose endpoints Windows may make
     /// the default until the install sets them back (VC41).
     installing: bool,
+    /// A silent endpoint the default has left, and the volume to put back.
+    owed: Option<(String, StandInVolume)>,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -129,6 +154,7 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
                     && (candidate.channels != Some(2)
                         || candidate.form_factor != Some(form_factor::SPEAKERS)))
                 && !candidate.communications
+                && !candidate.relayed
                 && !chosen.contains(&candidate.id.as_str())
         })
         .min_by_key(|candidate| {
@@ -139,6 +165,16 @@ pub(crate) fn silent_endpoint<'a>(endpoints: &'a [Candidate], chosen: &[&str]) -
             )
         })
         .map(|candidate| candidate.id.as_str())
+}
+
+/// Whether a process other than `own` has an active session on an endpoint
+/// of the cable other than `id`; `cable` holds each of the cable's endpoints
+/// with the process of each active session, `None` where it can't be read.
+#[cfg(any(windows, test))]
+pub(crate) fn cable_used_beside(id: &str, cable: &[(String, Vec<Option<u32>>)], own: u32) -> bool {
+    cable
+        .iter()
+        .any(|(other, pids)| other != id && pids.iter().any(|&pid| pid != Some(own)))
 }
 
 /// What the choice read of each of `endpoints`, for the switch's log line.
@@ -192,6 +228,19 @@ impl DefaultSwitch {
     /// Whether the switch is in effect.
     pub fn switched(&self) -> bool {
         matches!(self.state, State::Switched(_))
+    }
+
+    /// The speaker and the silent endpoint while the switch is in effect.
+    pub fn pair(&self) -> Option<(&str, &str)> {
+        match &self.state {
+            State::Switched(record) => Some((&record.console, &record.silent)),
+            _ => None,
+        }
+    }
+
+    /// Takes the silent endpoint whose found volume goes back now (S497).
+    pub fn take_owed(&mut self) -> Option<(String, StandInVolume)> {
+        self.owed.take()
     }
 
     /// Ends the wait of a silent endpoint that appeared mid-stream.
@@ -267,9 +316,10 @@ impl DefaultSwitch {
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
+        mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
-        match self.try_engage(endpoints, store, chosen) {
+        match self.try_engage(endpoints, store, mirror, chosen) {
             Ok(line) => vec![line],
             Err(mut lines) => {
                 if !matches!(self.state, State::AwaitsSilent(_)) {
@@ -288,6 +338,7 @@ impl DefaultSwitch {
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
+        mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Result<String, Vec<String>> {
         let not_moved = |why: String| vec![format!("default output: not moved, {why}")];
@@ -329,23 +380,34 @@ impl DefaultSwitch {
                 "default output: not moved, it already is the silent endpoint {silent}                  (candidates: {candidates})"
             ));
         }
+        // A record a failed restore left has the volume from before AudioSync.
+        let stand_in = match &self.on_disk {
+            Some(kept) if kept.silent == silent && kept.stand_in.is_some() => kept.stand_in,
+            _ => mirror.found(&silent),
+        };
         let record = Record {
             multimedia: previous.pop().unwrap_or_default(),
             console: previous.pop().unwrap_or_default(),
             silent,
+            stand_in,
         };
         self.save(store, Some(&record)).map_err(|error| {
             not_moved(format!("the restore record couldn't be written: {error}"))
         })?;
+        mirror.before_move(&record);
         if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
+            self.owe(&record);
             lines.extend(self.drop_record(store));
             return Err(lines);
         }
         if let Err(error) = moved(endpoints, &record.silent, Role::Multimedia) {
             let mut lines = not_moved(format!("the Multimedia role didn't move: {error}"));
             match moved(endpoints, &record.console, Role::Console) {
-                Ok(()) => lines.extend(self.drop_record(store)),
+                Ok(()) => {
+                    self.owe(&record);
+                    lines.extend(self.drop_record(store));
+                }
                 Err(error) => lines.push(format!(
                     "default output: the Console role couldn't be put back, the record stays \
                      for the next launch: {error}"
@@ -362,6 +424,12 @@ impl DefaultSwitch {
         Ok(line)
     }
 
+    fn owe(&mut self, record: &Record) {
+        self.owed = record
+            .stand_in
+            .map(|volume| (record.silent.clone(), volume));
+    }
+
     fn drop_record(&mut self, store: &mut dyn RecordStore) -> Option<String> {
         self.save(store, None)
             .err()
@@ -375,6 +443,7 @@ impl DefaultSwitch {
         &mut self,
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
+        mirror: &mut dyn MirrorStart,
         chosen: &[&str],
     ) -> Vec<String> {
         if let State::AwaitsSilent(seen) = self.state {
@@ -386,7 +455,7 @@ impl DefaultSwitch {
                 None => self.state = State::AwaitsSilent(Some(Instant::now())),
                 Some(at) if at.elapsed() >= SETTLE => {
                     self.state = State::Off;
-                    return self.engage(endpoints, store, chosen);
+                    return self.engage(endpoints, store, mirror, chosen);
                 }
                 Some(_) => {}
             }
@@ -409,6 +478,16 @@ impl DefaultSwitch {
                 .is_ok_and(|id| id.is_some_and(|id| id != record.silent))
         }) {
             ("the default output was changed outside AudioSync", false)
+        } else if listed
+            .iter()
+            .any(|candidate| candidate.id == record.silent && candidate.relayed)
+        {
+            // The next silent endpoint, if any, is taken after the settle.
+            self.state = State::AwaitsSilent(None);
+            let mut lines =
+                vec!["default output: another app uses the silent endpoint's cable".to_owned()];
+            lines.extend(self.put_back(endpoints, store, &record, false));
+            return lines;
         } else {
             return Vec::new();
         };
@@ -469,6 +548,11 @@ impl DefaultSwitch {
             if !every_role {
                 match endpoints.default_id(role) {
                     Ok(Some(id)) if id == record.silent => {}
+                    // Already back, as when putting back the role before it moved this one.
+                    Ok(Some(id)) if id == record.previous(role) => {
+                        lines.push(format!("default output: {role:?} is back on {id}"));
+                        continue;
+                    }
                     Ok(_) => {
                         lines.push(format!(
                             "default output: {role:?} left as it is, it isn't on the silent \
@@ -514,6 +598,7 @@ impl DefaultSwitch {
         if failed {
             lines.push("default output: the restore record stays for the next launch".to_owned());
         } else {
+            self.owe(record);
             lines.extend(self.drop_record(store));
         }
         lines
@@ -634,6 +719,17 @@ pub(crate) mod tests {
         }
     }
 
+    /// A stand-in whose volume can't be read.
+    struct NoMirror;
+
+    impl MirrorStart for NoMirror {
+        fn found(&mut self, _silent: &str) -> Option<StandInVolume> {
+            None
+        }
+
+        fn before_move(&mut self, _record: &Record) {}
+    }
+
     /// A fake shared with the test once the controller holds it.
     pub(crate) struct Shared<T>(pub(crate) Arc<SyncRefCell<T>>);
 
@@ -672,6 +768,7 @@ pub(crate) mod tests {
             id: id.to_owned(),
             kind,
             listened: false,
+            relayed: false,
             communications: false,
             vb_cable: false,
             channels: None,
@@ -689,7 +786,7 @@ pub(crate) mod tests {
 
     fn switched(fake: &mut Fake, store: &mut Store) -> DefaultSwitch {
         let mut switch = DefaultSwitch::default();
-        switch.engage(fake, store, &[SPEAKERS]);
+        switch.engage(fake, store, &mut NoMirror, &[SPEAKERS]);
         assert!(switch.switched(), "the switch is in effect");
         switch
     }
@@ -703,6 +800,7 @@ pub(crate) mod tests {
             console: SPEAKERS.to_owned(),
             multimedia: SPEAKERS.to_owned(),
             silent: CABLE.to_owned(),
+            stand_in: None,
         }
     }
 
@@ -731,7 +829,7 @@ pub(crate) mod tests {
         let (calls, mut fake, mut store) = world();
         store.fails = true;
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(*calls.borrow(), ["write record".to_owned()]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
@@ -799,7 +897,7 @@ pub(crate) mod tests {
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(CABLE)));
         fake.refuse = None;
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(store.record, Some(the_record()));
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
@@ -851,7 +949,7 @@ pub(crate) mod tests {
         let mut switch = switched(&mut fake, &mut store);
         fake.multimedia = Some(HEADSET.to_owned());
         calls.borrow_mut().clear();
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(HEADSET)));
         assert_eq!(
             *calls.borrow(),
@@ -862,7 +960,7 @@ pub(crate) mod tests {
         );
         assert!(switch.holds_out_default());
         // Not switched back, nor restored over at the stop.
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         switch.restore(&mut fake, &mut store, false);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(HEADSET)));
     }
@@ -876,10 +974,34 @@ pub(crate) mod tests {
         // Windows picked a default of its own in between.
         fake.console = Some(HEADSET.to_owned());
         fake.multimedia = Some(HEADSET.to_owned());
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert_eq!(store.record, None);
         assert!(switch.holds_out_default());
+    }
+
+    // covers: S469
+    #[test]
+    fn a_cable_another_app_starts_using_hands_the_switch_to_the_next_silent_endpoint() {
+        let (_, mut fake, mut store) = world();
+        fake.endpoints.push(Candidate {
+            channels: Some(2),
+            form_factor: Some(form_factor::SPEAKERS),
+            ..candidate(MIXER, OutputKind::Virtual)
+        });
+        let mut switch = switched(&mut fake, &mut store);
+        assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
+        // An equalizer starts recording the cable.
+        for listed in &mut fake.endpoints {
+            listed.relayed = listed.id == CABLE;
+        }
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        assert_eq!(store.record, None);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        switch.settled();
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        assert_eq!(defaults(&fake), (Some(MIXER), Some(MIXER)));
     }
 
     // covers: S469, S470
@@ -887,7 +1009,7 @@ pub(crate) mod tests {
     fn choosing_the_silent_endpoint_as_an_output_ends_the_switch() {
         let (_, mut fake, mut store) = world();
         let mut switch = switched(&mut fake, &mut store);
-        switch.check(&mut fake, &mut store, &[SPEAKERS, CABLE]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS, CABLE]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
     }
@@ -898,7 +1020,7 @@ pub(crate) mod tests {
         let (_, mut fake, mut store) = world();
         fake.broken = true;
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert!(switch.holds_out_default());
         assert_eq!(store.record, None);
     }
@@ -909,7 +1031,7 @@ pub(crate) mod tests {
         let (_, mut fake, mut store) = world();
         fake.ignored = true;
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert!(switch.holds_out_default());
         assert_eq!(store.record, None);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
@@ -921,7 +1043,7 @@ pub(crate) mod tests {
         let (calls, mut fake, mut store) = world();
         fake.refuse = Some(Role::Multimedia);
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert_eq!(
             calls.borrow().last().map(String::as_str),
@@ -936,7 +1058,7 @@ pub(crate) mod tests {
         let (calls, mut fake, mut store) = world();
         let mut switch = DefaultSwitch::default();
         // The only virtual endpoint is an output the user chose.
-        switch.engage(&mut fake, &mut store, &[SPEAKERS, CABLE]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS, CABLE]);
         assert!(calls.borrow().is_empty());
         assert!(switch.holds_out_default());
     }
@@ -952,15 +1074,15 @@ pub(crate) mod tests {
             .unwrap();
         let cable = fake.endpoints.remove(at);
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         fake.endpoints.push(cable);
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         // The installer's own VC40 guard would set a move now back.
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
         switch.settled();
-        switch.check(&mut fake, &mut store, &[SPEAKERS]);
+        switch.check(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert_eq!(defaults(&fake), (Some(CABLE), Some(CABLE)));
     }
 
@@ -971,7 +1093,7 @@ pub(crate) mod tests {
         fake.console = Some(CABLE.to_owned());
         fake.multimedia = Some(CABLE.to_owned());
         let mut switch = DefaultSwitch::default();
-        switch.engage(&mut fake, &mut store, &[SPEAKERS]);
+        switch.engage(&mut fake, &mut store, &mut NoMirror, &[SPEAKERS]);
         assert!(calls.borrow().is_empty());
         assert!(!switch.holds_out_default());
         assert!(!switch.switched());
@@ -991,6 +1113,35 @@ pub(crate) mod tests {
         assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
         assert_eq!(silent_endpoint(&listed, &[MIXER]), Some(CABLE));
         assert_eq!(silent_endpoint(&listed[..1], &[]), None);
+    }
+
+    // covers: S469
+    #[test]
+    fn a_cable_endpoint_another_app_uses_the_cable_beside_is_never_the_silent_one() {
+        let mut listed = vec![
+            candidate(MIXER, OutputKind::Virtual),
+            candidate(CABLE, OutputKind::Virtual),
+        ];
+        listed[1].relayed = true;
+        assert_eq!(silent_endpoint(&listed, &[]), Some(MIXER));
+        listed[0].relayed = true;
+        assert_eq!(silent_endpoint(&listed, &[]), None);
+    }
+
+    // covers: S469
+    #[test]
+    fn a_cable_counts_as_used_by_another_apps_session_on_another_of_its_endpoints() {
+        const OWN: u32 = 400;
+        let cable = |pids: Vec<Option<u32>>| {
+            vec![
+                (CABLE.to_owned(), vec![Some(OWN), Some(7)]),
+                ("{0.0.1.00000000}.cable-output".to_owned(), pids),
+            ]
+        };
+        assert!(!cable_used_beside(CABLE, &cable(vec![]), OWN));
+        assert!(!cable_used_beside(CABLE, &cable(vec![Some(OWN)]), OWN));
+        assert!(cable_used_beside(CABLE, &cable(vec![Some(7)]), OWN));
+        assert!(cable_used_beside(CABLE, &cable(vec![None]), OWN));
     }
 
     // covers: S486

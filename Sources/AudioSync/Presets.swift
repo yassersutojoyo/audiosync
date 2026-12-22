@@ -49,7 +49,8 @@ struct SpeakerPreset: Codable, Equatable {
     var name: String
     var members: [Member]
     var zones: [ZoneVolume]
-    var master: Double
+    /// nil when it was saved while the master was the system volume.
+    var master: Double?
     var gains: [Double]     // dB, band 0 (32 Hz) to band 9 (16 kHz)
 
     /// The preset as S251 keeps it on load, through the core: bad, repeated
@@ -63,14 +64,16 @@ struct SpeakerPreset: Codable, Equatable {
         let keptZones = zones.filter { ids.insert($0.id).inserted }
         var volumes = kept.map { $0.volume ?? .nan }
         var zoneVolumes = keptZones.map(\.volume)
-        var master = self.master
+        var master = self.master ?? .nan
         var gains = self.gains
         let tenGains = gains.count == Equalizer.frequencies.count
         volumes.withUnsafeMutableBufferPointer { volumes in
             zoneVolumes.withUnsafeMutableBufferPointer { zoneVolumes in
                 gains.withUnsafeMutableBufferPointer { gains in
-                    asc_preset_levels(volumes.baseAddress, volumes.count, zoneVolumes.baseAddress, zoneVolumes.count,
-                                      &master, tenGains ? gains.baseAddress : nil)
+                    withUnsafeMutablePointer(to: &master) { master in
+                        asc_preset_levels(volumes.baseAddress, volumes.count, zoneVolumes.baseAddress, zoneVolumes.count,
+                                          self.master == nil ? nil : master, tenGains ? gains.baseAddress : nil)
+                    }
                 }
             }
         }
@@ -82,7 +85,7 @@ struct SpeakerPreset: Codable, Equatable {
             return Member(key: member.key, volume: kind == .airplay || kind == .cast ? volume : min(100, volume))
         }
         out.zones = zip(keptZones, zoneVolumes).map { ZoneVolume(id: $0.0.id, volume: $0.1) }
-        out.master = master
+        out.master = self.master == nil ? nil : master
         out.gains = gains
         return out
     }
@@ -112,14 +115,30 @@ struct SpeakerPreset: Codable, Equatable {
 
 // Read value by value, so one that can't be read is dropped or falls back on its own (S251).
 extension SpeakerPreset {
+    private enum CodingKeys: String, CodingKey {
+        case id, name, members, zones, master, gains
+    }
+
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         id = try container.decode(String.self, forKey: .id)
         name = try container.decode(String.self, forKey: .name)
         members = try container.decodeLossyList(Member.self, forKey: .members)
         zones = try container.decodeLossyList(ZoneVolume.self, forKey: .zones)
-        master = container.decodeNumberOrNaN(forKey: .master, of: decoder)
+        let noMaster = try !container.contains(.master) || container.decodeNil(forKey: .master)
+        master = noMaster ? nil : container.decodeNumberOrNaN(forKey: .master, of: decoder)
         gains = try container.decode([Double].self, forKey: .gains)
+    }
+
+    // No master is written as null, as S251 stores it.
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(id, forKey: .id)
+        try container.encode(name, forKey: .name)
+        try container.encode(members, forKey: .members)
+        try container.encode(zones, forKey: .zones)
+        try container.encode(master, forKey: .master)
+        try container.encode(gains, forKey: .gains)
     }
 }
 
@@ -133,6 +152,13 @@ extension SpeakerPreset.ZoneVolume {
 
 /// The core's rule for which stored member keys a preset keeps (S251).
 enum PresetCore {
+    /// The master a save stores, a recall sets and the match compares under
+    /// `model`, an ASC_MASTER_ code (S251 to S253); nil for none.
+    static func master(_ master: Double?, model: UInt32) -> Double? {
+        let kept = asc_preset_master(model, master ?? .nan)
+        return kept.isNaN ? nil : kept
+    }
+
     static func keeps(_ keys: [String]) -> [Bool] {
         var keep = [Bool](repeating: false, count: keys.count)
         let copies = keys.map { strdup($0) }
@@ -185,8 +211,8 @@ struct PresetRow: Identifiable, Equatable {
     /// Recalled, saved or updated last, so the Presets row names it (`ChoiceLine`).
     var picked = false
     var speakers = 0
-    /// The master volume it holds, 0…100.
-    var master: Double = 0
+    /// The master volume it holds, 0…100; nil for none.
+    var master: Double?
 }
 
 /// What plays now, as a preset captures it (S251) and is matched against it
@@ -204,6 +230,8 @@ struct PresetScene {
     var zones: [SpeakerZone]
     var master: Double
     var gains: [Double]
+    /// What the master is now, an ASC_MASTER_ code.
+    var masterModel = UInt32(ASC_MASTER_IN_APP)
 
     /// A preset of what plays now, with the volume of each zone a speaker
     /// on is in; nil while no speaker is on.
@@ -218,7 +246,8 @@ struct PresetScene {
         }
         return SpeakerPreset(id: id, name: name,
                              members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
-                             zones: zoneVolumes, master: master, gains: gains).sanitized()
+                             zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
+                             gains: gains).sanitized()
     }
 }
 
@@ -240,8 +269,9 @@ extension PresetCore {
                 preset.gains.withUnsafeBufferPointer { stored in
                     scene.gains.withUnsafeBufferPointer { gains in
                         asc_preset_matches(members.baseAddress, members.count, scene.on.count,
-                                           zones.baseAddress, zones.count, preset.master, stored.baseAddress,
-                                           scene.master, gains.baseAddress)
+                                           zones.baseAddress, zones.count, preset.master ?? .nan, stored.baseAddress,
+                                           asc_preset_master(scene.masterModel, scene.master),
+                                           gains.baseAddress)
                     }
                 }
             }

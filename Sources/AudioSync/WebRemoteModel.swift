@@ -250,6 +250,8 @@ struct RemoteSnapshot: Equatable {
 
     var computerName: String
     var master: Double
+    /// Why speakers are silent at the master's own doing (S256).
+    var silence: MasterSilence? = nil
     var nowPlaying: Playing?
     var rows: [RemoteRow]
     /// The speakers present that the app hides, which `rows` leaves out.
@@ -272,7 +274,7 @@ struct RemoteSnapshot: Equatable {
         let playing: Any = nowPlaying.map { ["title": $0.title, "artist": $0.artist, "source": $0.source, "playing": $0.playing] } ?? NSNull()
         let root: [String: Any] = [
             "computer_name": computerName,
-            "master": ["volume": Self.volume(master)],
+            "master": ["volume": Self.volume(master), "silent": Self.silent(silence)],
             "now_playing": playing,
             "speakers": rows.map(\.json),
             "hidden_speakers": hiddenSpeakers,
@@ -286,6 +288,15 @@ struct RemoteSnapshot: Equatable {
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: root, options: [.sortedKeys]) else { return "" }
         return String(decoding: data, as: UTF8.self)
+    }
+
+    private static func silent(_ silence: MasterSilence?) -> String {
+        switch silence {
+        case nil: return "none"
+        case .muted: return "muted"
+        case .atZero: return "zero"
+        case .held: return "held"
+        }
     }
 
     /// The core refuses a volume outside 0…100 or one that isn't finite.
@@ -302,6 +313,8 @@ struct RemoteSnapshot: Equatable {
 enum RemoteCommand: Equatable {
     case speaker(id: String, on: Bool?, volume: Double?, delayMs: Double?)
     case master(volume: Double)
+    /// Clears the computer's mute and leaves the volume.
+    case unmute
     case zone(id: String, toggle: Bool, volume: Double?)
     case preset(id: String)
     /// `id` is the page's ID (`RemoteSource.id`).
@@ -324,6 +337,7 @@ enum RemoteCommand: Equatable {
         case "speaker":
             guard let id = object["id"] as? String else { return nil }
             self = .speaker(id: id, on: flag("on"), volume: number("volume"), delayMs: number("delay_ms"))
+        case "master" where flag("unmute") == true: self = .unmute
         case "master":
             guard let volume = number("volume") else { return nil }
             self = .master(volume: volume)
@@ -356,6 +370,7 @@ enum RemoteAction: Equatable {
     case setCastOffset(id: String, ms: Double)
     case setAirPlayDelay(ms: Double)
     case setMaster(position: Double)
+    case unmute
     case setZoneVolume(id: String, position: Double)
     /// `keepOff`: the members' keys that would ask for a code; they stay
     /// off with a notice, and the rest plays (S257).
@@ -392,6 +407,8 @@ enum RemoteAction: Equatable {
             return [.recallPreset(id: id, keepOff: keepOff)]
         case .master(let volume):
             return [.setMaster(position: RemoteSnapshot.volume(volume))]
+        case .unmute:
+            return [.unmute]
         case .source(let id):
             guard sources.contains(where: { $0.id == id }),
                   let pickerID = RemoteSource.pickerID(id) else { return [] }

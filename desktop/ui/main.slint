@@ -10,8 +10,8 @@ import { Tokens } from "tokens.slint";
 import { AmbientArt, AmbientLook } from "ambient.slint";
 import { IconLook, IncomingCover, OutgoingSong, SlideLook, SlidLine, TrackMotion } from "track_slide.slint";
 import { Strings } from "strings.slint";
-import { Appearance, CalibrationRowItem, CastList, DeviceVolumeHint, HiddenItem, LeftOutItem, MainControl, MixAppItem, NoticeItem, SourceLook, PresetItem, UpdateButton, RowPart, RowState, SpeakerItem, ZoneItem } from "types.slint";
-import { AirPlayDelayControls, Announcer, MenuDivider, MenuKey, MenuNote, MenuRoom, MenuState, MenuPanel, MenuRepaint, MenuRow, SourceMenuRow, TextField, FadeScrollView, FoldPane, BrandMark, Card, CardTitle, Divider, FocusRing, Fluent, Glyph, Glyphs, IconButton, LevelMeter, ChoiceLine, LinkButton, MarqueeText, MasterVolume, Motion, NoticeStack, OverlayScrollView, PairPicker, PowerSwitch, QuietText, ResizeEdge, ScreenReader, SecondaryText, SmallButton, SpeakerRow, WindowButton, Wordmark, ZoneHeader, ZoneMemberRow, StatusPopover } from "widgets.slint";
+import { Appearance, CalibrationRowItem, CastList, DeviceVolumeHint, HiddenItem, LeftOutItem, MainControl, MixAppItem, NoticeItem, SourceLook, PresetItem, UpdateButton, RowPart, RowState, SpeakerItem, ZoneItem, MasterSilent } from "types.slint";
+import { AirPlayDelayControls, Announcer, MenuDivider, MenuKey, MenuNote, MenuRoom, MenuState, MenuPanel, MenuRepaint, MenuRow, SourceMenuRow, TextField, FadeScrollView, FoldPane, BrandMark, Card, CardTitle, Divider, FocusRing, Fluent, Glyph, Glyphs, IconButton, LevelMeter, ChoiceLine, LinkButton, MarqueeText, MasterVolume, MasterSilence, Motion, NoticeStack, OverlayScrollView, PairPicker, PowerSwitch, QuietText, ResizeEdge, ScreenReader, SecondaryText, SmallButton, SpeakerRow, WindowButton, Wordmark, ZoneHeader, ZoneMemberRow, StatusPopover } from "widgets.slint";
 
 export { AboutDialog } from "about.slint";
 export { EqualizerWindow } from "equalizer.slint";
@@ -3093,6 +3093,9 @@ export component MainWindow inherits Window {
     in property <bool> mix-all-except;
     in property <float> master-volume;
     in property <int> master-volume-waves;
+    in property <MasterSilent> master-silent;
+    // Whose volume the master is, under it while nothing is silent.
+    in property <string> master-line;
     in property <bool> equalizer-on;
     in property <string> equalizer-curve;
     // The Now Playing card, while a media session counts for the source.
@@ -3145,9 +3148,6 @@ export component MainWindow inherits Window {
     // A release build that updates itself shows the updater's menu items.
     in property <bool> updater-available;
     in property <bool> check-updates-automatically;
-    // Settings > Volume Keys Control AudioSync (spec S429); Windows only.
-    in property <bool> volume-keys-available;
-    in property <bool> volume-keys;
     // The AirPlay delay, shown while an AirPlay sender runs: what its field
     // shows (the applied value, or what is being typed).
     in property <bool> airplay-delay-shown;
@@ -3223,6 +3223,7 @@ export component MainWindow inherits Window {
     callback mix-mode-selected(bool);
     callback master-volume-changed(float);
     callback master-mute-toggled();
+    callback computer-unmuted();
     callback equalizer-requested();
     // A Now Playing button: 0 Previous, 1 Play or Pause, 2 Next.
     callback now-playing-transport(int);
@@ -3349,7 +3350,6 @@ export component MainWindow inherits Window {
     callback release-when-quiet-changed(bool, int);
     callback launch-at-login-toggled(bool);
     callback check-updates-automatically-toggled(bool);
-    callback volume-keys-toggled(bool);
     callback check-for-updates-requested();
     // The gear's Web Remote…
     callback remote-requested();
@@ -3884,7 +3884,7 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        MasterVolume {
+                        master := MasterVolume {
                             // Past the last digit's bearing, as on the Mac.
                             padding-right: 1px;
                             // The Mac's 6 from the knob at 100 to the number (MainWindow.swift:545).
@@ -3906,6 +3906,19 @@ export component MainWindow inherits Window {
                             }
                             changed(value) => {
                                 root.master-volume-changed(value);
+                            }
+                        }
+
+                        if root.master-silent != MasterSilent.none || root.master-line != "": MasterSilence {
+                            // Under the slider (MainWindow.swift:554).
+                            padding-left: 28px;
+                            silent: root.master-silent;
+                            line: root.master-line;
+                            focus-moves => {
+                                master.focus-slider();
+                            }
+                            unmute => {
+                                root.computer-unmuted();
                             }
                         }
                     }

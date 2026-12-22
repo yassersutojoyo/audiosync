@@ -37,6 +37,9 @@ pub mod timing;
 
 #[cfg(target_os = "linux")]
 pub use driver::open;
+#[cfg(target_os = "linux")]
+#[cfg_attr(test, allow(unused_imports))]
+pub use registry::{on_outputs_changed, on_volume_change};
 
 /// The core's object ID, `PW_ID_CORE`.
 #[cfg(target_os = "linux")]
@@ -75,17 +78,18 @@ mod driver {
     use std::sync::Arc;
 
     use audiosync_core::eq::EqProcessor;
+    use audiosync_core::policy::system_volume::{Level, Lower, position_db, slider_at_or_below};
     use audiosync_core::reader::Reader;
     use audiosync_core::render::RendererControl;
     use audiosync_core::ring::RingWriter;
     use audiosync_core::volume::SharedGain;
 
     use super::registry::Registry;
-    use super::{format, microphone, playback, procfs, sleep, stream};
+    use super::{format, graph, microphone, playback, procfs, sleep, stream};
     use crate::audio::backend::BackendError;
     use crate::audio::calibration::{Microphone, MicrophoneError};
     use crate::audio::capture::{CaptureTarget, Feeds};
-    use crate::audio::controller::{Controller, Driver, PowerNotice};
+    use crate::audio::controller::{Controller, Driver, MasterReading, PowerNotice, VolumeChange};
     use crate::audio::default_output::DefaultEndpoints;
     use crate::audio::outputs::{Endpoint, EndpointReading, Listing};
     use crate::audio::process::ProcessTable;
@@ -177,8 +181,12 @@ mod driver {
             self.registry.unwatch(id);
         }
 
-        fn endpoint_volume_changes(&mut self) -> Vec<String> {
-            self.registry.volume_changes()
+        fn endpoint_volume_changes(&mut self) -> Vec<VolumeChange> {
+            self.registry
+                .volume_changes()
+                .into_iter()
+                .map(|id| VolumeChange { id, own: false })
+                .collect()
         }
 
         fn endpoint_volume(&mut self, id: &str) -> Result<EndpointVolume, BackendError> {
@@ -189,8 +197,44 @@ mod driver {
             self.registry.set_level(id, level)
         }
 
-        fn unmute_endpoint(&mut self, id: &str) -> Result<(), BackendError> {
-            self.registry.unmute(id)
+        fn set_endpoint_mute(&mut self, id: &str, muted: bool) -> Result<(), BackendError> {
+            self.registry.set_mute(id, muted)
+        }
+
+        fn master_reading(&mut self, id: &str) -> Result<MasterReading, BackendError> {
+            let volume = self.registry.volume(id)?;
+            let loudest = self.registry.loudest(id)?;
+            Ok(MasterReading {
+                level: graph::heard_level(volume.level, loudest),
+                muted: volume.muted,
+                mute_known: true,
+                lowest_db: position_db(1.0),
+            })
+        }
+
+        fn lower_endpoint(
+            &mut self,
+            id: &str,
+            lower: Lower,
+            found: Level,
+        ) -> Result<Level, BackendError> {
+            let position = match lower {
+                Lower::Zero => 0.0,
+                // At 100 % a slider past it would stay where it is.
+                Lower::To(db) => slider_at_or_below(db.min(-0.1), found.position),
+            };
+            self.registry.set_level(id, position as f32)?;
+            Ok(graph::system_level(graph::reads_back(position as f32)))
+        }
+
+        fn output_port(&self, endpoint: &Endpoint) -> Option<String> {
+            self.registry
+                .route(&endpoint.id)
+                .map(|route| route.to_string())
+        }
+
+        fn level_reads_back(&self, level: f32) -> Option<f32> {
+            Some(graph::reads_back(level))
         }
 
         fn inputs(&mut self) -> Result<Vec<EndpointReading>, BackendError> {

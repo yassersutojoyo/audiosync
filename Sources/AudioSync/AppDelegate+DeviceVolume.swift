@@ -29,7 +29,7 @@ extension AppDelegate {
         let listed = localOrder.compactMap { localDevices[$0] }
         deviceVolumes.follow(DeviceVolumes.wanted(enabled: enabledLocal, listed: listed))
         followLocalVolumes(listing: listed)
-        return deviceVolumes.hints
+        return shownVolumeHints
     }
 
     /// The fix the user clicked under local output `uid` (S197).
@@ -71,6 +71,7 @@ extension AppDelegate {
     func followLocalVolumes(listing: [AudioDevices.Device]) {
         let outputs = playingLocalVolumes(listing)
         let before = localVolumeMemory
+        if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         for (uid, device) in outputs.sorted(by: { $0.key < $1.key }) where !localVolumeMemory.playing.contains(uid) {
             guard let level = localVolumeMemory.switchedOn(uid, current: deviceVolumes.level(device)) else { continue }
             if deviceVolumes.setLevel(device, level) {
@@ -110,6 +111,7 @@ extension AppDelegate {
     func recoverLocalVolumes() {
         let listing = devices.allOutputDevices()
         let before = localVolumeMemory
+        if let uid = systemMaster.systemOutputUID { localVolumeMemory.released(uid) }
         let current = listing.reduce(into: [String: Double]()) { $0[$1.uid] = deviceVolumes.level($1.id) }
         let back = localVolumeMemory.recover(current: current)
         guard localVolumeMemory != before else { return }
@@ -123,10 +125,12 @@ extension AppDelegate {
     }
 
     /// The local outputs that play through AudioSync, or are about to: those
-    /// a sync attaches, listed, while a session runs.
+    /// a sync attaches, listed, while a session runs. Not the default output
+    /// while its volume is the master (S494).
     private func playingLocalVolumes(_ listing: [AudioDevices.Device]) -> [String: AudioDeviceID] {
         guard engine.isRunning else { return [:] }
-        return DeviceVolumes.wanted(enabled: attachableLocal(nowS: ProcessInfo.processInfo.systemUptime), listed: listing)
+        let attached = attachableLocal(nowS: ProcessInfo.processInfo.systemUptime)
+        return DeviceVolumes.wanted(enabled: attached.filter { $0 != systemMaster.systemOutputUID }, listed: listing)
     }
 
     func saveLocalVolumes() {
@@ -135,8 +139,14 @@ extension AppDelegate {
         store.save(levels: localVolumeMemory.left, forKey: AppSettings.Keys.systemVolumesLeft)
     }
 
+    /// The master shows the volume and mute of the output it drives, so that row has no hint of its own.
+    private var shownVolumeHints: [String: DeviceVolumeHint] {
+        deviceVolumes.hints.filter { $0.key != systemMaster.systemOutputUID }
+    }
+
     private func publishDeviceVolumes() {
-        if appModel.deviceVolumes != deviceVolumes.hints { appModel.deviceVolumes = deviceVolumes.hints }
+        let hints = shownVolumeHints
+        if appModel.deviceVolumes != hints { appModel.deviceVolumes = hints }
         followCalibrateVolume()
     }
 }

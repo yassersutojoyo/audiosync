@@ -20,6 +20,7 @@ struct PanelZoneHeader: View {
 
     var body: some View {
         let t = model.text
+        let masterNote = model.masterNote(of: zone)
         let foldTitle = expanded ? t.hideZoneSpeakers(zone.name) : t.showZoneSpeakers(zone.name)
         // No spacing: each gap is padding inside a fold button, so the empty
         // space folds like the main window's blank area and only the icon
@@ -32,7 +33,7 @@ struct PanelZoneHeader: View {
                     .frame(width: 12)
                     .padding(.leading, 6)
                     .padding(.trailing, 5)
-                    .frame(maxHeight: .infinity)
+                    .frame(minHeight: height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -61,10 +62,15 @@ struct PanelZoneHeader: View {
 
             Button { hit(.name) } label: {
                 HStack(spacing: 0) {
-                    ScrollingTitle(text: zone.name)
-                        .font(.body)
-                        .opacity(nonePresent ? 0.45 : 1)
-                        .layoutPriority(1)
+                    VStack(alignment: .leading, spacing: 0) {
+                        ScrollingTitle(text: zone.name)
+                            .font(.body)
+                            .opacity(nonePresent ? 0.45 : 1)
+                        if let masterNote {
+                            MasterNoteText(note: masterNote, text: t).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .layoutPriority(1)
                     Spacer(minLength: 4)
                     // Placed and styled as a panel row's note; VoiceOver reads the count in the
                     // icon's value and the wait note in its hint. It ends in "…" before the name does.
@@ -77,16 +83,16 @@ struct PanelZoneHeader: View {
                 }
                 .padding(.leading, 9)
                 .padding(.trailing, 6)
-                .frame(maxHeight: .infinity)
+                .frame(minHeight: height)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel(foldTitle)
-            .accessibilityValue(nonePresent ? model.countText(of: zone) : "")
+            .accessibilityValue(nonePresent ? model.countText(of: zone) : masterNote.map(t.masterRowNote) ?? "")
             .help(foldTitle)
             .onKeyPress(keys: [.leftArrow, .rightArrow]) { arrowKey($0) }
         }
-        .frame(height: height)
+        .frame(minHeight: height)
         .background(RoundedRectangle(cornerRadius: BrandTokens.Radius.control)
             .fill(hover.isHovered ? Color.primary.opacity(0.07) : Color.clear))
         .onHover { hover.isHovered = $0 }

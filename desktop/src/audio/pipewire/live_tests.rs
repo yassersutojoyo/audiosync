@@ -17,7 +17,7 @@ use audiosync_core::render::RendererControl;
 use audiosync_core::ring::{Ring, RingWriter};
 use audiosync_core::volume::SharedGain;
 
-use super::registry::Registry;
+use super::registry::{self, Registry};
 use super::{graph, microphone, playback, stream};
 use crate::audio::SESSION_RATE;
 use crate::audio::calibration::Microphone;
@@ -366,6 +366,32 @@ fn outputs_follow_the_default_and_hotplug() {
     assert!(registry.graph().unwrap().named("as-c").is_none());
 }
 
+// covers: S473
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_new_default_wakes_the_host_before_its_next_poll() {
+    static WOKEN: AtomicBool = AtomicBool::new(false);
+    set_default("as-a");
+    registry::on_outputs_changed(|| WOKEN.store(true, Ordering::Release));
+    let registry = Registry::start().unwrap();
+    wait();
+    registry.take_outputs_changed();
+    WOKEN.store(false, Ordering::Release);
+    let asked = Instant::now();
+    run("wpctl", &["set-default", &node_id("as-b").to_string()]);
+    while !WOKEN.load(Ordering::Acquire) && asked.elapsed() < Duration::from_secs(2) {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(
+        WOKEN.load(Ordering::Acquire),
+        "nothing told the host of the new default within 2 s"
+    );
+    assert_eq!(
+        registry.graph().unwrap().default_sink.as_deref(),
+        Some("as-b")
+    );
+}
+
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn the_own_sink_becomes_the_default_and_goes_with_the_connection() {
@@ -373,7 +399,13 @@ fn the_own_sink_becomes_the_default_and_goes_with_the_connection() {
     let registry = Registry::start().unwrap();
     wait();
     let graph = registry.graph().unwrap();
-    assert!(graph.named(graph::OWN_SINK).is_some());
+    // A sink names the process that made it, so an effects app is known (S487).
+    let (own_sink, _) = graph.named(graph::OWN_SINK).unwrap();
+    let processes = super::procfs::snapshot().unwrap();
+    assert_eq!(
+        graph.owner_pid(own_sink, &processes),
+        Some(std::process::id())
+    );
     assert!(
         graph
             .listing()
@@ -643,6 +675,63 @@ fn the_whole_system_follows_a_new_default_without_a_gap() {
     );
 }
 
+// covers: S477
+// On PipeWire 1.0.5 a player goes silent, or crashes, when the capture joining
+// and leaving the own sink changes its quantum and it then moves away.
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_player_plays_on_after_each_session_in_the_own_sink() {
+    set_default("as-a");
+    let registry = Registry::start().unwrap();
+    let mut defaults = registry.sink_defaults();
+    let path = tone("sessions", 440.0, 0.5, 120.0);
+    let app = Player(detached(&format!("pw-play {}", path.display())));
+    if let Err(failure) = wait_until_in(app.0, "as-a") {
+        panic!("{failure}");
+    }
+    let short = Player(detached(
+        "pw-record --target as-a --latency 960 \
+         -P '{ stream.capture.sink = true node.dont-reconnect = true }' /dev/null",
+    ));
+    wait();
+    let mut peaks = Vec::new();
+    for round in 0..10 {
+        defaults
+            .set_default(graph::OWN_SINK, Role::Console)
+            .unwrap();
+        wait();
+        let ring = Ring::for_rate(SESSION_RATE).unwrap();
+        let (_control, processor) = equalizer();
+        let capture = stream::start_plan(
+            stream::Plan {
+                wiring: stream::Wiring::Links,
+                filter: Some(graph::Filter::Except(std::process::id())),
+                serial: None,
+            },
+            ring.writer().unwrap(),
+            processor,
+            Feeds::default(),
+        )
+        .unwrap();
+        wait();
+        drop(capture);
+        // The app moves the default about 20 ms after the capture ends.
+        std::thread::sleep(Duration::from_millis(10 * round));
+        defaults.set_default("as-a", Role::Console).unwrap();
+        wait();
+        let recorder = Recorder::start(&format!("session-{round}"));
+        wait();
+        let (heard, _) = recorder.finish();
+        peaks.push(heard.iter().fold(0.0_f32, |peak, s| peak.max(s.abs())));
+    }
+    let alive = Path::new(&format!("/proc/{}", app.0)).exists();
+    drop(short);
+    assert!(
+        alive && peaks.iter().all(|&peak| peak > 0.1),
+        "after each session: {peaks:?}; the player still runs: {alive}"
+    );
+}
+
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn one_app_is_captured_alone_and_followed() {
@@ -772,7 +861,7 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
     assert_eq!(registry.volume_changes(), ["as-a"]);
     assert!(volume_of(&registry, "as-a").muted);
-    registry.unmute("as-a").unwrap();
+    registry.set_mute("as-a", false).unwrap();
     wait();
     assert!(!volume_of(&registry, "as-a").muted);
     registry.set_level("as-a", 0.5).unwrap();
@@ -780,6 +869,98 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     let level = volume_of(&registry, "as-a").level;
     assert!((level - 0.5).abs() < 0.01, "level {level}");
     registry.set_level("as-a", 1.0).unwrap();
+    wait();
+}
+
+/// The default output is found muted or at 0, then the desktop unmutes or
+/// raises AudioSync's own sink in its place.
+// covers: S495, S496, S497
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
+    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::default_output::tests::{Calls, Store};
+    set_default("as-a");
+    let speaker = node_id("as-a").to_string();
+    for muted in [true, false] {
+        run("wpctl", &["set-volume", &speaker, "0.7"]);
+        if muted {
+            run("wpctl", &["set-mute", &speaker, "1"]);
+        } else {
+            run("wpctl", &["set-volume", &speaker, "0"]);
+        }
+        wait();
+        let mut backend = super::open().unwrap();
+        wait();
+        let endpoints = backend.driver_default_endpoints().expect("the own seam");
+        backend.set_default_switch(endpoints, Box::new(Store::new(&Calls::default())));
+        backend.list_outputs().unwrap();
+        for id in ["as-a", "as-b"] {
+            backend.set_output_enabled(id, true).unwrap();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        let settle = |backend: &mut super::driver::PipeWireBackend| {
+            for _ in 0..4 {
+                wait();
+                backend.poll();
+            }
+        };
+        settle(&mut backend);
+        let own = node_id(graph::OWN_SINK).to_string();
+        let observer = Registry::start().unwrap();
+        wait();
+        let found = volume_of(&observer, graph::OWN_SINK);
+        assert_eq!((found.muted, found.level > 0.0), (muted, muted));
+        if muted {
+            run("wpctl", &["set-mute", &own, "0"]);
+        } else {
+            run("wpctl", &["set-volume", &own, "0.7"]);
+        }
+        settle(&mut backend);
+        let heard = volume_of(&observer, "as-a");
+        assert!(
+            !heard.muted && (heard.level - 0.7).abs() < 0.01,
+            "{heard:?}"
+        );
+        backend.stop();
+        settle(&mut backend);
+        let left = volume_of(&observer, "as-a");
+        assert!(!left.muted && (left.level - 0.7).abs() < 0.01, "{left:?}");
+    }
+    run("wpctl", &["set-volume", &speaker, "1"]);
+    wait();
+}
+
+// covers: S496
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
+fn a_level_set_on_an_output_keeps_its_balance() {
+    let registry = Registry::start().unwrap();
+    let id = node_id("as-b").to_string();
+    let props = "{ channelVolumes: [ 0.5, 0.125 ] }";
+    run("pw-cli", &["set-param", &id, "Props", props]);
+    wait();
+    // Through 0, where the channels are equal.
+    for level in [0.0, 1.0] {
+        registry.set_level("as-b", level).unwrap();
+        wait();
+    }
+    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[&id])).unwrap();
+    let volumes = &objects[0]["info"]["params"]["Props"][0]["channelVolumes"];
+    let [left, right] = [0, 1].map(|channel| volumes[channel].as_f64().unwrap());
+    assert!(
+        (left - 1.0).abs() < 0.01 && (right - 0.25).abs() < 0.01,
+        "{volumes}"
+    );
+    run(
+        "pw-cli",
+        &[
+            "set-param",
+            &id,
+            "Props",
+            "{ channelVolumes: [ 1.0, 1.0 ] }",
+        ],
+    );
     wait();
 }
 
@@ -912,6 +1093,44 @@ fn a_named_input_plays_its_channels_in_order() {
     let (outside, inside) = pair_peaks("named", ["FL", "FR", "RL", "RR"]);
     assert!(outside < 0.001, "peak {outside} with only FL fed");
     assert!(inside > 0.1, "peak {inside} with RL fed");
+}
+
+// covers: S487
+#[test]
+#[ignore = "needs the CI job's PipeWire daemon and sink as-a"]
+fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
+    run(
+        "pw-cli",
+        &[
+            "create-node",
+            "adapter",
+            "{ factory.name=support.null-audio-sink node.name=call-mic media.class=Audio/Source/Virtual object.linger=true audio.position=[FL FR] }",
+        ],
+    );
+    wait();
+    let folder = std::env::temp_dir();
+    let call = detached(&format!(
+        "pw-record --target call-mic {}",
+        folder.join("audiosync-call.wav").display()
+    ));
+    let meter = detached(&format!(
+        "pw-record -P '{{ stream.capture.sink = true }}' --target as-a {}",
+        folder.join("audiosync-meter.wav").display()
+    ));
+    wait();
+    let graph = Registry::start().unwrap().graph().unwrap();
+    let processes = super::procfs::snapshot().unwrap();
+    let listening = graph.listening_pids(&processes);
+    let meter_linked = graph
+        .links
+        .values()
+        .any(|link| graph.owner_pid(link.input_node, &processes) == Some(meter));
+    let listed = processes_listed();
+    kill(call);
+    kill(meter);
+    run("pw-cli", &["destroy", &node_id("call-mic").to_string()]);
+    assert!(meter_linked, "the meter records nothing; {listed:#?}");
+    assert_eq!(listening, [call], "{listed:#?}");
 }
 
 #[test]

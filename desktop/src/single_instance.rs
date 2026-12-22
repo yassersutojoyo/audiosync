@@ -35,6 +35,10 @@ const REQUEST_NAME: &str = "Local\\io.github.yassersutojoyo.audiosync.show-main"
 #[cfg(windows)]
 const ANSWER_NAME: &str = "Local\\io.github.yassersutojoyo.audiosync.main-shown";
 
+/// Held by the one restore guard that waits for a closed app (S474).
+#[cfg(windows)]
+pub const GUARD_NAME: &str = "Local\\io.github.yassersutojoyo.audiosync.restore-guard";
+
 /// `base`, with a test copy's name appended (`crate::test_instance`).
 #[cfg(windows)]
 fn name(base: &str) -> windows::core::HSTRING {
@@ -219,6 +223,43 @@ impl Handle {
 pub struct Instance {
     request: Handle,
     answer: Handle,
+}
+
+/// Whether a copy of AudioSync runs in this session.
+#[cfg(windows)]
+pub fn held() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED};
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+
+    // SAFETY: the name is a NUL-terminated UTF-16 string.
+    match unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name(MUTEX_NAME)) } {
+        Ok(mutex) => {
+            // SAFETY: opened above, closed once.
+            let _ = unsafe { CloseHandle(mutex) };
+            true
+        }
+        // A copy running as administrator.
+        Err(error) => error.code() == ERROR_ACCESS_DENIED.to_hresult(),
+    }
+}
+
+/// Holds `base` until this process ends; false when another holder is
+/// there.
+#[cfg(windows)]
+pub fn claim_wait(base: &str) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError};
+    use windows::Win32::System::Threading::CreateMutexW;
+
+    // SAFETY: as in `acquire`; the last error is read right after the call.
+    let Ok(mutex) = (unsafe { CreateMutexW(None, false, &name(base)) }) else {
+        return false;
+    };
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        // SAFETY: opened above, closed once.
+        let _ = unsafe { CloseHandle(mutex) };
+        return false;
+    }
+    true
 }
 
 /// Creates the session's mutex and, when this is the first copy, the

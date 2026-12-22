@@ -817,6 +817,19 @@ fn each_endpoint_answers_and_hands_over_exactly_what_was_posted() {
         ),
         ("/api/master", "{\"volume\": 101}", 422, "out_of_range"),
         ("/api/master", "{}", 400, "nothing_to_change"),
+        (
+            "/api/master",
+            "{\"unmute\": false}",
+            400,
+            "nothing_to_change",
+        ),
+        ("/api/master", "{\"unmute\": 1}", 400, "bad_json"),
+        (
+            "/api/master",
+            "{\"unmute\": true, \"volume\": 101}",
+            422,
+            "out_of_range",
+        ),
         ("/api/master", "{\"volume\": \"loud\"}", 400, "bad_json"),
         ("/api/nothing", "{}", 404, "not_found"),
     ] {
@@ -2339,6 +2352,7 @@ fn every_write_answers_409_while_calibrating() {
         ("/api/presets/preset:1", "{\"recall\": true}"),
         ("/api/presets/gone", "{\"recall\": 7}"),
         ("/api/master", "{\"volume\": 500}"),
+        ("/api/master", "{\"unmute\": true}"),
         ("/api/source", "{\"id\": \"system\"}"),
     ] {
         let reply = post(&remote, path, token, body);
@@ -2364,6 +2378,33 @@ fn every_write_answers_409_while_calibrating() {
     remote.server.publish(zoned(false));
     let reply = post(&remote, "/api/master", token, "{\"volume\": 5}");
     assert_eq!(reply.status, 202, "{}", reply.body);
+}
+
+// covers: S376
+#[test]
+fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
+    let remote = start("unmute");
+    let token = pair(&remote);
+    remote.server.publish(sample());
+    let unpaired = post(&remote, "/api/master", None, "{\"unmute\": true}");
+    assert_eq!(unpaired.status, 401);
+    for body in [
+        "{\"unmute\": true}",
+        "{\"unmute\": true, \"volume\": 20}",
+        "{\"unmute\": false, \"volume\": 30}",
+    ] {
+        let reply = post(&remote, "/api/master", Some(&token), body);
+        assert_eq!(reply.status, 202, "{body}");
+    }
+    assert_eq!(
+        *remote.received.lock().unwrap(),
+        [
+            Command::Unmute,
+            Command::Unmute,
+            Command::Master { volume: 20.0 },
+            Command::Master { volume: 30.0 },
+        ]
+    );
 }
 
 // covers: S258
@@ -2435,7 +2476,12 @@ fn every_field_the_page_posts_is_accepted_by_its_route() {
         ("/api/presets/", "preset:1", &[("recall", "true")], || {
             zoned(false)
         }),
-        ("/api/master", "", &[("volume", "40")], sample),
+        (
+            "/api/master",
+            "",
+            &[("volume", "40"), ("unmute", "true")],
+            sample,
+        ),
         ("/api/source", "", &[("id", "\"system\"")], with_sources),
         ("/api/pair", "", &[("code", "\"{code}\"")], sample),
     ];

@@ -329,6 +329,22 @@ extern "C" {
 #define ASC_DEVICE_VOLUME_MUTED 3         /* muted, at a volume that isn't low or isn't known */
 #define ASC_DEVICE_VOLUME_MUTED_AND_LOW 4 /* muted, and 25 % or less too */
 
+/* What the master is while a default output plays (asc_master_model). */
+#define ASC_MASTER_SYSTEM_VOLUME 0 /* the default output's own system volume */
+#define ASC_MASTER_STAND_IN_GAIN 1 /* the silent stand-in's slider, a gain on every speaker */
+#define ASC_MASTER_IN_APP 2        /* AudioSync's own master, a gain on every speaker */
+
+/* Where an arriving default output comes from (AscMasterArrival.arrival). */
+#define ASC_MASTER_ARRIVAL_FRESH_INSTALL 0 /* saved is ignored */
+#define ASC_MASTER_ARRIVAL_UPDATE 1        /* the first start after the update: old_master counts, saved is ignored */
+#define ASC_MASTER_ARRIVAL_SAME 2          /* a start on the output of the last stop, under SYSTEM_VOLUME then and now */
+#define ASC_MASTER_ARRIVAL_CHANGED 3       /* another output, or another model before */
+
+/* The one-time notice of an arrival (S507). */
+#define ASC_MASTER_NOTICE_NONE 0
+#define ASC_MASTER_NOTICE_LOWER_NUMBER 1 /* the system volume shows a lower number and sounds the same */
+#define ASC_MASTER_NOTICE_SILENT 2       /* the other speakers are silent: the output is muted or at 0 */
+
 /* What asc_calibration_estimate found (AscCalibration.status). */
 #define ASC_CALIBRATION_ACCEPTED 0       /* offset_ms is the new offset */
 #define ASC_CALIBRATION_TOO_SHORT 1      /* under the signal plus 100 ms, or the signal isn't the rate's */
@@ -1303,6 +1319,120 @@ bool asc_device_volume_decision_changed(bool has_previous, uint32_t previous, ui
  */
 const char *asc_device_volume_decision_name(uint32_t decision_code);
 
+/* ---- The master as the system volume ----------------------------------- */
+/*
+ * The master is the default output's own system volume (S493 to S507). The
+ * host reads and writes volumes and asks here for everything else: at each
+ * start, and when the default output or the model changes, asc_master_lower,
+ * the write if any, then asc_master_settle; on each move of the volume or the
+ * mute, asc_master_gains, then asc_master_saved with what it returned before.
+ * At each stop it stores that AscSavedMaster with the default output's ID,
+ * and the IDs of the outputs already settled. Pure functions for the control
+ * thread.
+ */
+
+/* A slider as the system has it, the mute left out. */
+typedef struct AscMasterLevel {
+    double position;  /* 0 to 1; 0 is silence, whatever dB the system reports for it */
+    double db;        /* that volume in dB; not used outside SYSTEM_VOLUME */
+} AscMasterLevel;
+
+/* The line from the default output's dB to the other speakers' gain; store and pass it on as it is. */
+typedef struct AscMasterOffset {
+    double k_db;
+    double anchor_db;
+} AscMasterOffset;
+
+/* The master as it stands. */
+typedef struct AscMaster {
+    uint32_t model;          /* ASC_MASTER_... */
+    AscMasterLevel level;    /* the default output's; else the position of the stand-in or of the in-app master */
+    AscMasterOffset offset;  /* from asc_master_settle; used by SYSTEM_VOLUME only */
+    bool muted;              /* the default output, or the stand-in, is muted */
+    bool held;               /* from asc_master_settle, until the user next moves the volume or unmutes */
+} AscMaster;
+
+/* Linear gains on top of the rows, never over 1. */
+typedef struct AscMasterGains {
+    double default_output;  /* 1 under SYSTEM_VOLUME */
+    double others;          /* every other speaker */
+} AscMasterGains;
+
+/* What the host stores. */
+typedef struct AscSavedMaster {
+    AscMasterOffset offset;
+    double gain_db;   /* the other speakers' gain at the last position above 0, not capped at 0;
+                         NaN or -INFINITY while none is known, as in the first one a host passes */
+    double position;
+    bool silent;      /* the others were silent at position 0, or still held so */
+} AscSavedMaster;
+
+/* A default output with a readable volume, at a start or a change. */
+typedef struct AscMasterArrival {
+    uint32_t arrival;      /* ASC_MASTER_ARRIVAL_... */
+    double old_master;     /* the in-app master before the update, 0 to 100; for UPDATE only */
+    AscSavedMaster saved;  /* for SAME and CHANGED */
+    AscMasterLevel found;  /* the output's volume as found */
+    bool muted;            /* the output was found muted; counts only for the notice */
+    double lowest_db;      /* the output's lowest level above position 0; the fold stops there */
+    bool folded;           /* the output was settled before */
+    bool has_row;          /* it was ever heard through its own row; false when first met or only played direct */
+    double row;            /* that row, 0 to 100 */
+} AscMasterArrival;
+
+/* A volume for the host to write, when `writes`. */
+typedef struct AscMasterWrite {
+    bool writes;
+    bool to_zero;     /* slider position 0, whatever level_db says */
+    double level_db;  /* the highest level at or below this */
+} AscMasterWrite;
+
+/* What an arrival leaves, when `settled`. */
+typedef struct AscMasterSettled {
+    bool settled;            /* false: a level above position 0 had no finite dB; treat the output as unreadable */
+    AscMasterOffset offset;  /* the new offset */
+    bool held;               /* the others stay silent until the user next moves the volume or unmutes */
+    AscSavedMaster saved;    /* what the host keeps from here, `last` of the next asc_master_saved */
+    bool has_row;            /* the output's row becomes `row` */
+    double row;
+    uint32_t notice;         /* ASC_MASTER_NOTICE_...: which one-time notice to show */
+} AscMasterSettled;
+
+/* The model: `readable` says the default output's volume can be read, `stand_in` that a silent output took its place. */
+uint32_t asc_master_model(bool readable, bool stand_in);
+
+/* The gains for `master`; an unknown model counts as ASC_MASTER_IN_APP. */
+AscMasterGains asc_master_gains(AscMaster master);
+
+/* What to keep after a move, given what was kept before it; stored at a stop and passed on at a change. */
+AscSavedMaster asc_master_saved(AscMaster master, AscSavedMaster last);
+
+/* The dB of a master position, 0 to 100; 0 gives -inf. */
+double asc_master_position_db(double position);
+
+/* The master position, 0 to 100, that gives min(0, gain_db), for a change away from SYSTEM_VOLUME. */
+double asc_master_for_gain(double gain_db);
+
+/* What to lower the arriving output to before asc_master_settle. Never raises it. */
+AscMasterWrite asc_master_lower(AscMasterArrival from);
+
+/* The second write when the driver rounded the first up: one step down, no lower than the arrival's lowest_db. */
+AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, double step_db, double lowest_db);
+
+/* The offset, the row and the notice. `wrote` says read_back was read after a write. */
+AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
+
+/* The row of a speaker added for the first time, network or local, under gain_db, the others' gain now. */
+double asc_master_first_row(bool network, double gain_db);
+
+/* Whether unmuting may bring back `level`, 0 to 100, reached by the system's volume or, with `muting`,
+   had at a mute press that takes it to 0. The host keeps the last such level of each output and of the master. */
+bool asc_master_unmute_keeps(double level, bool muting);
+
+/* Where unmuting takes a system volume at 0, 0 to 100, from the last levels kept of this output and of
+   the master on any output, each below 0 when none is known. */
+double asc_master_unmute_to(double this_output, double master);
+
 /* ---- When the source app quits ------------------------------------------ */
 
 /*
@@ -1470,9 +1600,20 @@ void asc_preset_member_keeps(const char *const *keys, size_t count, bool *keep);
  * 0...100 (NaN, no volume, stays; infinity becomes NaN), zone volumes as a
  * zone's, the master clamped (100 when it isn't a number), and the ten
  * gains in `gains_db` on the controls' 0.5 dB steps within +-12 dB (S23).
- * A NULL array is skipped. Pure function for the control thread.
+ * A NULL array is skipped, and so is a NULL `master`, for a preset that
+ * stores none. Pure function for the control thread.
  */
 void asc_preset_levels(double *volumes, size_t count, double *zone_volumes, size_t zone_count, double *master, double *gains_db);
+
+/*
+ * The master of a preset under `model`, an ASC_MASTER_ code (S251 to S253):
+ * NaN, none, while the master is the system volume or `master` is NaN, else
+ * `master`. Given the master now, what a save stores and what
+ * asc_preset_matches compares; given a stored one, what a recall sets,
+ * which leaves the master alone at NaN. Pure function for the control
+ * thread.
+ */
+double asc_preset_master(uint32_t model, double master);
 
 /*
  * The plan of a preset recall (S252), a full scene: an ASC_PRESET_RECALL_
@@ -1486,9 +1627,9 @@ uint32_t asc_preset_recall_plan(const AscPresetMember *members, size_t count, co
 
 /*
  * Whether the host plays a preset exactly (S253): `on_now` speakers are on,
- * the reference output included; the gains are ten each. False for a NULL
- * array with a count above 0, or NULL gains. Pure function for the control
- * thread.
+ * the reference output included; the gains are ten each, and a master that
+ * is NaN on either side is not compared. False for a NULL array with a count
+ * above 0, or NULL gains. Pure function for the control thread.
  */
 bool asc_preset_matches(const AscPresetMemberNow *members, size_t count, size_t on_now, const AscPresetZoneNow *zones, size_t zone_count, double stored_master, const double *stored_gains_db, double master, const double *gains_db);
 

@@ -204,8 +204,8 @@ fn played_on(
         .iter()
         .filter(|endpoint| {
             let sounding = |pid: &u32| !endpoint.silent_pids.contains(pid);
-            // When AudioSync's own copy reads the mix's level, the mix is that
-            // copy alone, and another session at that level only records it.
+            // AudioSync's own session reads the mix's level wherever its
+            // process loopback taps, so an app playing alone is skipped too.
             let mix_is_own_copy = endpoint
                 .mix_pids
                 .iter()

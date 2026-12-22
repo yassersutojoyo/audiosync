@@ -56,9 +56,9 @@ const START_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often the timer looks for a gap while no buffer comes.
 const IDLE_INTERVAL: Duration = Duration::from_millis(10);
 
-/// The quantum asked for: PipeWire's default, so other apps' latency stays
-/// as it was.
-const NODE_LATENCY: &str = "1024/48000";
+/// The quantum asked for, PipeWire's default. An output that ran at a longer
+/// one runs at this one while AudioSync captures or plays there.
+pub(super) const NODE_LATENCY: &str = "1024/48000";
 
 /// The node's name, for the logs and for telling AudioSync's own streams
 /// apart from the apps'.
@@ -142,6 +142,8 @@ pub struct MonitorCapture {
     stop: pw::channel::Sender<Message>,
     /// Whether it links apps' streams, so it can move to other apps.
     linked: bool,
+    /// The processes it was last told to leave out.
+    left_out: Vec<u32>,
     setup: CaptureAttempt,
     thread: Option<JoinHandle<()>>,
 }
@@ -168,6 +170,12 @@ impl CaptureHandle for MonitorCapture {
         self.stop.send(Message::Retarget(filter)).is_ok()
     }
 
+    fn leave_out(&mut self, pids: &[u32]) {
+        if self.left_out != pids && self.stop.send(Message::LeaveOut(pids.to_vec())).is_ok() {
+            self.left_out = pids.to_vec();
+        }
+    }
+
     fn holds_all(&self) -> bool {
         !self.status.missing_links.load(Ordering::Acquire)
     }
@@ -190,6 +198,8 @@ pub enum Message {
     Stop,
     /// Link the streams of these apps instead.
     Retarget(Filter),
+    /// Keep the streams of these processes out (S487).
+    LeaveOut(Vec<u32>),
 }
 
 /// The streams a capture of `target` links: every app but `own_pid`'s tree
@@ -383,6 +393,7 @@ pub fn start_setup(
         status,
         stop,
         linked,
+        left_out: Vec::new(),
         setup,
         thread: Some(thread),
     };
@@ -771,6 +782,13 @@ fn serve(
                     linker.borrow_mut().retarget(filter);
                 }
             }
+            Message::LeaveOut(pids) => {
+                if let Some(linker) = &linker {
+                    let mut linker = linker.borrow_mut();
+                    linker.left_out = pids;
+                    linker.dirty = true;
+                }
+            }
         }
     });
     main_loop.run();
@@ -798,6 +816,8 @@ struct Linker {
     core: pw::core::CoreRc,
     stream: StreamRc,
     filter: Filter,
+    /// The processes a call leaves out of the whole system (S487).
+    left_out: Vec<u32>,
     graph: Graph,
     /// The links made, each kept by its proxy.
     links: BTreeMap<graph::Link, MadeLink>,
@@ -848,6 +868,7 @@ struct Following {
     _listener: pw::registry::Listener,
     _core_listener: pw::core::Listener,
     _clients: Rc<RefCell<HashMap<u32, registry::FollowedClient>>>,
+    _nodes: Rc<RefCell<HashMap<u32, registry::FollowedNode>>>,
     /// The `default` metadata, for the output whose monitor it may take.
     _defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>>,
 }
@@ -949,6 +970,7 @@ impl Linker {
             stream: stream.clone(),
             quit: QuitWatch::start(roots_of(&filter), status),
             filter,
+            left_out: Vec::new(),
             graph: Graph::default(),
             links: BTreeMap::new(),
             status: Arc::clone(status),
@@ -956,12 +978,14 @@ impl Linker {
             relink_sync: None,
         }));
         let clients: Rc<RefCell<HashMap<u32, registry::FollowedClient>>> = Rc::default();
+        let nodes: Rc<RefCell<HashMap<u32, registry::FollowedNode>>> = Rc::default();
         let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
         let listener = registry
             .add_listener_local()
             .global({
                 let linker = Rc::clone(&linker);
                 let clients = Rc::clone(&clients);
+                let nodes = Rc::clone(&nodes);
                 let defaults = Rc::clone(&defaults);
                 let bind = registry.clone();
                 move |global| {
@@ -978,6 +1002,22 @@ impl Linker {
                     else {
                         return;
                     };
+                    let class = props.get("media.class");
+                    if kind == graph::Kind::Node
+                        && (class == Some(graph::SINK_CLASS) || class == Some(graph::STREAM_CLASS))
+                    {
+                        let id = global.id;
+                        let linker = Rc::clone(&linker);
+                        let followed = registry::follow_node(&bind, global, move |props| {
+                            if let Ok(mut linker) = linker.try_borrow_mut() {
+                                linker.graph.described(id, props);
+                                linker.relink_soon();
+                            }
+                        });
+                        if let Some(followed) = followed {
+                            nodes.borrow_mut().insert(id, followed);
+                        }
+                    }
                     if let Ok(mut linker) = linker.try_borrow_mut() {
                         linker.graph.add(global.id, kind, registry::owned(props));
                         linker.dirty = true;
@@ -1006,8 +1046,10 @@ impl Linker {
             .global_remove({
                 let linker = Rc::clone(&linker);
                 let clients = Rc::clone(&clients);
+                let nodes = Rc::clone(&nodes);
                 move |id| {
                     clients.borrow_mut().remove(&id);
+                    nodes.borrow_mut().remove(&id);
                     if let Ok(mut linker) = linker.try_borrow_mut() {
                         let link = linker.graph.links.contains_key(&id);
                         linker.graph.remove(id);
@@ -1041,6 +1083,7 @@ impl Linker {
             _listener: listener,
             _core_listener: core_listener,
             _clients: clients,
+            _nodes: nodes,
             _defaults: defaults,
         }
     }
@@ -1077,9 +1120,10 @@ impl Linker {
         let capture = self.stream.node_id();
         let (graph, filter) = (&self.graph, &self.filter);
         let whole_system = matches!(filter, Filter::Except(_));
-        let wanted = graph.capture_links(capture, whole_system, |id| {
+        let mut wanted = graph.capture_links(capture, whole_system, |id| {
             filter.takes(graph.owner_pid(id, processes), processes)
         });
+        graph.leave_out(&mut wanted, &self.left_out, processes);
         let mut missing = false;
         // The new links go out before the old ones go, so a change of route
         // lands in one graph cycle rather than leaving a gap.

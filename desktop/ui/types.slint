@@ -123,7 +123,8 @@ export struct PresetItem {
     current: bool,
     // It was picked last, as the Presets row names it.
     picked: bool,
-    // How many speakers it holds and its master volume, 0 to 100 (S259).
+    // How many speakers it holds and its master volume, 0 to 100 (S259),
+    // or -1 without one.
     speakers: int,
     master: int,
 }
@@ -143,6 +144,10 @@ export struct ZoneChoice {
     id: string,
     name: string,
 }
+
+// Why speakers are silent where the master is the computer's volume: the
+// computer is muted or at 0, or the others wait for the next volume move.
+export enum MasterSilent { none, muted, zero, waiting }
 
 export struct SpeakerItem {
     id: string,
@@ -241,6 +246,11 @@ export struct SpeakerItem {
     // A Google Cast speaker the user added by address: its note says so,
     // and its menu has Remove.
     cast-added-by-address: bool,
+    // What the master does to it, under its volume: silent, so many dB under
+    // its number, or the master is its own volume; empty for nothing to say.
+    master-note: string,
+    // It plays at its number, which the note says in teal.
+    at-its-number: bool,
     // Its menu ends with Hide Speaker: every row but the reference output's.
     hideable: bool,
     // A stereo pair or home theater group: what it is and its members, or
@@ -307,6 +317,9 @@ export struct ZoneItem {
     // Its members playing as part of a stereo pair or home theater.
     in-pair: int,
     volume: float,
+    // What the master does to its speakers that play, as on their rows.
+    master-note: string,
+    at-its-number: bool,
     expanded: bool,
     members: [SpeakerItem],
     targets: [ZoneTarget],
@@ -326,7 +339,7 @@ export struct ZoneItem {
 }
 
 // What a notice is about, for its short name (Strings.notice-title).
-export enum NoticeKind { no-speaker, source-quit, source-switched, switch-failed, source-not-running, source-refused, input-not-connected, input-hands-free, input-disconnected, microphone-blocked, capture-failed, capture-lost, waiting-for-audio, speaker-failed, speaker-lost, speaker-busy, speaker-struggling, pair-first, airplay-retrying, airplay-waiting, airplay-cant-play, airplay-stopped, airplay-ptp-ports-taken, settings-not-saved, pairings-not-saved, settings-kept-aside, settings-from-newer, pairings-kept-aside, no-sound-output, heard-twice, launch-at-login-failed, launch-at-login-not-removed, launch-at-login-off-in-settings, cast-cant-play, cast-sender-stopped, airplay-ahead-of-cast, remote-public-network, groups-became-zones, presets-left-off, presets-nothing-changed, update }
+export enum NoticeKind { no-speaker, source-quit, source-switched, switch-failed, source-not-running, source-refused, input-not-connected, input-hands-free, input-disconnected, microphone-blocked, capture-failed, capture-lost, waiting-for-audio, speaker-failed, speaker-lost, speaker-busy, speaker-struggling, pair-first, airplay-retrying, airplay-waiting, airplay-cant-play, airplay-stopped, airplay-ptp-ports-taken, settings-not-saved, pairings-not-saved, settings-kept-aside, settings-from-newer, pairings-kept-aside, master, no-sound-output, heard-twice, launch-at-login-failed, launch-at-login-not-removed, launch-at-login-off-in-settings, cast-cant-play, cast-sender-stopped, airplay-ahead-of-cast, remote-public-network, groups-became-zones, presets-left-off, presets-nothing-changed, update }
 
 // A button of the updater's notice.
 export enum UpdateButton { download, not-now, skip-this-version, cancel, try-again, open-release-page, restart-now }
