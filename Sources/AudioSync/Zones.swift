@@ -132,6 +132,23 @@ struct SpeakerZone: Codable, Equatable {
         return Set(before.keys).union(after.keys)
             .filter { (before[$0] ?? noZoneVolume) != (after[$0] ?? noZoneVolume) }
     }
+
+    /// The speakers an edit took out of a zone, for none or another one,
+    /// each with the zone it left (S521).
+    static func left(_ old: [SpeakerZone], _ new: [SpeakerZone]) -> [(key: String, zone: SpeakerZone)] {
+        old.flatMap { zone in
+            zone.members.filter { key in new.first { $0.members.contains(key) }?.id != zone.id }
+                .map { (key: $0, zone: zone) }
+        }
+    }
+
+    /// The own volume that plays speaker `key` in no zone as loud as `own`
+    /// does in a zone at `zone` (S521).
+    static func ownHeard(_ key: String, own: Double, zone: Double) -> Double {
+        let level = asc_airplay_device_level(own, zone)
+        // As the Cast model gives it back, so the preset still counts as the one that plays (S253).
+        return SpeakerKey.parseAny(key)?.kind == .cast ? level / 100 * 100 : level
+    }
 }
 
 // Read value by value, so one that can't be read is dropped or falls back on its own (S245, S286).
