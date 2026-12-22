@@ -1941,6 +1941,69 @@ mod tests {
         }
     }
 
+    // covers: S386
+    #[test]
+    fn music_put_behind_by_a_players_first_sound_is_heard_again() {
+        for (joins, held) in [(90_u64, 6_u64), (90, 9), (90, 12), (1, 8), (1, 9), (1, 12)] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, player) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            let mut mixed: Vec<f32> = Vec::new();
+            let comes = 100 + held;
+            for tick in 1..=comes + 130 {
+                let now = tick * 100_000;
+                if tick == joins {
+                    assert!(lanes.adopt(opened(2, &player), now).is_ok());
+                }
+                if tick == 1 {
+                    assert!(lanes.adopt(opened(1, &music), now).is_ok());
+                }
+                // A call opens its stream as the paused player starts: what
+                // the loopbacks heard since wake 100 comes at once, late.
+                if !(101..comes).contains(&tick) {
+                    let first = if tick == comes { 101 } else { tick };
+                    for heard in first..=tick {
+                        let start = (heard - 1) * 100_000;
+                        music.borrow_mut().packets.push((start, 480, 0.5));
+                        if tick >= comes {
+                            player.borrow_mut().packets.push((start, 480, 0.25));
+                        }
+                    }
+                }
+                lanes
+                    .read(
+                        now,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.75).count();
+            assert_eq!(missing, 0, "joined at {joins}, held {held}0 ms");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn a_lane_cut_to_pieces_or_silent_is_let_back_in() {
+        for lead in [2_520, 2_640, 2_760, 2_880, 3_360] {
+            let mut mixer = StreamMixer::new(2);
+            run(&mut mixer, &[(0, 0.25, lead)]);
+            let mut mixed = Vec::new();
+            for round in 0..100 {
+                let more = run(&mut mixer, &[(0, 0.25, 480), (1, 0.5, 480)]);
+                if round >= 50 {
+                    mixed.extend(more);
+                }
+            }
+            let whole = mixed.iter().filter(|&&v| v == 0.75).count();
+            assert_eq!(whole, mixed.len(), "led by {lead} frames");
+        }
+    }
+
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
