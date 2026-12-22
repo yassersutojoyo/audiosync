@@ -1721,6 +1721,52 @@ mod tests {
         assert!(targeted.is_empty());
     }
 
+    // covers: S487, S511
+    #[test]
+    fn a_stream_pointed_at_a_sink_that_left_is_pointed_at_the_next() {
+        let (mut graph, processes) = playing_graph();
+        let node = graph.nodes.get_mut(&22).unwrap();
+        node.props.insert("object.serial".into(), "220".into());
+        let mut targeted = BTreeMap::new();
+        let mut point = |sink| graph.to_target(&mut targeted, &[60], &processes, sink);
+        assert_eq!(point(Some("headset.a2dp")), vec![22]);
+        assert_eq!(point(Some("headset.a2dp")), Vec::<u32>::new());
+        // The headset went hands-free: its stereo sink is gone.
+        assert_eq!(point(Some("headset.sco")), vec![22]);
+        assert_eq!(point(None), vec![22]);
+        assert_eq!(point(None), Vec::<u32>::new());
+    }
+
+    // covers: S511
+    #[test]
+    fn the_sink_for_a_call_is_the_one_pipewire_ranks_first_but_ours() {
+        let mut graph = Graph::default();
+        sink(
+            &mut graph,
+            1,
+            &[("node.name", OWN_SINK), ("priority.session", "3000")],
+        );
+        sink(
+            &mut graph,
+            2,
+            &[("node.name", "speakers"), ("priority.session", "1000")],
+        );
+        sink(
+            &mut graph,
+            3,
+            &[
+                ("node.name", "headset.sco"),
+                ("factory.name", "api.bluez5.sco.sink"),
+                ("priority.session", "2000"),
+            ],
+        );
+        assert_eq!(graph.call_sink().as_deref(), Some("headset.sco"));
+        graph.remove(3);
+        assert_eq!(graph.call_sink().as_deref(), Some("speakers"));
+        graph.remove(2);
+        assert_eq!(graph.call_sink(), None);
+    }
+
     // covers: S382
     #[test]
     fn endpoint_audio_names_the_running_streams_on_each_output() {
