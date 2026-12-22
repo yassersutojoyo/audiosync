@@ -22,7 +22,6 @@ pub use txt::{AirPlayTxt, GroupKeys, RaopTxt, Txt};
 use crate::error::{ErrorKind, UnsupportedReason};
 use crate::metadata::MetadataSupport;
 use crate::sdp::Codec;
-use crate::session::AnnounceEnd;
 
 /// The two service types the sender browses for in `local.` (P7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -955,16 +954,6 @@ const MAX_SERVICES: usize = 256;
 /// cannot grow that record without bound either (P233).
 const MAX_SEEN: usize = 1024;
 
-/// What a speaker's ANNOUNCE answers said about its AirPlay 1 form (P59).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AnnounceForm {
-    /// The plain form was closed without an answer: the encrypted one next.
-    TryEncrypted,
-    /// Settled for the run.
-    Encrypted,
-    Plain,
-}
-
 /// The devices on the network, merged from browse events (P10).
 #[derive(Debug, Default)]
 pub struct Directory {
@@ -973,7 +962,6 @@ pub struct Directory {
     resolved: u64,
     devices: BTreeMap<DeviceKey, Device>,
     pcm_refused: BTreeSet<DeviceKey>,
-    announce_forms: BTreeMap<DeviceKey, AnnounceForm>,
     /// Every device a record was resolved for in this run, and those with a
     /// RAOP record among them (P215).
     seen: BTreeSet<DeviceKey>,
@@ -1092,38 +1080,6 @@ impl Directory {
     /// Whether the device refused a PCM ANNOUNCE before (P74).
     pub fn pcm_refused(&self, key: &DeviceKey) -> bool {
         self.pcm_refused.contains(key)
-    }
-
-    /// Remembers how a session ended whose ANNOUNCE went out: a 200 to a
-    /// plain ANNOUNCE or to an encrypted session's RECORD settles the form,
-    /// and any other end of an encrypted one leads back to the plain (P59).
-    pub fn note_announce(&mut self, key: &DeviceKey, encrypted: bool, end: AnnounceEnd) {
-        let known = self.announce_forms.get(key);
-        let form = match (encrypted, end) {
-            (false, AnnounceEnd::Accepted | AnnounceEnd::Recorded) => AnnounceForm::Plain,
-            (false, AnnounceEnd::Closed) if known.is_none() => AnnounceForm::TryEncrypted,
-            (true, AnnounceEnd::Recorded) => AnnounceForm::Encrypted,
-            (true, _) if known == Some(&AnnounceForm::TryEncrypted) => {
-                self.announce_forms.remove(key);
-                return;
-            }
-            _ => return,
-        };
-        self.announce_forms.insert(key.clone(), form);
-    }
-
-    /// Whether a new AirPlay 1 session with the device uses the encrypted
-    /// form (P59).
-    pub fn encrypted_form(&self, device: &Device) -> bool {
-        let et1 = device
-            .raop_txt
-            .as_ref()
-            .and_then(|txt| txt.encryption.as_ref())
-            .is_some_and(|list| list.contains(&1));
-        et1 && matches!(
-            self.announce_forms.get(&device.key),
-            Some(AnnounceForm::TryEncrypted | AnnounceForm::Encrypted)
-        )
     }
 
     /// The codec for a new session with the device (P74), given whether the

@@ -63,7 +63,7 @@ extension AppDelegate {
         }
         nativeAirPlay = native   // reconciles meanwhile don't start a second one
         sendPlayback()
-        native.setZones(nativeZoneVolumes(zones))
+        native.setZones(nativeZoneVolumes())
         let airPlay2On = AppSettings.airPlay2On(environment: ProcessInfo.processInfo.environment)
         // Under the AirPlay 2 flag the path is on and preferred (S312).
         let airPlay2Line = asc_airplay2_auto()
@@ -236,7 +236,7 @@ extension AppDelegate {
         case .paired(let id):
             everyTimeGuard.paired(id)
             clearNotices([SpeakerKey.make(id: id, airplay: true)])
-            joinAfterPrompt()   // with its new credentials
+            syncNativeSpeakers()   // it joins with its new credentials
             pushModel()
         case .waiting(let id, let reason):
             if let reason {
@@ -302,7 +302,6 @@ extension AppDelegate {
             guard let receiver = NativeAirPlayID.receiver(id) else { continue }
             endNativeAttempt(id)   // an attempt still under way ends first
             if let outcome = native.model.turnedOnByUser(receiver) { nativeOutcome(outcome) }
-            for member in native.model.pairResetMembers(of: receiver) { startNativePairing(member) }
         }
         closeWithdrawnPrompt()
     }
@@ -410,7 +409,7 @@ extension AppDelegate {
                 // A session it turned down starts again, now with the password.
                 let restarts = target ?? receiver
                 if native.model.states[restarts] != nil { native.remove(restarts) }
-                joinAfterPrompt()
+                syncNativeSpeakers()
             }
         case .askAgain:
             break   // queued again: the next prompt is this one
@@ -495,6 +494,7 @@ extension AppDelegate {
             DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) stays off, it asks for a code every time")
         }
         airplayOrder = rows
+        metSpeakers.listed(rows.map { SpeakerKey.make(id: $0, airplay: true) })
         nativeAirPlay?.model.appearanceSeen(adoption.asking.map(\.id))
         updatePtpPortNotice { $0.listed(rows) }
         airplayEmptySince = rows.isEmpty ? (airplayEmptySince ?? Date()) : nil
@@ -535,7 +535,12 @@ extension AppDelegate {
         }
         let released = Set(plan.release.map(NativeAirPlayID.app))
         airplayOrder.removeAll { released.contains($0) }   // their target's row stands for them now
-        removeNativeSpeakers(plan.remove)
+        for id in plan.remove {
+            // Its wait for the slot, or its reconnecting, ends.
+            if native.model.clearsNoticeOnRemoval(id) { clearNotices([SpeakerKey.make(id: NativeAirPlayID.app(id), airplay: true)]) }
+            native.remove(id)
+            DebugTrace.log("[AudioSync] native AirPlay: removed \(nativeLabel(id))")
+        }
         // The plan's own streaming input: stopEngine stops the engine before it syncs.
         let appeared = plan.changesRows ? adoptNativeRows(native.model, stopped: !engine.isRunning) : nil
         giveFirstRows(plan.add.map(NativeAirPlayID.app), airplay: true)
@@ -552,17 +557,6 @@ extension AppDelegate {
         }
         turnOffAppearedAsking(appeared?.asking ?? [])
         autoConnect((appeared?.joinable ?? []).map { SpeakerKey.make(id: $0, airplay: true) })
-    }
-
-    /// Takes receivers `ids` out of the sender.
-    func removeNativeSpeakers(_ ids: [String]) {
-        guard let native = nativeAirPlay else { return }
-        for id in ids {
-            // Its wait for the slot, or its reconnecting, ends.
-            if native.model.clearsNoticeOnRemoval(id) { clearNotices([SpeakerKey.make(id: NativeAirPlayID.app(id), airplay: true)]) }
-            native.remove(id)
-            DebugTrace.log("[AudioSync] native AirPlay: removed \(nativeLabel(id))")
-        }
     }
 
     /// The user's click on a native speaker: it is switched, and the
@@ -671,6 +665,17 @@ extension AppDelegate {
                 guard let self, self.airPlayVolumeLog.isLast(id, n) else { return }
                 DebugTrace.log("[AudioSync] volume of \(id) set to \(String(format: "%.2f", volume))")
             }
+        }
+        pushModel()
+    }
+
+    /// A preset gave AirPlay speaker `id` its own volume back: it plays at
+    /// min(100, s × k) and its row shows that (S290).
+    func setNativeAirPlayOwnVolume(_ id: String, _ own: Double) {
+        airplayVolume[id] = own
+        airplayHeldLevel[id] = nil
+        if let receiver = NativeAirPlayID.receiver(id), calibrateAllRun?.silences(airPlay: id) != true {
+            nativeAirPlay?.setVolume(receiver, volume: own)
         }
         pushModel()
     }
@@ -786,10 +791,4 @@ extension AppDelegate {
     private func nativeLabel(_ receiver: String) -> String {
         nativeAirPlay?.model.names[receiver].map { "\($0) (\(receiver))" } ?? receiver
     }
-}
-
-extension AppDelegate: PromptJoinHost {
-    var isStreaming: Bool { engine.isRunning }
-    func startStreaming() { startEngine(origin: .user) }
-    func syncSpeakers() { syncNativeSpeakers() }
 }

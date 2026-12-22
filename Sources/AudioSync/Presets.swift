@@ -49,8 +49,7 @@ struct SpeakerPreset: Codable, Equatable {
     var name: String
     var members: [Member]
     var zones: [ZoneVolume]
-    /// nil when it was saved while the master was the system volume. A folded preset keeps the one it had,
-    /// since older versions read nil as 100; `heldAt` counts here (S516).
+    /// nil when it was saved while the master was the system volume.
     var master: Double?
     var gains: [Double]     // dB, band 0 (32 Hz) to band 9 (16 kHz)
 
@@ -109,136 +108,6 @@ struct SpeakerPreset: Codable, Equatable {
             out.members.removeAll { $0.key == from }
         } else {
             out.members = members.map { $0.key == from ? Member(key: to, volume: $0.volume) : $0 }
-        }
-        return out
-    }
-
-    /// Speaker `key` left zone `from` for zone `to`, nil for none: at the zone
-    /// volumes stored here its own volume changes as the live one does, so a
-    /// recall plays it as loud as before or quieter (S518).
-    func changingZone(_ key: String, from: String?, to: String?) -> SpeakerPreset {
-        let left = zones.first { $0.id == from }?.volume
-        let joined = zones.first { $0.id == to }?.volume
-        guard left != nil || joined != nil else { return self }
-        var out = self
-        for index in out.members.indices where out.members[index].key == key {
-            out.members[index].volume = out.members[index].volume.map { own in
-                let heard = asc_airplay_device_level(own, left ?? SpeakerZone.noZoneVolume)
-                return SpeakerZone.own(key, heard: heard, joining: joined ?? SpeakerZone.noZoneVolume)
-            }
-        }
-        return out
-    }
-
-    /// `presets` after an edit of the zones `old` to `new`: each speaker that
-    /// left or joined one keeps its level, and a zone deleted leaves them (S518).
-    static func following(_ old: [SpeakerZone], to new: [SpeakerZone], in presets: [SpeakerPreset]) -> [SpeakerPreset] {
-        let moved = SpeakerZone.moved(old, new)
-        let deleted = Set(old.map(\.id)).subtracting(new.map(\.id))
-        return presets.map { preset in
-            var out = preset
-            for (key, from, to) in moved { out = out.changingZone(key, from: from?.id, to: to?.id) }
-            out.zones.removeAll { deleted.contains($0.id) }
-            return out
-        }
-    }
-
-    /// At load, the stored zones that aren't in `now`, the deleted ones, leave
-    /// the preset (S518). It doesn't say who was in them, so their lowest volume
-    /// goes into every member no other stored zone holds. An own volume above
-    /// 100 was set in a zone that played, maybe one that stays and was left
-    /// before S518: it is read at the lowest such zone, unless only it can be
-    /// from a deleted one.
-    func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
-        let marks: Set = [ASC_PRESET_FOLDED_ZONE, ASC_PRESET_SYSTEM_VOLUME_ZONE]   // no zones, so they stay (S516)
-        let ids = marks.union(now.map(\.id))
-        let stored = Set(zones.map(\.id))
-        let gone = zones.filter { !ids.contains($0.id) }.map(\.volume).min()
-        let volumes = zones.filter { !marks.contains($0.id) }.map(\.volume)
-        let lowest = volumes.filter { $0 > 0 }.min() ?? volumes.min()
-        let held = Set(now.filter { stored.contains($0.id) }.flatMap(\.members))
-        let alone = members.filter { !held.contains($0.key) }.count == 1
-        var out = self
-        for (index, member) in members.enumerated() where !held.contains(member.key) {
-            guard let own = member.volume else { continue }
-            // Half a point for rounding: no row went above 100 in its zone.
-            let fitsGone = gone.map { own * $0 / 100 < 100.5 } ?? false
-            guard let zone = own <= 100 || (alone && fitsGone) ? gone : lowest else { continue }
-            let heard = asc_airplay_device_level(own, zone)
-            out.members[index].volume = SpeakerZone.own(member.key, heard: heard, joining: SpeakerZone.noZoneVolume)
-        }
-        out.zones.removeAll { !ids.contains($0.id) }
-        return out
-    }
-}
-
-extension SpeakerPreset {
-    /// The master position its rows go with: its own, or since a fold the one they were folded for; nil for
-    /// one saved on the system volume (S516).
-    var heldAt: Double? {
-        guard let master, !isOnSystemVolume else { return nil }
-        return zones.first { $0.id == ASC_PRESET_FOLDED_ZONE }?.volume ?? master
-    }
-
-    /// Whether it was folded or saved since the update (S516).
-    var isFolded: Bool { isOnSystemVolume || zones.contains { $0.id == ASC_PRESET_FOLDED_ZONE } }
-
-    private var isOnSystemVolume: Bool { zones.contains { $0.id == ASC_PRESET_SYSTEM_VOLUME_ZONE } }
-
-    /// The master older versions recall, which read none as 100, for one saved on the system volume (S516).
-    fileprivate mutating func markOnSystemVolume(_ master: Double) {
-        self.master = master
-        zones.append(ZoneVolume(id: ASC_PRESET_SYSTEM_VOLUME_ZONE, volume: master))
-    }
-
-    fileprivate mutating func markHeld(at master: Double) {
-        zones.removeAll { $0.id == ASC_PRESET_FOLDED_ZONE }
-        zones.append(ZoneVolume(id: ASC_PRESET_FOLDED_ZONE, volume: master))
-    }
-
-    /// This preset with the master it keeps from before the system volume was the master taken into its rows,
-    /// for others at `oldMaster` (S516). `output`: the default output's key once S502 folded it; no master is
-    /// left on it, so its row gives up the whole. `current`: the zones now, which say whose volume in the
-    /// preset a member had.
-    func foldingMaster(at oldMaster: Double, output: String? = nil, zones current: [SpeakerZone]) -> SpeakerPreset {
-        guard let savedAt = heldAt else { return self }
-        let oldMaster = oldMaster > 0 ? oldMaster : 100
-        var out = self
-        out.members = members.map { member in
-            let zone = current.first { $0.members.contains(member.key) }?.id
-            let zoneVolume = zones.first { $0.id == zone }?.volume ?? SpeakerZone.defaultVolume
-            let isNetwork = SpeakerKey.parseAny(member.key)?.kind != .local
-            return Member(key: member.key, volume: member.volume.map {
-                asc_preset_folded_row(isNetwork, $0, zoneVolume, savedAt, member.key == output ? 100 : oldMaster)
-            })
-        }
-        out.markHeld(at: max(savedAt, oldMaster))
-        return out
-    }
-}
-
-/// The rows the presets hold of the default output, as its fold (S502) moves them (S516).
-struct PresetFolds {
-    /// Before and after the fold, by speaker key and preset ID.
-    private var rows: [String: [String: (before: Double, after: Double)]] = [:]
-
-    /// `presets` with `key`'s rows through `fold`. An output that shows the fold only later is settled
-    /// again: from the rows before it, and through `moved` for one set since. `own`: the output's row now.
-    mutating func folded(_ presets: [SpeakerPreset], _ key: String, own: Double?, _ fold: (Double) -> Double,
-                         _ moved: (Double) -> Double) -> [SpeakerPreset] {
-        let earlier = rows[key]
-        rows[key] = earlier ?? [:]
-        var out = presets
-        for preset in out.indices {
-            guard let member = out[preset].members.firstIndex(where: { $0.key == key }),
-                  let row = out[preset].members[member].volume else { continue }
-            let last = earlier?[out[preset].id]
-            let wasSet = earlier != nil && last?.after != row
-            let before = last?.before ?? row
-            var after = wasSet ? moved(row) : fold(before)
-            if let own, abs(after - own) < 1e-9 { after = own }   // it goes on matching the output's (S253)
-            rows[key]?[out[preset].id] = wasSet ? nil : (before: before, after: after)
-            out[preset].members[member].volume = after
         }
         return out
     }
@@ -363,8 +232,6 @@ struct PresetScene {
     var gains: [Double]
     /// What the master is now, an ASC_MASTER_ code.
     var masterModel = UInt32(ASC_MASTER_IN_APP)
-    /// What an older version may play at (`SystemMaster.forOlderVersions`).
-    var masterForOlder: Double?
 
     /// A preset of what plays now, with the volume of each zone a speaker
     /// on is in; nil while no speaker is on.
@@ -377,16 +244,10 @@ struct PresetScene {
                 zoneVolumes.append(SpeakerPreset.ZoneVolume(id: zone.id, volume: zone.volume))
             }
         }
-        var preset = SpeakerPreset(id: id, name: name,
-                                   members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
-                                   zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
-                                   gains: gains)
-        if let master = preset.master {
-            preset.markHeld(at: master)
-        } else if let masterForOlder {
-            preset.markOnSystemVolume(masterForOlder)
-        }
-        return preset.sanitized()
+        return SpeakerPreset(id: id, name: name,
+                             members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
+                             zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
+                             gains: gains).sanitized()
     }
 }
 
@@ -408,7 +269,7 @@ extension PresetCore {
                 preset.gains.withUnsafeBufferPointer { stored in
                     scene.gains.withUnsafeBufferPointer { gains in
                         asc_preset_matches(members.baseAddress, members.count, scene.on.count,
-                                           zones.baseAddress, zones.count, preset.heldAt ?? .nan, stored.baseAddress,
+                                           zones.baseAddress, zones.count, preset.master ?? .nan, stored.baseAddress,
                                            asc_preset_master(scene.masterModel, scene.master),
                                            gains.baseAddress)
                     }
@@ -428,7 +289,7 @@ extension PresetCore {
         let inUse = PresetInUse.resolve(chosen: chosen, presets: presets, scene: scene)
         return presets.map {
             PresetRow(id: $0.id, name: $0.name, current: inUse == .exact($0.id), picked: $0.id == picked,
-                      speakers: $0.members.count, master: $0.heldAt == nil ? nil : $0.master)
+                      speakers: $0.members.count, master: $0.master)
         }
     }
 }

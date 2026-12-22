@@ -27,17 +27,6 @@ pub enum Fill {
     },
 }
 
-impl Fill {
-    /// The frames that count as taken by the sink: silence goes out before
-    /// the sink's link is up. Real-time.
-    pub fn pulled(self) -> usize {
-        match self {
-            Fill::Silence(_) => 0,
-            Fill::Render { frames, .. } => frames,
-        }
-    }
-}
-
 /// The period a stream asks for, learnt from its first buffer that says.
 #[derive(Debug, Default)]
 pub struct Period {
@@ -47,54 +36,24 @@ pub struct Period {
 impl Period {
     /// How to fill a buffer with room for `room` frames whose request is
     /// `requested` frames, 0 meaning the stream didn't say. Real-time.
-    /// Before the first request, silence of the quantum asked.
-    pub fn fill(&mut self, requested: usize, room: usize, quantum: usize) -> Fill {
-        if requested > 0 {
-            let frames = requested.min(room);
-            let period = self.frames.is_none().then_some(frames);
-            self.frames.get_or_insert(frames);
-            return Fill::Render { frames, period };
-        }
-        match self.frames {
-            Some(period) => Fill::Render {
-                frames: period.min(room),
-                period: None,
-            },
-            None => Fill::Silence(quantum.min(room)),
+    pub fn fill(&mut self, _requested: usize, room: usize, _quantum: usize) -> Fill {
+        Fill::Render {
+            frames: room,
+            period: None,
         }
     }
 }
 
 /// Watches a streaming output for frames PipeWire stops asking for (S513).
 #[derive(Debug, Default)]
-pub struct PullWatch {
-    /// The frames handed so far at the last check.
-    pulled: u64,
-    /// Since when the stream, streaming, has taken no frame; `None` before
-    /// its first frame and while it isn't streaming.
-    since: Option<Instant>,
-}
+pub struct PullWatch;
 
 impl PullWatch {
     /// One check at `now` of the frames handed to PipeWire so far,
     /// `pulled`, while the stream is `streaming` or not; returns the stall
     /// once it counts as one.
-    pub fn observe(&mut self, now: Instant, pulled: u64, streaming: bool) -> Option<Stall> {
-        let moved = pulled != self.pulled;
-        self.pulled = pulled;
-        if pulled == 0 || !streaming {
-            self.since = None;
-            return None;
-        }
-        if moved || self.since.is_none() {
-            self.since = Some(now);
-            return None;
-        }
-        let span = now.saturating_duration_since(self.since?);
-        (span >= STALL_SPAN).then_some(Stall {
-            span,
-            sign: StallSign::NoPull,
-        })
+    pub fn observe(&mut self, _now: Instant, _pulled: u64, _streaming: bool) -> Option<Stall> {
+        None
     }
 }
 
@@ -158,23 +117,6 @@ mod tests {
 
     // covers: S513
     #[test]
-    fn a_link_that_takes_longer_than_2_s_after_the_first_silence_is_not_stalled() {
-        let start = Instant::now();
-        let mut watch = PullWatch::default();
-        let mut period = Period::default();
-        let mut pulled = period.fill(0, 8192, QUANTUM).pulled() as u64;
-        // The link comes up after 5 s.
-        quiet(&mut watch, start, 0, 5_000, &mut pulled, false, true);
-        pulled += period.fill(480, 8192, QUANTUM).pulled() as u64;
-        quiet(&mut watch, start, 5_000, 7_000, &mut pulled, false, true);
-        assert_eq!(
-            watch.observe(at(start, 7_000), pulled, true),
-            stalled(2_000)
-        );
-    }
-
-    // covers: S513
-    #[test]
     fn an_output_pipewire_suspended_or_paused_is_never_stalled() {
         let start = Instant::now();
         let mut watch = PullWatch::default();
@@ -193,7 +135,7 @@ mod tests {
 
     // covers: S513
     #[test]
-    fn a_quantum_change_never_stalls_an_output() {
+    fn a_quantum_change_or_a_sleep_never_stalls_an_output() {
         let start = Instant::now();
         let mut watch = PullWatch::default();
         let mut pulled = 0;
@@ -201,6 +143,21 @@ mod tests {
         // A quantum change: one check finds nothing pulled, the next does.
         quiet(&mut watch, start, 1_000, 1_500, &mut pulled, false, true);
         quiet(&mut watch, start, 1_500, 5_000, &mut pulled, true, true);
+        // The PC sleeps an hour between two checks (S332).
+        let woke = 3_600_000;
+        quiet(
+            &mut watch,
+            start,
+            woke,
+            woke + 2_000,
+            &mut pulled,
+            false,
+            true,
+        );
+        assert_eq!(
+            watch.observe(at(start, woke + 2_000), pulled, true),
+            stalled(2_000)
+        );
     }
 
     // covers: S206

@@ -17,9 +17,9 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, when a Google Cast device plays more than 1.5 seconds later than it normally does, AudioSync loads the stream on it again, which takes a short gap and starts from the newest sound. If the device keeps falling behind, AudioSync waits longer before each new try, up to 30 minutes.
 - On the Mac, Windows and Linux, when your computer's own network drops, AudioSync waits at most 5 seconds between tries to reach an AirPlay or Google Cast speaker, instead of up to 30. On the Mac and Windows, a Cast speaker you switch on during the drop is no longer switched off as not responding.
 - On Windows and Linux, the arrow keys and the Web Remote move a Google Cast speaker's volume by 5 when the device names no step of its own, as on the Mac.
-- On the Mac, Windows and Linux, Master is now your computer's own volume, so the slider in AudioSync, the volume keys and the system's own slider all move the same thing and every speaker follows. After the update the computer's volume may read a lower number once, and nothing plays louder than it did before. On an output without its own volume, such as some HDMI displays, Master stays AudioSync's own.
+- On the Mac, Windows and Linux, Master is now your computer's own volume, so the slider in AudioSync, the volume keys and the system's own slider all move the same thing and every speaker follows. After the update the computer's volume may read a lower number once, and everything sounds the same as before. On an output without its own volume, such as some HDMI displays, Master stays AudioSync's own.
 - On the Mac, Windows and Linux, muting the computer or turning its volume down to 0 silences every speaker, and a line under Master says why.
-- On the Mac, Windows and Linux, a preset no longer brings back an overall loudness while Master is the computer's volume. It still sets each speaker's own volume. A preset you saved before the update never plays louder than you saved it, but some play quieter.
+- On the Mac, Windows and Linux, a preset no longer brings back an overall loudness while Master is the computer's volume. It still sets each speaker's own volume.
 - On Windows, the Volume Keys Control AudioSync switch is gone from Settings, since the volume keys move the computer's volume, which is Master now.
 - On the Mac, the volume keys need Accessibility access only for an output without its own volume. Settings and Setup say so.
 - On the Mac, Windows and Linux, each speaker row shows its status as a short word, like Waiting, Needs password or In use, and an info button next to it opens a popover with the rest.
@@ -29,17 +29,14 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Fixed
 
-- On the Mac, Windows and Linux, when you turn the first speaker on while AudioSync streams, the computer's own output keeps playing until you hear that speaker. Turn the computer down meanwhile, and the speaker comes in that much quieter too. On the Mac, streaming with every speaker off no longer silences the computer either.
-- On the Mac, Windows and Linux, the computer plays on by itself as soon as no speaker that's on can be heard, because the only one is unplugged, used by another app or reconnecting, until one plays again.
 - On Linux, when a call starts while the whole system streams, the music keeps playing on every speaker; it used to drop out for a moment as the call moved to your own output, mostly with a noise filter on the microphone.
 - On Linux, when your default output is an equalizer such as EasyEffects, streaming the whole system no longer plays every sound a second time, quieter, on the other speakers, and a call left out of the stream stays out.
 - On Windows, an equalizer app that records your default output, such as one on a virtual cable, and plays it on to your speakers no longer makes every sound play twice on your other speakers while the whole system streams.
 - On Windows, a call no longer plays on your other speakers while the whole system streams and AudioSync can't move the default output to a silent one.
-- On Windows, when a call's sound starts while the whole system streams, the music on your other speakers no longer breaks into pieces or goes silent until the call ends.
 - On Windows and Linux, a long name that scrolls now rests two seconds and starts from its beginning after a slow launch too.
 - On the Mac, when the default output has more than two channels, such as a Studio Display, your speakers play as loud as they do with a stereo output; macOS hands AudioSync that sound much quieter, and AudioSync now makes up for it. A Multi-Output Device doesn't get this yet.
-- On Windows, when the default output is set to more than two channels, such as 5.1 or 7.1, your speakers play as loud as they do with a stereo output, because AudioSync now captures every channel and mixes them to stereo itself. That also holds when you change the output's speaker setup or switch to another output while music plays, with All System Audio and with one or several apps.
-- On the Mac, Windows and Linux, several loud apps at once no longer distort. On Windows and Linux the same goes for loud surround sound.
+- On Windows, when the default output is set to more than two channels, such as 5.1 or 7.1, your speakers play as loud as they do with a stereo output, because AudioSync now captures every channel and mixes them to stereo itself. That also holds when you change the output's speaker setup while music plays, with All System Audio and with one or several apps.
+- On Windows and Linux, loud surround sound, or several loud apps at once, no longer distorts when AudioSync mixes it to stereo.
 - On the Mac, Windows and Linux, a Master you muted before quitting goes back to its earlier level when you unmute it after a restart, and a second press on mute brings back the exact level, also one below 5.
 - On the Mac, Windows and Linux, when you stop streaming or quit, each local output gets its own volume back before the original sound returns, so an output you turned up while streaming no longer plays loud for a moment. The computer's default output keeps the level you set, since that is Master.
 - On the Mac, AirPods and other outputs that disconnect while they play, or are away when you quit, get back the macOS volume they had before AudioSync used them, unless they were the Mac's default output, whose volume is Master.
@@ -58,43 +55,6 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, a trackpad tap on the menu bar icon opens the closed panel on the first tap instead of being ignored.
 - On Windows and Linux, the Presets and Equalizer rows stay tall enough for their second line when the left column scrolls, so the curve or preset name no longer runs into the next row, and the dot under Shuffle and Repeat slides with its icon on hover, as on the Mac.
 - On the Mac, Windows and Linux, when another device takes over an AirPlay speaker, AudioSync lets it keep the speaker whichever of the speaker's connections closes first, instead of sometimes taking it back after a second.
-- On the Mac, Windows and Linux, when you start streaming with a zone or a preset, an AirPlay speaker another device had taken over joins right away. It used to wait for a few seconds of new sound, or for you to switch it off and on.
-- On the Mac, Windows and Linux, when one speaker of an AirPlay stereo pair or home theater group closes its connection without saying why, the others keep playing while AudioSync reconnects that one. Before, it started the whole group again.
-- On the Mac, Windows and Linux, when another device takes over one speaker of a stereo pair or home theater group, AudioSync lets the whole group go instead of asking for that speaker over and over. A change inside the group no longer counts as another device either.
-- On the Mac, Windows and Linux, a home theater group you switch on while a stereo pair with the same speakers is still on plays once that pair goes off, instead of staying silent.
-- On the Mac, Windows and Linux, an AirPlay speaker that closes its connection while it pairs, or that turns down AirPlay 1 and wants AirPlay 2, is tried again instead of being switched off.
-- On the Mac, Windows and Linux, an older AirPlay speaker that hangs up when AudioSync asks it to play gets a second try in the encrypted form of AirPlay 1, if it lists that form. This may help; nobody has confirmed it on a real speaker yet. One that restarts after hanging up is tried within 5 seconds of being back, not up to 30, and the debug log now says at which request such a speaker stopped.
-- On Windows and Linux, AirPlay speakers that were on when you quit AudioSync come on again the next time it starts, and they keep their volume when AirPlay itself starts late, instead of coming on at 60.
-- On Windows and Linux, Resume Playback After Sleep waits for an AirPlay speaker that isn't back on the network yet, instead of starting the music without it.
-- On Windows and Linux, a speaker that was reset but kept its password pairs again with the password you typed since you opened AudioSync, instead of saying it was wrong. On the Mac, Windows and Linux the same goes for a speaker in a stereo pair, and switching the pair on again brings both back.
-- On Windows and Linux, AudioSync no longer asks for a password or PIN the speaker's owner removed, Forget Pairing closes an open password prompt, and a wrong password from a pairing you cancelled isn't sent again.
-- On Windows and Linux, an AirPlay speaker that asks for a pairing only once AudioSync connects can be paired, as on the Mac, instead of going off because AudioSync can't pair with it.
-- On the Mac, Windows and Linux, a speaker that leaves the network while you type its password goes off with a notice, instead of staying on without a sound.
-- On the Mac, Windows and Linux, a stereo pair with a speaker that turned its pairing down stays off for your phone and for auto-connect until you turn it on at the computer, instead of playing on the other speaker for a moment.
-- On the Mac, Windows and Linux, a pairing you forgot no longer comes back when the speaker answers just after.
-- On the Mac, typing a speaker's password or PIN after streaming stopped starts it again, as on Windows and Linux.
-- On the Mac, Windows and Linux, a speaker keeps the level you hear when you take it out of its zone or delete the zone. It used to jump to its own volume, which could be much louder. A speaker you add to a zone keeps its level too, or plays quieter when the zone is turned down too far, so the number on its row can change.
-- On the Mac, Windows and Linux, a preset gives a speaker that is playing its new level in one step, and switches off the speakers it leaves out first.
-- On the Mac, Windows and Linux, a virtual output that only a preset uses stays in the speaker list after a restart, so the preset can switch it on.
-- On the Mac, a speaker that isn't found right now keeps its name and icon when you move it to another zone or make a new one with it. On Windows and Linux, New Zone from Active Speakers lists the speakers in the window's order, as on the Mac.
-- On the Mac, Windows and Linux, a Google Cast speaker that was on when you quit no longer turns itself on later after you removed it while it was offline. On the Mac the same goes for one you hid.
-- On the Mac, Windows and Linux, a Google Cast speaker that restarts while it plays comes back by itself, muted if it was muted and no louder than before. It used to come back at the volume it started up with, or to go off when it took too long to answer.
-- On the Mac, Windows and Linux, when a Google Cast speaker's connection drops, a mute you press just then isn't lost, and a volume someone turned down on the speaker itself meanwhile stays down.
-- On the Mac, Windows and Linux, when a Google Cast speaker's connection comes back, AudioSync leaves a film or song alone that another app started on it meanwhile. It used to play over it when that app used the same Google player on the speaker.
-- On the Mac, Windows and Linux, a Google Cast group you added by address shows which speakers are in it once it plays, and AudioSync still finds it after it moves to another speaker's address. On Windows and Linux, the notice that a group went off names the group instead of showing a long code.
-- On Linux, streaming goes on after PipeWire restarts, with your computer's outputs still switched on.
-- On Linux, a Bluetooth headset that switches to hands-free for a call stays in the stream. It used to drop out, and the other speakers were lined up again 10 seconds later and once more when it came back.
-- On Linux, an output PipeWire stops asking for sound is opened again after 2 seconds, instead of staying silent.
-- On Linux, if you never picked a default output, headphones you plug in after AudioSync quit become the default again.
-- On Windows and Linux, streaming goes on when the input you stream is unplugged again within 5 seconds of coming back.
-- On Windows, an output that can't be opened after another app had it gets its notice again, instead of staying silent without one. On the Mac, so does an output that leaves the list right after it couldn't be opened, and the notice that another app is using an output goes away once streaming starts over.
-- On Windows and Linux, after a crash AudioSync puts your default output back also when another program was using the settings file at that moment. On Windows, the app you were streaming gets its output back too.
-- On the Mac, Calibrate waits until the last test sound has played out on every speaker, also one with a long delay and headphones that sit out, before it goes on or gives you the music back.
-- On Windows and Linux, Calibrate All waits long enough for a Google Cast speaker at its longest delay and ends as soon as you switch another speaker on, also while that one still connects. Calibrate Zone first shows which speakers sit out, as on the Mac.
-- On the Mac, Windows and Linux, pressing Enter on the Web Remote's port without changing it no longer disconnects your phones and changes the code.
-- On Linux, the Web Remote shows your Wi-Fi or Ethernet address also while a VPN is on, and follows a new computer name right away.
-- On the Mac, a phone can no longer switch on a stereo pair or home theater group when none of its speakers can play, and the Web Remote no longer counts a phone whose pairing ran out after a year.
-- On the Mac, Windows and Linux, the notice that a source couldn't start goes away once you pick another source, and so does the warning that a Google Cast speaker didn't prove it's genuine once a zone or a preset switches it off. On Windows and Linux, the notice that a Cast speaker you added by address isn't responding goes away once it plays.
 - On Windows, AudioSync picks VB-CABLE's two-channel speakers output as the silent output, never its 16-channel one, which played nothing.
 - On Linux, switching streaming on and off no longer leaves some music players silent or makes them crash, as happened with PipeWire 1.0.5 on Ubuntu 24.04.
 - On Windows, when the app that started AudioSync plays on an output other than the default one, AudioSync no longer captures its own sound along with that app, which could make the speakers too loud.
@@ -105,16 +65,6 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, when you switch the source from one app to another, the first app plays on your PC again instead of staying silent until you stop streaming.
 - On Windows, an app AudioSync moved gets its own output back even when another program with the same file name is running.
 - On Windows, when you close the app you were streaming and then quit AudioSync, the app plays where you had set it the next time you open it, also after a restart, instead of staying silent until AudioSync runs again. It can stay silent for a moment first, and for up to about 3 seconds if Windows doesn't report that it started playing.
-- On Linux, when AudioSync can't start because the system is too old, OpenSSL 3 is missing or PipeWire isn't running, a desktop notification says so, also when you open it from the app menu. The install script looks for an old system, missing libraries and missing FUSE, which an AppImage needs to open, before it installs anything.
-- On Linux, the `.deb` and `.rpm` now bring the X11 libraries AudioSync needs, so it also opens on a system that didn't have them yet.
-- On Linux, removing the `.deb` or `.rpm` while AudioSync streams asks it to quit first, so every output gets its own volume back.
-- On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back, and a window you closed to the tray stays closed after a screen lock.
-- On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
-- On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
-- On Windows, when AudioSync is installed for everyone on the PC, Install Update asks for an administrator once and installs the new version, instead of only offering the release page. Versions 0.9.3 and 0.9.4 can't do that yet, so install this one from the release page by hand.
-- On Windows, uninstalling AudioSync while it streams asks it to quit first, so every output gets its own volume back, also an output other than the default one and also when someone else's administrator password starts the uninstall. A folder name with a curly apostrophe no longer keeps the uninstaller from stopping the running copy. If the installer of 0.9.4 or older set up your AudioSync, run the new installer once to get this, since Install Update leaves the old uninstaller in place.
-- On Windows, uninstalling AudioSync takes its Launch at Sign-In entry along, and no longer waits up to 10 minutes when a VB-CABLE install ended early.
-- On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
 
 ### Security
 

@@ -55,7 +55,6 @@ fn update(master: f64, found_db: f64, row: Option<f64>) -> Arrival {
         lowest_db: FLOOR,
         folded: false,
         row,
-        fell_db: 0.0,
     }
 }
 
@@ -121,28 +120,6 @@ fn the_first_start_after_the_update_keeps_every_level() {
         let ten_up = others_db(system(got + 10.0, settled.offset));
         assert!(near(ten_up, (old + 10.0).min(0.0), 1e-9));
     }
-}
-
-// covers: S502
-#[test]
-fn turning_the_output_down_while_the_fold_waits_lowers_the_others_and_not_the_fold() {
-    let (began, old, row) = (at(-9.0), position_db(80.0), Some(60.0));
-    for (now, fell) in [(-42.0, -33.0), (-9.0, 0.0), (-3.0, 0.0)] {
-        assert_eq!(turned_down(began, at(now)), fell);
-        for from in [update(80.0, now, row), change(old, now, row)] {
-            let arrival = Arrival {
-                fell_db: fell,
-                ..from
-            };
-            let (level, settled) = fold(arrival);
-            assert_eq!(level, fold(from).0);
-            let others = others_db(system(level, settled.offset));
-            assert!(near(others, old + fell, 1e-9));
-            assert!(near(settled.saved.gain_db, old + fell, 1e-9));
-        }
-    }
-    assert_eq!(turned_down(ZERO, at(-42.0)), 0.0);
-    assert_eq!(turned_down(began, ZERO), 0.0);
 }
 
 // covers: S502
@@ -290,7 +267,6 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         .settle(Some(at(found)))
         .unwrap();
     for settled in [met, refused] {
-        assert_eq!(settled.row, Some(100.0));
         let held = Master {
             held: settled.held,
             ..system(found, settled.offset)
@@ -836,169 +812,4 @@ fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() 
         None,
         "AudioSync's own write 0.32 s ago is copied back to the speaker as the user's"
     );
-}
-
-// covers: S516
-#[test]
-fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
-    let arrival = update(50.0, -10.0, Some(60.0));
-    let read_back = at(driver_rounds(target(arrival)));
-    for row in [0.0, 5.0, 30.0, 45.0, 60.0] {
-        let before = -10.0 + position_db(50.0) + position_db(row);
-        let now = read_back.db + position_db(arrival.preset_row(row, Some(read_back)));
-        let same = row == 0.0 || now > before - 1.0;
-        assert!(now <= before + 1e-6 && same, "{row}: {now}, not {before}");
-    }
-    let exact = Some(at(target(arrival)));
-    assert_eq!(arrival.preset_row(60.0, exact), 100.0);
-    assert!(near(arrival.preset_row(30.0, exact), 50.0, 1e-9));
-    assert_eq!(arrival.preset_row(80.0, exact), 100.0, "the slider's end");
-    let unread = Level {
-        position: 0.5,
-        db: f64::NEG_INFINITY,
-    };
-    assert_eq!(arrival.preset_row(30.0, Some(unread)), 30.0);
-    assert!(arrival.preset_row(30.0, None) <= 30.0, "nothing written");
-    assert!(!arrival.loses_the_old_master(Some(read_back)));
-    let found_at_0 = Arrival {
-        found: ZERO,
-        ..arrival
-    };
-    for silent in [found_at_0, update(0.0, -10.0, Some(80.0))] {
-        assert_eq!(silent.settle(Some(ZERO)).unwrap().row, Some(100.0));
-        assert_eq!(silent.preset_row(30.0, Some(ZERO)), 30.0);
-        assert!(silent.loses_the_old_master(Some(ZERO)));
-    }
-    assert!(found_at_0.loses_the_old_master(None));
-    assert!(!change(-5.0, LOWEST, None).loses_the_old_master(None));
-    let silent = update(0.0, -10.0, Some(80.0));
-    assert_eq!(silent.preset_row(0.0, None), 0.0, "a refused write too");
-    let folded = Arrival {
-        folded: true,
-        ..arrival
-    };
-    assert_eq!(folded.preset_row(30.0, None), 30.0);
-}
-
-// covers: S502, S516
-#[test]
-fn a_row_set_before_the_fold_shows_moves_by_what_the_volume_moved() {
-    let arrival = update(50.0, -10.0, Some(80.0));
-    let found = arrival.found;
-    let shown = at(target(arrival));
-    let given = arrival.settle(Some(found)).unwrap().row.unwrap();
-    assert_eq!(arrival.moved_row(given, found, shown), 100.0, "as given");
-    assert_eq!(arrival.moved_row(100.0, shown, found), given);
-    let heard = |row: f64, level: Level| level.db + position_db(row);
-    for row in [1.0, 10.0, 25.0, 38.0] {
-        let moved = arrival.moved_row(row, found, shown);
-        let (before, now) = (heard(row, found), heard(moved, shown));
-        assert!(near(now, before, 1e-9), "{row}: {now}, not {before}");
-        assert!(near(arrival.moved_row(moved, shown, found), row, 1e-9));
-        assert_eq!(arrival.moved_row(row, found, found), row);
-    }
-    assert_eq!(arrival.moved_row(60.0, found, shown), 100.0, "the end");
-    assert_eq!(arrival.moved_row(0.0, found, shown), 0.0);
-    let unread = Level {
-        position: 0.5,
-        db: f64::NEG_INFINITY,
-    };
-    for level in [ZERO, unread] {
-        assert_eq!(arrival.moved_row(10.0, found, level), 10.0);
-        assert_eq!(arrival.moved_row(10.0, level, found), 10.0);
-    }
-}
-
-// covers: S516
-#[test]
-fn the_master_for_older_versions_is_where_the_others_are_heard_now() {
-    let settled = update(50.0, -10.0, Some(100.0)).settle(None).unwrap();
-    let now = |db: f64| Master {
-        model: MasterModel::SystemVolume,
-        level: at(db),
-        offset: Offset::default(),
-        muted: false,
-        held: false,
-    };
-    let older = |now| master_for_older(settled.saved, now, true);
-    assert!(near(older(now(-10.0)), 50.0, 1e-9));
-    for db in [-40.0, -20.0, -5.0, 0.0] {
-        let live = Master {
-            offset: settled.offset,
-            ..now(db)
-        };
-        let heard = 20.0 * live.gains().others.log10();
-        let there = position_db(older(now(db)));
-        assert!(near(there, heard, 1e-9), "{db}: {there}, not {heard}");
-    }
-    for silent in [
-        Master {
-            muted: true,
-            ..now(-10.0)
-        },
-        Master {
-            held: true,
-            ..now(-10.0)
-        },
-        Master {
-            level: ZERO,
-            ..now(-10.0)
-        },
-    ] {
-        assert_eq!(older(silent), 0.0, "{silent:?}");
-    }
-    // Another output is the default: they keep the gain they had.
-    let elsewhere = |last, now| master_for_older(last, now, false);
-    assert!(near(elsewhere(settled.saved, now(-1.0)), 50.0, 1e-9));
-    let silent = SavedMaster {
-        silent: true,
-        ..settled.saved
-    };
-    let muted = Master {
-        muted: true,
-        ..now(-1.0)
-    };
-    assert_eq!(elsewhere(silent, now(-1.0)), 0.0);
-    assert_eq!(elsewhere(settled.saved, muted), 0.0);
-    assert_eq!(elsewhere(SavedMaster::default(), now(-1.0)), 0.0);
-    // One without a volume: never above what the settings had.
-    for (in_app, kept) in [(20.0, 20.0), (90.0, 50.0), (0.0, 0.0)] {
-        let unreadable = Master {
-            model: MasterModel::InAppMaster,
-            level: Level {
-                position: in_app / 100.0,
-                db: position_db(in_app),
-            },
-            ..now(-1.0)
-        };
-        assert!(near(elsewhere(settled.saved, unreadable), kept, 1e-9));
-    }
-}
-
-// covers: S516
-#[test]
-fn a_master_changed_in_an_older_version_is_folded_again_and_never_upwards() {
-    let at_30 = kept(position_db(30.0));
-    for same in [30.0, 30.000000000000004] {
-        assert_eq!(master_after_older(30.0, same, at_30), None);
-    }
-    assert_eq!(master_after_older(30.0, 10.0, at_30), Some(10.0));
-    let raised = master_after_older(30.0, 100.0, at_30).unwrap();
-    assert!(near(raised, 30.0, 1e-9), "{raised}");
-    // The system volume moved after the last session, and 30 is from then.
-    for moved in [kept(position_db(80.0)), kept(position_db(10.0))] {
-        assert_eq!(others_position(30.0, moved), 30.0);
-        assert_eq!(master_after_older(30.0, 50.0, moved), Some(30.0));
-    }
-    let muted_since = others_position(0.0, at_30);
-    assert!(near(muted_since, 30.0, 1e-9), "{muted_since}");
-    // At position 0, or with no level known, the others come in at the slider's own.
-    let silent = SavedMaster {
-        silent: true,
-        ..at_30
-    };
-    for unknown in [silent, kept(f64::NEG_INFINITY)] {
-        assert_eq!(others_position(30.0, unknown), 100.0);
-        assert_eq!(master_after_older(30.0, 50.0, unknown), Some(50.0));
-    }
 }

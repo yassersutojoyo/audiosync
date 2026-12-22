@@ -431,12 +431,14 @@ fn install_in(
         env.log
             .log(|| format!("updater: swap {step} (error {code})"));
     }
-    if swapped == Err(SwapError::ReadOnly)
-        && let Some(dir) = elevated::elevates(&env.install_dir, &env.elevate.machine_dirs())
-    {
-        return elevated::install(env, update, &zip, &dir);
+    match swapped {
+        Err(SwapError::ReadOnly)
+            if elevated::elevates(&env.install_dir, &env.elevate.machine_dirs()) =>
+        {
+            elevated::install(env, update, &zip)
+        }
+        swapped => outcome(swapped),
     }
-    outcome(swapped)
 }
 
 /// What a swap's result tells the user.

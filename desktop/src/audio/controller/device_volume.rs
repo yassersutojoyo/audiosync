@@ -152,7 +152,6 @@ impl<D: Driver> Controller<D> {
             if self.stalls(&id, &read) {
                 continue;
             }
-            self.remember_level(&id, &read);
             let reading = device_volume(read);
             self.log.log(|| {
                 // Windows can set both parts whenever it can read them.
@@ -177,17 +176,10 @@ impl<D: Driver> Controller<D> {
                 self.pending
                     .push(BackendEvent::DeviceVolumeChanged { id: id.clone() });
             }
+            if let Some(level) = reading.volume {
+                self.local_volumes.reported(&id, level);
+            }
             self.device_volumes.readings.insert(id, reading);
-        }
-    }
-
-    /// Remembers the level `read` of output `id` while it plays (S472),
-    /// unless it is a headset's in call mode (S512).
-    fn remember_level(&mut self, id: &str, read: &Result<EndpointVolume, BackendError>) {
-        if let Ok(volume) = read
-            && !volume.hands_free
-        {
-            self.local_volumes.reported(id, f64::from(volume.level));
         }
     }
 
@@ -284,7 +276,6 @@ impl<D: Driver> Controller<D> {
         if self.stalls(&id, &read) {
             return;
         }
-        self.remember_level(&id, &read);
         let reading = device_volume(read);
         if let Some((from, to)) = decision_change(Some(before.decision()), reading.decision()) {
             self.log.log(|| {
@@ -294,6 +285,9 @@ impl<D: Driver> Controller<D> {
                     describe(reading)
                 )
             });
+        }
+        if let Some(level) = reading.volume {
+            self.local_volumes.reported(&id, level);
         }
         self.device_volumes.readings.insert(id.clone(), reading);
         if reading.hint() != before.hint() {
@@ -369,9 +363,7 @@ impl<D: Driver> Controller<D> {
     /// Puts back the found level of each output that stopped playing
     /// through AudioSync (switched off, or no session), once no output is
     /// fading out any more (S472); an output that isn't listed keeps it
-    /// until it is, a headset in call mode until its stereo sink is back
-    /// (S512), one that doesn't read until it does, and one already at that
-    /// level isn't written.
+    /// until it is, and one already at that level isn't written.
     pub(super) fn put_back_local_volumes(&mut self) {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
@@ -387,17 +379,11 @@ impl<D: Driver> Controller<D> {
             .cloned()
             .collect();
         for id in stopped {
-            // One that doesn't read may be changing to call mode.
-            let Ok(now) = self.driver.endpoint_volume(&id) else {
-                continue;
-            };
-            if now.hands_free {
-                continue;
-            }
             let Some(level) = self.local_volumes.switched_off(&id) else {
                 continue;
             };
-            if (f64::from(now.level) - level).abs() < 0.001 {
+            let now = self.driver.endpoint_volume(&id).ok();
+            if now.is_some_and(|now| (f64::from(now.level) - level).abs() < 0.001) {
                 continue;
             }
             let set = self.driver.set_endpoint_level(&id, level as f32);
@@ -418,18 +404,11 @@ impl<D: Driver> Controller<D> {
         if self.leaves_system_outputs {
             return;
         }
-        // The default output's volume is the master: what it reads is the user's (S494).
-        if let Some((default, _)) = self.heard_output()
-            && self.driver.endpoint_volume(&default).is_ok()
-        {
-            self.local_volumes.master_takes(&default);
-        }
         let left: Vec<String> = self.local_volumes.stored.found.keys().cloned().collect();
         let mut current = BTreeMap::new();
         for id in left {
             if self.present.iter().any(|endpoint| endpoint.id == id)
                 && let Ok(volume) = self.driver.endpoint_volume(&id)
-                && !volume.hands_free
             {
                 current.insert(id, f64::from(volume.level));
             }
@@ -468,13 +447,6 @@ impl<D: Driver> Controller<D> {
             let _ = self.driver.set_endpoint_mute(id, false);
         }
         let result = self.driver.set_endpoint_level(id, level as f32);
-        if result.is_ok() {
-            let reads = self.driver.endpoint_volume(id).ok();
-            if !reads.is_some_and(|volume| volume.hands_free) {
-                self.local_volumes
-                    .chosen(id, level, reads.map(|volume| f64::from(volume.level)));
-            }
-        }
         if let Err(error) = &result {
             self.log.log(|| {
                 format!(
@@ -653,97 +625,6 @@ mod tests {
             owed.is_some_and(|level| (level - 0.18).abs() < 0.001),
             "the level owed to the old ID stays owed: {owed:?}"
         );
-    }
-
-    /// Started in a call, stopped after it: the call's level never reaches
-    /// the headset's stereo sink.
-    // covers: S512
-    #[test]
-    fn a_headset_started_in_a_call_keeps_its_stereo_level_after_it() {
-        let mut backend = backend();
-        let record = backend.volume_record();
-        backend.enter_call_mode(HEADPHONES, 1.0);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        backend.leave_call_mode(HEADPHONES, 0.18);
-        backend.poll();
-        backend.stop();
-        backend.poll();
-        assert!(record.writes().is_empty(), "{:?}", record.writes());
-        let remembered = backend.local_volumes().remembered;
-        assert_eq!(remembered.get(HEADPHONES), Some(&f64::from(0.18_f32)));
-    }
-
-    /// Started before a call, stopped in it: the level the stereo sink was
-    /// found at waits for that sink, and the call's isn't remembered.
-    // covers: S512
-    #[test]
-    fn a_headset_stopped_in_a_call_gets_its_found_level_back_after_it() {
-        let mut backend = backend();
-        let record = backend.volume_record();
-        backend.set_output_level(HEADPHONES, 0.18);
-        backend.poll();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.set_output_level(HEADPHONES, 0.6);
-        backend.poll();
-        backend.enter_call_mode(HEADPHONES, 0.4);
-        backend.poll();
-        backend.stop();
-        backend.poll();
-        assert!(record.writes().is_empty(), "{:?}", record.writes());
-        backend.leave_call_mode(HEADPHONES, 0.6);
-        backend.poll();
-        let back = VolumeWrite::Level {
-            id: HEADPHONES.to_owned(),
-            level: 0.18,
-        };
-        assert_eq!(record.writes(), [back]);
-        let remembered = backend.local_volumes().remembered;
-        assert_eq!(remembered.get(HEADPHONES), Some(&f64::from(0.6_f32)));
-    }
-
-    /// Stopped while the headset changes mode, when its volume doesn't read:
-    /// the found level waits too.
-    // covers: S512
-    #[test]
-    fn a_found_level_waits_while_the_volume_does_not_read() {
-        let mut backend = backend();
-        let record = backend.volume_record();
-        backend.set_output_level(HEADPHONES, 0.18);
-        backend.poll();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.set_output_level(HEADPHONES, 0.6);
-        backend.poll();
-        backend.hide_output_volume(HEADPHONES);
-        backend.stop();
-        backend.poll();
-        assert!(record.writes().is_empty(), "{:?}", record.writes());
-        backend.leave_call_mode(HEADPHONES, 0.6);
-        backend.poll();
-        let back = VolumeWrite::Level {
-            id: HEADPHONES.to_owned(),
-            level: 0.18,
-        };
-        assert_eq!(record.writes(), [back]);
-    }
-
-    /// The found level a crash left isn't written to a headset in a call.
-    // covers: S512
-    #[test]
-    fn a_found_level_a_crash_left_is_not_written_in_a_call() {
-        let mut backend = MockBackend::empty();
-        backend.connect_output(HEADPHONES, "Headphones");
-        backend.enter_call_mode(HEADPHONES, 1.0);
-        backend.set_local_volumes(LocalVolumes {
-            remembered: [(HEADPHONES.to_owned(), 1.0)].into(),
-            found: [(HEADPHONES.to_owned(), 0.18)].into(),
-            left: Default::default(),
-        });
-        let record = backend.volume_record();
-        backend.list_outputs().unwrap();
-        backend.poll();
-        assert!(record.writes().is_empty(), "{:?}", record.writes());
-        assert_eq!(backend.local_volumes().found.get(HEADPHONES), Some(&0.18));
     }
 
     // covers: S475
