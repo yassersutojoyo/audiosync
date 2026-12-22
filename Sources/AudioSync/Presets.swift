@@ -49,8 +49,7 @@ struct SpeakerPreset: Codable, Equatable {
     var name: String
     var members: [Member]
     var zones: [ZoneVolume]
-    /// nil when it was saved while the master was the system volume. A folded preset keeps the one it had,
-    /// since older versions read nil as 100; `heldAt` counts here (S516).
+    /// nil when it was saved while the master was the system volume.
     var master: Double?
     var gains: [Double]     // dB, band 0 (32 Hz) to band 9 (16 kHz)
 
@@ -109,65 +108,6 @@ struct SpeakerPreset: Codable, Equatable {
             out.members.removeAll { $0.key == from }
         } else {
             out.members = members.map { $0.key == from ? Member(key: to, volume: $0.volume) : $0 }
-        }
-        return out
-    }
-}
-
-extension SpeakerPreset {
-    /// The master position its rows go with: its own, or since a fold the one they were folded for (S516).
-    var heldAt: Double? {
-        master.map { own in zones.first { $0.id == ASC_PRESET_FOLDED_ZONE }?.volume ?? own }
-    }
-
-    /// Whether it was folded or saved since the update (S516).
-    var isFolded: Bool { zones.contains { $0.id == ASC_PRESET_FOLDED_ZONE } }
-
-    fileprivate mutating func markHeld(at master: Double) {
-        zones.removeAll { $0.id == ASC_PRESET_FOLDED_ZONE }
-        zones.append(ZoneVolume(id: ASC_PRESET_FOLDED_ZONE, volume: master))
-    }
-
-    /// This preset with the master it keeps from before the system volume was the master taken into its rows,
-    /// for others at `oldMaster` (S516). `output`: the default output's key once S502 folded it; no master is
-    /// left on it, so its row gives up the whole. `current`: the zones now, which say whose volume in the
-    /// preset a member had.
-    func foldingMaster(at oldMaster: Double, output: String? = nil, zones current: [SpeakerZone]) -> SpeakerPreset {
-        guard let savedAt = heldAt else { return self }
-        let oldMaster = oldMaster > 0 ? oldMaster : 100
-        var out = self
-        out.members = members.map { member in
-            let zone = current.first { $0.members.contains(member.key) }?.id
-            let zoneVolume = zones.first { $0.id == zone }?.volume ?? SpeakerZone.defaultVolume
-            let isNetwork = SpeakerKey.parseAny(member.key)?.kind != .local
-            return Member(key: member.key, volume: member.volume.map {
-                asc_preset_folded_row(isNetwork, $0, zoneVolume, savedAt, member.key == output ? 100 : oldMaster)
-            })
-        }
-        out.markHeld(at: max(savedAt, oldMaster))
-        return out
-    }
-}
-
-/// The rows the presets hold of the default output, as its fold (S502) moves them (S516).
-struct PresetFolds {
-    /// Before and after the fold, by speaker key and preset ID.
-    private var rows: [String: [String: (before: Double, after: Double)]] = [:]
-
-    /// `presets` with `key`'s rows through `fold`. An output that shows the fold only later is settled
-    /// again: from the rows before it, but for one saved since.
-    mutating func folded(_ presets: [SpeakerPreset], _ key: String, _ fold: (Double) -> Double) -> [SpeakerPreset] {
-        let earlier = rows[key]
-        var out = presets
-        for preset in out.indices {
-            guard let member = out[preset].members.firstIndex(where: { $0.key == key }),
-                  let row = out[preset].members[member].volume else { continue }
-            let last = earlier?[out[preset].id]
-            guard earlier == nil || last?.after == row else { continue }
-            let before = last?.before ?? row
-            let after = fold(before)
-            rows[key, default: [:]][out[preset].id] = (before, after)
-            out[preset].members[member].volume = after
         }
         return out
     }
@@ -304,12 +244,10 @@ struct PresetScene {
                 zoneVolumes.append(SpeakerPreset.ZoneVolume(id: zone.id, volume: zone.volume))
             }
         }
-        var preset = SpeakerPreset(id: id, name: name,
-                                   members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
-                                   zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
-                                   gains: gains)
-        if let master = preset.master { preset.markHeld(at: master) }
-        return preset.sanitized()
+        return SpeakerPreset(id: id, name: name,
+                             members: on.map { SpeakerPreset.Member(key: $0.key, volume: $0.volume) },
+                             zones: zoneVolumes, master: PresetCore.master(master, model: masterModel),
+                             gains: gains).sanitized()
     }
 }
 
@@ -331,7 +269,7 @@ extension PresetCore {
                 preset.gains.withUnsafeBufferPointer { stored in
                     scene.gains.withUnsafeBufferPointer { gains in
                         asc_preset_matches(members.baseAddress, members.count, scene.on.count,
-                                           zones.baseAddress, zones.count, preset.heldAt ?? .nan, stored.baseAddress,
+                                           zones.baseAddress, zones.count, preset.master ?? .nan, stored.baseAddress,
                                            asc_preset_master(scene.masterModel, scene.master),
                                            gains.baseAddress)
                     }

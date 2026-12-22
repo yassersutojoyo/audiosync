@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,6 +4118,9 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
+    // covers: S222
+    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
+          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -6444,6 +6447,7 @@ do {
         goneNotices.deviceGone("hdmi")
         goneNotices.deviceGone("bt")
         let goneDue = goneNotices.settle(enabled: ["usb", "hdmi"], listed: ["hdmi", "builtin"])
+        goneNotices.started("hdmi")
         let goneAgain = goneNotices.settle(enabled: ["usb", "hdmi"], listed: [])
         check(goneDue.post == ["usb"] && goneAgain.post.isEmpty,
               "EC1 unplug: a speaker whose device left the list gets the disconnected notice once; one listed again or switched off gets none",
@@ -6477,6 +6481,7 @@ do {
         lossRetry.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"], nowS: 10.1)
         let lossLeft = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossRetry.started("hdmi", nowS: 10.5)
+        lossNotices.started("hdmi")
         let lossStayed = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossNotices.lost("hdmi", .formatChanged(old: OutputDeviceFormat(rate: 48000, channels: 2),
                                                 new: OutputDeviceFormat(rate: 44100, channels: 2)))
@@ -6485,6 +6490,20 @@ do {
                 && lossStep == .reopenNow && lossRetry.tracked == ["hdmi"],
               "EC2 Bluetooth: a stall or a runaway whose device leaves the list gets the disconnected notice; one still listed is reopened with none",
               "\(lossLeft) \(lossStayed) \(lossFormat) \(lossStep) \(lossRetry.tracked)")
+    }
+    // covers: S68, S331, S334 (a speaker that never started again before its device left the list, as on Windows)
+    do {
+        var leftNotices = OutputGoneNotices()
+        var leftRetry = OutputStallRetry()
+        leftNotices.lost("den", .stalled(quietS: 2, sign: .none))
+        _ = leftRetry.stalled("den", nowS: 10)
+        let leftStill = leftNotices.settle(enabled: ["den"], listed: ["den"])
+        _ = leftRetry.refused("den", nowS: 10.4)
+        leftRetry.settle(enabled: ["den"], listed: [], nowS: 14)
+        let leftGone = leftNotices.settle(enabled: ["den"], listed: [])
+        check(leftStill.post.isEmpty && leftGone.post == ["den"],
+              "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
+              "\(leftStill) \(leftGone)")
     }
     check(LocalOutputSync.plan(enabled: ["usb"], active: [], available: ["usb", "builtin"]) == P(attach: ["usb"], detach: []),
           "EC1 replug: the speaker is attached again once its device is listed")
@@ -8935,9 +8954,7 @@ do {
     let firstSaved = PresetEdit.saving("Evening", scene: evening, id: "p1", to: [], numbered: numbered) ?? []
     let saved = PresetEdit.saving("", scene: evening, id: "p2", to: firstSaved, numbered: numbered) ?? []
     check(saved.map(\.id) == ["p1", "p2"] && saved.map(\.name) == ["Evening", presetText.numberedPreset(2)]
-            && saved.first == firstSaved.first
-            && saved.last?.zones == [SpeakerPreset.ZoneVolume(id: "z1", volume: 60),
-                                     SpeakerPreset.ZoneVolume(id: ASC_PRESET_FOLDED_ZONE, volume: 80)],
+            && saved.first == firstSaved.first && saved.last?.zones == [SpeakerPreset.ZoneVolume(id: "z1", volume: 60)],
           "presets: a save appends, so the other shortcuts keep their keys", "\(saved.map(\.name))")
 
     // covers: S251, S252, S253 (the master is the default output's volume, so no preset holds or compares one)
@@ -8947,20 +8964,6 @@ do {
     let withoutMaster = onSystemVolume.capture(id: "p8", name: "Evening")
     check(withoutMaster != nil && withoutMaster?.master == nil && evening.capture(id: "p8", name: "Evening")?.master == 80,
           "presets: a save keeps the master only where it is AudioSync's own", "\(String(describing: withoutMaster))")
-    // covers: S516 (the master such a preset has for older versions)
-    var lowOnSystemVolume = onSystemVolume
-    lowOnSystemVolume.masterForOlder = 15
-    let forOlderToo = lowOnSystemVolume.capture(id: "p8", name: "Evening")
-    check(forOlderToo?.master == 15 && forOlderToo?.heldAt == nil && forOlderToo?.isFolded == true,
-          "presets: one saved on the system volume tells an older version where the others were",
-          "\(String(describing: forOlderToo))")
-    check(forOlderToo.map { PresetCore.matches($0, evening) && PresetCore.rows([$0], evening)[0].master == nil } == true
-            && forOlderToo?.foldingMaster(at: 100, zones: [livingZone]) == forOlderToo,
-          "presets: that master is neither compared, shown nor folded in here")
-    var inAppOnly = evening
-    inAppOnly.masterForOlder = 15
-    check(inAppOnly.capture(id: "p8", name: "Evening") == evening.capture(id: "p8", name: "Evening"),
-          "presets: AudioSync's own master is saved as it is")
     check(PresetCore.master(80, model: systemModel) == nil && PresetCore.master(80, model: inAppModel) == 80
             && PresetCore.master(nil, model: inAppModel) == nil,
           "presets: a recall sets a stored master only where it is AudioSync's own, and none for a preset without one")
@@ -9970,7 +9973,6 @@ do {
     wanted.enabledAirPlay = ["airplay-1", "airplay-2"]
     wanted.enabledLocal = ["BuiltInSpeakerDevice"]
     wanted.master = 72.5
-    wanted.masterLeft = 72.5
     wanted.localVolumes = ["BuiltInSpeakerDevice": 60, "usb:out": 33.3]
     wanted.localDelays = ["BuiltInSpeakerDevice": 1820, "usb:out": 0]
     wanted.airplayVolumes = ["airplay-1": 45]
@@ -10095,7 +10097,7 @@ do {
     // Existing installs read these exact strings; a rename loses the setting.
     let pinned: [(String, String)] = [
         (Keys.source, "audioSourceBundleID"), (Keys.enabledAirPlay, "enabledAirPlayIds"),
-        (Keys.enabledLocal, "enabledLocalUIDs"), (Keys.master, "masterVolume"), (Keys.masterLeft, "masterVolumeLeft"),
+        (Keys.enabledLocal, "enabledLocalUIDs"), (Keys.master, "masterVolume"),
         (Keys.localVolumes, "localVolumePosByUID"), (Keys.localDelays, "localDelayMsByUID"),
         (Keys.airplayVolumes, "airPlayVolumeByID"), (Keys.groups, "speakerGroups"),
         (Keys.autoConnect, "autoConnectSpeakers"), (Keys.showVirtualDevices, "showVirtualOutputDevices"),
@@ -14778,18 +14780,6 @@ do {
     check(rekeyed.enabled == kitchen && rekeyed.savedOn == nil,
           "cast: a speaker saved as on by its address turns on when a browse finds its ID (C112)")
     // covers: C112
-    var hiddenOffline = CastModel()
-    hiddenOffline.savedOn = kitchen
-    hiddenOffline.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen", offline: true), offsetMs: nil))
-    castStore.save(cast: kitchen)
-    let beforeHide = hiddenOffline
-    let wasOnAtHide = hiddenOffline.turnOff(kitchen)   // what Hide Speaker does
-    castStore.save(cast: hiddenOffline, was: beforeHide)
-    hiddenOffline.apply(.changed(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: nil))
-    // covers: C112
-    check(!wasOnAtHide && hiddenOffline.enabled == nil && castStore.load().enabledCast == nil,
-          "cast: a speaker saved as on and switched off while offline stays off once it is online (C112)")
-    // covers: C112
     var standby = CastModel()
     standby.savedOn = kitchen
     standby.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen", offline: true), offsetMs: nil))
@@ -17172,18 +17162,6 @@ do {
             && dropped.foundIDs.isEmpty && dropped.senderID(of: realID) == realID,
           "cast: removing an address listed under a saved id forgets the id, and a change the sender queued "
             + "before the removal doesn't bring the row back")
-    var removedOffline = CastModel()
-    removedOffline.savedOn = manualID
-    removedOffline.addedManually(manualID, address: lounge)
-    removedOffline.apply(.appeared(CastDevice(id: manualID, name: "", offline: true, manual: true), offsetMs: nil))
-    stored.values[AppSettings.Keys.enabledCast] = manualID
-    let beforeOfflineRemove = removedOffline
-    let offlineAddress = removedOffline.removeManual(manualID)
-    store.save(cast: removedOffline, was: beforeOfflineRemove)
-    removedOffline.apply(.appeared(CastDevice(id: realID, name: "Lounge"), offsetMs: nil, former: manualID))
-    // covers: C18, C112
-    check(offlineAddress == lounge && removedOffline.enabled == nil && stored.values[AppSettings.Keys.enabledCast] == nil,
-          "cast: a speaker saved as on and removed while offline stays off when it is listed again")
     // covers: S341
     var copiedOffset = CastModel()
     copiedOffset.foundIDs = [lounge.text: realID]
@@ -17433,10 +17411,6 @@ do {
               "moved output: a new uid takes nothing with two of its name and transport gone or appearing, when it "
                 + "was listed before, from another transport, from a gone one with nothing set, or with settings "
                 + "of its own")
-        let metOnly = SpeakerIDMigration.movedOutputs(appeared: [dac("portB")], seen: seen, listed: listed,
-                                                      saved: empty, met: ["lc:portA"])
-        // covers: S515
-        check(metOnly == ["portB": "portA"], "moved output: one left off at 60 with nothing else set isn't new in another port")
     }
 
     // covers: S339
@@ -20913,6 +20887,16 @@ do {
             "hadSpeaker: CaptureOpen.hadSpeaker(starting: engine.isStarting, startHad: startHadSpeaker,")
             && tapOpenPart(tapOpenAppEngine, "func startEngine(").contains("startHadSpeaker = hasSpeaker"),
           "capture start off main: the last speaker switched off while a start opens stops it, judged by the speakers that start had")
+    let refusedFirstStart = tapOpenPart(tapOpenOutputs, "private func outputRefused(")
+        .components(separatedBy: "case .refused?:").dropFirst().first?
+        .components(separatedBy: "case .lost?:").first ?? ""
+    // covers: S68, S331
+    check(refusedFirstStart.contains("goneNotices.deviceGone(uid)"),
+          "S331 refused start: a speaker that never started gets the disconnected notice once its device leaves the list, as on Windows")
+    let rebuiltStartLines = tapOpenPart(tapOpenAppEngine, "func startEngine(").components(separatedBy: "\n")
+    // covers: S331
+    check(rebuiltStartLines.contains { $0.contains("clearNotices(") && $0.contains("refusalRetry.") },
+          "S331 refused start: a new session ends the busy notice of the last one, so none stays up once the device refuses for another reason or leaves the list")
     let tapOpenInputBody = tapOpenPart(tapOpenSource, "private func startInput(_ uid: String) throws {")
     let tapOpenSettleAt = tapOpenInputBody.range(of: "settleCancelled()")
     let tapOpenInputIOAt = tapOpenInputBody.range(of: "IOLink(device: device, sink: sink)")
@@ -21353,12 +21337,7 @@ do {
         var rows: [String: Double]
         var inApp: Double
         var kept: MasterMemory
-        var presets: [SpeakerPreset] = []
-        var zones: [SpeakerZone] = []
-        private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
-        /// AudioSync's own master as the settings have it.
-        var forOlder: Double?
         var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
@@ -21376,20 +21355,10 @@ do {
             var host = SystemMaster.Host()
             host.row = { [unowned self] in self.rows[$0] }
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
-            host.foldPresets = { [unowned self] uid, fold in
-                self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
-            }
-            host.foldPresetsWhole = { [unowned self] in
-                self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
-            }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
-            host.save = { [unowned self] in
-                self.kept = $0
-                self.forOlder = self.master.forOlderVersions
-            }
-            host.changed = { [unowned self] in self.forOlder = self.master.forOlderVersions }
+            host.save = { [unowned self] in self.kept = $0 }
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
@@ -21409,10 +21378,7 @@ do {
         /// AudioSync again, with what its settings hold.
         func relaunched() -> FakeApp {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
-            let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
-            app.presets = presets
-            app.zones = zones
-            return app
+            return FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
         }
     }
 
@@ -21470,117 +21436,6 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
-    }
-
-    // covers: S516 (the presets from before the update, on the Mac)
-    for (late, killed) in [(false, false), (true, false), (true, true)] {
-        let oldPresets = { (master: Double, savedAt: [Double]) -> AppSettings in
-            var old = AppSettings()
-            old.master = master
-            old.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
-            old.presets = savedAt.map {
-                SpeakerPreset(id: "at \($0)", name: "", members: [
-                    .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40),
-                    .init(key: "ap:kitchen", volume: 160), .init(key: "cc:den", volume: 30),
-                ], zones: [.init(id: "z1", volume: 50)], master: $0, gains: [])
-            }
-            return old
-        }
-        let presetRowsOf = { (presets: [SpeakerPreset]) -> [[Double]] in presets.map { $0.members.map { ($0.volume ?? -1).rounded() } } }
-        var old = oldPresets(50, [50, 25, 0, 100])
-        old.presets = old.foldedPresets
-        check(old.foldedPresets == old.presets && old.presets.allSatisfy(\.isFolded),
-              "old presets: a second launch before the first start folds nothing again")
-        check(old.presets.map(\.master) == [50, 25, 0, 100],
-              "old presets: each keeps its master for an older version", "\(old.presets.map(\.master))")
-        let mac = macWith(0.9)
-        mac.late = late
-        var app = FakeApp(mac, rows: ["built-in": 80], inApp: 50)
-        app.presets = old.presets
-        app.master.start(speakers)
-        if killed { app = app.relaunched() }
-        mac.deliver()
-        app.master.stop()
-        app.master.start(speakers)
-        // The Mac's volume went down by row 80, so the presets' rows of that output go up by it.
-        let foldedRows: [[Double]] = [[100, 40, 160, 30], [50, 20, 40, 0], [0, 0, 0, 0], [100, 40, 160, 30]]
-        check(presetRowsOf(app.presets) == foldedRows && app.rows["built-in"] == 100,
-              "old presets: each gives up once what its master was below the last one, and plays as loud as it was saved "
-                + "(shown late: \(late), killed: \(killed))", "\(presetRowsOf(app.presets)) \(app.rows)")
-        old.masterMemory = app.kept
-        old.presets[0].master = 10
-        check(old.foldedPresets == old.presets, "old presets: one saved since the update keeps its rows")
-        check(presetRowsOf(oldPresets(0, [50, 0]).foldedPresets) == [[40, 20, 40, 0], [0, 0, 0, 0]],
-              "old presets: after an old master of 0 each gives up the whole of its own")
-
-        // No master is on the default output, so it gives up the whole 25.
-        let rowsBefore = presetRowsOf(old.presets)
-        old.presets.append(contentsOf: oldPresets(50, [25]).presets)
-        check(presetRowsOf(old.foldedPresets) == rowsBefore + [[20, 20, 40, 0]],
-              "old presets: one saved in an older version after the update is folded too",
-              "\(presetRowsOf(old.foldedPresets))")
-
-        old.masterLeft = 50
-        check(old.afterOlderVersion == old, "older version: one that left the master where it was changed nothing")
-        // Cut there from 50 to 10, or raised to 100.
-        for (left, again) in [(10.0, 10.0), (100, 50)] {
-            var visited = old
-            visited.master = left
-            visited = visited.afterOlderVersion
-            let back = FakeApp(macWith(1), rows: ["built-in": 100], inApp: visited.master,
-                               kept: visited.masterMemory ?? MasterMemory())
-            back.master.start(speakers)
-            check(near(back.others, again), "older version: a master it changed from 50 to \(left) makes no speaker louder",
-                  "\(back.others)")
-        }
-    }
-
-    // covers: S516 (the master the settings keep for an older version, on the Mac)
-    do {
-        let mac = macWith(0.9)
-        let app = FakeApp(mac, rows: ["built-in": 80], inApp: 50)
-        app.master.start(speakers)
-        check(app.forOlder.map { near($0, 50) } == true,
-              "older version: right after the update it finds the master it left", "\(String(describing: app.forOlder))")
-        for place in [0.5, 0.2, 0.6] {
-            mac.change(41) { $0.position = place }
-            check(app.forOlder.map { near($0, app.others) } == true,
-                  "older version: it plays the other speakers as they are heard with the Mac at \(Int(place * 100))",
-                  "\(String(describing: app.forOlder)) \(app.others)")
-        }
-        let playing = app.others
-        mac.change(41) { $0.muted = true }
-        check(app.forOlder == 0, "older version: a muted Mac keeps the others silent there", "\(String(describing: app.forOlder))")
-        mac.change(41) { $0.muted = false }
-        check(app.forOlder.map { near($0, playing) } == true, "older version: and unmuted they are back",
-              "\(String(describing: app.forOlder))")
-
-        app.master.stop()
-        mac.change(41) { $0.position = 0.3 }
-        let resting = app.forOlder ?? -1
-        check(resting < playing, "older version: a volume lowered while nothing plays counts too", "\(resting) \(playing)")
-        app.master.start(speakers)
-        check(near(app.others, resting), "older version: as the next start plays", "\(app.others) \(resting)")
-        app.master.follow(hdmi)
-        check(app.forOlder.map { near($0, resting) } == true, "older version: an output without a volume leaves it",
-              "\(String(describing: app.forOlder))")
-        app.master.follow(speakers)
-        mac.change(41) { $0.position = 0 }
-        check(app.forOlder == 0, "older version: a Mac at 0 keeps the others silent there", "\(String(describing: app.forOlder))")
-    }
-
-    // covers: S516
-    do {
-        let silent = FakeApp(macWith(0), rows: ["built-in": 80], inApp: 50)
-        silent.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
-        silent.presets = [
-            SpeakerPreset(id: "p1", name: "", members: [
-                .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40), .init(key: "ap:kitchen", volume: 160),
-            ], zones: [.init(id: "z1", volume: 50)], master: 50, gains: []).foldingMaster(at: 50, zones: silent.zones),
-        ]
-        silent.master.start(speakers)
-        let rows = silent.presets[0].members.map { ($0.volume ?? -1).rounded() }
-        check(rows == [40, 20, 40], "old presets: after an update at volume 0 each gives up the whole of its own", "\(rows)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)
@@ -22900,21 +22755,21 @@ do {
     }
     // covers: S503 (which speakers are new)
     do {
-        var fresh = MetSpeakers(stored: nil, fresh: true)
+        var fresh = MetSpeakers(stored: nil, fresh: true, known: [])
+        fresh.listed(["airplay:a"])
         check(fresh.switchedOn("airplay:a", hasRow: false) && !fresh.switchedOn("airplay:a", hasRow: false),
               "new speakers: on a fresh install one is new the first time it is switched on, and only then")
         check(!fresh.switchedOn("airplay:b", hasRow: true), "new speakers: one whose level is stored isn't new")
-        var relaunched = MetSpeakers(stored: fresh.keys, fresh: false)
-        check(!relaunched.switchedOn("airplay:a", hasRow: false) && relaunched.switchedOn("airplay:c", hasRow: false),
-              "new speakers: a later launch of a fresh install knows which ones are new")
-        relaunched.moved("airplay:c", to: "airplay:d")
-        check(!relaunched.switchedOn("airplay:d", hasRow: false),
-              "new speakers: one that comes back under another ID isn't new")
-        // covers: S515
-        var updated = MetSpeakers(stored: nil, fresh: false)
-        var later = MetSpeakers(stored: updated.keys, fresh: false)
-        check(!updated.switchedOn("airplay:a", hasRow: false) && !later.switchedOn("airplay:c", hasRow: false),
-              "new speakers: on an updated install none is new, nor at a later launch")
+        var updated = MetSpeakers(stored: nil, fresh: false, known: ["local:usb"])
+        updated.listed(["airplay:a"])
+        check(!updated.switchedOn("airplay:a", hasRow: false) && !updated.switchedOn("local:usb", hasRow: false),
+              "new speakers: after the update the speakers known or listed in the first launch keep their 60")
+        var later = MetSpeakers(stored: updated.keys, fresh: false, known: [])
+        later.listed(["airplay:c"])
+        check(!later.switchedOn("airplay:a", hasRow: false) && later.switchedOn("airplay:c", hasRow: false),
+              "new speakers: one first listed in a later launch is new")
+        later.moved("airplay:c", to: "airplay:d")
+        check(!later.switchedOn("airplay:d", hasRow: false), "new speakers: one that comes back under another ID isn't new")
     }
 
     // covers: S493 (what the window and the panel say about the master)
