@@ -1762,6 +1762,19 @@ mod tests {
         assert!(!started(&mut graph, 25), "nothing is recorded");
     }
 
+    // PipeWire gives a freed node ID to the next node.
+    // covers: S487, S514
+    #[test]
+    fn a_stream_that_takes_over_a_gone_ones_id_wakes_the_check() {
+        let voice = || props(&[("media.class", STREAM_CLASS), ("client.id", "122")]);
+        let (mut graph, _) = recording("call");
+        graph.add(24, Kind::Node, voice());
+        assert!(graph.take_new_recording());
+        graph.remove(24);
+        graph.add(24, Kind::Node, voice());
+        assert!(graph.take_new_recording());
+    }
+
     // covers: S487
     #[test]
     fn an_effects_app_with_a_sink_or_source_of_its_own_is_no_app_listening() {
