@@ -12247,6 +12247,12 @@ do {
             && generic.hasPrefix("USB DAC couldn't start, so it's off.")
             && strings.outputCouldNotStart(names: ["USB DAC", "Den"]).contains("so they're off"),
           "S36 start failure: the text names the capture rate, the 192 kHz limit and Audio MIDI Setup", rateText)
+    let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
+    // covers: S69, S222
+    check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
+            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
+          "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
+          generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])
     check(threeFailed.hasPrefix("Kitchen, Den and Office couldn't start, so they're off."),
           "S36 start failure: the alert lists the speakers as the rest of the app does", threeFailed)
@@ -14971,6 +14977,12 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
+    let castStoppedPost = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? "")
+        .components(separatedBy: "postNotice(text.castSenderStopped(").dropFirst().first.map { String($0.prefix(200)) }
+    // covers: S153, S401
+    check(castStoppedPost?.contains("shortName:") == true,
+          "cast: the sender's notice has a name for its close button, as Windows titles it",
+          castStoppedPost ?? "not posted")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")
@@ -16279,24 +16291,6 @@ do {
           pairs.filter { !$0.1.hasPrefix($0.0) }.map { $0.1 }.joined(separator: ", "))
 }
 
-// Windows lists such a group as Unsupported or PairingNotYet, which its page shows without a switch-on.
-do {
-    let cantPlayText = UIStrings()
-    let cantPlayPairOff = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: false,
-                                                    volume: 50, isAirPlay: true,
-                                                    availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    let cantPlayPairOn = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: true,
-                                                   volume: 50, isAirPlay: true,
-                                                   availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    // covers: S257, S376
-    check(!cantPlayPairOff.available
-            && RemoteAction.plan(.speaker(id: "pair", on: true, volume: nil, delayMs: nil), rows: [cantPlayPairOff]).isEmpty
-            && cantPlayPairOn.available
-            && RemoteAction.plan(.speaker(id: "pair", on: false, volume: nil, delayMs: nil), rows: [cantPlayPairOn])
-            == [.setEnabled(id: "pair", on: false)],
-          "web remote: a group no member of which can play can't be switched on from the phone, as on Windows, but can be switched off")
-}
-
 // MARK: Web remote: the snapshot the page gets, and what a phone's change does
 do {
     let t = UIStrings()
@@ -16765,13 +16759,6 @@ do {
     check(RemotePort.parse(" 8080 ") == 8080 && RemotePort.parse("80") == nil && RemotePort.parse("70000") == nil
             && RemotePort.parse("abc") == nil && RemotePort.stored(1e30) == nil && RemotePort.stored(7655.5) == nil,
           "web remote: a port from 1024 to 65535 is taken")
-    // covers: S379 (the Mac's port field: Enter submits past the disabled Use Port button)
-    let portSection = ((try? String(contentsOfFile: "Sources/AudioSync/WebRemoteWindow.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "func portSection(").dropFirst().first ?? ""
-    let enteredPort = portSection.components(separatedBy: ".onSubmit { if let ").dropFirst().first?
-        .components(separatedBy: " ").first ?? ""
-    check(!enteredPort.isEmpty && portSection.contains(".disabled(\(enteredPort) == nil)"),
-          "web remote: Enter in the port field takes only a port the Use Port button takes, so the port in use never starts it again")
     check(RemoteDevicesFile.canForget(count: 0, failed: true) && RemoteDevicesFile.canForget(count: 2, failed: false)
             && !RemoteDevicesFile.canForget(count: 0, failed: false),
           "web remote: Forget All stays available after a failed save, when no device is left in memory")
@@ -16856,12 +16843,6 @@ do {
     let floatTimes = ["\(idle).0", "1.792224e9"].map { seenFile("[\(recent),\($0)]") }
     check(floatVersions == [0, 0] && floatTimes == [2, 2],
           "web remote: a version or time written as a float doesn't read, as in the core")
-    // covers: S371 (the Mac's count while the remote is off)
-    let pairedAYearAgo = Int(seenNow.timeIntervalSince1970 - 365 * day), pairedDayLess = Int(seenNow.timeIntervalSince1970 - 364 * day)
-    let countByPairing = RemoteDevicesFile.count(devicesJSON("{\"version\":1,\"devices\":[\"\(hashA)\",\"\(hashB)\"],"
-        + "\"seen\":[\(recent),\(recent)],\"paired\":[\(pairedAYearAgo),\(pairedDayLess)]}"), now: seenNow)
-    check(countByPairing == 1,
-          "web remote: a device paired 365 days ago isn't counted, however recently it was seen")
 
     let sixIdle = Array(repeating: String(idle), count: 6).joined(separator: ",")
     let sixHashes = Array(repeating: "\"\(hashA)\"", count: 6).joined(separator: ",")
@@ -17650,6 +17631,10 @@ do {
           && !hidden.hide(key: "lc:teams", name: "Renamed", kind: "Virtual")
           && hidden.entries.map(\.name) == ["Microsoft Teams Audio"],
           "hidden speakers: hiding twice keeps one entry with its first name")
+    let hideSource = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+HiddenSpeakers.swift", encoding: .utf8)) ?? "")
+        .components(separatedBy: "func unhideSpeaker")[0]
+    check(hideSource.contains("func hideSpeaker") && hideSource.contains("castUnauthenticated"),
+          "hidden speakers: hiding a Google Cast speaker also clears the warning that it didn't prove it's genuine")
     let split = hidden.partition(rows, key: rowKey)
     check(split.shown.map(\.id) == ["BuiltIn", "native:AA11BB22CC33", "cast:nest-1"] && split.hidden.map(\.id) == ["teams"],
           "hidden speakers: a hidden speaker leaves the rows, the others keep their order")

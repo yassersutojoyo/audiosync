@@ -8968,6 +8968,21 @@ pub mod tests {
         airplay.poll();
     }
 
+    // A sender that stopped reports nothing, so its silence isn't the
+    // receiver's: the notice with Retry says what is wrong.
+    // covers: P262, S222
+    #[test]
+    fn a_stopped_sender_never_makes_a_denon_receiver_read_as_asleep() {
+        let fake = FakeAirPlay::new();
+        let den = denon_receiver();
+        let (mut airplay, id) = denon_playing(&fake, &den);
+        fake.stop_running();
+        let stopped = Instant::now();
+        airplay.poll();
+        airplay.update_standby(stopped + Duration::from_secs(40));
+        assert!(!hint(&airplay, &id), "{:?}", airplay.speakers());
+    }
+
     // The host's side of the fake television cells N1 to N8 (P265), the
     // sender's events faked on a fake clock; the crate's side, which kind
     // of Unreachable a connect ends in, is in airplay/tests/session.rs.

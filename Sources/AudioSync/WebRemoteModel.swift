@@ -104,9 +104,6 @@ extension RemoteRow {
     init(_ f: Facts, text: UIStrings) {
         let turnsOn = SpeakerState(enabled: f.on, streaming: f.streaming).clickTurnsOn
         let codeBlocked = (f.needsCode && !f.paired && !f.holdsPassword || f.memberAsksPassword || f.refusedForCode) && turnsOn
-        // A group no member of which can play stays off when switched on (P176), so the phone gets no switch-on (S257).
-        var cantPlay = false
-        if case .cantPlay = f.availability { cantPlay = turnsOn }
         let castStep = f.castVolumeStep > 0 && f.castVolumeStep <= 1 ? f.castVolumeStep : CastModel.fallbackVolumeStep
         let delay: RemoteDelay
         if f.isAirPlay { delay = .airPlay(f.airPlayDelayMs) }
@@ -114,7 +111,7 @@ extension RemoteRow {
         else { delay = f.offsetMs.map(RemoteDelay.offset) ?? .fixed }
         // Like the window's button: a speaker that will play still turns on.
         self.init(id: f.id, name: f.name, kind: f.kind, on: !turnsOn, volume: f.volume, delay: delay,
-                  available: !codeBlocked && !cantPlay,
+                  available: !codeBlocked,
                   notice: codeBlocked ? text.remoteTurnOnInApp : text.availability(f.availability) ?? f.note,
                   volumeAdjustable: f.castVolumeFixed != true,
                   key: f.key, waiting: f.waiting || !turnsOn && f.taken, asksForCode: codeBlocked,
