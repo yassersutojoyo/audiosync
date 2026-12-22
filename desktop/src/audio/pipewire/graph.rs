@@ -220,6 +220,8 @@ pub struct Graph {
     /// The capture streams recording a source, and the playback streams beside
     /// them, at the last [`Graph::take_new_recording`].
     recording: BTreeSet<u32>,
+    /// The `target.object` each node has in the `default` metadata.
+    targets: BTreeMap<u32, String>,
     /// The node name of each Bluetooth device's stereo sink seen in this
     /// run, by `device.id`: its hands-free sink stands in for it (S512).
     pub stereo_sinks: BTreeMap<String, String>,
@@ -293,6 +295,7 @@ impl Graph {
     pub fn remove(&mut self, id: u32) -> bool {
         // PipeWire gives a freed ID to the next stream, which wakes the check anew.
         self.recording.remove(&id);
+        self.targets.remove(&id);
         self.ports.remove(&id);
         self.links.remove(&id);
         self.clients.remove(&id);
@@ -301,6 +304,14 @@ impl Graph {
         self.nodes.remove(&id).is_some_and(|node| {
             node.class() == SINK_CLASS || SOURCE_CLASSES.contains(&node.class())
         })
+    }
+
+    /// Records the `target.object` node `id` has in the `default` metadata.
+    pub fn set_target(&mut self, id: u32, target: Option<&str>) {
+        match target {
+            Some(target) => self.targets.insert(id, target.to_owned()),
+            None => self.targets.remove(&id),
+        };
     }
 
     pub fn sinks(&self) -> impl Iterator<Item = (u32, &Node)> {
@@ -652,6 +663,18 @@ impl Graph {
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
     ) -> BTreeSet<Link> {
+        self.links_taken(capture, whole_system, whole_system, takes)
+    }
+
+    /// [`Graph::capture_links`], the default output's monitor taken only
+    /// with `monitor`.
+    fn links_taken(
+        &self,
+        capture: u32,
+        whole_system: bool,
+        monitor: bool,
+        takes: impl Fn(u32) -> bool,
+    ) -> BTreeSet<Link> {
         // A filter's output side (an equalizer sink's playback) shares a link
         // group with its sink or reads the sink's monitor: it plays audio
         // that arrives once already, a call or AudioSync's own copy with it.
@@ -688,7 +711,7 @@ impl Graph {
                 })
         };
         let takes = |id: u32| takes(id) && !waits(id) && !(whole_system && filter(id));
-        if whole_system && let Some(links) = self.monitor_links(capture, &takes, &waits) {
+        if monitor && let Some(links) = self.monitor_links(capture, &takes, &waits) {
             return links;
         }
         self.wanted_links(capture, takes)
@@ -717,24 +740,51 @@ impl Graph {
 
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
-    /// of them plays in a real default output, each other stream is linked
-    /// instead of that output's monitor (S473). AudioSync's own sink, which
-    /// calls are moved off, keeps its monitor: a new route cuts 10 ms of music.
+    /// of them is in the default output or names no other, or an app of
+    /// `awaited` plays nowhere yet, each other stream is linked instead of
+    /// that output's monitor, which would carry the call.
     pub fn capture_links_leaving_out(
         &self,
         capture: u32,
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
         left_out: &[u32],
+        awaited: &[u32],
         processes: &ProcessTable,
     ) -> BTreeSet<Link> {
         let streams = self.streams_of(left_out, processes);
-        let own_sink = self.default_sink.as_deref() == Some(OWN_SINK);
-        let mut links = self.capture_links(capture, whole_system, |id| {
-            (own_sink || !streams.contains(&id)) && takes(id)
-        });
-        links.retain(|link| !streams.contains(&link.output_node));
-        links
+        let silent = |&pid: &u32| self.plays_nowhere(pid, processes);
+        let monitor = whole_system
+            && streams.iter().all(|&id| self.names_another_output(id))
+            && !awaited.iter().any(silent);
+        self.links_taken(capture, whole_system, monitor, |id| {
+            !streams.contains(&id) && takes(id)
+        })
+    }
+
+    /// Whether stream `id` names a listed output that is not the default as
+    /// its own; the session manager moves any other to each new default.
+    fn names_another_output(&self, id: u32) -> bool {
+        let named = self
+            .nodes
+            .get(&id)
+            .and_then(|node| node.prop("target.object"));
+        let target = self.targets.get(&id).map(String::as_str).or(named);
+        target.is_some_and(|target| {
+            self.sinks().any(|(_, sink)| {
+                let is_it = sink.name() == target || sink.prop("object.serial") == Some(target);
+                is_it && self.default_sink.as_deref() != Some(sink.name())
+            })
+        })
+    }
+
+    /// Whether no process of `pid`'s app owns a playback stream.
+    fn plays_nowhere(&self, pid: u32, processes: &ProcessTable) -> bool {
+        let app = |pid: u32| processes.get(pid).map(|entry| entry.executable.as_str());
+        !self.streams().any(|id| {
+            self.owner_pid(id, processes)
+                .is_some_and(|owner| app(owner) == app(pid))
+        })
     }
 
     /// The default output's monitor into `capture`, while it holds none of
@@ -1529,6 +1579,33 @@ mod tests {
         );
     }
 
+    // S487 points a call by the metadata; PipeWire gives a freed node ID to
+    // the next stream.
+    // covers: S479, S487
+    #[test]
+    fn a_target_in_the_metadata_counts_until_it_is_cleared_or_its_stream_goes() {
+        let (mut graph, processes) = monitored_graph();
+        call_moved_to_another_output(&mut graph);
+        graph.set_target(22, Some("as-b"));
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+        graph.set_target(22, None);
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        graph.set_target(22, Some("as-b"));
+        let node = graph.nodes[&22].props.clone();
+        graph.remove(22);
+        graph.add(22, Kind::Node, node);
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+    }
+
     // covers: S487, S514
     #[test]
     fn a_call_app_that_plays_nowhere_yet_takes_the_capture_off_the_monitor() {
@@ -1544,6 +1621,10 @@ mod tests {
             captured_without(&graph, &[70], &processes),
             BTreeSet::from([22, 23])
         );
+        // Its first minute over, it is a recorder.
+        let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
+        let links = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
+        assert!(links.iter().all(|link| link.output_node == 1));
     }
 
     // S473: the default stayed a real sink (the move to AudioSync's own sink
@@ -1642,6 +1723,7 @@ mod tests {
                 90,
                 true,
                 |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
+                left_out,
                 left_out,
                 processes,
             )

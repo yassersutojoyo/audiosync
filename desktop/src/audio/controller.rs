@@ -160,7 +160,7 @@ const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
 
 /// Seconds after which an app that listens to a microphone and never played
 /// is a recorder to the capture, not a call about to sound (S480).
-const LISTENS_ONLY_AFTER: f64 = 60.0;
+pub(super) const LISTENS_ONLY_AFTER: f64 = 60.0;
 
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
