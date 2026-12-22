@@ -8,7 +8,7 @@ use std::time::Duration;
 use plist::Value;
 
 use crate::ap2::bodies;
-use crate::discovery::txt::group_key;
+use crate::discovery::txt::{GroupKeys, group_key};
 use crate::discovery::{AirPlayTxt, Device, StatusFlags, Txt};
 
 /// How long after a receiver's close no retry starts while evidence of a
@@ -26,29 +26,32 @@ pub enum TakeoverReport {
     /// session starts until the host adds the speaker again.
     Taken { group: Option<String> },
     /// The window ended with no evidence. No session starts until the host
-    /// adds the speaker again (S482).
+    /// adds the speaker again or calls `Sender::retry_closed` (S482).
     NoEvidence,
 }
 
 /// The group key of `device`'s `gid` when it shows another sender: it
-/// changed from `gid_at_close`, and none of its `+` fields is a
-/// `groupUUID` this sender used (`own`, lowercased) or the receiver's own
-/// `pi`. Flags bit 17 plays no part (P174).
+/// changed from `gid_at_close`, none of its `+` fields is a `groupUUID`
+/// this sender used (`own`, lowercased) or the receiver's own `pi`, and it
+/// is no form of the receiver's own group (P173). Flags bit 17 plays no
+/// part (P174).
 pub fn foreign_group(
     device: &Device,
     gid_at_close: Option<&str>,
     own: &BTreeSet<String>,
 ) -> Option<String> {
     let txt = device.airplay_txt.as_ref()?;
-    let gid = txt.group.gid.as_deref()?;
-    foreign(gid, txt.pairing_id.as_deref(), gid_at_close, own)
+    let (keys, pi) = (&txt.group, txt.pairing_id.as_deref());
+    foreign(keys.gid.as_deref()?, pi, keys, gid_at_close, own)
 }
 
 /// The group key of another sender in an `/info` answer (P249 (b)): flags
 /// bit 17 together with a `gid` that [`foreign_group`] would count, read
-/// from the answer's own keys or from its `txtAirPlay`.
+/// from the answer's own keys or from its `txtAirPlay`. `keys` are the
+/// receiver's own, from its TXT record.
 pub fn info_evidence(
     body: &[u8],
+    keys: &GroupKeys,
     gid_at_close: Option<&str>,
     own: &BTreeSet<String>,
 ) -> Option<String> {
@@ -64,16 +67,17 @@ pub fn info_evidence(
     let text = |key: &str| dictionary.get(key)?.as_string().map(str::to_owned);
     let gid = text("gid").or_else(|| txt.as_ref()?.group.gid.clone())?;
     let pi = text("pi").or_else(|| txt.as_ref()?.pairing_id.clone());
-    foreign(gid.trim(), pi.as_deref(), gid_at_close, own)
+    foreign(gid.trim(), pi.as_deref(), keys, gid_at_close, own)
 }
 
 fn foreign(
     gid: &str,
     pi: Option<&str>,
+    keys: &GroupKeys,
     gid_at_close: Option<&str>,
     own: &BTreeSet<String>,
 ) -> Option<String> {
-    if gid_at_close.is_some_and(|old| old.eq_ignore_ascii_case(gid)) {
+    if gid_at_close.is_some_and(|old| old.eq_ignore_ascii_case(gid)) || own_form(gid, keys) {
         return None;
     }
     let pi = pi.map(str::to_ascii_lowercase);
@@ -87,6 +91,21 @@ fn foreign(
         return None;
     }
     group_key(gid)
+}
+
+/// Whether `gid` is a form the receiver's own `tsid` or `psgid` gives it
+/// (P173, P174).
+fn own_form(gid: &str, keys: &GroupKeys) -> bool {
+    let is = |key: &Option<String>, field: &str| {
+        key.as_ref()
+            .is_some_and(|key| key.eq_ignore_ascii_case(field))
+    };
+    let fields: Vec<&str> = gid.split('+').map(str::trim).collect();
+    match fields[..] {
+        [group] => is(&keys.tight_sync_id, group) || is(&keys.psgid, group),
+        [group, n, _uuid] => is(&keys.tight_sync_id, group) && n.parse::<u64>().is_ok(),
+        _ => false,
+    }
 }
 
 #[cfg(test)]
@@ -206,12 +225,12 @@ mod tests {
         let flags = |value: u64| ("statusFlags", Value::Integer(value.into()));
         let text = |value: &str| Value::String(value.to_owned());
         let keys = info(vec![flags(0x20004), ("gid", text(OTHER)), ("pi", text(PI))]);
-        let found = info_evidence(&keys, Some(PI), &own());
+        let found = info_evidence(&keys, &GroupKeys::default(), Some(PI), &own());
         assert_eq!(found, Some(OTHER.to_ascii_lowercase()));
         let no_bit = info(vec![flags(0x4), ("gid", text(OTHER))]);
-        assert!(info_evidence(&no_bit, Some(PI), &own()).is_none());
+        assert!(info_evidence(&no_bit, &GroupKeys::default(), Some(PI), &own()).is_none());
         let pi = info(vec![flags(0x20004), ("gid", text(PI)), ("pi", text(PI))]);
-        assert!(info_evidence(&pi, Some(OURS), &own()).is_none());
+        assert!(info_evidence(&pi, &GroupKeys::default(), Some(OURS), &own()).is_none());
 
         let mut wire = Vec::new();
         for entry in ["flags=0x20004".to_owned(), format!("gid={OTHER}")] {
@@ -219,7 +238,7 @@ mod tests {
             wire.extend_from_slice(entry.as_bytes());
         }
         let txt = info(vec![("txtAirPlay", Value::Data(wire))]);
-        let found = info_evidence(&txt, Some(PI), &own());
+        let found = info_evidence(&txt, &GroupKeys::default(), Some(PI), &own());
         assert_eq!(found, Some(OTHER.to_ascii_lowercase()));
     }
 }

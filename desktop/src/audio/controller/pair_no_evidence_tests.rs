@@ -1,13 +1,8 @@
 // S482, P249: a receiver that closes while music plays, with no evidence of
 // another sender, is retried once its evidence window ends. A stereo pair or
 // a group has one window per member, so the sender reports "no evidence"
-// once per member. The first report starts the row again; the host reads the
-// second, which finds the row Active, as "let it go". The row then stays
-// switched on, Active and silent, and nothing brings it back, since only
-// Waiting and Released rows come back on sound. Windows and Linux take both
-// reports in one poll and end right; they fail when a poll falls between the
-// two. The Mac's `takeover` in core/src/ffi/airplay.rs has the same rule and
-// queues each report's answer on its own, so there the second always wins.
+// once per member. Each report starts that member again and nothing else,
+// whether one poll takes both or a poll falls between the two.
 
 use std::time::Instant;
 
@@ -16,11 +11,13 @@ use audiosync_airplay::sender::{SenderEvent, SpeakerEvent, SpeakerState};
 use audiosync_airplay::takeover::TakeoverReport;
 
 use super::*;
+use crate::audio::airplay::speaker_id;
 use crate::audio::airplay::tests::{Call, FakeAirPlay, stereo_pair};
 use crate::audio::mock::MockBackend;
 
-/// Whether the pair is in the sender after both members' windows ended with
-/// no evidence, the reports taken in one poll or in two.
+/// Whether each member is started again, and the pair never let go, after both
+/// members' windows ended with no evidence, the reports taken in one poll or in
+/// two.
 fn pair_plays_again(one_poll: bool) -> bool {
     let mut backend = MockBackend::empty();
     let fake = FakeAirPlay::new();
@@ -70,15 +67,10 @@ fn pair_plays_again(one_poll: bool) -> bool {
     backend.poll();
     assert_eq!(backend.on_demand.status(&id), Some(Status::Active));
 
-    let mut in_sender = false;
-    for call in fake.take_calls() {
-        match call {
-            Call::AddTarget { id: added, .. } if added == id => in_sender = true,
-            Call::RemoveTarget(removed) if removed == id => in_sender = false,
-            _ => {}
-        }
-    }
-    in_sender
+    let calls = fake.take_calls();
+    let retried = [&left, &right].map(|device| Call::RetryClosed(speaker_id(&device.key)));
+    let removed = Call::RemoveTarget(id);
+    retried.iter().all(|call| calls.contains(call)) && !calls.contains(&removed)
 }
 
 #[test]
@@ -130,7 +122,8 @@ fn a_pair_member_that_plays_on_is_left_alone_when_its_partner_is_retried() {
     assert_eq!(backend.on_demand.status(&id), Some(Status::Active));
 
     let calls = fake.take_calls();
-    assert!(!calls.is_empty(), "the closed member is started again");
+    let retry = Call::RetryClosed(speaker_id(&left.key));
+    assert!(calls.contains(&retry), "the closed member is started again");
     assert!(
         !calls
             .iter()
@@ -205,6 +198,8 @@ fn a_pair_member_in_its_own_window_is_not_started_with_its_partner() {
         )),
         "the pair starts whole, Right inside its window: {calls:?}"
     );
+    let retry = |device: &Device| Call::RetryClosed(speaker_id(&device.key));
+    assert!(calls.contains(&retry(&left)) && !calls.contains(&retry(&right)));
 }
 
 // Another sender took one member: to the user the pair is one speaker, so it
