@@ -5800,6 +5800,11 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         });
     }
 
+    // Asked at every step of a slider, for which a whole snapshot would list every speaker.
+    fn master_epoch(&self) -> u32 {
+        self.audio.master_view().epoch
+    }
+
     fn mute_master(&mut self, muted: bool) {
         self.log.log(|| {
             format!(

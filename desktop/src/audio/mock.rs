@@ -154,7 +154,7 @@ struct DeviceVolumes {
     ignore_writes: bool,
     /// Writes wait here until a test applies them, as PipeWire's and a slow
     /// driver's do.
-    late: Option<Vec<(VolumeWrite, Vec<f32>)>>,
+    late: Option<Vec<(VolumeWrite, Vec<f32>, Duration)>>,
     /// The channels of the outputs with more than one volume, with the
     /// balance as the PipeWire driver keeps it.
     channels: BTreeMap<String, (Balance, Vec<f32>)>,
@@ -816,13 +816,14 @@ impl MockDriver {
             return Err(BackendError::DeviceBusy);
         }
         let now = self.channel_clock();
+        let sent = self.awake_clock;
         let volumes = &mut self.device_volumes;
         let channels = match (&write, volumes.channels.get_mut(&id)) {
             (VolumeWrite::Level { level, .. }, Some((balance, _))) => balance.write(*level, now),
             _ => Vec::new(),
         };
         if let Some(late) = &mut volumes.late {
-            late.push((write, channels));
+            late.push((write, channels, sent));
         } else if !volumes.ignore_writes {
             self.apply_write(&write, &channels);
         }
@@ -1918,7 +1919,7 @@ impl Controller<MockDriver> {
     pub fn apply_late_write(&mut self) -> bool {
         let driver = self.driver_mut();
         let late = driver.device_volumes.late.as_mut();
-        let Some((write, channels)) = late
+        let Some((write, channels, _)) = late
             .filter(|late| !late.is_empty())
             .map(|late| late.remove(0))
         else {
@@ -1926,6 +1927,12 @@ impl Controller<MockDriver> {
         };
         driver.apply_write(&write, &channels);
         true
+    }
+
+    /// How long ago the oldest waiting write was made.
+    pub fn oldest_late_write(&self) -> Option<Duration> {
+        let (.., sent) = self.driver().device_volumes.late.as_ref()?.first()?;
+        Some(self.driver().awake_clock - *sent)
     }
 
     /// Applies every waiting write to output `id`, as before a later move of
@@ -1937,9 +1944,9 @@ impl Controller<MockDriver> {
         };
         let (now, later) = std::mem::take(late)
             .into_iter()
-            .partition::<Vec<_>, _>(|(write, _)| write.id() == id);
+            .partition::<Vec<_>, _>(|(write, ..)| write.id() == id);
         *late = later;
-        for (write, channels) in now {
+        for (write, channels, _) in now {
             driver.apply_write(&write, &channels);
         }
     }

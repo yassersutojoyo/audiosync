@@ -58,6 +58,8 @@ const REFUSED_LINGER: Duration = Duration::from_secs(1);
 const MAX_REFUSED: usize = 16;
 /// Snapshots kept so a stream that fell a little behind still gets each one.
 const HISTORY: usize = 32;
+/// How long a hand on an older page rests before its levels count again (S502).
+const OLDER_PAGE_REST: Duration = Duration::from_secs(1);
 /// Server events kept for a host that doesn't poll.
 pub const MAX_SERVER_EVENTS: usize = 64;
 /// How often one refused address gets a line in the log.
@@ -349,6 +351,34 @@ struct Published {
     history: VecDeque<(u64, Arc<str>)>,
     /// A command reached the app since the last snapshot.
     commanded: bool,
+    older_page: OlderPage,
+}
+
+/// The page of 0.9.4 sends a master level without the epoch its slider was
+/// taken at, so its levels go out with one the app ignores until the hand rests.
+#[derive(Default)]
+struct OlderPage {
+    /// The epoch its levels go out with.
+    epoch: u32,
+    /// The epoch and the time of the last level the app ignores.
+    ignored: Option<(u32, Instant)>,
+}
+
+impl OlderPage {
+    /// The epoch for a level that came at `now`, with the master at `current`.
+    fn epoch(&mut self, current: u32, now: Instant) -> u32 {
+        if self.epoch != current {
+            let rested = self.ignored.is_some_and(|(epoch, at)| {
+                epoch == current && now.duration_since(at) >= OLDER_PAGE_REST
+            });
+            if rested {
+                self.epoch = current;
+            } else {
+                self.ignored = Some((current, now));
+            }
+        }
+        self.epoch
+    }
 }
 
 impl Published {
@@ -1486,7 +1516,13 @@ fn master(request: &Request, shared: &Shared) -> Answer {
             if change.unmute && !shared.deliver(&Command::Unmute) {
                 return error(text::not_ready());
             }
-            accepted(&Command::Master { volume }, shared)
+            let epoch = change.epoch.unwrap_or_else(|| {
+                let mut published = lock(&shared.published);
+                let state = published.current.as_ref();
+                let current = state.map_or(0, |state| state.master_epoch);
+                published.older_page.epoch(current, Instant::now())
+            });
+            accepted(&Command::Master { volume, epoch }, shared)
         }
         None => accepted(&Command::Unmute, shared),
     }
@@ -1980,6 +2016,22 @@ mod tests {
         assert_eq!(revisions(kept.since(1)), [6], "fell behind the history");
         assert!(kept.since(6).is_empty());
         assert!(Published::default().since(0).is_empty());
+    }
+
+    // covers: S502
+    #[test]
+    fn an_older_page_counts_again_only_after_a_rest_since_the_last_change() {
+        let start = Instant::now();
+        let mut page = OlderPage::default();
+        let mut sent = |current, ms| page.epoch(current, start + Duration::from_millis(ms));
+        assert_eq!(sent(0, 0), 0);
+        // Resting before the change is no rest after it.
+        assert_eq!(sent(1, 5000), 0);
+        assert_eq!(sent(1, 5900), 0);
+        assert_eq!(sent(1, 6800), 0);
+        assert_eq!(sent(2, 7800), 0, "another change starts over");
+        assert_eq!(sent(2, 8800), 2);
+        assert_eq!(sent(2, 8810), 2);
     }
 
     // covers: S376

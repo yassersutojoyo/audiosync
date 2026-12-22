@@ -757,7 +757,10 @@ fn each_endpoint_answers_and_hands_over_exactly_what_was_posted() {
                     ..SpeakerChange::default()
                 },
             },
-            Command::Master { volume: 0.0 },
+            Command::Master {
+                volume: 0.0,
+                epoch: 0,
+            },
         ]
     );
     remote.received.lock().unwrap().clear();
@@ -2391,7 +2394,7 @@ fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
     for body in [
         "{\"unmute\": true}",
         "{\"unmute\": true, \"volume\": 20}",
-        "{\"unmute\": false, \"volume\": 30}",
+        "{\"unmute\": false, \"volume\": 30, \"epoch\": 4}",
     ] {
         let reply = post(&remote, "/api/master", Some(&token), body);
         assert_eq!(reply.status, 202, "{body}");
@@ -2401,10 +2404,45 @@ fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
         [
             Command::Unmute,
             Command::Unmute,
-            Command::Master { volume: 20.0 },
-            Command::Master { volume: 30.0 },
+            Command::Master {
+                volume: 20.0,
+                epoch: 0,
+            },
+            Command::Master {
+                volume: 30.0,
+                epoch: 4,
+            },
         ]
     );
+}
+
+// covers: S376, S502
+#[test]
+fn a_hand_on_an_older_page_moves_nothing_once_the_app_moved_the_master_until_it_pauses() {
+    let remote = start("older-page");
+    let token = pair(&remote);
+    let publish = |epoch| {
+        let mut state = sample();
+        state.master_epoch = epoch;
+        remote.server.publish(state);
+    };
+    // The page of 0.9.4 sends no epoch.
+    let slide = |volume: u32| {
+        let body = json!({ "volume": volume }).to_string();
+        let reply = post(&remote, "/api/master", Some(&token), &body);
+        assert_eq!(reply.status, 202, "{}", reply.body);
+        let sent = remote.received.lock().unwrap().pop().expect("sent");
+        serde_json::from_str::<Value>(&sent.to_json()).unwrap()
+    };
+    let level =
+        |volume: f64, epoch: u32| json!({"type": "master", "volume": volume, "epoch": epoch});
+    publish(0);
+    assert_eq!(slide(70), level(70.0, 0));
+    publish(1);
+    assert_eq!(slide(68), level(68.0, 0), "the number before the fold");
+    thread::sleep(Duration::from_millis(1100));
+    assert_eq!(slide(20), level(20.0, 1));
+    assert_eq!(slide(18), level(18.0, 1));
 }
 
 // covers: S258
@@ -2479,7 +2517,11 @@ fn every_field_the_page_posts_is_accepted_by_its_route() {
         (
             "/api/master",
             "",
-            &[("volume", "40"), ("unmute", "true")],
+            &[
+                ("volume", "40"),
+                ("unmute", "true"),
+                ("epoch", "0, \"volume\": 40"),
+            ],
             sample,
         ),
         ("/api/source", "", &[("id", "\"system\"")], with_sources),

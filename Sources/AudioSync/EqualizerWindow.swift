@@ -124,6 +124,7 @@ private let accent = Brand.teal
 /// Set by a click on a band or the master slider, which then takes keyboard focus as a text field does.
 final class SliderClick: ObservableObject {
     @Published var clicked = false
+    var drag = MasterDrag()
 
     /// After `show()` or a blank click the window itself is AppKit's first responder, and a SwiftUI focus
     /// request alone doesn't move it into the hosting view, so the arrow keys would never reach the slider.

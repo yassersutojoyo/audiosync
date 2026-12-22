@@ -3001,7 +3001,7 @@ typedef struct AscRemote AscRemote;
  * The host's command callback, on a server thread, one call at a time:
  * command_json is NUL-terminated UTF-8 valid during the call only, either
  * {"type":"speaker","id":...} with the posted "on", "volume" (0 to 100) and
- * "delay_ms" among the fields, {"type":"master","volume":...}, or
+ * "delay_ms" among the fields, {"type":"master","volume":...,"epoch":...}, or
  * {"type":"source","id":...}, a source the last snapshot listed as
  * available. Every value was checked against the last snapshot's ranges.
  */
