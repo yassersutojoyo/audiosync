@@ -936,6 +936,14 @@ fn describe_reported(us: u64, sources: LatencySources) -> String {
     )
 }
 
+/// Whether `a` and `b` are one level: only the arithmetic differs.
+fn same_volume(a: Volume, b: Volume) -> bool {
+    match (a, b) {
+        (Volume::Db(a), Volume::Db(b)) => (a - b).abs() < 1e-9,
+        _ => a == b,
+    }
+}
+
 /// A volume as the debug log writes it.
 fn describe_volume(volume: Volume) -> String {
     match volume {
@@ -3052,7 +3060,7 @@ impl AirPlaySpeakers {
 
     /// The device level D speaker `id` has: min(100, s × k), or with k at 0
     /// the level set on the speaker since (S290).
-    fn device_level_of(&self, id: &str) -> f64 {
+    pub fn device_level_of(&self, id: &str) -> f64 {
         let settings = self.settings(id);
         let level = device_level(settings.volume, self.zone(id));
         match settings.held_level {
@@ -3091,27 +3099,53 @@ impl AirPlaySpeakers {
     /// being in no zone; a speaker whose zone volume changed gets its new
     /// level at once.
     pub fn set_zones(&mut self, zones: BTreeMap<String, f64>) {
+        self.set_levels(zones, &BTreeMap::new());
+    }
+
+    /// [`AirPlaySpeakers::set_zones`], with the own volumes in `own` set in
+    /// the same step: a speaker given one is sent its final level only, and
+    /// nothing when that is the level it has (S521).
+    pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<String, f64> = zones
             .into_iter()
             .filter_map(|(id, zone)| sanitize_position(zone).map(|zone| (id, zone)))
             .filter(|(_, zone)| *zone != NO_ZONE_POSITION)
             .collect();
-        let changed: BTreeSet<String> = self
+        let mut changed: BTreeSet<String> = self
             .zones
             .keys()
             .chain(zones.keys())
             .filter(|id| self.zones.get(*id) != zones.get(*id))
             .cloned()
             .collect();
+        let had: BTreeMap<&String, Volume> =
+            own.keys().map(|id| (id, self.volume_of(id))).collect();
         self.zones = zones;
         for id in &changed {
             if let Some(settings) = self.settings.get_mut(id) {
                 settings.held_level = None;
             }
         }
+        for (id, volume) in own {
+            let volume = sanitize_own(*volume);
+            let settings = self.settings(id);
+            if settings.volume != volume || settings.held_level.is_some() {
+                let entry = self.entry(id);
+                entry.volume = volume;
+                entry.held_level = None;
+                self.log_row(id);
+                changed.insert(id.clone());
+            }
+        }
         let now = Instant::now();
         for id in changed {
             let volume = self.volume_of(&id);
+            if let Some(had) = had.get(&id) {
+                if same_volume(*had, volume) {
+                    continue;
+                }
+                self.remote.forget(&id);
+            }
             if let Some(added) = self.added.get_mut(&id) {
                 added.read.set(now);
                 added.set_volume(self.link.as_mut(), volume);
@@ -11437,6 +11471,40 @@ pub mod tests {
             fake.take_calls(),
             [Call::Volume(id.clone(), Volume::Db(-12.0))]
         );
+    }
+
+    // covers: S521, S290
+    #[test]
+    fn an_own_volume_set_with_the_zones_sends_one_level_or_none() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
+        airplay.set_zones(BTreeMap::from([(id.clone(), 0.0)]));
+        settle(&mut airplay, &id);
+        read_now(&mut airplay);
+        report_volume(&fake, &kitchen, -6.0);
+        airplay.poll();
+        assert_eq!(airplay.device_level_of(&id), 80.0);
+        fake.take_calls();
+        // Out of the zone at the level set on the speaker while it was at 0.
+        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 80.0)]));
+        assert!(fake.take_calls().is_empty(), "the speaker has that level");
+        assert_eq!(airplay.speakers()[0].volume, 80.0);
+
+        let zones = BTreeMap::from([(id.clone(), 50.0)]);
+        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), 50.0)]));
+        assert_eq!(
+            fake.take_calls(),
+            [Call::Volume(id.clone(), Volume::Db(-22.5))]
+        );
+
+        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 7.0)]));
+        fake.take_calls();
+        // Through the zone it is 7 but for the last digit.
+        let own = (7.0_f64 / 0.3).next_down();
+        let zones = BTreeMap::from([(id.clone(), 30.0)]);
+        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), own)]));
+        let calls = fake.take_calls();
+        assert!(calls.is_empty(), "the level it has: {calls:?}");
     }
 
     // covers: S271, S291

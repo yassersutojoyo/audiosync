@@ -75,7 +75,7 @@ use audiosync_core::policy::wake_resume::{self, Pending, Verdict};
 use audiosync_core::reader::{Reader, ReaderCounters};
 use audiosync_core::render::{RendererControl, STOP_FADE_CAP};
 use audiosync_core::ring::{Ring, RingWriter};
-use audiosync_core::volume::{SharedGain, sanitize_position};
+use audiosync_core::volume::{NO_ZONE_POSITION, SharedGain, sanitize_position};
 
 use super::SESSION_RATE;
 use super::airplay::{AirPlayLink, AirPlaySpeakers, FeedSlot, SenderStarter, StartedSender};
@@ -6372,21 +6372,51 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.settle_late_writes();
     }
 
-    fn set_zone_volumes(&mut self, zones: ZoneVolumes) {
-        if zones == self.zone_volumes {
+    fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]) {
+        if zones == self.zone_volumes && own.is_empty() {
             return;
         }
-        self.volume_moves.insert(VolumeMove::Zones, Instant::now());
-        for id in self.policy.set_zones(zones.outputs.clone()) {
+        if zones != self.zone_volumes {
+            self.volume_moves.insert(VolumeMove::Zones, Instant::now());
+        }
+        let changed = self.policy.set_zones(zones.outputs.clone());
+        let mut airplay_own = BTreeMap::new();
+        let mut cast_own = BTreeMap::new();
+        for (key, volume) in own {
+            match key {
+                SpeakerKey::Local(id) => self.set_output_volume(id, *volume),
+                SpeakerKey::AirPlay(id) => {
+                    airplay_own.insert(id.clone(), *volume);
+                }
+                SpeakerKey::Cast(id) => {
+                    cast_own.insert(id.clone(), *volume);
+                }
+            }
+        }
+        for id in changed {
             self.apply_gain(&id);
         }
         if let Some(airplay) = self.airplay.as_mut() {
-            airplay.set_zones(zones.airplay.clone());
+            airplay.set_levels(zones.airplay.clone(), &airplay_own);
+        } else {
+            self.airplay_volumes.extend(airplay_own);
         }
         if let Some(cast) = self.cast.as_mut() {
-            cast.set_zones(zones.cast.clone());
+            cast.set_levels(zones.cast.clone(), &cast_own);
         }
         self.zone_volumes = zones;
+    }
+
+    fn level_heard(&self, key: &SpeakerKey) -> Option<f64> {
+        match key {
+            SpeakerKey::Local(id) => Some(self.policy.level_heard(id)),
+            SpeakerKey::AirPlay(id) => Some(self.airplay.as_ref()?.device_level_of(id)),
+            SpeakerKey::Cast(id) => {
+                let zone = self.zone_volumes.cast.get(id).copied();
+                let zone = zone.unwrap_or(NO_ZONE_POSITION);
+                self.cast.as_ref()?.level_heard(id, zone)
+            }
+        }
     }
 
     fn master_volume(&self) -> f64 {
@@ -6706,12 +6736,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn cast_on_to_save(&self) -> Option<String> {
         self.cast.as_ref().and_then(CastSpeakers::on_to_save)
-    }
-
-    fn set_cast_volume(&mut self, id: &str, position: f64) {
-        if let Some(cast) = self.cast.as_mut() {
-            cast.set_volume(id, position);
-        }
     }
 
     fn move_cast_row(&mut self, id: &str, row: f64) {
@@ -16034,11 +16058,12 @@ mod tests {
     fn a_zone_drag_is_logged_once_after_its_last_step_with_its_value() {
         let (mut backend, log, dir) = logged_backend("controller-zone-drag");
         for volume in [70.0, 75.0, 80.0] {
-            backend.set_zone_volumes(ZoneVolumes {
+            let zones = ZoneVolumes {
                 outputs: BTreeMap::from([(HEADPHONES.to_owned(), volume)]),
                 names: vec![("Upstairs".to_owned(), volume)],
                 ..ZoneVolumes::default()
-            });
+            };
+            backend.set_zone_volumes(zones, &[]);
         }
         let now = Instant::now();
         backend.log_rested_volumes(now);
@@ -17239,7 +17264,8 @@ mod tests {
         backend.poll();
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.set_cast_enabled(KITCHEN, true).unwrap();
-        backend.set_cast_volume(KITCHEN, 80.0);
+        let own = [(SpeakerKey::Cast(KITCHEN.to_owned()), 80.0)];
+        backend.set_zone_volumes(ZoneVolumes::default(), &own);
         assert_eq!(cast.state().volumes, [0.8]);
         backend.set_master_volume(0.0);
         assert_eq!(cast.state().volumes, [0.8]);

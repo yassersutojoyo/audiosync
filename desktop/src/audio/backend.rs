@@ -16,6 +16,7 @@ use audiosync_core::eq::EqSettings;
 use audiosync_core::policy::airplay_standby::StandbyMarks;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::source_quit::WhenSourceQuits;
+use audiosync_core::policy::speakers::SpeakerKey;
 
 use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
@@ -1050,8 +1051,15 @@ pub trait AudioBackend {
 
     /// Sets every zone volume (spec S249): playing members get their new
     /// gain or level at once, as a master change gives them, and a member
-    /// started later starts at it.
-    fn set_zone_volumes(&mut self, zones: ZoneVolumes);
+    /// started later starts at it. The own volumes in `own` are set in the
+    /// same step, so a speaker gets one level, the final one, and none when
+    /// its level stays (spec S252, S521).
+    fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]);
+
+    /// The level speaker `key`, on or off, is heard at through its zone, 0
+    /// to 100, which it keeps in another zone or none (spec S521). `None`
+    /// when it isn't known here.
+    fn level_heard(&self, key: &SpeakerKey) -> Option<f64>;
 
     /// The master volume slider position: the default output's own volume
     /// where it is the master (S493).
@@ -1295,9 +1303,6 @@ pub trait AudioBackend {
     fn cast_on_to_save(&self) -> Option<String> {
         None
     }
-
-    /// Sets a Cast speaker's own volume, at least 0 (spec S415).
-    fn set_cast_volume(&mut self, _id: &str, _position: f64) {}
 
     /// A Cast speaker's row moved to `row`, its device level (spec S415).
     fn move_cast_row(&mut self, _id: &str, _row: f64) {}

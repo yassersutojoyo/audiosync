@@ -26,12 +26,37 @@ extension AppDelegate {
     /// the Cast device in a session.
     func applyZoneVolumes() {
         reapplyLocalGains()
-        nativeAirPlay?.setZones(nativeZoneVolumes())
+        nativeAirPlay?.setZones(nativeZoneVolumes(zones))
         if let level = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast)) { sendCastVolume(level) }
     }
 
-    /// The zone volume of every AirPlay speaker in a zone, by receiver ID.
-    func nativeZoneVolumes() -> [String: Double] {
+    /// The zones and the own volumes in `own`, by speaker key, in one step:
+    /// a speaker that plays gets one level, the final one (S252, S521).
+    func setZones(_ edited: [SpeakerZone], own: [String: Double]) {
+        var native: [String: Double] = [:]
+        var cast: [String: Double] = [:]
+        for (key, volume) in own {
+            guard let (id, kind) = SpeakerKey.parseAny(key) else { continue }
+            switch kind {
+            case .local:
+                localVolume[id] = volume
+            case .airplay:
+                airplayVolume[id] = volume
+                airplayHeldLevel[id] = nil
+                if let receiver = NativeAirPlayID.receiver(id) { native[receiver] = volume }
+            case .cast:
+                cast[id] = volume
+            }
+        }
+        // Ahead of `zones`' didSet, which sends zone moves alone and then finds none.
+        nativeAirPlay?.setZones(nativeZoneVolumes(edited), own: native)
+        if let level = castModel.setZones(SpeakerZone.volumes(edited, kind: .cast), own: cast) { sendCastVolume(level) }
+        zones = edited
+        reapplyLocalGains()
+    }
+
+    /// The volume in `zones` of every AirPlay speaker in one, by receiver ID.
+    func nativeZoneVolumes(_ zones: [SpeakerZone]) -> [String: Double] {
         var out: [String: Double] = [:]
         for (appID, volume) in SpeakerZone.volumes(zones, kind: .airplay) {
             if let receiver = NativeAirPlayID.receiver(appID) { out[receiver] = volume }
