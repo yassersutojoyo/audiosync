@@ -447,6 +447,10 @@ extern "C" {
 /* The ID of the entry in a preset's zones that marks it as folded (S516); its volume is the master the rows go with now. */
 #define ASC_PRESET_FOLDED_ZONE "folded"
 
+/* The ID of the one that marks a preset saved with the master as the system volume (S516): its master, there and
+   in the entry, is asc_master_for_older's and counts in older versions only. */
+#define ASC_PRESET_SYSTEM_VOLUME_ZONE "system-volume"
+
 /* The port the web remote listens on unless its configuration names another (unassigned at IANA). */
 #define ASC_REMOTE_DEFAULT_PORT 7655
 
@@ -568,6 +572,12 @@ double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
  * more than two channels, from the next block (S490). Below 1 counts as 1.
  */
 void asc_eq_set_makeup_gain(AscEqualizer *eq, double factor);
+
+/*
+ * Control thread: whether the capture hands over sums of several streams,
+ * every frame of which the limiter then covers, from the next block (S492).
+ */
+void asc_eq_set_summed(AscEqualizer *eq, bool summed);
 
 /*
  * The make-up factor for a tap, given the channels of the default output's
@@ -1425,14 +1435,21 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
-/* The row a preset keeps for the arriving output, `row` before (S516): asc_master_settle's for that row, never above it. */
+/* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
+   output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
 
 /* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
 bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
-/* The in-app master position the other speakers play at, 0 to 100; 100 while they are silent. */
-double asc_master_others_position(AscSavedMaster last);
+/* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
+   as stored, or `last`'s where that is 0 or NaN; 100 while they are silent. */
+double asc_master_others_position(double left, AscSavedMaster last);
+
+/* The in-app master position to store for older versions (S516): where the other speakers are heard under the master
+   `now`, 0 while they are silent. `here`: `last` is of the same output. Under IN_APP, with no volume to read, never
+   above now.level. */
+double asc_master_for_older(AscSavedMaster last, AscMaster now, bool here);
 
 /* The old master to fold once more after an older version ran (S516), from the in-app master as this one `left` it and
    as `found` now; never above asc_master_others_position. NaN when none did. */
@@ -1635,8 +1652,9 @@ double asc_preset_master(uint32_t model, double master);
  * Whether a recall under `model` leaves a member off (S516): the preset was
  * saved at `master` 0, the recall sets another or none, and `has_row` says
  * the member has no own volume to keep it silent. `held_at` is the volume of
- * the ASC_PRESET_FOLDED_ZONE entry, else `master`; NaN stands for none. Pure
- * function for the control thread.
+ * the ASC_PRESET_FOLDED_ZONE entry, else `master`; NaN stands for none, also
+ * with an ASC_PRESET_SYSTEM_VOLUME_ZONE entry. Pure function for the control
+ * thread.
  */
 bool asc_preset_stays_off(uint32_t model, double master, double held_at, bool has_row);
 

@@ -30,6 +30,16 @@ enum SpeakerKey {
         return (id, kind == .airplay)
     }
 
+    /// The outputs the user chose, by UID, which stay listed when virtual
+    /// ones are hidden (S151).
+    static func chosenOutputs(on: Set<String>, autoConnect: Set<String>, zones: [SpeakerZone],
+                              presets: [SpeakerPreset]) -> Set<String> {
+        let keys = autoConnect.union(zones.flatMap(\.members)).union(presets.flatMap(\.members).map(\.key))
+        return on.union(keys.compactMap { key in
+            parse(key).flatMap { $0.airplay ? nil : $0.id }
+        })
+    }
+
     /// The key of a row by its app ID: a Cast row's "cast:<device ID>" becomes "cc:<device ID>".
     static func of(id: String, tag: SpeakerTag) -> String {
         switch tag {

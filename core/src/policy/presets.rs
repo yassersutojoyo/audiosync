@@ -26,6 +26,10 @@ pub struct PresetMember {
 /// older versions keep one they don't know and drop any other field.
 pub const FOLDED_ZONE: &str = "folded";
 
+/// Marks a preset saved with the master as the system volume the same way:
+/// its master is for older versions only (S516).
+pub const SYSTEM_VOLUME_ZONE: &str = "system-volume";
+
 /// A zone volume a preset stores, by zone ID (S245).
 #[derive(Clone, Debug, PartialEq)]
 pub struct PresetZone {
@@ -44,7 +48,8 @@ pub struct Preset {
     pub members: Vec<PresetMember>,
     pub zones: Vec<PresetZone>,
     /// None when it was saved with the master as the system volume. A fold
-    /// leaves it for older versions; [`Preset::held_at`] counts here.
+    /// and [`Preset::with_master_for_older`] leave one for older versions;
+    /// [`Preset::held_at`] counts here.
     pub master: Option<f64>,
     pub gains_db: [f64; BAND_COUNT],
 }
@@ -131,16 +136,24 @@ pub fn folded_row(network: bool, row: f64, zone: f64, saved_at: f64, old_master:
 }
 
 impl Preset {
+    fn mark(&self, id: &str) -> Option<f64> {
+        let mark = self.zones.iter().find(|zone| zone.id == id);
+        mark.map(|mark| mark.volume)
+    }
+
     /// The master position its rows go with: its own, or since a fold the
-    /// one they were folded for (S516).
+    /// one they were folded for; none for one saved on the system volume
+    /// (S516).
     pub fn held_at(&self) -> Option<f64> {
-        let mark = self.zones.iter().find(|zone| zone.id == FOLDED_ZONE);
-        self.master.map(|own| mark.map_or(own, |mark| mark.volume))
+        let own = self
+            .master
+            .filter(|_| self.mark(SYSTEM_VOLUME_ZONE).is_none());
+        own.map(|own| self.mark(FOLDED_ZONE).unwrap_or(own))
     }
 
     /// Whether it was folded or saved since the update (S516).
     pub fn is_folded(&self) -> bool {
-        self.zones.iter().any(|zone| zone.id == FOLDED_ZONE)
+        self.mark(FOLDED_ZONE).is_some() || self.mark(SYSTEM_VOLUME_ZONE).is_some()
     }
 
     fn mark_held_at(&mut self, master: f64) {
@@ -149,6 +162,22 @@ impl Preset {
             id: FOLDED_ZONE.to_owned(),
             volume: master,
         });
+    }
+
+    /// With the `master` ([`master_for_older`]) older versions recall, which
+    /// read none as 100, when it was saved on the system volume (S516).
+    ///
+    /// [`master_for_older`]: super::system_volume::master_for_older
+    #[must_use]
+    pub fn with_master_for_older(mut self, master: f64) -> Preset {
+        if self.master.is_none() {
+            self.master = Some(master);
+            self.zones.push(PresetZone {
+                id: SYSTEM_VOLUME_ZONE.to_owned(),
+                volume: master,
+            });
+        }
+        self
     }
 
     /// Takes the master of a preset saved while it was a gain on every
@@ -637,7 +666,8 @@ pub fn stays_off(
     held_at: Option<f64>,
     has_row: bool,
 ) -> bool {
-    !has_row && master == Some(0.0) && preset_master(model, held_at) != Some(0.0)
+    let silent = master == Some(0.0) && held_at.is_some();
+    silent && !has_row && preset_master(model, held_at) != Some(0.0)
 }
 
 /// What the migration reads besides the groups (S254): the zones now (after

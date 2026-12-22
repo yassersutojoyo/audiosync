@@ -1,12 +1,19 @@
 #!/bin/sh
-# The AppImage's entry point. The app links libpipewire-0.3.so.0 from the
-# system; without it the loader would stop before any window, so this says why.
+# The AppImage's entry point. The app takes these libraries from the system;
+# without one the loader would stop it before any window, so this says why.
 set -eu
 here=${APPDIR:-$(dirname "$(readlink -f "$0")")}
 app="$here/usr/bin/audiosync"
-if command -v ldd >/dev/null 2>&1 \
-  && ldd "$app" 2>/dev/null | grep -q 'libpipewire-0\.3\.so\.0 => not found'; then
-  message="AudioSync needs PipeWire 1.0 or later (libpipewire-0.3.so.0), which this system doesn't have."
+message=
+if command -v ldd >/dev/null 2>&1; then
+  # ldd names a glibc that is too old on stderr.
+  case $(ldd "$app" 2>&1) in
+    *"version \`GLIBC_"*) message="AudioSync needs glibc 2.39 or later, which comes with Ubuntu 24.04, Debian 13, Fedora 40 and newer." ;;
+    *'libssl.so.3 => not found'*) message="AudioSync needs OpenSSL 3 (libssl.so.3), which this system doesn't have." ;;
+    *'libpipewire-0.3.so.0 => not found'*) message="AudioSync needs PipeWire 1.0 or later (libpipewire-0.3.so.0), which this system doesn't have." ;;
+  esac
+fi
+if [ -n "$message" ]; then
   echo "$message" >&2
   if command -v notify-send >/dev/null 2>&1; then
     notify-send --app-name=AudioSync "AudioSync can't start" "$message" || true

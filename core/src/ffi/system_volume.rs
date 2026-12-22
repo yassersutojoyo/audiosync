@@ -161,6 +161,7 @@ impl From<AscSavedMaster> for SavedMaster {
             offset: saved.offset.into(),
             gain_db: saved.gain_db,
             position: saved.position,
+            db: None,
             silent: saved.silent,
         }
     }
@@ -339,10 +340,18 @@ pub extern "C" fn asc_master_loses_old(
     })
 }
 
-/// [`system_volume::others_position`]
+/// [`system_volume::others_position`]; a NaN `left` isn't known.
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
-    guard(0.0, || system_volume::others_position(last.into()))
+pub extern "C" fn asc_master_others_position(left: f64, last: AscSavedMaster) -> f64 {
+    guard(0.0, || system_volume::others_position(left, last.into()))
+}
+
+/// [`system_volume::master_for_older`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_for_older(last: AscSavedMaster, now: AscMaster, here: bool) -> f64 {
+    guard(0.0, || {
+        system_volume::master_for_older(last.into(), now.into(), here)
+    })
 }
 
 /// [`system_volume::master_after_older`], NaN for none.
@@ -498,7 +507,7 @@ mod tests {
         let row = |row| asc_master_preset_row(update(), true, read_back, row);
         let settled = asc_master_settle(update(), true, read_back);
         assert!(settled.row > update().row);
-        assert_eq!(row(update().row), update().row);
+        assert_eq!(row(update().row), settled.row);
         assert_eq!(row(0.0), 0.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
@@ -506,6 +515,7 @@ mod tests {
             db: -65.25,
         };
         assert!(asc_master_loses_old(update(), true, zero));
+        assert_eq!(asc_master_preset_row(update(), true, zero, 30.0), 30.0);
     }
 
     // covers: S516
@@ -516,9 +526,23 @@ mod tests {
             position: 0.5,
             ..AscSavedMaster::default()
         };
-        assert!((asc_master_others_position(kept) - 30.0).abs() < 1e-9);
+        assert_eq!(asc_master_others_position(20.0, kept), 20.0);
+        assert!((asc_master_others_position(f64::NAN, kept) - 30.0).abs() < 1e-9);
         assert_eq!(asc_master_after_older(30.0, 10.0, kept), 10.0);
         assert!(asc_master_after_older(30.0, 30.0, kept).is_nan());
+        let now = AscMaster {
+            model: MASTER_SYSTEM_VOLUME,
+            level: level(-6.0),
+            offset: AscMasterOffset {
+                k_db: 0.0,
+                anchor_db: 0.0,
+            },
+            muted: false,
+            held: false,
+        };
+        let six_under = asc_master_for_gain(-6.0);
+        assert!((asc_master_for_older(kept, now, true) - six_under).abs() < 1e-9);
+        assert!((asc_master_for_older(kept, now, false) - 30.0).abs() < 1e-9);
     }
 
     // covers: S503, S505

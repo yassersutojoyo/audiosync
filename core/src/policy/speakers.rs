@@ -198,7 +198,7 @@ pub enum TypeTag {
 }
 
 /// The local output list (S151): devices hidden by default stay listed when
-/// chosen (enabled, auto-connect, in a group, or already listed); with
+/// chosen (enabled, auto-connect, in a zone or a preset, or already listed); with
 /// `show_all` ("Show Virtual Devices") everything is listed. The input order
 /// (the OS's order) is kept.
 pub fn listed_devices<T>(
