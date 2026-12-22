@@ -146,18 +146,24 @@ struct SpeakerPreset: Codable, Equatable {
     /// At load, the stored zones that aren't in `now`, the deleted ones, leave
     /// the preset (S521). It doesn't say who was in them, so their lowest volume
     /// goes into every member no other stored zone holds. An own volume above
-    /// 100 there tells that the speaker left one of the zones before S521,
-    /// maybe one that stays, so the lowest of them all counts.
+    /// 100 was set in a zone that played, maybe one that stays and was left
+    /// before S521: it is read at the lowest such zone, unless only it can be
+    /// from a deleted one.
     func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
         let marks: Set = [ASC_PRESET_FOLDED_ZONE, ASC_PRESET_SYSTEM_VOLUME_ZONE]   // no zones, so they stay (S516)
         let ids = marks.union(now.map(\.id))
         let stored = Set(zones.map(\.id))
         let gone = zones.filter { !ids.contains($0.id) }.map(\.volume).min()
-        let lowest = zones.filter { !marks.contains($0.id) }.map(\.volume).min()
+        let volumes = zones.filter { !marks.contains($0.id) }.map(\.volume)
+        let lowest = volumes.filter { $0 > 0 }.min() ?? volumes.min()
+        let held = Set(now.filter { stored.contains($0.id) }.flatMap(\.members))
+        let alone = members.filter { !held.contains($0.key) }.count == 1
         var out = self
-        for (index, member) in members.enumerated() {
-            guard let own = member.volume, let zone = (own > 100 ? lowest : nil) ?? gone,
-                  !now.contains(where: { stored.contains($0.id) && $0.members.contains(member.key) }) else { continue }
+        for (index, member) in members.enumerated() where !held.contains(member.key) {
+            guard let own = member.volume else { continue }
+            // Half a point for rounding: no row went above 100 in its zone.
+            let fitsGone = gone.map { own * $0 / 100 < 100.5 } ?? false
+            guard let zone = own <= 100 || (alone && fitsGone) ? gone : lowest else { continue }
             let heard = asc_airplay_device_level(own, zone)
             out.members[index].volume = SpeakerZone.own(member.key, heard: heard, joining: SpeakerZone.noZoneVolume)
         }

@@ -341,27 +341,34 @@ impl Preset {
 
     /// At load, the stored zones that are deleted leave the preset (S521). It
     /// doesn't say who was in them, so their lowest volume goes into every
-    /// member no other stored zone holds. An own volume above 100 there tells
-    /// that the speaker left one of the zones before S521, maybe one that
-    /// stays, so the lowest of them all counts.
+    /// member no other stored zone holds. An own volume above 100 was set in a
+    /// zone that played, maybe one that stays and was left before S521: it is
+    /// read at the lowest such zone, unless only it can be from a deleted one.
     pub fn read_left_zones(&mut self, zones: &Zones) {
         let is_zone = |zone: &&PresetZone| !is_mark(&zone.id);
         let deleted = |zone: &&PresetZone| is_zone(zone) && zones.get(&zone.id).is_none();
         let gone = self.zones.iter().filter(deleted);
         let gone = gone.map(|zone| zone.volume).reduce(f64::min);
-        let lowest = self.zones.iter().filter(is_zone);
-        let lowest = lowest.map(|zone| zone.volume).reduce(f64::min);
+        let volumes = self.zones.iter().filter(is_zone).map(|zone| zone.volume);
+        let audible = volumes.clone().filter(|&volume| volume > 0.0);
+        let lowest = audible.reduce(f64::min).or(volumes.reduce(f64::min));
+        let stored = &self.zones;
+        let held = |key: &str| {
+            let now = zones.zone_of(key);
+            now.is_some_and(|now| stored.iter().any(|zone| zone.id == now.id))
+        };
+        let left = self.members.iter().filter(|member| !held(&member.key));
+        let alone = left.count() == 1;
         for member in &mut self.members {
-            let held = zones
-                .zone_of(&member.key)
-                .is_some_and(|now| self.zones.iter().any(|zone| zone.id == now.id));
-            if held {
+            if held(&member.key) {
                 continue;
             }
-            if let Some(own) = member.volume.as_mut()
-                && let Some(zone) = lowest.filter(|_| *own > MAX_POSITION).or(gone)
-            {
-                *own = own_after(&member.key, *own, zone, NO_ZONE_POSITION);
+            let Some(own) = member.volume else { continue };
+            // Half a point for rounding: no row went above 100 in its zone.
+            let fits = |zone: f64| own * zone / MAX_POSITION < MAX_POSITION + 0.5;
+            let from_gone = own <= MAX_POSITION || (alone && gone.is_some_and(fits));
+            if let Some(zone) = if from_gone { gone } else { lowest } {
+                member.volume = Some(own_after(&member.key, own, zone, NO_ZONE_POSITION));
             }
         }
         self.zones

@@ -1484,6 +1484,26 @@ fn a_speaker_that_left_a_zone_that_stays_is_read_at_it_when_another_is_gone() {
 
 // covers: S251, S521
 #[test]
+fn an_own_volume_above_100_is_read_at_the_lowest_zone_that_played() {
+    // The porch is in no zone either, so nothing says which of the two was in z2.
+    let taken_out = |own: f64, z2: f64| {
+        let mut house = House::saved("ap:kitchen", own, 10.0, z2);
+        house.zones.remove_speaker("ap:kitchen");
+        house.zones.delete("z2");
+        house.preset.read_left_zones(&house.zones);
+        house.recalled()
+    };
+    assert_eq!(taken_out(150.0, 50.0), 15.0, "as it was heard, not 75");
+    assert_eq!(taken_out(500.0, 0.0), 50.0, "as it was heard, not silent");
+
+    let mut house = House::saved("ap:kitchen", 500.0, 0.0, 10.0);
+    house.zones.delete("z1");
+    house.preset.read_left_zones(&house.zones);
+    assert_eq!(house.recalled(), 0.0, "only it was in z1, which was at 0");
+}
+
+// covers: S251, S521
+#[test]
 fn an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume() {
     let members = [
         ("ap:kitchen", Some(160.0)),

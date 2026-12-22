@@ -16158,6 +16158,16 @@ do {
     check(olderRead.members == [.init(key: "ap:kitchen", volume: 50)] && olderRead.zones.map(\.id) == ["z2"],
           "presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone",
           "\(olderRead)")
+    // The desk is in no zone either, so nothing says which of the two was in z1.
+    let readKitchens = [(150.0, 50.0), (500.0, 0.0)].map { own, goneVolume -> Double? in
+        SpeakerPreset(id: "p3", name: "Older", members: [.init(key: "ap:kitchen", volume: own), .init(key: "lc:desk", volume: 50)],
+                      zones: [.init(id: "z1", volume: goneVolume), .init(id: "z2", volume: 10)], master: nil, gains: noGains)
+            .readingLeftZones([upstairs]).members[0].volume
+    }
+    // covers: S251, S521
+    check(readKitchens == [15, 50],
+          "presets: an own volume above 100 is read at the lowest zone that played, neither louder than heard nor silent",
+          "\(readKitchens)")
 
     let tv = "tv1"
     func listed(zone: Double) -> CastModel {
