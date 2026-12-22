@@ -59,7 +59,7 @@ pub struct Target {
 struct Status {
     ended: AtomicBool,
     latency_ns: AtomicU64,
-    /// The frames handed to PipeWire so far, silence included (S513).
+    /// The frames handed to PipeWire since its first request (S513).
     pulled: AtomicU64,
     /// Whether the stream is in PipeWire's streaming state.
     streaming: AtomicBool,
@@ -286,15 +286,16 @@ impl Render {
             let Some(bytes) = data.data() else { return };
             (bytes.len() / stride).min(MAX_FRAMES)
         };
-        let frames = match self.period.fill(requested, room, QUANTUM as usize) {
+        let fill = self.period.fill(requested, room, QUANTUM as usize);
+        self.status
+            .pulled
+            .fetch_add(fill.pulled() as u64, Ordering::Relaxed);
+        let frames = match fill {
             Fill::Silence(frames) => {
                 if let Some(bytes) = data.data() {
                     bytes[..frames * stride].fill(0);
                 }
                 Self::close(data, stride, frames);
-                self.status
-                    .pulled
-                    .fetch_add(frames as u64, Ordering::Relaxed);
                 return;
             }
             Fill::Render { frames, period } => {
@@ -340,9 +341,6 @@ impl Render {
             }
         }
         Self::close(data, stride, frames);
-        self.status
-            .pulled
-            .fetch_add(frames as u64, Ordering::Relaxed);
         #[cfg(test)]
         self.note_anchor(stream, written_before, written_after);
     }

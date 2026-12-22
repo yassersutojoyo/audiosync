@@ -108,7 +108,7 @@ Every speaker row shows a short status, and the (i) next to it opens the rest. T
 
 ## A local output's own latency
 
-Only Linux takes the latency a local output reports off its delay, because without that a PC speaker on PipeWire was heard about one PipeWire quantum after the AirPlay speakers on a test run. The Mac and Windows don't, and on Windows that gap still has to be measured.
+Only Linux takes the latency a local output reports off its delay: without that, a PC speaker on PipeWire was heard about one PipeWire quantum after the AirPlay speakers on a test run. The Mac and Windows leave it in; how much later that makes a Windows PC's own speaker isn't measured yet.
 
 ## The bad-network test switch
 
