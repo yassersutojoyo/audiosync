@@ -284,14 +284,6 @@ extension AppDelegate {
         pushModel()
     }
 
-    /// The device's own level, as a preset keeps it; the device gets it
-    /// times the zone (C104, S415).
-    func setCastOwnVolume(_ appID: String, _ position: Double) {
-        guard let id = CastID.device(appID) else { return }
-        if let level = castModel.setVolume(id, position: position) { sendCastVolume(level) }
-        pushModel()
-    }
-
     /// Sends the level the model handed out last and tells the model the
     /// sender's ask id for it, which a report that no status answers names (C70).
     func sendCastVolume(_ level: Double) {

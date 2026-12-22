@@ -168,22 +168,13 @@ final class NativeAirPlay {
         sendOffsets(moved: hadOffset)
     }
 
-    /// The slider position (0 to 100) of the speaker `id`, live.
-    func setVolume(_ id: String, volume: Double) {
-        volumeEvents.sending(id)
-        queue.async { [weak self] in
-            if let handle = self?.handle { _ = asc_airplay_set_volume(handle, id, volume) }
-            // Behind every report polled before the set, so those reach the main queue first.
-            DispatchQueue.main.async { self?.volumeEvents.reached(id) }
-        }
-    }
-
     /// A row move (S290): the speaker `id` stores own volume `own` and
     /// gets device level `level`, live.
     func setDeviceLevel(_ id: String, own: Double, level: Double) {
         volumeEvents.sending(id)
         queue.async { [weak self] in
             if let handle = self?.handle { _ = asc_airplay_set_device_level(handle, id, own, level) }
+            // Behind every report polled before the set, so those reach the main queue first.
             DispatchQueue.main.async { self?.volumeEvents.reached(id) }
         }
     }

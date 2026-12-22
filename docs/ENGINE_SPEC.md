@@ -875,6 +875,7 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | zones: an absent member shows its last listed name after a reload, and zones stored before it load unchanged | S286 |
 | zones: an absent member reads its kept name, a listed one its name now, and a name alone re-applies no volume | S286 |
 | zones: an address-added Cast member keeps its announced name once it leaves the list | S286 |
+| zones: a member that isn't found keeps its name in a new zone | S286 |
 | zones: a click switches on only the plain speaker beside a member its pair holds | S247 |
 | zones: a member its pair holds counts toward neither on nor off and the click leaves it alone | S247 |
 | zones: a member its pair holds says it plays as part of the pair | S247 |

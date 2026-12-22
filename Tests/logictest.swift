@@ -149,7 +149,7 @@ do {
             check(ops.count == 1, "\(label): one op, as the core runner applies only one", "\(ops.sorted())")
             var sent = true
             if let value = step["own"] as? Double {
-                // A preset's own volume (setNativeAirPlayOwnVolume).
+                // A preset's own volume (AppDelegate.setZones).
                 own = value
                 held = nil
             }
@@ -8929,6 +8929,12 @@ do {
     // covers: S245
     check(added.map(\.members) == [["ap:native:den"], [], ["lc:usb", "cc:kitchen"]] && added[2].volume == 100,
           "zones: a new zone takes its speakers from their zones, once each, at full volume")
+    var namedRoom = living
+    namedRoom.memberNames = ["lc:usb": "Desk", "ap:native:den": "Den"]
+    // covers: S286
+    check(ZoneEdit.adding(id: "z3", name: "Desk", members: ["lc:usb"], to: [namedRoom, kitchen]).map(\.memberNames)
+            == [["ap:native:den": "Den"], nil, ["lc:usb": "Desk"]],
+          "zones: a member that isn't found keeps its name in a new zone")
     // covers: S245
     check(NewZoneFromActive.run(onKeys: { ["lc:usb", "ap:native:den"] }) == .create(members: ["lc:usb", "ap:native:den"]),
           "zones: New Zone from Active Speakers takes the speakers that are on")
