@@ -217,6 +217,8 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// The node name `default.audio.source` holds.
     pub default_source: Option<String>,
+    /// The capture streams recording a source at the last [`Graph::take_new_recording`].
+    recording: BTreeSet<u32>,
 }
 
 fn number(props: &BTreeMap<String, String>, key: &str) -> Option<u32> {
@@ -419,6 +421,27 @@ impl Graph {
             .iter()
             .filter(|(_, node)| node.class() == STREAM_CLASS)
             .map(|(&id, _)| id)
+    }
+
+    /// Whether a capture stream started recording a source since the last
+    /// call, so a call is left out at once rather than at the next poll (S509).
+    pub fn take_new_recording(&mut self) -> bool {
+        let sources: BTreeSet<u32> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
+            .map(|(&id, _)| id)
+            .collect();
+        let recording: BTreeSet<u32> = self
+            .nodes
+            .iter()
+            .filter(|(_, node)| node.class() == INPUT_STREAM_CLASS && node.running)
+            .map(|(&id, _)| id)
+            .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
+            .collect();
+        let new = !recording.is_subset(&self.recording);
+        self.recording = recording;
+        new
     }
 
     /// The owners of every running capture stream linked from a source:

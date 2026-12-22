@@ -1000,9 +1000,10 @@ fn deliver_volume_change() {
     }
 }
 
-/// Runs on Windows' audio session thread: hands the new session to the UI
-/// thread, which holds out the outputs the app plays on (S470).
-#[cfg(all(windows, not(test)))]
+/// Runs on Windows' audio session thread or PipeWire's graph thread: hands
+/// the new session to the UI thread, which holds out the outputs the app
+/// plays on (S470) and leaves a call out (S486, S509).
+#[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_new_session() {
     let _ = slint::invoke_from_event_loop(|| {
         NOTIFIED_APP.with(|app| {
@@ -1566,6 +1567,7 @@ impl App {
         {
             crate::audio::pipewire::on_volume_change(deliver_volume_change);
             crate::audio::pipewire::on_outputs_changed(deliver_output_change);
+            crate::audio::pipewire::on_new_recording(deliver_new_session);
         }
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main

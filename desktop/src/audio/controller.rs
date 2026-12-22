@@ -6553,6 +6553,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
+        // A microphone that just opened leaves its call out now (S486, S509).
+        self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
