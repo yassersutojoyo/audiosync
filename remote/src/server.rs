@@ -904,8 +904,6 @@ impl RemoteServer {
         for connection in std::mem::take(&mut *lock(&self.shared.connections)) {
             let _ = connection.stream.shutdown(Shutdown::Both);
         }
-        // Last: a pairing not saved by now can't reach its phone either.
-        self.shared.device_file.close();
     }
 }
 
@@ -1486,8 +1484,7 @@ fn master(request: &Request, shared: &Shared) -> Answer {
             if change.unmute && !shared.deliver(&Command::Unmute) {
                 return error(text::not_ready());
             }
-            let epoch = change.epoch;
-            accepted(&Command::Master { volume, epoch }, shared)
+            accepted(&Command::Master { volume }, shared)
         }
         None => accepted(&Command::Unmute, shared),
     }
@@ -2050,37 +2047,6 @@ mod tests {
         let body: serde_json::Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(body["error"], "not_ready");
         assert!(!reached.load(Ordering::SeqCst));
-    }
-
-    // The first pairing's thread is between its change and its write at the stop; no socket reaches that window.
-    // covers: S372, S379
-    #[test]
-    fn a_pairing_a_restart_cut_off_never_takes_the_device_file_back() {
-        let config = Config {
-            port: 0,
-            listen: vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
-            devices_path: Some(auth::tests::scratch("server-restart")),
-            ..Config::default()
-        };
-        let pair = |server: &RemoteServer| {
-            let token = auth::random_token().unwrap();
-            let from = IpAddr::V4(Ipv4Addr::LOCALHOST);
-            let snapshot = lock(&server.shared.devices).add(&token, from, SystemTime::now());
-            (token, snapshot)
-        };
-        let mut first = RemoteServer::start(config.clone(), |_: &Command| {}).unwrap();
-        let (_, cut_off) = pair(&first);
-        first.stop_in_place();
-        let second = RemoteServer::start(config.clone(), |_: &Command| {}).unwrap();
-        let (token, paired) = pair(&second);
-        second.shared.save(paired);
-        first.shared.save(cut_off);
-        second.stop();
-        let (kept, _) = auth::TokenStore::open(config.devices_path);
-        assert!(
-            kept.contains(&token, SystemTime::now()),
-            "the phone paired after the restart is lost at the next start"
-        );
     }
 
     // Through route, not sockets: a test can't connect from 127.0.0.2 on macOS.

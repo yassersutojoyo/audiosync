@@ -52,38 +52,6 @@ impl LossWatch {
     }
 }
 
-/// The main window across a lost tray icon: whether the loss shows it, and
-/// whether the icon's return closes it to the tray again.
-#[derive(Default)]
-pub struct LossWindow {
-    /// While the icon is lost: whether the loss opened the window.
-    opened: Option<bool>,
-}
-
-impl LossWindow {
-    /// The icon is lost while the window is `visible`: whether to show it.
-    pub fn lost(&mut self, visible: bool) -> bool {
-        if self.opened.is_some() {
-            return false;
-        }
-        self.opened = Some(!visible);
-        !visible
-    }
-
-    /// The user clicked or typed in the window: the icon's return leaves
-    /// it open.
-    pub fn used(&mut self) {
-        if let Some(opened) = self.opened.as_mut() {
-            *opened = false;
-        }
-    }
-
-    /// The icon is back: whether to close the window to the tray.
-    pub fn returned(&mut self) -> bool {
-        self.opened.take() == Some(true)
-    }
-}
-
 /// Halves every pixel's opacity in an RGBA image: the icon while
 /// streaming is off.
 pub fn dim(rgba: &mut [u8]) {
@@ -166,37 +134,6 @@ mod tests {
         assert!(!watch.observe(Watcher::Missing, start + Duration::from_secs(10)));
         assert!(!watch.observe(Watcher::Missing, start + Duration::from_secs(19)));
         assert!(watch.observe(Watcher::Missing, start + Duration::from_secs(20)));
-    }
-
-    /// GNOME takes the watcher away for as long as the screen is locked.
-    #[test]
-    fn a_window_closed_to_the_tray_is_closed_again_after_each_screen_lock() {
-        let mut window = LossWindow::default();
-        for lock in 1..=2 {
-            assert!(window.lost(false), "lock {lock}: the only way in");
-            assert!(!window.lost(true), "lock {lock}: a repeated loss");
-            assert!(window.returned(), "lock {lock}: the loss opened it");
-            assert!(!window.returned(), "lock {lock}: a repeated return");
-        }
-    }
-
-    #[test]
-    fn a_window_the_user_works_in_stays_open_when_the_tray_is_back() {
-        let mut window = LossWindow::default();
-        // Input before a loss says nothing about the window a later one opens.
-        window.used();
-        assert!(window.lost(false));
-        window.used();
-        assert!(!window.returned());
-        assert!(window.lost(false), "the next loss counts afresh");
-        assert!(window.returned());
-    }
-
-    #[test]
-    fn a_window_open_before_the_tray_went_away_stays_open() {
-        let mut window = LossWindow::default();
-        assert!(!window.lost(true));
-        assert!(!window.returned());
     }
 
     #[test]

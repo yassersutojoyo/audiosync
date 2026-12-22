@@ -33,8 +33,6 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnLaunch {
     Start,
-    /// A start this long after the `LAUNCH`.
-    StartAfter(Duration),
     Refuse(&'static str),
     /// `LAUNCH_ERROR` with `CANCELLED` once, then a start.
     CancelOnce,
@@ -67,16 +65,9 @@ pub enum OnLoad {
     /// No reply; the connection drops, as on a device whose network went
     /// away during the `LOAD`.
     Drop,
-    /// The device starts a new media session for the `LOAD`, then the
-    /// connection drops before any reply.
-    DropAfterStart,
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
-    /// Another sender's `LOAD` in the same app ends this one, by an error
-    /// reply of type `.0` or, for `INTERRUPTED`, by the reply and `IDLE` with
-    /// that reason; the app then lists the content `.1`, or no media yet.
-    LoadedOver(&'static str, Option<&'static str>),
 }
 
 /// How the fake device answers a media `GET_STATUS`.
@@ -86,14 +77,8 @@ pub enum OnMediaStatus {
     Playing,
     /// One `PAUSED` entry for the current media session.
     Paused,
-    /// As `Playing`, but until a `LOAD` starts one `IDLE` entry that names
-    /// neither content nor a reason.
-    IdleUntilLoaded,
     /// A `MEDIA_STATUS` with an empty `status` list.
     Empty,
-    /// The connection drops at the first question; later ones are answered
-    /// as `Playing`.
-    DropOnce,
     Ignore,
 }
 
@@ -262,17 +247,6 @@ pub enum Command {
     ForgetLevel,
     /// Report a fixed volume control in every later status.
     FixVolume,
-    /// Set the level and mute without telling anyone, as a device that
-    /// restarts at a volume of its own.
-    SetVolume(f64, bool),
-    /// Drop the connection at the next `SET_VOLUME`, neither applied nor
-    /// answered, forgetting the running apps too when true.
-    DropOnVolume(bool),
-    /// What a media `GET_STATUS` finds until the next `LOAD`: no media
-    /// session for `None`, one playing this content for `Some`, as an app
-    /// started on the device while the sender is cut off. Asked for another
-    /// media session by its id, it finds none.
-    AppMedia(Option<String>),
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -419,8 +393,6 @@ impl FakeDevice {
             behavior,
             launches: 0,
             media_session: 0,
-            content: None,
-            app_media: None,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
@@ -431,7 +403,6 @@ impl FakeDevice {
             stream_cut: Arc::clone(&stream_cut),
             ipv4_closed: false,
             status_silent: false,
-            drop_on_volume: None,
             loaded_at: None,
             held: Duration::ZERO,
             held_since: None,
@@ -650,10 +621,6 @@ struct Device {
     apps: Vec<Value>,
     launches: u32,
     media_session: i64,
-    /// The `contentId` of the latest `LOAD` that reached a media session.
-    content: Option<Value>,
-    /// Set by [`Command::AppMedia`].
-    app_media: Option<Option<String>>,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
@@ -665,8 +632,6 @@ struct Device {
     stream_cut: Arc<AtomicBool>,
     ipv4_closed: bool,
     status_silent: bool,
-    /// Set by [`Command::DropOnVolume`].
-    drop_on_volume: Option<bool>,
     /// When the latest `LOAD` that plays arrived.
     loaded_at: Option<Instant>,
     held: Duration,
@@ -763,9 +728,6 @@ impl Device {
                         json!({"type": "LAUNCH_ERROR", "requestId": id, "reason": reason}),
                     )
                 };
-                if let OnLaunch::StartAfter(wait) = self.behavior.on_launch {
-                    thread::sleep(wait);
-                }
                 match &self.behavior.on_launch {
                     OnLaunch::Ignore => Vec::new(),
                     OnLaunch::IgnoreOnce if self.launches == 1 => Vec::new(),
@@ -776,7 +738,6 @@ impl Device {
                     OnLaunch::CancelOnce
                     | OnLaunch::IgnoreOnce
                     | OnLaunch::RefuseOnce(_)
-                    | OnLaunch::StartAfter(_)
                     | OnLaunch::Start => {
                         let session = format!("session-{}", self.launches);
                         let transport = format!("transport-{}", self.launches);
@@ -816,39 +777,8 @@ impl Device {
                     Some("CANCELLED"),
                 )]
             }
-            // Before the first LOAD that starts, the app lists no media.
-            (NS_MEDIA, "GET_STATUS")
-                if self.app_media.is_some()
-                    || (self.content.is_none()
-                        && matches!(
-                            self.behavior.on_media_status,
-                            OnMediaStatus::Playing | OnMediaStatus::IdleUntilLoaded
-                        )) =>
-            {
-                let session = json!(self.media_session + 100);
-                let asked = payload.get("mediaSessionId");
-                let entries = match self.app_media.clone().flatten() {
-                    Some(content) if asked.is_none_or(|asked| *asked == session) => json!([{
-                        "mediaSessionId": session,
-                        "playerState": "PLAYING",
-                        "media": {"contentId": content},
-                    }]),
-                    None if self.app_media.is_none()
-                        && self.behavior.on_media_status == OnMediaStatus::IdleUntilLoaded =>
-                    {
-                        json!([{"mediaSessionId": session, "playerState": "IDLE"}])
-                    }
-                    _ => json!([]),
-                };
-                vec![json_message(
-                    &message.destination_id,
-                    &message.source_id,
-                    NS_MEDIA,
-                    json!({"type": "MEDIA_STATUS", "requestId": id, "status": entries}),
-                )]
-            }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused | OnMediaStatus::IdleUntilLoaded => {
+                OnMediaStatus::Playing | OnMediaStatus::Paused => {
                     self.media_polls
                         .lock()
                         .expect("media polls")
@@ -872,7 +802,6 @@ impl Device {
                                 "PLAYING"
                             },
                             "currentTime": position,
-                            "media": self.content.as_ref().map(|content| json!({"contentId": content})),
                         }]}),
                     )]
                 }
@@ -882,11 +811,6 @@ impl Device {
                     NS_MEDIA,
                     json!({"type": "MEDIA_STATUS", "requestId": id, "status": []}),
                 )],
-                OnMediaStatus::DropOnce => {
-                    self.behavior.on_media_status = OnMediaStatus::Playing;
-                    let _ = self.commands.send(Command::DropConnection);
-                    Vec::new()
-                }
                 OnMediaStatus::Ignore => Vec::new(),
             },
             (NS_MULTIZONE, "GET_STATUS") => match &self.behavior.members {
@@ -904,7 +828,6 @@ impl Device {
     }
 
     fn load(&mut self, message: &CastMessage, payload: &Value, id: u64) -> Vec<CastMessage> {
-        self.app_media = None;
         let transport = message.destination_id.clone();
         let content_type = payload["media"]["contentType"].as_str().unwrap_or("");
         let on_load = match &self.behavior.on_load_of {
@@ -916,12 +839,6 @@ impl Device {
             return Vec::new();
         }
         if on_load == OnLoad::Drop {
-            let _ = self.commands.send(Command::DropConnection);
-            return Vec::new();
-        }
-        if on_load == OnLoad::DropAfterStart {
-            self.media_session += 1;
-            self.content = Some(payload["media"]["contentId"].clone());
             let _ = self.commands.send(Command::DropConnection);
             return Vec::new();
         }
@@ -938,22 +855,11 @@ impl Device {
             }
             return vec![json_message(&transport, "*", NS_MEDIA, reply)];
         }
-        if let OnLoad::LoadedOver(ended_by, content) = on_load {
-            self.app_media = Some(content.map(str::to_owned));
-            if ended_by != "INTERRUPTED" {
-                let reply = json!({"type": ended_by, "requestId": id});
-                return vec![json_message(&transport, "*", NS_MEDIA, reply)];
-            }
-        }
         self.media_session += 1;
-        self.content = Some(payload["media"]["contentId"].clone());
         let session = self.media_session;
         let mut replies = vec![media_status(&transport, id, session, "BUFFERING", None)];
         match on_load {
             OnLoad::IdleBeforePlaying(reason) => {
-                replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
-            }
-            OnLoad::LoadedOver(reason, _) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
             }
             OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
@@ -1194,12 +1100,6 @@ fn serve(
                 Ok(Command::FixVolume) => {
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
-                Ok(Command::AppMedia(media)) => device.app_media = Some(media),
-                Ok(Command::SetVolume(level, muted)) => {
-                    device.behavior.volume["level"] = json!(level);
-                    device.behavior.volume["muted"] = json!(muted);
-                }
-                Ok(Command::DropOnVolume(clear_apps)) => device.drop_on_volume = Some(clear_apps),
                 Ok(Command::SetApps(apps)) => device.apps = apps,
                 Ok(Command::Stall) => stalled = true,
                 Ok(Command::Pause(time)) => thread::sleep(time),
@@ -1266,18 +1166,6 @@ fn serve(
                         let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);
                         return false;
                     }
-                    if message
-                        .payload_utf8
-                        .as_deref()
-                        .is_some_and(|text| text.contains("\"SET_VOLUME\""))
-                        && let Some(clear_apps) = device.drop_on_volume.take()
-                    {
-                        if clear_apps {
-                            device.apps.clear();
-                        }
-                        let _ = stream.sock.0.shutdown(std::net::Shutdown::Both);
-                        return false;
-                    }
                     for reply in device.answer(&message) {
                         write(&mut stream, &reply);
                     }
@@ -1313,7 +1201,7 @@ fn write(stream: &mut StreamOwned<ServerConnection, PeekedTcp>, message: &CastMe
 fn rsa_pkcs8() -> &'static [u8] {
     static KEY: OnceLock<Vec<u8>> = OnceLock::new();
     KEY.get_or_init(|| {
-        let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).expect("RSA key");
+        let key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).expect("RSA key");
         key.to_pkcs8_der().expect("PKCS#8").as_bytes().to_vec()
     })
 }

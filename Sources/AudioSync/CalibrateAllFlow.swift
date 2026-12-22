@@ -192,7 +192,7 @@ struct CalibrateAllStatus: Equatable {
     var againRow: Int?
     var sheet: CalibrateAllSheet?
     var line: CalibrateAllLine?
-    /// A run holds the outputs, running or letting its last sweep play out.
+    /// A run holds the outputs, running or letting a cut-off sweep play out.
     var holdsOutputs = false
     /// Outputs that play but sit out, in the window's order.
     var leftOut: [CalibrateAllLeftOut] = []
@@ -265,7 +265,7 @@ struct CalibrateZonePlan: Equatable {
     var speakers: [CalibrateAllSpeaker]
     /// One per row: a member that is off, listed and never swept.
     var off: [Bool]
-    /// The speakers that play and aren't rows, silenced for the run.
+    /// The speakers outside the zone that play silenced for the run.
     var silenced: [CalibrateAllSpeaker]
 
     /// The IDs of the rows swept.
@@ -353,11 +353,16 @@ enum CalibrateAllFlow {
             if !inputs.streaming, !inputs.referenceOn { missing.insert(.reference) }
             return .failure(.notPlaying(missing))
         }
+        func local(_ id: String, _ name: String, offset: Double?) -> CalibrateAllSpeaker {
+            let holdBack = inputs.holdBacks[id].flatMap { $0.isFinite ? max(0, $0) : nil } ?? 0
+            return CalibrateAllSpeaker(id: id, name: name, kind: .local, offsetMs: offset,
+                                       latencyMs: holdBack + latencyAllowanceMs)
+        }
         if inputs.leftOut[reference] == .headphones { return .failure(.referenceHeadphones) }
         let sittingOut = Set(leftOut(inputs).filter { !$0.included }.map(\.id))
-        var speakers = [local(inputs, reference, first.name, offset: nil)]
+        var speakers = [local(reference, first.name, offset: nil)]
         for output in inputs.localOutputs where output.id != reference && !sittingOut.contains(output.id) {
-            speakers.append(local(inputs, output.id, output.name, offset: inputs.localOffsets[output.id]))
+            speakers.append(local(output.id, output.name, offset: inputs.localOffsets[output.id]))
         }
         if let cast = inputs.cast {
             let latency = asc_calibration_cast_wait_ms(cast.offsetMs != nil, cast.offsetMs ?? 0, cast.waitMs,
@@ -378,26 +383,9 @@ enum CalibrateAllFlow {
         return .failure(sittingOut.isEmpty ? .noOtherSpeaker : .onlyLeftOut)
     }
 
-    private static func local(_ inputs: Inputs, _ id: String, _ name: String, offset: Double?) -> CalibrateAllSpeaker {
-        let holdBack = inputs.holdBacks[id].flatMap { $0.isFinite ? max(0, $0) : nil } ?? 0
-        return CalibrateAllSpeaker(id: id, name: name, kind: .local, offsetMs: offset,
-                                   latencyMs: holdBack + latencyAllowanceMs)
-    }
-
-    /// The outputs that sit out, as speakers a run keeps silent: they play
-    /// the music, and any sweep in the ring, like every other local output.
-    private static func sittingOut(_ inputs: Inputs) -> [CalibrateAllSpeaker] {
-        leftOut(inputs).filter { !$0.included }.map {
-            local(inputs, $0.id, $0.name, offset: inputs.localOffsets[$0.id])
-        }
-    }
-
-    /// A run over every speaker that plays: each one a row but those that
-    /// sit out, none off.
+    /// A run over every speaker that plays: each one a row, none off.
     static func wholePlan(_ inputs: Inputs) -> Result<CalibrateZonePlan, CalibrateAllBlocker> {
-        plan(inputs).map {
-            CalibrateZonePlan(speakers: $0, off: $0.map { _ in false }, silenced: sittingOut(inputs))
-        }
+        plan(inputs).map { CalibrateZonePlan(speakers: $0, off: $0.map { _ in false }, silenced: []) }
     }
 
     /// How long a speaker's music or sweep, once sent, may still play.
@@ -455,14 +443,10 @@ enum CalibrateAllFlow {
         ([speaker] + silenced.filter { $0.kind == speaker.kind }).map { settleSeconds($0) }.max() ?? 0
     }
 
-    /// When a sweep that entered `speaker`'s path at `sentNs` has played out,
-    /// also on the `others` on that path and, since the local outputs share
-    /// one ring, on every local output switched on now.
+    /// When a sweep that entered `speaker`'s path at `sentNs` has played out.
     static func clearNs(sentNs: UInt64, speaker: CalibrateAllSpeaker, others: [CalibrateAllSpeaker],
                         holdBacks: [String: Double]) -> UInt64 {
-        let longestMs = speaker.kind == .local ? holdBacks.values.filter(\.isFinite).max() ?? 0 : 0
-        return sentNs + limitNs(max(settleSeconds(speaker, silenced: others),
-                                    (longestMs + latencyAllowanceMs) / 1000 + sweepSeconds))
+        sentNs + limitNs(settleSeconds(speaker, silenced: others))
     }
 
     /// The zone the sheet's own button runs: the one the open sheet
@@ -567,8 +551,7 @@ enum CalibrateAllFlow {
         case UInt32(ASC_CALIBRATION_ZONE_OK):
             return .success(CalibrateZonePlan(speakers: rows.prefix(count).map { listed[$0] },
                                               off: Array(off.prefix(count)),
-                                              silenced: listed.indices.filter { silenced[$0] }.map { listed[$0] }
-                                                  + sittingOut(inputs)))
+                                              silenced: listed.indices.filter { silenced[$0] }.map { listed[$0] }))
         case UInt32(ASC_CALIBRATION_ZONE_NO_REFERENCE): return .failure(.noReference)
         default: return .failure(.noOtherSpeaker)
         }
@@ -588,7 +571,7 @@ enum CalibrateAllFlow {
     static func end(start: CalibrateAllContext, now: CalibrateAllContext, taking: [String]) -> CalibrateAllEnd? {
         if now.source != start.source { return .sourceChanged }
         if !now.streaming || taking.contains(where: { !now.playing.contains($0) }) { return .speakerOff }
-        // The run was planned without a speaker that was still connecting when it started.
+        // A speaker that was still connecting starts playing unmuted and would hear another's sweep.
         let joined = now.playing.subtracting(start.playing).subtracting(taking)
         if joined.contains(where: now.switchedOn.contains) { return .speakersChanged }
         if now.session != start.session || now.switchedOn != start.switchedOn || now.reference != start.reference {
@@ -599,12 +582,6 @@ enum CalibrateAllFlow {
             guard let kept = now.zoneMembers, members.allSatisfy(kept.contains) else { return .speakersChanged }
         }
         return nil
-    }
-
-    /// The AirPlay speakers kept silent while AirPlay speaker `measured` is
-    /// swept: every one that is on, since one still connecting may join mid-sweep.
-    static func silentAirPlay(_ now: CalibrateAllContext, measured: String) -> Set<String> {
-        now.switchedOn.filter { NativeAirPlayID.receiver($0) != nil && $0 != measured }
     }
 
     /// Whether a step ends the run as no microphone: no frame within 2 s of opening it (S240).

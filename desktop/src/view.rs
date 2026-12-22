@@ -180,10 +180,10 @@ struct UiState {
 
 /// The virtual outputs the speaker lists have shown this session. With Show
 /// Virtual Devices off, a virtual output is listed while it is on, set to
-/// auto-connect, in a zone or in a preset; once listed, it stays listed for
-/// the rest of the session (until the app restarts or Show Virtual Devices
-/// changes), so turning it off doesn't remove its row from under the keyboard
-/// focus, and the lists never change shape later on their own.
+/// auto-connect or in a zone; once listed, it stays listed for the rest of
+/// the session (until the app restarts or Show Virtual Devices changes), so
+/// turning it off doesn't remove its row from under the keyboard focus, and
+/// the lists never change shape later on their own.
 #[derive(Default)]
 struct ListedVirtual {
     ids: HashSet<String>,
@@ -195,11 +195,7 @@ impl ListedVirtual {
         for speaker in &state.speakers {
             let chosen = speaker.is_listed(show_virtual)
                 || speaker.auto_connect
-                || state.zone_of(&speaker.id).is_some()
-                || state
-                    .presets
-                    .iter()
-                    .any(|preset| preset.members.contains(&speaker.id));
+                || state.zone_of(&speaker.id).is_some();
             if speaker.kind == ui_model::SpeakerKind::Virtual && chosen {
                 self.ids.insert(speaker.id.clone());
             }
@@ -1004,10 +1000,9 @@ fn deliver_volume_change() {
     }
 }
 
-/// Runs on Windows' audio session thread or PipeWire's graph thread: hands
-/// the new session to the UI thread, which holds out the outputs the app
-/// plays on (S470) and leaves a call out (S486, S514).
-#[cfg(all(any(windows, target_os = "linux"), not(test)))]
+/// Runs on Windows' audio session thread: hands the new session to the UI
+/// thread, which holds out the outputs the app plays on (S470).
+#[cfg(all(windows, not(test)))]
 fn deliver_new_session() {
     let _ = slint::invoke_from_event_loop(|| {
         NOTIFIED_APP.with(|app| {
@@ -1571,7 +1566,6 @@ impl App {
         {
             crate::audio::pipewire::on_volume_change(deliver_volume_change);
             crate::audio::pipewire::on_outputs_changed(deliver_output_change);
-            crate::audio::pipewire::on_new_recording(deliver_new_session);
         }
         let sessions = i32::try_from(audiosync_airplay::sender::AIRPLAY2_SESSIONS);
         app.main
@@ -2449,12 +2443,11 @@ impl App {
         self.update(|b| b.set_master_volume_by(target, MasterSource::Mute));
     }
 
-    /// A move of a master volume slider that shows the number of `epoch`;
-    /// under 0.5 is 0, so the muted speaker never shows while a trace still
-    /// plays.
-    fn move_master_volume(&self, volume: f32, epoch: i32) {
+    /// A move of a master volume slider; under 0.5 is 0, so the muted
+    /// speaker never shows while a trace still plays.
+    fn move_master_volume(&self, volume: f32) {
         let volume = if volume < 0.5 { 0.0 } else { volume.into() };
-        self.update(|b| b.slide_master_volume(volume, epoch as u32, MasterSource::Slider));
+        self.update(|b| b.set_master_volume_by(volume, MasterSource::Slider));
     }
 
     fn send_transport(&self, button: i32) {
@@ -2824,10 +2817,6 @@ impl App {
         component.window().on_winit_window_event(move |_, event| {
             if let Some(input) = focus_input(event) {
                 with_app(&weak, |app| app.note_focus_input(input));
-                #[cfg(target_os = "linux")]
-                if kind == Titled::Main {
-                    crate::os::main_window_used();
-                }
             }
             if kind == Titled::Main {
                 let mut taken = false;
@@ -3983,8 +3972,8 @@ impl App {
             })
         });
         let w = weak.clone();
-        main.on_master_volume_changed(move |volume, epoch| {
-            with_app(&w, |app| app.move_master_volume(volume, epoch))
+        main.on_master_volume_changed(move |volume| {
+            with_app(&w, |app| app.move_master_volume(volume))
         });
         let w = weak.clone();
         main.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
@@ -4434,8 +4423,8 @@ impl App {
             with_app(&w, |app| app.select_input_pair(index));
         });
         let w = weak.clone();
-        flyout.on_master_volume_changed(move |volume, epoch| {
-            with_app(&w, |app| app.move_master_volume(volume, epoch))
+        flyout.on_master_volume_changed(move |volume| {
+            with_app(&w, |app| app.move_master_volume(volume))
         });
         let w = weak.clone();
         flyout.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
@@ -5024,44 +5013,29 @@ impl App {
     }
 
     /// At quit, before the settings are saved: after a swap whose exe
-    /// Windows security removed, the old one comes back (spec S315). When it
-    /// can't, as without admin rights under Program Files, answers the
-    /// updater's notice, which no window shows any more.
-    pub fn updater_at_exit(&self) -> Option<String> {
+    /// Windows security removed, the old one comes back (spec S315).
+    pub fn updater_at_exit(&self) {
         #[cfg(any(windows, all(target_os = "linux", not(test))))]
         {
-            let (shown, changed, notice) = {
-                let mut updater = self.updater.borrow_mut();
-                let updater = updater.as_mut()?;
-                let shown = updater.notice().cloned();
-                let changed = updater.at_quit();
-                (shown, changed, updater.notice().cloned())
+            let changed = match self.updater.borrow_mut().as_mut() {
+                Some(updater) => updater.at_quit(),
+                None => return,
             };
             if changed {
                 self.keep_update_record();
             }
-            notice
-                .filter(|notice| matches!(notice, ui_model::UpdaterNotice::RestoreFailed { .. }))
-                .filter(|notice| shown.as_ref() != Some(notice))
-                .map(|notice| update_notice_text(&self.strings(), &notice).to_string())
-        }
-        #[cfg(not(any(windows, all(target_os = "linux", not(test)))))]
-        {
-            None
         }
     }
 
-    /// Once the event loop has ended. Answers what the user has to do by
-    /// hand when the updater couldn't put a removed exe back.
-    pub fn at_quit(&self) -> Option<String> {
+    /// Once the event loop has ended.
+    pub fn at_quit(&self) {
         // The updater's step can wait 2 s, long enough for a phone to pair
         // and get commands accepted that would never apply.
         self.stop_remote_at_exit();
-        let by_hand = self.updater_at_exit();
+        self.updater_at_exit();
         // Changes since the last poll, and where the main window is.
         self.save_settings();
         self.backend.borrow_mut().shut_down();
-        by_hand
     }
 
     /// When Windows ends the session or Linux sends an exit signal, which
@@ -6062,7 +6036,7 @@ impl App {
 
     /// Closing the main window keeps AudioSync running in the tray, like the
     /// Mac app in the menu bar. Without a tray icon, it quits.
-    pub fn close_main(&self) {
+    fn close_main(&self) {
         // With a tray this is a click outside the controls, so what was typed
         // applies; without one it quits, and a quit drops it.
         self.end_rename(self.tray_available.get());
@@ -6253,7 +6227,6 @@ impl WindowState for MainWindow {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_epoch(state.master.epoch as i32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
         self.set_master_line(master_line(&self.global::<Strings>(), state, false));
@@ -6284,7 +6257,6 @@ impl WindowState for TrayFlyout {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_epoch(state.master.epoch as i32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
         self.set_master_line(master_line(&self.global::<Strings>(), state, true));
@@ -12472,7 +12444,7 @@ pub(crate) mod tests {
     }
 
     /// A System slider move on a muted This PC row reaches the backend's
-    /// `set_device_volume`, which sets the level and then unmutes the output;
+    /// `set_device_volume`, which unmutes the output and then sets the level;
     /// the Stranger runner checks that function against a real endpoint.
     // covers: S197
     #[test]
@@ -12500,9 +12472,15 @@ pub(crate) mod tests {
         app.main
             .invoke_system_volume_requested(id.as_str().into(), 23.0);
         let writes = record.writes();
+        assert_eq!(
+            writes.first(),
+            Some(&VolumeWrite::Unmute {
+                id: "speakers".to_owned()
+            }),
+            "{writes:?}"
+        );
         assert!(
-            matches!(&writes[..], [VolumeWrite::Level { id, level }, VolumeWrite::Unmute { id: unmuted }]
-                if id == "speakers" && (level - 0.23).abs() < 0.005 && unmuted == "speakers"),
+            matches!(&writes[1..], [VolumeWrite::Level { id, level }] if id == "speakers" && (level - 0.23).abs() < 0.005),
             "{writes:?}"
         );
     }
@@ -14029,22 +14007,6 @@ pub(crate) mod tests {
             })],
             "the one save already holds the record"
         );
-    }
-
-    // covers: S315, S457
-    #[cfg(windows)]
-    #[test]
-    fn a_quit_that_cant_put_a_removed_exe_back_says_which_file_to_rename() {
-        let app = app_over(MockBackend::new());
-        let updater = crate::updater::tests::swapped_exe_gone_bak_held("quit-refused");
-        *app.updater.borrow_mut() = Some(updater);
-        let renames = vec![("audiosync.exe.bak".to_owned(), "audiosync.exe".to_owned())];
-        let text = update_notice_text(
-            &app.main.global::<Strings>(),
-            &ui_model::UpdaterNotice::RestoreFailed { renames },
-        );
-        assert_eq!(app.at_quit().as_deref(), Some(text.as_str()));
-        assert_eq!(app.at_quit(), None, "said once");
     }
 
     /// An app streaming to an AirPlay and a Google Cast speaker.
@@ -17519,34 +17481,6 @@ pub(crate) mod tests {
         listed.note(&state, false);
         assert!(listed.lists(&zoned, false), "a zone member keeps its row");
         assert!(listed.lists(&auto, false), "auto-connect keeps its row");
-    }
-
-    // covers: S151
-    #[test]
-    fn a_virtual_output_only_a_preset_holds_is_listed_after_a_restart() {
-        let mut state = MockBackend::new().snapshot();
-        let mut held = state.speaker("local:desk").unwrap().clone();
-        held.kind = ui_model::SpeakerKind::Virtual;
-        held.enabled = false;
-        held.auto_connect = false;
-        held.id = "local:cable".into();
-        let mut nobodys = held.clone();
-        nobodys.id = "local:other".into();
-        state.speakers = vec![held.clone(), nobodys.clone()];
-        state.presets = vec![ui_model::PresetItem {
-            id: "preset:1".into(),
-            name: "Evening".into(),
-            current: false,
-            members: vec![held.id.clone()],
-            master: None,
-        }];
-        let mut listed = ListedVirtual::default();
-        listed.note(&state, false);
-        assert!(listed.lists(&held, false), "a preset member keeps its row");
-        assert!(
-            !listed.lists(&nobodys, false),
-            "one nobody chose stays hidden"
-        );
     }
 
     /// Every opening of the flyout plays its rise, not only the first: the
@@ -21754,7 +21688,7 @@ pub(crate) mod tests {
         app.update(|b| b.set_master_volume(50.0));
         assert_eq!(app.main.get_master_volume_waves(), 2);
         assert_eq!(app.flyout.get_master_volume_waves(), 2);
-        app.main.invoke_master_volume_changed(0.4, 0);
+        app.main.invoke_master_volume_changed(0.4);
         assert_eq!(app.snapshot().master_volume, 0.0, "a trace snaps to 0");
         assert_eq!(app.main.get_master_volume_waves(), 0);
         assert_eq!(app.flyout.get_master_volume_waves(), 0);
@@ -21966,7 +21900,7 @@ pub(crate) mod tests {
             0.0,
             "the tray panel's speaker too"
         );
-        app.main.invoke_master_volume_changed(12.0, 0);
+        app.main.invoke_master_volume_changed(12.0);
         assert!(
             speaker("Mute Master Volume").is_some(),
             "dragging up from 0 unmutes"
@@ -21975,73 +21909,6 @@ pub(crate) mod tests {
         app.flyout.invoke_master_mute_toggled();
         app.flyout.invoke_master_mute_toggled();
         assert_eq!(app.snapshot().master_volume, 12.0);
-    }
-
-    // covers: S502
-    #[test]
-    fn a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go() {
-        use i_slint_backend_testing::ElementHandle;
-        let app = app_over(MockBackend::new());
-        app.main.show().expect("the main window shows");
-        app.update(|b| b.set_master_volume(70.0));
-        draw_frames();
-        let window = app.main.window();
-        let slider = ElementHandle::find_by_accessible_label(&app.main, "Master volume")
-            .next()
-            .expect("the master volume");
-        let (at, size) = (slider.absolute_position(), slider.size());
-        // The knob is 16 px and stops inside the track.
-        let on = |volume: f32| {
-            let x = at.x + 8.0 + (size.width - 16.0) * volume / 100.0;
-            slint::LogicalPosition::new(x, at.y + size.height / 2.0)
-        };
-        let button = PointerEventButton::Left;
-        let drags = |volume| {
-            let position = on(volume);
-            window.dispatch_event(WindowEvent::PointerMoved { position });
-            draw_frames();
-            app.snapshot().master_volume
-        };
-        let near = |now: f64, volume: f64| assert!((now - volume).abs() < 0.5, "{now}");
-        drags(70.0);
-        let position = on(70.0);
-        window.dispatch_event(WindowEvent::PointerPressed { position, button });
-        near(drags(72.0), 72.0);
-        near(drags(70.0), 70.0);
-        app.update(|b| b.renumber_master(21.0));
-        draw_frames();
-        assert_eq!(drags(68.0), 21.0);
-        assert_eq!(drags(90.0), 21.0);
-        assert_eq!(app.main.get_master_volume(), 21.0);
-        let position = on(90.0);
-        window.dispatch_event(WindowEvent::PointerReleased { position, button });
-        assert_eq!(app.snapshot().master_volume, 21.0);
-        drags(21.0);
-        let position = on(21.0);
-        window.dispatch_event(WindowEvent::PointerPressed { position, button });
-        near(drags(25.0), 25.0);
-        let position = on(25.0);
-        window.dispatch_event(WindowEvent::PointerReleased { position, button });
-        // A key goes on from the number shown.
-        app.update(|b| b.renumber_master(40.0));
-        press(window, Key::DownArrow);
-        near(app.snapshot().master_volume, 39.0);
-    }
-
-    // covers: S502
-    #[test]
-    fn a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing() {
-        let app = app_over(MockBackend::new());
-        app.update(|b| b.set_master_volume(70.0));
-        let taken = app.main.get_master_epoch();
-        app.update(|b| b.renumber_master(21.0));
-        // The move waited for the start that did it.
-        app.main.invoke_master_volume_changed(68.0, taken);
-        app.flyout.invoke_master_volume_changed(68.0, taken);
-        assert_eq!(app.snapshot().master_volume, 21.0);
-        app.flyout
-            .invoke_master_volume_changed(20.0, app.flyout.get_master_epoch());
-        assert_eq!(app.snapshot().master_volume, 20.0);
     }
 
     #[test]

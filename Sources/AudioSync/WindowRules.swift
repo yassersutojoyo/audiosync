@@ -1620,20 +1620,6 @@ enum InPlaceName {
     }
 }
 
-/// A drag of the master slider sends positions, each a move only from the number it was taken at (S502).
-struct MasterDrag {
-    private var start: CGPoint?
-    private var epoch = 0
-
-    /// `SystemMaster.epoch` as the drag from `start` was taken; it is `now` as one begins.
-    mutating func taken(from start: CGPoint, at now: Int) -> Int {
-        if self.start != start { (self.start, epoch) = (start, now) }
-        return epoch
-    }
-
-    mutating func letGo() { start = nil }
-}
-
 /// The master volume slider's track, shared by the main window and the menu bar panel.
 enum MasterTrack {
     static let knob: CGFloat = 16

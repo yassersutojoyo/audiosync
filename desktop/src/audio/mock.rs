@@ -80,7 +80,6 @@ const MOCK_LOWEST_DB: f64 = -65.25;
 const FULL_VOLUME: EndpointVolume = EndpointVolume {
     muted: false,
     level: 1.0,
-    hands_free: false,
 };
 
 /// A write to an output's own volume, as the mock driver records it.
@@ -154,7 +153,7 @@ struct DeviceVolumes {
     ignore_writes: bool,
     /// Writes wait here until a test applies them, as PipeWire's and a slow
     /// driver's do.
-    late: Option<Vec<(VolumeWrite, Vec<f32>, Duration)>>,
+    late: Option<Vec<(VolumeWrite, Vec<f32>)>>,
     /// The channels of the outputs with more than one volume, with the
     /// balance as the PipeWire driver keeps it.
     channels: BTreeMap<String, (Balance, Vec<f32>)>,
@@ -474,11 +473,6 @@ pub struct MockDriver {
     active_sessions: BTreeMap<String, Vec<u32>>,
     /// The processes with an active stream from an input (S485).
     listening: Vec<u32>,
-    /// The process that opens such a stream right after the next reading.
-    listens_next: Option<u32>,
-    /// The sink each process's streams were last pointed at, as on Linux;
-    /// `None` on a driver that points none (S487).
-    pointed: Option<BTreeMap<u32, String>>,
     /// The mute and volume of the outputs set otherwise than unmuted at full
     /// volume; `None` when they can't be read.
     volumes: BTreeMap<String, Option<EndpointVolume>>,
@@ -566,8 +560,6 @@ impl MockDriver {
             renderers: Vec::new(),
             active_sessions: BTreeMap::new(),
             listening: Vec::new(),
-            listens_next: None,
-            pointed: None,
             volumes: BTreeMap::new(),
             device_volumes: DeviceVolumes::default(),
             endpoint_audio_error: None,
@@ -797,14 +789,13 @@ impl MockDriver {
             return Err(BackendError::DeviceBusy);
         }
         let now = self.channel_clock();
-        let sent = self.awake_clock;
         let volumes = &mut self.device_volumes;
         let channels = match (&write, volumes.channels.get_mut(&id)) {
             (VolumeWrite::Level { level, .. }, Some((balance, _))) => balance.write(*level, now),
             _ => Vec::new(),
         };
         if let Some(late) = &mut volumes.late {
-            late.push((write, channels, sent));
+            late.push((write, channels));
         } else if !volumes.ignore_writes {
             self.apply_write(&write, &channels);
         }
@@ -850,7 +841,6 @@ impl MockDriver {
         let volume = EndpointVolume {
             muted: muted.unwrap_or(now.is_some_and(|now| now.muted)),
             level: level.unwrap_or(now.map_or(1.0, |now| now.level)),
-            hands_free: now.is_some_and(|now| now.hands_free),
         };
         self.volumes.insert(id.clone(), Some(volume));
         self.notify_volume(id, true);
@@ -935,25 +925,7 @@ impl Driver for MockDriver {
     }
 
     fn listening_pids(&mut self) -> Result<Vec<u32>, BackendError> {
-        let read = self.listening.clone();
-        self.listening.extend(self.listens_next.take());
-        Ok(read)
-    }
-
-    fn targets_streams(&self) -> bool {
-        self.pointed.is_some()
-    }
-
-    fn target_streams(&mut self, pids: &[u32], sink: Option<&str>) {
-        let Some(pointed) = &mut self.pointed else {
-            return;
-        };
-        for &pid in pids {
-            match sink {
-                Some(sink) => pointed.insert(pid, sink.to_owned()),
-                None => pointed.remove(&pid),
-            };
-        }
+        Ok(self.listening.clone())
     }
 
     fn endpoint_audio(&mut self) -> Result<Vec<EndpointAudio>, BackendError> {
@@ -1068,7 +1040,6 @@ impl Driver for MockDriver {
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
             lowest_db: MOCK_LOWEST_DB,
-            hands_free: volume.hands_free,
         })
     }
 
@@ -1735,16 +1706,6 @@ impl Controller<MockDriver> {
         }
     }
 
-    /// Has the driver point apps' streams at a sink, as on Linux.
-    pub fn point_streams(&mut self) {
-        self.driver_mut().pointed = Some(BTreeMap::new());
-    }
-
-    /// The sink process `pid`'s streams were last pointed at.
-    pub fn pointed_at(&self, pid: u32) -> Option<String> {
-        self.driver().pointed.as_ref()?.get(&pid).cloned()
-    }
-
     /// Process `pid` opens (`true`) or closes a stream from a microphone.
     pub fn listen(&mut self, pid: u32, on: bool) {
         let listening = &mut self.driver_mut().listening;
@@ -1752,12 +1713,6 @@ impl Controller<MockDriver> {
         if on {
             listening.push(pid);
         }
-    }
-
-    /// Process `pid` opens a stream from a microphone right after the next
-    /// reading of who has one.
-    pub fn listen_after_a_reading(&mut self, pid: u32) {
-        self.driver_mut().listens_next = Some(pid);
     }
 
     /// Ends the active session of process `pid` on output `id`, as when it
@@ -1786,9 +1741,10 @@ impl Controller<MockDriver> {
     /// followed output is notified.
     pub fn mute_output(&mut self, id: &str, muted: bool) {
         let driver = self.driver_mut();
-        let now = driver.volume_of(id).unwrap_or(FULL_VOLUME);
-        let volume = EndpointVolume { muted, ..now };
-        driver.volumes.insert(id.to_owned(), Some(volume));
+        let level = driver.volume_of(id).map_or(1.0, |volume| volume.level);
+        driver
+            .volumes
+            .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
         driver.notify_volume(id, false);
     }
 
@@ -1812,38 +1768,10 @@ impl Controller<MockDriver> {
             *now = balance.at(level);
             balance.seen(now, at);
         }
-        let now = driver.volume_of(id).unwrap_or(FULL_VOLUME);
-        let volume = EndpointVolume {
-            muted,
-            level,
-            ..now
-        };
-        driver.volumes.insert(id.to_owned(), Some(volume));
+        driver
+            .volumes
+            .insert(id.to_owned(), Some(EndpointVolume { muted, level }));
         driver.notify_volume(id, false);
-    }
-
-    /// Output `id`, a Bluetooth headset, changes to call mode on Linux,
-    /// where its sink is another one, at `level`: its stream ends.
-    /// [`Self::leave_call_mode`] takes it back.
-    pub fn enter_call_mode(&mut self, id: &str, level: f32) {
-        self.change_headset_mode(id, level, true);
-    }
-
-    /// The call is over: output `id` is its stereo sink again, at `level`.
-    pub fn leave_call_mode(&mut self, id: &str, level: f32) {
-        self.change_headset_mode(id, level, false);
-    }
-
-    fn change_headset_mode(&mut self, id: &str, level: f32, hands_free: bool) {
-        let driver = self.driver_mut();
-        let volume = EndpointVolume {
-            level,
-            hands_free,
-            ..FULL_VOLUME
-        };
-        driver.volumes.insert(id.to_owned(), Some(volume));
-        driver.notify_volume(id, false);
-        driver.end_renderers_of(id);
     }
 
     /// Gives output `id` a volume for each of its channels, at `volumes`.
@@ -1891,7 +1819,7 @@ impl Controller<MockDriver> {
     pub fn apply_late_write(&mut self) -> bool {
         let driver = self.driver_mut();
         let late = driver.device_volumes.late.as_mut();
-        let Some((write, channels, _)) = late
+        let Some((write, channels)) = late
             .filter(|late| !late.is_empty())
             .map(|late| late.remove(0))
         else {
@@ -1899,12 +1827,6 @@ impl Controller<MockDriver> {
         };
         driver.apply_write(&write, &channels);
         true
-    }
-
-    /// How long ago the oldest waiting write was made.
-    pub fn oldest_late_write(&self) -> Option<Duration> {
-        let (.., sent) = self.driver().device_volumes.late.as_ref()?.first()?;
-        Some(self.driver().awake_clock - *sent)
     }
 
     /// Applies every waiting write to output `id`, as before a later move of
@@ -1916,9 +1838,9 @@ impl Controller<MockDriver> {
         };
         let (now, later) = std::mem::take(late)
             .into_iter()
-            .partition::<Vec<_>, _>(|(write, ..)| write.id() == id);
+            .partition::<Vec<_>, _>(|(write, _)| write.id() == id);
         *late = later;
-        for (write, channels, _) in now {
+        for (write, channels) in now {
             driver.apply_write(&write, &channels);
         }
     }

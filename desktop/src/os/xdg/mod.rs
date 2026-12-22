@@ -99,7 +99,7 @@ pub fn owned_private_dir(folder: &Path, user: u32) -> io::Result<()> {
     if !metadata.is_dir() || metadata.uid() != user {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
-            "it isn't a folder of this user's",
+            format!("{} isn't a folder of this user's", folder.display()),
         ));
     }
     if metadata.mode() & 0o077 != 0 {
@@ -149,7 +149,7 @@ pub fn debug_log_file(state_base: Option<PathBuf>) -> Result<PathBuf, String> {
     let folder = state_base
         .ok_or_else(|| "neither XDG_STATE_HOME nor a home folder is set".to_owned())?
         .join(FOLDER_NAME);
-    create_private_dir_all(&folder).map_err(|error| error.to_string())?;
+    create_private_dir_all(&folder).map_err(|error| format!("{}: {error}", folder.display()))?;
     Ok(folder.join(crate::debug_log::file_name_for(
         LOG_FILE_NAME,
         crate::test_instance::current(),
@@ -222,18 +222,6 @@ mod tests {
         assert_eq!(path, dir.join("state").join("audiosync").join("debug.log"));
         assert_eq!(mode(path.parent().unwrap()), 0o700);
         assert!(debug_log_file(None).is_err());
-    }
-
-    // covers: S170 (no line holds a path under the user's profile)
-    #[test]
-    fn why_a_folder_cant_be_used_names_no_folder() {
-        let file = test_dir("xdg-folder-error").join("file");
-        fs::write(&file, b"x").unwrap();
-        let log = debug_log_file(Some(file.clone())).unwrap_err();
-        let instance = owned_private_dir(&file, user_id().unwrap()).unwrap_err();
-        for error in [log, instance.to_string()] {
-            assert!(!error.contains("xdg-folder-error"), "{error}");
-        }
     }
 
     #[test]

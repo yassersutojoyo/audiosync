@@ -252,7 +252,7 @@ final class WebRemote {
         }
         let listed = rows()
         let (sources, current) = sourceList()
-        return RemoteSnapshot(computerName: computerName, master: model.master, masterEpoch: model.masterEpoch, silence: model.masterSilence,
+        return RemoteSnapshot(computerName: computerName, master: model.master, silence: model.masterSilence,
                               nowPlaying: playing, rows: listed,
                               hiddenSpeakers: model.hidden.present,
                               zones: host.zones().map { RemoteZoneRow($0, listed: listed) }, presets: host.presets(),
@@ -351,8 +351,7 @@ final class WebRemote {
         case .setLocalOffset(let id, let ms): model.actions.setLocalOffset(id, ms)
         case .setCastOffset(let id, let ms): model.actions.setCastOffset(id, ms)
         case .setAirPlayDelay(let ms): model.actions.setAirPlayDelay(ms)
-        case .setMaster(let position, let epoch):
-            model.actions.slideMaster(position, epoch ?? model.masterEpoch, .remote)
+        case .setMaster(let position): model.actions.setMaster(position, .remote)
         case .unmute: model.actions.unmuteMac()
         case .setZoneVolume(let id, let position): host.setZoneVolume(id, position)
         case .toggleZone(let id, let keepOff): host.toggleZone(id, keepOff, .remote)
@@ -414,7 +413,7 @@ final class WebRemote {
         SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ""
     }
 
-    /// The Mac's IPv4 address the window shows (`RemoteAddresses.homeIPv4`).
+    /// The Mac's IPv4 address on Wi-Fi or Ethernet; a VPN tunnel's address is no use to a phone.
     private static func primaryIPv4() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return nil }
@@ -423,7 +422,7 @@ final class WebRemote {
         for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let flags = Int32(bitPattern: entry.pointee.ifa_flags)
             let interface = String(cString: entry.pointee.ifa_name)
-            guard let address = entry.pointee.ifa_addr,
+            guard interface.hasPrefix("en"), let address = entry.pointee.ifa_addr,
                   address.pointee.sa_family == UInt8(AF_INET),
                   flags & IFF_UP != 0, flags & IFF_RUNNING != 0 else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -432,7 +431,7 @@ final class WebRemote {
             let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
             found.append((interface, String(decoding: bytes, as: UTF8.self)))
         }
-        return RemoteAddresses.homeIPv4(found)
+        return (found.first { $0.interface == "en0" } ?? found.first)?.address
     }
 }
 

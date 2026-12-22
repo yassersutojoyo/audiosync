@@ -1920,10 +1920,6 @@ export component LevelSlider inherits Rectangle {
     in property <brush> track: Tokens.text.with-alpha(0.15);
     // The Mac's small slider (a speaker's or a zone's volume).
     in property <bool> small;
-    // Another one each time the model itself puts it on another number: a
-    // slider held since then has no place there until it is taken again.
-    in property <int> epoch;
-    property <int> taken;
     out property <bool> has-focus: focus.has-focus;
     out property <bool> held: touch.pressed;
     callback changed(float);
@@ -2065,14 +2061,13 @@ export component LevelSlider inherits Rectangle {
             }
             if event.kind == PointerEventKind.down {
                 focus.focus();
-                root.taken = root.epoch;
                 root.move-to(root.value-at(self.mouse-x, self.mouse-y));
             } else if event.kind == PointerEventKind.up {
                 root.released(root.value);
             }
         }
         moved => {
-            if self.pressed && root.taken == root.epoch {
+            if self.pressed {
                 root.move-to(root.value-at(self.mouse-x, self.mouse-y));
             }
         }
@@ -2244,7 +2239,6 @@ export component VolumeSlider inherits HorizontalLayout {
     in property <bool> percent;
     in property <length> value-width: root.percent ? 34px : 26px;
     in property <bool> small <=> slider.small;
-    in property <int> epoch <=> slider.epoch;
     callback changed(float);
     // True from the first move of a drag or key press to its release.
     callback editing(bool);
@@ -2388,7 +2382,6 @@ export component MasterSilence inherits HorizontalLayout {
 // unmutes on a click, then the slider and its value.
 export component MasterVolume inherits HorizontalLayout {
     in property <float> volume;
-    in property <int> epoch <=> slider.epoch;
     // 0 while muted, else 1 to 3.
     in property <int> waves;
     // From the knob's centre at 100 to the number.

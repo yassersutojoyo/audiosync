@@ -3,8 +3,8 @@
 //! tray-icon (over ksni) doesn't say when an icon can't show, so the
 //! session bus is asked first, on a worker thread with a time budget. The
 //! same thread then follows the watcher: a shown icon whose watcher stays
-//! gone hands over to the main window until a host is back, and without an
-//! icon it looks again every few seconds and adds one once a host turns up.
+//! gone hands over to the main window, and without an icon it looks again
+//! every few seconds and adds the icon once a host turns up.
 
 // tray.rs is built on tray-icon, a Windows and Linux dependency only.
 #[path = "../tray.rs"]
@@ -20,7 +20,7 @@ use zbus::blocking::Connection;
 use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::{BusName, InterfaceName};
 
-use super::tray_watch::{LossWatch, LossWindow, Watcher};
+use super::tray_watch::{LossWatch, Watcher};
 use crate::debug_log::DebugLog;
 use crate::view::App;
 
@@ -45,15 +45,12 @@ thread_local! {
     static TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
     /// The icon added after launch.
     static LATE_TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
-    static LOSS_WINDOW: RefCell<LossWindow> = RefCell::new(LossWindow::default());
 }
 
 /// What the watcher thread reports to the UI thread.
 enum Report {
     /// The watcher of a shown icon stayed gone for the grace period.
     Lost,
-    /// A host is back after [`Report::Lost`].
-    Returned,
     /// A host registered while the app runs without an icon.
     HostAppeared,
 }
@@ -122,12 +119,7 @@ fn watch(answer: &mpsc::Sender<Result<Watcher, String>>, told: &mpsc::Receiver<b
         shown = told.recv();
     }
     if shown == Ok(true) {
-        loop {
-            follow_shown(&connection);
-            report(Report::Lost);
-            wait_for_host(&connection);
-            report(Report::Returned);
-        }
+        follow_shown(&connection);
     }
 }
 
@@ -149,13 +141,13 @@ fn ask(connection: &Connection) -> zbus::Result<Watcher> {
     })
 }
 
-/// Returns once the watcher of the shown icon counts as lost.
 fn follow_shown(connection: &Connection) {
     let mut loss = LossWatch::default();
     loop {
         thread::sleep(POLL_EVERY);
         let watcher = ask(connection).unwrap_or(Watcher::Missing);
         if loss.observe(watcher, Instant::now()) {
+            report(Report::Lost);
             return;
         }
     }
@@ -167,11 +159,6 @@ fn wait_for_host(connection: &Connection) {
     while ask(connection).ok() != Some(Watcher::Ready) {
         thread::sleep(POLL_EVERY);
     }
-}
-
-/// The main window got a click or a key press.
-pub fn main_window_used() {
-    LOSS_WINDOW.with_borrow_mut(LossWindow::used);
 }
 
 fn report(report: Report) {
@@ -190,20 +177,7 @@ fn report(report: Report) {
                 if let Some(app) = app.upgrade() {
                     app.set_tray_available(false);
                     app.hide_flyout();
-                    let visible = app.main_visible();
-                    if LOSS_WINDOW.with_borrow_mut(|window| window.lost(visible)) {
-                        app.show_main();
-                    }
-                }
-            }
-            // ksni registers the icon with the new watcher by itself.
-            Report::Returned => {
-                log.log(|| "tray icon: shown".to_owned());
-                if let Some(app) = app.upgrade() {
-                    app.set_tray_available(true);
-                    if LOSS_WINDOW.with_borrow_mut(LossWindow::returned) {
-                        app.close_main();
-                    }
+                    app.show_main();
                 }
             }
             Report::HostAppeared => {

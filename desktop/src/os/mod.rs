@@ -38,8 +38,6 @@ use self::windows as imp;
 pub use engine::restore_records;
 #[cfg(os_backend)]
 pub use imp::data_base;
-#[cfg(target_os = "linux")]
-pub use imp::main_window_used;
 #[cfg(feature = "mock-backend")]
 pub use imp::start_with;
 pub use imp::{

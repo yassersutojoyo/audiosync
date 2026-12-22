@@ -23,9 +23,11 @@ const QUOTED_ESCAPES: [char; 4] = ['"', '`', '$', '\\'];
 pub fn exec_command(exe: &Path, args: &[&str]) -> Result<String, String> {
     let path = exe
         .to_str()
-        .ok_or_else(|| "the path isn't UTF-8".to_owned())?;
+        .ok_or_else(|| format!("the path {} isn't UTF-8", exe.display()))?;
     if path.contains('=') {
-        return Err("the path holds '=', which an Exec key can't".to_owned());
+        return Err(format!(
+            "the path {path} holds '=', which an Exec key can't"
+        ));
     }
     if path.chars().any(char::is_control) {
         return Err("the path holds a control character".to_owned());
@@ -165,13 +167,6 @@ mod tests {
             exec_command(Path::new("/usr/bin/audiosync"), &["--background"]).unwrap(),
             r#""/usr/bin/audiosync" --background"#
         );
-    }
-
-    // covers: S170 (no line holds a path under the user's profile)
-    #[test]
-    fn why_a_path_cant_be_written_names_no_path() {
-        let error = exec_command(Path::new("/home/me/a=b/audiosync"), &[]).unwrap_err();
-        assert!(!error.contains("/home/me"), "{error}");
     }
 
     #[test]

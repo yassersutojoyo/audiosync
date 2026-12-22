@@ -20,15 +20,12 @@ use audiosync_cast::discovery::DeviceId;
 use audiosync_cast::error::{Backoff, ConnectError, EndReason, LaunchError, ReconnectPacer};
 use audiosync_cast::host::SHUTDOWN_MARGIN;
 use audiosync_cast::ids::RequestIds;
-use audiosync_cast::media::{LoadRequest, Metadata};
 use audiosync_cast::message::{
     DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_DEVICE_AUTH, NS_HEARTBEAT, NS_RECEIVER, PLATFORM,
     PayloadType, SENDER,
 };
 use audiosync_cast::session::connect_retrying;
-use common::{
-    Behavior, Command, FakeDevice, OnAuth, OnLaunch, OnLoad, ServerKey, app, json_message,
-};
+use common::{Behavior, Command, FakeDevice, OnAuth, OnLaunch, ServerKey, app, json_message};
 use serde_json::json;
 
 fn connect(device: &FakeDevice) -> CastClient {
@@ -704,39 +701,6 @@ fn another_sender_taking_over_ends_the_session() {
         device.types().iter().filter(|t| *t == "LAUNCH").count(),
         1,
         "no relaunch"
-    );
-    device.join();
-}
-
-// covers: C36, C143
-#[test]
-fn a_media_poll_whose_write_fails_is_reported_as_the_end_of_the_channel() {
-    let device = FakeDevice::start(Behavior {
-        on_load: OnLoad::NeverPlay,
-        ..Behavior::default()
-    });
-    let mut client = connect(&device);
-    client.launch().expect("launched");
-    let load = LoadRequest {
-        url: format!("http://{}/stream.wav", common::refused_address()),
-        content_type: "audio/wav".to_owned(),
-        metadata: Metadata::default(),
-    };
-    client.load(&load).expect("loaded");
-    device.send(Command::DropConnection);
-    assert!(device.wait_for_hangup(Duration::from_secs(10)));
-    let until = Instant::now() + Duration::from_secs(10);
-    while !client.is_ended() {
-        assert!(Instant::now() < until, "no write failed");
-        client.request_media_status();
-        thread::sleep(Duration::from_millis(5));
-    }
-    client.run_for(Duration::from_millis(100));
-    let seen = drain(&mut client);
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, Event::Ended(EndReason::Io(_)))),
-        "{seen:?}"
     );
     device.join();
 }

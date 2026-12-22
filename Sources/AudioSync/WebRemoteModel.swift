@@ -104,9 +104,6 @@ extension RemoteRow {
     init(_ f: Facts, text: UIStrings) {
         let turnsOn = SpeakerState(enabled: f.on, streaming: f.streaming).clickTurnsOn
         let codeBlocked = (f.needsCode && !f.paired && !f.holdsPassword || f.memberAsksPassword || f.refusedForCode) && turnsOn
-        // A group no member of which can play stays off when switched on (P176), so the phone gets no switch-on (S257).
-        var cantPlay = false
-        if case .cantPlay = f.availability { cantPlay = turnsOn }
         let castStep = f.castVolumeStep > 0 && f.castVolumeStep <= 1 ? f.castVolumeStep : CastModel.fallbackVolumeStep
         let delay: RemoteDelay
         if f.isAirPlay { delay = .airPlay(f.airPlayDelayMs) }
@@ -114,7 +111,7 @@ extension RemoteRow {
         else { delay = f.offsetMs.map(RemoteDelay.offset) ?? .fixed }
         // Like the window's button: a speaker that will play still turns on.
         self.init(id: f.id, name: f.name, kind: f.kind, on: !turnsOn, volume: f.volume, delay: delay,
-                  available: !codeBlocked && !cantPlay,
+                  available: !codeBlocked,
                   notice: codeBlocked ? text.remoteTurnOnInApp : text.availability(f.availability) ?? f.note,
                   volumeAdjustable: f.castVolumeFixed != true,
                   key: f.key, waiting: f.waiting || !turnsOn && f.taken, asksForCode: codeBlocked,
@@ -253,8 +250,6 @@ struct RemoteSnapshot: Equatable {
 
     var computerName: String
     var master: Double
-    /// `SystemMaster.epoch`.
-    var masterEpoch = 0
     /// Why speakers are silent at the master's own doing (S256).
     var silence: MasterSilence? = nil
     var nowPlaying: Playing?
@@ -279,7 +274,7 @@ struct RemoteSnapshot: Equatable {
         let playing: Any = nowPlaying.map { ["title": $0.title, "artist": $0.artist, "source": $0.source, "playing": $0.playing] } ?? NSNull()
         let root: [String: Any] = [
             "computer_name": computerName,
-            "master": ["volume": Self.volume(master), "epoch": masterEpoch, "silent": Self.silent(silence)],
+            "master": ["volume": Self.volume(master), "silent": Self.silent(silence)],
             "now_playing": playing,
             "speakers": rows.map(\.json),
             "hidden_speakers": hiddenSpeakers,
@@ -317,8 +312,7 @@ struct RemoteSnapshot: Equatable {
 /// A change a phone asked for, as the core hands it over.
 enum RemoteCommand: Equatable {
     case speaker(id: String, on: Bool?, volume: Double?, delayMs: Double?)
-    /// `epoch`: the snapshot's as the slider was taken; nil for a level from anything else.
-    case master(volume: Double, epoch: Int? = nil)
+    case master(volume: Double)
     /// Clears the computer's mute and leaves the volume.
     case unmute
     case zone(id: String, toggle: Bool, volume: Double?)
@@ -346,7 +340,7 @@ enum RemoteCommand: Equatable {
         case "master" where flag("unmute") == true: self = .unmute
         case "master":
             guard let volume = number("volume") else { return nil }
-            self = .master(volume: volume, epoch: number("epoch").flatMap { Int(exactly: $0) })
+            self = .master(volume: volume)
         case "zone":
             guard let id = object["id"] as? String else { return nil }
             let toggle = flag("toggle") ?? false
@@ -375,7 +369,7 @@ enum RemoteAction: Equatable {
     case setLocalOffset(id: String, ms: Double)
     case setCastOffset(id: String, ms: Double)
     case setAirPlayDelay(ms: Double)
-    case setMaster(position: Double, epoch: Int? = nil)
+    case setMaster(position: Double)
     case unmute
     case setZoneVolume(id: String, position: Double)
     /// `keepOff`: the members' keys that would ask for a code; they stay
@@ -411,8 +405,8 @@ enum RemoteAction: Equatable {
             guard let preset = presets.first(where: { $0.id == id }) else { return [] }
             let keepOff = rows.filter { $0.asksForCode && preset.members.contains($0.key) }.map(\.key)
             return [.recallPreset(id: id, keepOff: keepOff)]
-        case .master(let volume, let epoch):
-            return [.setMaster(position: RemoteSnapshot.volume(volume), epoch: epoch)]
+        case .master(let volume):
+            return [.setMaster(position: RemoteSnapshot.volume(volume))]
         case .unmute:
             return [.unmute]
         case .source(let id):
@@ -505,12 +499,6 @@ enum RemotePort {
         return n
     }
 
-    /// The port Use Port takes from `typed`: one other than `current`, or `current` again
-    /// after the start on it failed.
-    static func toUse(_ typed: String, current: Int, failed: Bool) -> Int? {
-        parse(typed).flatMap { $0 != current || failed ? $0 : nil }
-    }
-
     static func stored(_ n: Double) -> Int? {
         n == n.rounded() && (Double(range.lowerBound)...Double(range.upperBound)).contains(n) ? Int(n) : nil
     }
@@ -561,36 +549,30 @@ struct RemoteWindowRows: Equatable {
     }
 }
 
-/// The paired devices' file the core keeps (`{"version": 1, "devices": [SHA-256 hex…], "seen": [Unix seconds…],
-/// "paired": [Unix seconds…]}`),
+/// The paired devices' file the core keeps (`{"version": 1, "devices": [SHA-256 hex…], "seen": [Unix seconds…]}`),
 /// read and cleared here while the remote is off, so a lost phone can be
 /// unpaired before the remote is turned on again.
 enum RemoteDevicesFile {
     static let maxDevices = 8
     /// The core forgets a device after this long without a request.
     static let idleLimit: TimeInterval = 90 * 24 * 60 * 60
-    /// The core forgets a device this long after it paired, however often it is used.
-    static let pairingLifetime: TimeInterval = 365 * 24 * 60 * 60
 
     /// The devices the core would load at `now`: the newest 8 whose hash reads,
-    /// less those idle for 90 days or paired 365 days ago. A file the core can't
-    /// read counts as none. A time not written as a whole number counts its device
-    /// as seen or paired now, and so does a "seen" or "paired" list that is missing
-    /// or of another length for every device.
+    /// less those idle for 90 days. A file the core can't read counts as none. A
+    /// time not written as a whole number counts its device as seen now, and so
+    /// does a "seen" list that is missing or of another length for every device.
     static func count(_ data: Data?, now: Date = Date()) -> Int {
         guard let data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let version = integer(object["version"]), version.int64Value == 1,
               let devices = object["devices"] as? [Any] else { return 0 }
         let seen = (object["seen"] as? [Any]).flatMap { $0.count == devices.count ? $0 : nil }
-        let paired = (object["paired"] as? [Any]).flatMap { $0.count == devices.count ? $0 : nil }
         let nowSeconds = now.timeIntervalSince1970
-        let times = devices.indices.compactMap { index -> (seen: Double, paired: Double)? in
+        let times = devices.indices.compactMap { index -> Double? in
             guard (devices[index] as? String).map(isHash) ?? false else { return nil }
-            return (seen.flatMap { unixSeconds($0[index]) } ?? nowSeconds,
-                    paired.flatMap { unixSeconds($0[index]) } ?? nowSeconds)
+            return seen.flatMap { unixSeconds($0[index]) } ?? nowSeconds
         }
-        return times.suffix(maxDevices)
-            .filter { $0.seen > nowSeconds - idleLimit && $0.paired > nowSeconds - pairingLifetime }.count
+        let cutoff = nowSeconds - idleLimit
+        return times.suffix(maxDevices).filter { $0 > cutoff }.count
     }
 
     static func count(at url: URL) -> Int { count(try? Data(contentsOf: url)) }
@@ -635,15 +617,6 @@ enum RemoteDevicesFile {
 struct RemoteAddresses: Equatable {
     var localHostName: String?
     var ipv4: String?
-
-    /// How an address begins that the Mac gave itself because no router did (RFC 3927).
-    static let selfAssigned = "169.254."
-
-    /// The IPv4 address a phone at home can reach: Wi-Fi's or Ethernet's, never a VPN tunnel's.
-    static func homeIPv4(_ found: [(interface: String, address: String)]) -> String? {
-        let adapters = found.filter { $0.interface.hasPrefix("en") && !$0.address.hasPrefix(selfAssigned) }
-        return (adapters.first { $0.interface == "en0" } ?? adapters.first)?.address
-    }
 
     func urls(port: Int) -> [String] {
         [localHostName.map { "\($0).local" }, ipv4].compactMap { $0 }.map { "http://\($0):\(port)" }

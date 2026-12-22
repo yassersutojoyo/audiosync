@@ -7,7 +7,7 @@
 //! `0x` hex. Unknown keys are ignored and a malformed value drops only its
 //! own key: every accessor returns `None` for it, as if it were absent.
 
-use super::{DeviceId, Features, StatusFlags, shown_text};
+use super::{DeviceId, Features, StatusFlags};
 
 /// A parsed TXT record.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -201,9 +201,6 @@ pub struct RaopTxt {
     pub os_version: Option<String>,
     /// `pk`: the receiver's public key.
     pub public_key: Option<Vec<u8>>,
-    /// The values that say which AirPlay 1 form the receiver takes, as
-    /// advertised, for the host's debug log (P267).
-    pub traced: String,
 }
 
 impl RaopTxt {
@@ -229,19 +226,8 @@ impl RaopTxt {
             firmware_version: txt.string("fv").map(str::to_owned),
             os_version: txt.string("ov").map(str::to_owned),
             public_key: txt.hex_bytes("pk"),
-            traced: traced(txt),
         }
     }
-}
-
-fn traced(txt: &Txt) -> String {
-    ["et", "ek", "cn", "tp", "am", "vs", "sf", "pw"]
-        .map(|key| match txt.raw(key) {
-            None => format!("{key}: -"),
-            Some(None) => format!("{key}: no value"),
-            Some(Some(value)) => format!("{key}: {}", shown_text(value)),
-        })
-        .join("; ")
 }
 
 /// The AirPlay TXT keys of P13. Group state, access control and required

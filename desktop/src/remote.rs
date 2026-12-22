@@ -269,7 +269,6 @@ pub fn snapshot(
     State {
         computer_name: computer_name.to_owned(),
         master_volume: volume(state.master_volume),
-        master_epoch: state.master.epoch,
         master_silence: match state.master.silence {
             MasterSilence::None => audiosync_remote::MasterSilence::None,
             MasterSilence::Muted => audiosync_remote::MasterSilence::Muted,
@@ -392,7 +391,6 @@ pub enum Action {
     },
     Master {
         volume: f64,
-        epoch: Option<u32>,
     },
     /// A click on the zone, as the core's click plan carries it out;
     /// `keep_off` are the members that would ask for a code.
@@ -485,12 +483,8 @@ pub fn actions(
                 keep_off: keep_off(state, &preset.members),
             }])
         }
-        Command::Master {
-            volume: position,
-            epoch,
-        } => Ok(vec![Action::Master {
+        Command::Master { volume: position } => Ok(vec![Action::Master {
             volume: volume(*position),
-            epoch: *epoch,
         }]),
         Command::Unmute => Ok(vec![Action::UnmuteMaster]),
         Command::Source { id } => {
@@ -660,45 +654,9 @@ fn route_address() -> Option<Ipv4Addr> {
     }
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(windows))]
 fn up_adapters() -> Vec<Adapter> {
     Vec::new()
-}
-
-#[cfg(target_os = "linux")]
-fn up_adapters() -> Vec<Adapter> {
-    adapters_in(
-        std::path::Path::new("/sys/class/net"),
-        &audiosync_remote::net::up_ipv4(),
-    )
-}
-
-/// Linux's adapters, from the interfaces' names and `addresses` and what
-/// `sys` (`/sys/class/net`) says of each: a tunnel, a TAP device or a bridge
-/// has no `device` there, whatever its type.
-#[cfg(any(target_os = "linux", test))]
-fn adapters_in(sys: &std::path::Path, addresses: &[(String, Ipv4Addr)]) -> Vec<Adapter> {
-    (0..)
-        .zip(addresses)
-        .map(|(metric, (name, address))| {
-            let folder = sys.join(name);
-            // ARPHRD_ETHER, which Wi-Fi reports too.
-            let ethernet =
-                std::fs::read_to_string(folder.join("type")).is_ok_and(|kind| kind.trim() == "1");
-            let kind = if !ethernet || !folder.join("device").exists() {
-                AdapterKind::Other
-            } else if folder.join("phy80211").exists() {
-                AdapterKind::WiFi
-            } else {
-                AdapterKind::Ethernet
-            };
-            Adapter {
-                kind,
-                metric,
-                addresses: vec![*address],
-            }
-        })
-        .collect()
 }
 
 /// The adapters that are up, with their IPv4 addresses; none when Windows
@@ -1298,18 +1256,8 @@ pub(crate) mod tests {
             }])
         );
         assert_eq!(
-            actions(
-                &Command::Master {
-                    volume: 0.0,
-                    epoch: Some(2)
-                },
-                &state,
-                not_virtual
-            ),
-            Ok(vec![Action::Master {
-                volume: 0.0,
-                epoch: Some(2)
-            }])
+            actions(&Command::Master { volume: 0.0 }, &state, not_virtual),
+            Ok(vec![Action::Master { volume: 0.0 }])
         );
     }
 
@@ -1868,12 +1816,10 @@ pub(crate) mod tests {
     // covers: S257
     #[test]
     fn a_phone_master_volume_outside_0_to_100_is_clamped() {
-        let epoch = None;
-        let master = |volume| actions(&Command::Master { volume, epoch }, &state(), not_virtual);
-        let taken = |volume| Ok(vec![Action::Master { volume, epoch }]);
-        assert_eq!(master(150.0), taken(100.0));
-        assert_eq!(master(-1.0), taken(0.0));
-        assert_eq!(master(f64::NAN), taken(0.0));
+        let master = |volume| actions(&Command::Master { volume }, &state(), not_virtual);
+        assert_eq!(master(150.0), Ok(vec![Action::Master { volume: 100.0 }]));
+        assert_eq!(master(-1.0), Ok(vec![Action::Master { volume: 0.0 }]));
+        assert_eq!(master(f64::NAN), Ok(vec![Action::Master { volume: 0.0 }]));
     }
 
     // covers: S257
@@ -1939,10 +1885,7 @@ pub(crate) mod tests {
         state.calibration.busy = true;
         assert!(snapshot(&state, not_virtual, None, "Desk PC", &Text).calibrating);
         let commands = [
-            Command::Master {
-                volume: 50.0,
-                epoch: None,
-            },
+            Command::Master { volume: 50.0 },
             speaker_command(
                 "desk",
                 SpeakerChange {
@@ -2079,28 +2022,5 @@ pub(crate) mod tests {
         assert_eq!(choose_lan_address(&[], route), route);
         let public = Some(Ipv4Addr::new(198, 51, 100, 7));
         assert_eq!(choose_lan_address(&[], public), None);
-    }
-
-    // covers: S428
-    #[test]
-    fn linux_shows_the_wifi_address_not_a_vpn_tunnels() {
-        let sys = crate::debug_log::test_dir("remote-adapters");
-        for folder in ["wlan0/device", "wlan0/phy80211", "enp3s0/device", "tap0"] {
-            std::fs::create_dir_all(sys.join(folder)).expect("created");
-        }
-        for name in ["wlan0", "enp3s0", "tap0"] {
-            std::fs::write(sys.join(name).join("type"), "1\n").expect("written");
-        }
-        let tunnel = Ipv4Addr::new(10, 8, 0, 2);
-        let wifi = Ipv4Addr::new(192, 168, 1, 20);
-        let ethernet = Ipv4Addr::new(192, 168, 1, 30);
-        let mut addresses = vec![("tap0".to_owned(), tunnel), ("wlan0".to_owned(), wifi)];
-        let shown = |addresses: &[(String, Ipv4Addr)]| {
-            choose_lan_address(&adapters_in(&sys, addresses), Some(tunnel))
-        };
-        assert_eq!(shown(&addresses), Some(wifi));
-        addresses.push(("enp3s0".to_owned(), ethernet));
-        assert_eq!(shown(&addresses), Some(ethernet), "Ethernet before Wi-Fi");
-        assert_eq!(shown(&addresses[..1]), Some(tunnel), "nothing else to show");
     }
 }

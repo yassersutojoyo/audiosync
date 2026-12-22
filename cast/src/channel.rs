@@ -18,9 +18,7 @@ use crate::media::{
 use crate::message::{
     self, BROADCAST, CastMessage, DEFAULT_MEDIA_RECEIVER, Namespace, PLATFORM, PayloadError, SENDER,
 };
-use crate::status::{
-    AppSession, ControlType, DeviceVolume, LostVolume, ReceiverStatus, answers_volume,
-};
+use crate::status::{AppSession, ControlType, DeviceVolume, ReceiverStatus, answers_volume};
 
 /// How long the first `RECEIVER_STATUS` may take (C33).
 pub const STATUS_TIMEOUT: Duration = Duration::from_secs(5);
@@ -36,10 +34,6 @@ pub const STOP_STEP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 /// The shortest gap between two `SET_VOLUME` levels while dragging (C70).
 pub const VOLUME_INTERVAL: Duration = Duration::from_millis(100);
-
-/// The unanswered levels kept: more than a drag sends before the channel
-/// counts as dead, [`DEAD_AFTER`] at one per [`VOLUME_INTERVAL`].
-const MAX_UNANSWERED_VOLUMES: usize = 256;
 
 static NEXT_VOLUME_ASK: AtomicU64 = AtomicU64::new(1);
 
@@ -75,8 +69,6 @@ pub enum Event {
     LoadFailed(MediaError),
     /// A `MEDIA_STATUS` entry of the sender's media (C51, C78).
     MediaStatus(MediaStatus),
-    /// The answer to [`Channel::probe_media`]; `None` when none came (C81).
-    MediaProbed(Option<Vec<MediaStatus>>),
     /// `BUFFERING` after `PLAYING`: the receiver ran dry (C51, C79).
     Rebuffering,
     /// `PLAYING` again after [`Event::Rebuffering`].
@@ -113,6 +105,9 @@ pub enum PlaybackEnd {
     Error(Option<IdleReason>),
     /// `IDLE` with `FINISHED`: the device saw the stream end.
     Finished,
+    /// The media `GET_STATUS` after a reconnect got an empty list or no
+    /// answer in time: the media ended while the channel was down (C81).
+    Gone,
 }
 
 /// Why an inbound message was dropped.
@@ -153,8 +148,8 @@ enum Request {
     Playing,
     /// Media `STOP`, the first teardown step (C87).
     MediaStop,
-    /// Media `GET_STATUS` of an app picked up after an outage (C81).
-    MediaProbe,
+    /// Media `GET_STATUS` after a reconnect (C81).
+    MediaStatus,
 }
 
 impl Request {
@@ -163,7 +158,7 @@ impl Request {
             Request::Launch => "LAUNCH",
             Request::Load | Request::Playing => "LOAD",
             Request::Stop | Request::MediaStop => "STOP",
-            Request::FirstStatus | Request::AppCheck | Request::MediaProbe => "GET_STATUS",
+            Request::FirstStatus | Request::AppCheck | Request::MediaStatus => "GET_STATUS",
         }
     }
 
@@ -171,7 +166,7 @@ impl Request {
     fn is_media(self) -> bool {
         matches!(
             self,
-            Request::Load | Request::Playing | Request::MediaStop | Request::MediaProbe
+            Request::Load | Request::Playing | Request::MediaStop | Request::MediaStatus
         )
     }
 }
@@ -216,18 +211,9 @@ pub struct Channel {
     /// The ask and level a drag asked for inside [`VOLUME_INTERVAL`]; the
     /// latest wins (C70).
     volume_queued: Option<(u64, f64)>,
-    /// The request id, ask and level of every level sent that no
-    /// `RECEIVER_STATUS` has answered yet, oldest first (C70).
-    volume_unconfirmed: VecDeque<(u32, u64, f64)>,
-    /// The level the device reported before them, the answer to an older one
-    /// included (C70).
-    volume_before: Option<f64>,
-    /// The device reported a change that answers none of the levels waiting,
-    /// so it came from elsewhere and is the one in force (C70, C81).
-    volume_overtaken: bool,
-    /// The request id and state of the last mute or unmute sent, until a
-    /// `RECEIVER_STATUS` answers it (C70).
-    mute_unconfirmed: Option<(u32, bool)>,
+    /// The request id, ask and level last sent, until a `RECEIVER_STATUS`
+    /// answers that request or reports that level.
+    volume_unconfirmed: Option<(u32, u64, f64)>,
     /// The volume the previous channel to the device knew, for a first
     /// status that leaves it out (C37).
     assumed_volume: Option<DeviceVolume>,
@@ -255,10 +241,7 @@ impl Channel {
             volume_sent: None,
             volume_interval: VOLUME_INTERVAL,
             volume_queued: None,
-            volume_unconfirmed: VecDeque::new(),
-            volume_before: None,
-            volume_overtaken: false,
-            mute_unconfirmed: None,
+            volume_unconfirmed: None,
             assumed_volume: None,
             multizone: false,
         };
@@ -275,8 +258,12 @@ impl Channel {
     }
 
     /// Asks the app for the position of the sender's media (C143). Nothing
-    /// waits for the answer: it arrives as any `MEDIA_STATUS` does.
+    /// waits for the answer: it arrives as any `MEDIA_STATUS` does. None
+    /// goes while the `GET_STATUS` of a resume waits for its answer.
     pub fn request_media_status(&mut self) {
+        if self.pending_is(Request::MediaStatus) {
+            return;
+        }
         let (Some(app), Some(id), Phase::Running) = (
             &self.app,
             self.media.as_ref().and_then(|media| media.media_session_id),
@@ -385,9 +372,18 @@ impl Channel {
 
     /// After a reconnect (C81): when the status still lists the Default
     /// Media Receiver with `app`'s `sessionId`, opens its virtual connection
-    /// again, to ask for its media with [`Channel::probe_media`]. False when
-    /// the app is gone and has to be launched and loaded again.
-    pub fn resume(&mut self, app: &AppSession) -> bool {
+    /// again, asks for the media status and carries on with
+    /// `media_session_id`. False when the app is gone and has to be
+    /// launched and loaded again. `rebuffering` carries a stall the old
+    /// channel saw begin, so the next `PLAYING` ends it (C79).
+    pub fn resume(
+        &mut self,
+        now: Instant,
+        app: &AppSession,
+        media_session_id: Option<i64>,
+        content_id: &str,
+        rebuffering: bool,
+    ) -> bool {
         if self.phase != Phase::Ready {
             return false;
         }
@@ -400,54 +396,25 @@ impl Channel {
         let Some(found) = running else {
             return false;
         };
-        self.attach(found, true);
-        true
-    }
-
-    /// Carries on with the sender's `media_session_id` on a resumed app,
-    /// from the `statuses` it answered with (C81). `rebuffering` carries a
-    /// stall the old channel saw begin, so the next `PLAYING` ends it (C79).
-    pub fn carry_on(
-        &mut self,
-        media_session_id: i64,
-        content_id: &str,
-        rebuffering: bool,
-        statuses: Vec<MediaStatus>,
-    ) {
-        self.media = Some(Media {
-            media_session_id: Some(media_session_id),
-            replaces: None,
-            content_id: content_id.to_owned(),
-            played: true,
-            rebuffering,
-        });
-        self.on_media_entries(statuses);
-    }
-
-    /// Forgets the app, found to be another sender's (C43), so the teardown
-    /// sends it no `STOP`.
-    pub fn disown_app(&mut self) {
-        self.app = None;
-        if self.phase == Phase::Running {
-            self.phase = Phase::Ready;
+        self.attach(found.clone(), true);
+        if let Some(id) = media_session_id {
+            self.media = Some(Media {
+                media_session_id: Some(id),
+                replaces: None,
+                content_id: content_id.to_owned(),
+                played: true,
+                rebuffering,
+            });
+            self.request(
+                now,
+                Request::MediaStatus,
+                STATUS_TIMEOUT,
+                &found.transport_id,
+                Namespace::Media,
+                json!({"type": "GET_STATUS", "mediaSessionId": id}),
+            );
         }
-    }
-
-    /// Asks the running app for all its media sessions (C81).
-    pub fn probe_media(&mut self, now: Instant) -> Result<(), MediaError> {
-        let app = match (&self.app, self.phase) {
-            (Some(app), Phase::Running) => app.clone(),
-            _ => return Err(MediaError::NotRunning),
-        };
-        self.request(
-            now,
-            Request::MediaProbe,
-            STATUS_TIMEOUT,
-            &app.transport_id,
-            Namespace::Media,
-            json!({"type": "GET_STATUS"}),
-        );
-        Ok(())
+        true
     }
 
     /// Sends `LOAD` to the app (C45 to C49). One at a time: a `LOAD` waiting
@@ -463,6 +430,10 @@ impl Channel {
         if self.is_loading() {
             return Err(MediaError::LoadPending);
         }
+        // An answer to the GET_STATUS of a resume says nothing about this
+        // load.
+        self.pending
+            .retain(|pending| pending.request != Request::MediaStatus);
         let replaces = self.media.as_ref().and_then(|media| media.media_session_id);
         self.media = Some(Media {
             media_session_id: None,
@@ -497,7 +468,6 @@ impl Channel {
             return Err(VolumeError::Invalid);
         }
         let level = level.clamp(0.0, 1.0);
-        self.volume_overtaken = false;
         match self.volume_sent {
             Some(sent) if now < sent + self.volume_interval => {
                 if let Some((ask, level)) = self.volume_queued.replace((ask, level)) {
@@ -518,34 +488,29 @@ impl Channel {
 
     /// Mutes or unmutes the device, apart from its level (C65).
     pub fn set_muted(&mut self, muted: bool) -> Result<(), VolumeError> {
-        let reported = self.volume_check()?.volume.muted == muted;
-        let id = self.send_request(
+        self.volume_check()?;
+        self.send_request(
             PLATFORM,
             Namespace::Receiver,
             json!({"type": "SET_VOLUME", "volume": {"muted": muted}}),
         );
-        // As for a level: the state the device already has gets no answer (C104).
-        let awaited = !reported || self.mute_unconfirmed.is_some();
-        self.mute_unconfirmed = awaited.then_some((id, muted));
         Ok(())
-    }
-
-    /// Takes the mute or unmute no status has answered, for the channel that
-    /// replaces this one (C70).
-    pub fn take_unanswered_mute(&mut self) -> Option<bool> {
-        self.mute_unconfirmed.take().map(|(_, muted)| muted)
     }
 
     /// Moves the level one `stepInterval` up or down (C69); returns the
     /// level asked for.
     pub fn step_volume(&mut self, now: Instant, up: bool) -> Result<f64, VolumeError> {
         let status = self.volume_check()?;
-        let step = status.volume.step_interval.ok_or(VolumeError::NoStep)?;
+        let step = status
+            .volume
+            .step_interval
+            .filter(|step| step.is_finite() && *step > 0.0)
+            .ok_or(VolumeError::NoStep)?;
         // Steps pressed faster than the device reports build on each other.
         let base = self
             .volume_queued
             .map(|(_, level)| level)
-            .or(self.volume_unconfirmed.back().map(|&(_, _, level)| level))
+            .or(self.volume_unconfirmed.map(|(_, _, level)| level))
             .or(status.volume.has_level.then_some(status.volume.level))
             .ok_or(VolumeError::NotReady)?;
         let level = if up { base + step } else { base - step }.clamp(0.0, 1.0);
@@ -568,31 +533,11 @@ impl Channel {
     /// Takes the level still waiting for its interval, or else the one sent
     /// and not yet answered, for the channel that replaces this one (C70, C81).
     pub fn take_unanswered_volume(&mut self) -> Option<(u64, f64)> {
-        self.volume_queued.take().or_else(|| {
-            let (_, ask, level) = self.volume_unconfirmed.pop_back()?;
-            Some((ask, level))
-        })
-    }
-
-    /// [`Channel::take_unanswered_volume`] with what tells the next channel
-    /// whether that level arrived.
-    pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
-        let (ask, level) = self.take_unanswered_volume()?;
-        let earlier = self.volume_unconfirmed.drain(..);
-        Some(LostVolume {
-            ask,
-            level,
-            earlier: earlier.map(|(_, ask, level)| (ask, level)).collect(),
-            before: self.volume_before,
-            overtaken: self.volume_overtaken,
-        })
-    }
-
-    /// Whether the last level asked for is in force and still waits for its
-    /// turn or its answer (C70).
-    pub fn volume_awaited(&self) -> bool {
-        let waiting = self.volume_queued.is_some() || !self.volume_unconfirmed.is_empty();
-        waiting && !self.volume_overtaken
+        let unconfirmed = self
+            .volume_unconfirmed
+            .take()
+            .map(|(_, ask, level)| (ask, level));
+        self.volume_queued.take().or(unconfirmed)
     }
 
     fn volume_check(&self) -> Result<&ReceiverStatus, VolumeError> {
@@ -614,23 +559,17 @@ impl Channel {
             Namespace::Receiver,
             json!({"type": "SET_VOLUME", "volume": {"level": level}}),
         );
-        let moot = match self.volume_unconfirmed.back() {
-            Some(&(_, _, sent)) => sent == level,
-            // A device reports only changes, so the level it already has gets no answer (C104).
-            None => self
-                .status
-                .as_ref()
-                .is_some_and(|status| answers_volume(level, &status.volume)),
-        };
-        if moot {
+        // A device reports only changes, so the level it already has gets no answer (C104).
+        let current = self.status.as_ref().map(|status| &status.volume);
+        let reported = current.is_some_and(|current| answers_volume(level, current));
+        let repeated = self
+            .volume_unconfirmed
+            .is_some_and(|(_, _, sent)| sent == level);
+        if repeated || (reported && self.volume_unconfirmed.is_none()) {
             self.events
                 .push_back(Event::VolumeUnanswered { level, ask });
-            return;
         }
-        if self.volume_unconfirmed.len() == MAX_UNANSWERED_VOLUMES {
-            self.volume_unconfirmed.pop_front();
-        }
-        self.volume_unconfirmed.push_back((id, ask, level));
+        self.volume_unconfirmed = (!reported).then_some((id, ask, level));
     }
 
     /// Tears the session down (C44, C87): media `STOP` for the sender's
@@ -833,7 +772,10 @@ impl Channel {
                         .push_back(Event::LoadFailed(MediaError::Timeout));
                 }
                 Request::MediaStop => self.stop_app(now),
-                Request::MediaProbe => self.events.push_back(Event::MediaProbed(None)),
+                Request::MediaStatus if self.media.is_some() => {
+                    self.playback_ended(PlaybackEnd::Gone)
+                }
+                Request::MediaStatus => {}
             }
         }
     }
@@ -865,7 +807,7 @@ impl Channel {
             Some(pending)
                 if matches!(
                     pending.request,
-                    Request::Load | Request::MediaStop | Request::MediaProbe
+                    Request::Load | Request::MediaStop | Request::MediaStatus
                 ) =>
             {
                 self.take_pending(id)
@@ -878,23 +820,19 @@ impl Channel {
             }
             return;
         }
-        if answered == Some(Request::MediaProbe) {
-            self.events.push_back(Event::MediaProbed(Some(statuses)));
-            return;
-        }
         if self.phase != Phase::Running {
             return;
         }
         let Some(media) = self.media.as_mut() else {
             return;
         };
+        if answered == Some(Request::MediaStatus) && statuses.is_empty() {
+            return self.playback_ended(PlaybackEnd::Gone);
+        }
         if answered == Some(Request::Load) {
             // A reply without a media session leaves it to the first status
             // that names one.
-            media.media_session_id = statuses
-                .iter()
-                .filter(|status| !status.is_interrupted())
-                .find_map(|status| status.media_session_id);
+            media.media_session_id = statuses.iter().find_map(|status| status.media_session_id);
             if let Some(media_session_id) = media.media_session_id {
                 self.events.push_back(Event::Loaded { media_session_id });
             }
@@ -904,10 +842,6 @@ impl Channel {
                 deadline: now + LOAD_TIMEOUT,
             });
         }
-        self.on_media_entries(statuses);
-    }
-
-    fn on_media_entries(&mut self, statuses: Vec<MediaStatus>) {
         for status in statuses {
             if self.phase != Phase::Running {
                 return;
@@ -925,13 +859,6 @@ impl Channel {
             .content_id
             .as_ref()
             .is_some_and(|content| *content != media.content_id);
-        // The stream this LOAD replaces ends this way too, at times without
-        // an id, or on a channel that never knew its id (C43).
-        let own_id =
-            status.media_session_id.is_some() && status.media_session_id == media.media_session_id;
-        if !media.played && status.is_interrupted() && !own_id {
-            return;
-        }
         if media.media_session_id.is_none()
             && !awaiting_reply
             && !other_content
@@ -1058,7 +985,6 @@ impl Channel {
                 self.events.push_back(Event::LoadFailed(error));
             }
             Request::MediaStop => self.stop_app(now),
-            Request::MediaProbe => self.events.push_back(Event::MediaProbed(None)),
             _ => {}
         }
     }
@@ -1091,29 +1017,12 @@ impl Channel {
                     .push_back(Event::VolumeUnanswered { level, ask });
             }
         }
-        // The answer to an older level leaves the newer ones unanswered (C70); a
+        // The answer to an older level leaves the newer one unanswered (C70); a
         // device that rounds to its step may answer without the request id.
-        let sent = &self.volume_unconfirmed;
-        let by_id = sent.iter().position(|&(request, ..)| request == id);
-        let by_level = sent
-            .iter()
-            .position(|&(_, _, level)| answers_volume(level, &status.volume));
-        let settled = by_id.max(by_level);
-        let known = self.status.as_ref().map(|status| &status.volume);
-        if let Some(settled) = settled {
-            self.volume_unconfirmed.drain(..=settled);
-            self.volume_overtaken = false;
-        } else if known.is_some_and(|known| known.has_level && known.level != status.volume.level) {
-            self.volume_overtaken = true;
-        }
-        if status.volume.has_level && (settled.is_some() || self.volume_unconfirmed.is_empty()) {
-            self.volume_before = Some(status.volume.level);
-        }
-        if self
-            .mute_unconfirmed
-            .is_some_and(|(request, muted)| request == id || muted == status.volume.muted)
-        {
-            self.mute_unconfirmed = None;
+        if self.volume_unconfirmed.is_some_and(|(request, _, level)| {
+            request == id || answers_volume(level, &status.volume)
+        }) {
+            self.volume_unconfirmed = None;
         }
         self.status = Some(status.clone());
         self.events.push_back(Event::Status(status.clone()));

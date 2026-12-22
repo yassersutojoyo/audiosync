@@ -69,7 +69,6 @@ use audiosync_airplay::bad_network::{self, BadNetwork};
 use audiosync_airplay::dacp::RemoteCommand;
 use audiosync_airplay::discovery::mdns::DiscoveryError;
 use audiosync_airplay::discovery::{Device, DeviceKey, ProtocolPath, ServiceKind};
-use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, UnsupportedReason, UserReason, Warning};
 use audiosync_airplay::homekit::HomeKitCredentials;
 use audiosync_airplay::input::InputWriter;
@@ -153,10 +152,6 @@ pub trait AirPlayLink: Send {
 
     /// Stops a speaker: TEARDOWN, then its connection closes.
     fn remove_speaker(&mut self, key: &DeviceKey);
-
-    /// Starts a speaker whose receiver closed again, its target's other
-    /// members left alone (P181).
-    fn retry_closed(&mut self, key: &DeviceKey);
 
     /// Plays a stereo pair or home theater group with one delay and one
     /// volume, those of `options`; `members` holds each member's own
@@ -316,7 +311,6 @@ pub fn airplay2_config(switch_env: Option<&str>, auto: bool) -> SenderConfig {
         #[cfg(windows)]
         on_driver_thread: Some(super::wasapi::pro_audio_thread),
         host_answers_latency: true,
-        receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()
     }
     .with_airplay2_switch(auto, airplay2_on(switch_env))
@@ -392,10 +386,6 @@ impl AirPlayLink for SenderLink {
 
     fn remove_speaker(&mut self, key: &DeviceKey) {
         self.sender.remove_speaker(key);
-    }
-
-    fn retry_closed(&mut self, key: &DeviceKey) {
-        self.sender.retry_closed(key);
     }
 
     fn add_target(
@@ -936,14 +926,6 @@ fn describe_reported(us: u64, sources: LatencySources) -> String {
     )
 }
 
-/// Whether `a` and `b` are one level: only the arithmetic differs.
-fn same_volume(a: Volume, b: Volume) -> bool {
-    match (a, b) {
-        (Volume::Db(a), Volume::Db(b)) => (a - b).abs() < 1e-9,
-        _ => a == b,
-    }
-}
-
 /// A volume as the debug log writes it.
 fn describe_volume(volume: Volume) -> String {
     match volume {
@@ -1056,9 +1038,6 @@ struct Added {
     retries: Retries,
     /// It waits for an AirPlay 2 place or for PTP (S285).
     waiting: bool,
-    /// Since it last played, its reconnecting or waiting notice showed (S222,
-    /// S285) or it left the network (P215).
-    in_trouble: bool,
 }
 
 impl Added {
@@ -1075,7 +1054,6 @@ impl Added {
             read: VolumeRead::new(Instant::now()),
             retries: Retries::default(),
             waiting: false,
-            in_trouble: false,
         }
     }
 
@@ -1181,9 +1159,6 @@ pub struct AirPlaySpeakers {
     /// The speakers in `ending` whose pairing the user forgot since: what
     /// their cancelled pairing still reports pairs nothing.
     forgotten_while_ending: BTreeSet<String>,
-    /// The speakers whose pairing the user forgot since they last joined:
-    /// credentials the session under way then still reports are dropped.
-    forgotten_since_join: BTreeSet<String>,
     /// The passwords the user typed, by speaker ID, until AudioSync quits.
     /// Never logged or written anywhere.
     passwords: BTreeMap<String, Secret>,
@@ -1196,13 +1171,12 @@ pub struct AirPlaySpeakers {
     /// haven't played since: a session that asks for a password or turns
     /// the one it got down prompts for it instead of turning them off.
     password_attempts: BTreeSet<String>,
-    /// The speakers whose session asked for a password: they count as asking
-    /// for one while their prompt is open, unless discovery, which announced
-    /// it, says so no more.
+    /// The speakers whose session asked for a password discovery didn't
+    /// announce: they count as asking for one until AudioSync quits.
     password_seen: BTreeSet<String>,
-    /// The speakers whose session asked for a PIN pairing (P46, P61): they
-    /// count as asking for one until paired, the user cancels the pairing,
-    /// discovery, which announced it, says so no more, or AudioSync quits.
+    /// The speakers reached over AirPlay 2 whose session asked for a PIN
+    /// pairing their flags didn't announce (P61): they count as asking for
+    /// one until paired or AudioSync quits.
     pin_seen: BTreeSet<String>,
     /// The speakers whose stored credentials an answer turned down: listed
     /// as needing a PIN until a new pairing replaces the credentials or
@@ -1239,11 +1213,6 @@ pub struct AirPlaySpeakers {
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, String, TakeoverReport)>,
-    /// The key of each receiver that closed, by speaker ID, for a retry of
-    /// that member alone (P181).
-    closed_keys: BTreeMap<String, DeviceKey>,
-    /// The receivers whose session plays, for a pair's partner (S482).
-    playing: BTreeSet<String>,
     /// Rows whose receiver answered since the last call (S482).
     answered: Vec<(String, String)>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
@@ -1289,10 +1258,8 @@ pub struct AirPlaySpeakers {
     /// The sender stopped after an internal error, or its discovery did;
     /// reported once, until a new sender replaces it.
     stopped: bool,
-    /// The notices of speakers that went off outside a poll, until the next
-    /// one: a new sender dropped their pairing, or the one their typed
-    /// password was for couldn't start.
-    unpolled: Vec<BackendEvent>,
+    /// The notices for the pairings a new sender dropped, until the next poll.
+    replaced: Vec<BackendEvent>,
     /// The core's panic count when the sender was handed over, so its stop
     /// logs where a panic since happened (S205).
     panics_before: u64,
@@ -1321,9 +1288,6 @@ pub struct AirPlaySpeakers {
     pause: ExplicitPause,
     /// The clock the remote decisions count on.
     created_at: Instant,
-    /// The sleeps [`Instant`] counted, which the standby rule leaves out
-    /// (P262).
-    slept: Duration,
     /// Each speaker's run toward the standby hint, by speaker ID (P262).
     standby: BTreeMap<String, Standby>,
     /// The two marks each speaker stores, by speaker ID (P263).
@@ -1355,7 +1319,6 @@ impl AirPlaySpeakers {
             pairings: BTreeMap::new(),
             ending: BTreeSet::new(),
             forgotten_while_ending: BTreeSet::new(),
-            forgotten_since_join: BTreeSet::new(),
             passwords: BTreeMap::new(),
             password_asks: BTreeMap::new(),
             next_ask_order: 0,
@@ -1372,8 +1335,6 @@ impl AirPlaySpeakers {
             let_go: BTreeSet::new(),
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
-            closed_keys: BTreeMap::new(),
-            playing: BTreeSet::new(),
             answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
             session_paths: BTreeMap::new(),
@@ -1392,7 +1353,7 @@ impl AirPlaySpeakers {
             calibration_solo: None,
             volume_read_at: Instant::now(),
             stopped: false,
-            unpolled: Vec::new(),
+            replaced: Vec::new(),
             panics_before: panic_mark(),
             store_writes: PairingsWrites::default(),
             store_change: None,
@@ -1404,7 +1365,6 @@ impl AirPlaySpeakers {
             remote_controls: Vec::new(),
             pause: ExplicitPause::default(),
             created_at: Instant::now(),
-            slept: Duration::ZERO,
             standby: BTreeMap::new(),
             standby_marks: BTreeMap::new(),
             log,
@@ -1475,17 +1435,6 @@ impl AirPlaySpeakers {
     /// played and paired is gone with it, while the user's settings stay, so
     /// the speakers that were on join again once the new one lists them.
     pub fn replace_link(&mut self, link: Box<dyn AirPlayLink>) {
-        // A pairing waiting for its password says so, as `sender_stopped` does.
-        let pairing: Vec<(String, AirPlayProblem)> = self
-            .password_asks
-            .iter()
-            .filter(|(_, ask)| ask.pair)
-            .map(|(id, ask)| {
-                let owner = ask.target.clone().unwrap_or_else(|| id.clone());
-                (owner, AirPlayProblem::NeedsPassword)
-            })
-            .chain(self.pairing_owners())
-            .collect();
         // The old sender stops as it is dropped.
         self.link = link;
         self.panics_before = panic_mark();
@@ -1499,6 +1448,18 @@ impl AirPlaySpeakers {
         self.target_missing.clear();
         self.gone_targets.clear();
         self.homekit_keys.clear();
+        // A pairing waiting for its password says so, as `sender_stopped` does.
+        let pairing: Vec<(String, AirPlayProblem)> = self
+            .password_asks
+            .iter()
+            .filter(|(_, ask)| ask.pair)
+            .map(|(id, _)| (id.clone(), AirPlayProblem::NeedsPassword))
+            .chain(
+                self.pairings
+                    .keys()
+                    .map(|id| (id.clone(), AirPlayProblem::NeedsPin)),
+            )
+            .collect();
         self.pairings.clear();
         self.ending.clear();
         self.forgotten_while_ending.clear();
@@ -1512,7 +1473,7 @@ impl AirPlaySpeakers {
         for (id, problem) in pairing {
             self.turn_off(&id, problem, &mut replaced);
         }
-        self.unpolled = replaced;
+        self.replaced = replaced;
         self.latency = self.link.latency();
         self.reported_us.clear();
         self.latency_frames = DEFAULT_LATENCY_FRAMES;
@@ -1549,19 +1510,6 @@ impl AirPlaySpeakers {
         }
     }
 
-    /// The speaker each running pairing turns on, a member's stereo pair or
-    /// group in its place, and what its notice asks for. A group pairs only
-    /// a member that takes a password (P235).
-    fn pairing_owners(&self) -> Vec<(String, AirPlayProblem)> {
-        self.pairings
-            .keys()
-            .map(|id| match self.holding_target(id) {
-                Some(target) => (target.id, AirPlayProblem::NeedsPassword),
-                None => (id.clone(), AirPlayProblem::NeedsPin),
-            })
-            .collect()
-    }
-
     /// The sender stopped by itself: nothing it listed, played or paired is
     /// there anymore. Returns whether the speaker list changed.
     fn sender_stopped(&mut self, events: &mut Vec<BackendEvent>) -> bool {
@@ -1571,7 +1519,6 @@ impl AirPlaySpeakers {
             && self.password_asks.is_empty());
         // Retry starts a new stream, so this one ends here.
         self.every_time_stream_ended(events);
-        let pairings = self.pairing_owners();
         self.listed.clear();
         self.added.clear();
         self.paired_for_session.clear();
@@ -1579,7 +1526,7 @@ impl AirPlaySpeakers {
         self.target_missing.clear();
         self.gone_targets.clear();
         self.homekit_keys.clear();
-        self.pairings.clear();
+        let pairings = std::mem::take(&mut self.pairings);
         self.ending.clear();
         self.forgotten_while_ending.clear();
         self.password_attempts.clear();
@@ -1591,8 +1538,8 @@ impl AirPlaySpeakers {
             let owner = ask.target.unwrap_or(id);
             self.turn_off(&owner, AirPlayProblem::NeedsPassword, events);
         }
-        for (owner, problem) in pairings {
-            self.turn_off(&owner, problem, events);
+        for id in pairings.into_keys() {
+            self.turn_off(&id, AirPlayProblem::NeedsPin, events);
         }
         if changed || !self.stopped {
             self.log.log(|| {
@@ -1902,14 +1849,6 @@ impl AirPlaySpeakers {
         self.settings.contains_key(id)
     }
 
-    /// The own volume of every speaker [`AirPlaySpeakers::has_settings`] of.
-    pub fn own_volumes(&self) -> BTreeMap<String, f64> {
-        self.settings
-            .iter()
-            .map(|(id, settings)| (id.clone(), settings.volume))
-            .collect()
-    }
-
     fn entry(&mut self, id: &str) -> &mut Settings {
         self.settings.entry(id.to_owned()).or_default()
     }
@@ -1974,8 +1913,7 @@ impl AirPlaySpeakers {
     }
 
     fn standby_seconds(&self, now: Instant) -> f64 {
-        let awake = now.saturating_duration_since(self.created_at);
-        awake.saturating_sub(self.slept).as_secs_f64()
+        now.saturating_duration_since(self.created_at).as_secs_f64()
     }
 
     /// Counts a state or an error of `id` toward the standby rule (P262).
@@ -1995,13 +1933,7 @@ impl AirPlaySpeakers {
 
     /// Brings every speaker's standby hint up to date at `now` and logs one
     /// that shows (P262 to P264). Returns whether a hint came or went.
-    pub(super) fn update_standby(&mut self, now: Instant) -> bool {
-        // A stopped sender's silence is its own, not a receiver's (S222).
-        if self.stopped {
-            let shown = self.standby.values().any(Standby::hint);
-            self.standby.clear();
-            return shown;
-        }
+    fn update_standby(&mut self, now: Instant) -> bool {
         let at = self.standby_seconds(now);
         let ids: BTreeSet<String> = self
             .settings
@@ -2055,9 +1987,7 @@ impl AirPlaySpeakers {
         self.listed
             .get(id)
             .map(|listed| match self.availability_of(id, &listed.info) {
-                AirPlayAvailability::Open
-                    if self.password_seen.contains(id) && self.password_asks.contains_key(id) =>
-                {
+                AirPlayAvailability::Open if self.password_seen.contains(id) => {
                     AirPlayAvailability::NeedsPassword
                 }
                 availability => availability,
@@ -2080,16 +2010,7 @@ impl AirPlaySpeakers {
             }
         }
         if !self.reached_over_airplay2(id, info) {
-            let paired = self.legacy_paired(id);
-            // The PIN comes before the password, as for the legacy pairing.
-            return match availability(info, paired) {
-                AirPlayAvailability::Open | AirPlayAvailability::NeedsPassword
-                    if !paired && self.pin_seen.contains(id) =>
-                {
-                    AirPlayAvailability::NeedsPin
-                }
-                availability => availability,
-            };
+            return availability(info, self.legacy_paired(id));
         }
         let paired = self.homekit_paired(id) || self.paired_for_session.contains(id);
         match airplay2_availability(info, paired) {
@@ -2351,18 +2272,6 @@ impl AirPlaySpeakers {
             .any(|(id, settings)| settings.enabled && (self.can_join(id) || self.is_playing(id)))
     }
 
-    /// Whether a speaker that is on can be heard, as far as is known: it can
-    /// join, and has shown no trouble since it last played (S162).
-    pub fn can_be_heard(&self) -> bool {
-        self.settings.iter().any(|(id, settings)| {
-            settings.enabled
-                && match self.added.get(id) {
-                    Some(added) => !added.in_trouble,
-                    None => self.can_join(id),
-                }
-        })
-    }
-
     /// The speakers to show: the listed ones, and any in the sender whose
     /// announcement lapsed, by name.
     pub fn speakers(&self) -> Vec<AirPlayInfo> {
@@ -2548,7 +2457,7 @@ impl AirPlaySpeakers {
             }
             self.stop_pairing(id, "the speaker was switched off");
             self.drop_password_ask(id, "the speaker was switched off");
-            self.forget_attempt_pairings(id);
+            self.paired_in_attempt.remove(id);
             self.remote.forget(id);
         }
         self.entry(id).enabled = enabled;
@@ -2570,7 +2479,7 @@ impl AirPlaySpeakers {
                     self.label(id)
                 )
             });
-            return Err(AirPlayProblem::NotResponding);
+            return Err(AirPlayProblem::Unsupported);
         };
         match self.listed_availability(id) {
             Some(AirPlayAvailability::NeedsPin) => {}
@@ -2670,7 +2579,6 @@ impl AirPlaySpeakers {
     /// The user cancelled the speaker's pairing; it stays off.
     pub fn cancel_pairing(&mut self, id: &str) {
         self.stop_pairing(id, "cancelled by the user");
-        self.pin_seen.remove(id);
         self.off_after_pairing(id);
     }
 
@@ -2706,7 +2614,6 @@ impl AirPlaySpeakers {
         if self.ending.contains(id) {
             self.forgotten_while_ending.insert(id.to_owned());
         }
-        self.forgotten_since_join.insert(id.to_owned());
         let password = self.passwords.remove(id).is_some();
         if password {
             self.log
@@ -2744,7 +2651,7 @@ impl AirPlaySpeakers {
                 )
             });
         }
-        self.drop_password_ask(id, "the user forgot the pairing");
+        self.password_attempts.remove(id);
         if self.settings(id).enabled {
             self.switch_off(id);
             self.reconcile();
@@ -2825,48 +2732,7 @@ impl AirPlaySpeakers {
     pub fn begin_attempt(&mut self, id: &str) {
         if self.settings(id).enabled {
             self.password_attempts.insert(id.to_owned());
-            self.forget_attempt_pairings(id);
-            self.pair_reset_members(id);
-        }
-    }
-
-    /// Pairs each member of the target `id` that turned its stored pairing
-    /// down, with the password typed for it this run, before the target
-    /// joins: its other member would play first and end the attempt (P235).
-    fn pair_reset_members(&mut self, id: &str) {
-        let Some(target) = self.targets.get(id) else {
-            return;
-        };
-        let reset: Vec<String> = target
-            .members
-            .iter()
-            .map(|member| speaker_id(&member.key))
-            .filter(|member| {
-                self.credentials_turned_down.contains(member)
-                    && self.passwords.contains_key(member)
-                    && self.listed_availability(member) == Some(AirPlayAvailability::NeedsPassword)
-            })
-            .collect();
-        if reset.is_empty() {
-            return;
-        }
-        if let Some(added) = self.added.remove(id) {
-            added.remove(self.link.as_mut());
-            self.forget_reported(id, &added);
-            self.target_missing.remove(id);
-        }
-        for member in &reset {
-            let _ = self.start_pairing(member);
-        }
-        // With no pairing under way after all, the target joins as it was.
-        self.reconcile();
-    }
-
-    /// The attempt of the speaker or target `id` ended, so what paired in
-    /// it, its members included, may pair again in the next one.
-    fn forget_attempt_pairings(&mut self, id: &str) {
-        for speaker in self.members_of(id) {
-            self.paired_in_attempt.remove(&speaker);
+            self.paired_in_attempt.remove(id);
         }
     }
 
@@ -2948,9 +2814,8 @@ impl AirPlaySpeakers {
 
     /// Takes the password the user typed for the speaker, kept until
     /// AudioSync quits and never logged: the speaker is turned on, or the
-    /// Apple TV pairing that asked for it starts again with it. One whose
-    /// pairing can't start goes off with why. Returns whether it was taken:
-    /// not empty, while its prompt waits.
+    /// Apple TV pairing that asked for it starts again with it. Returns
+    /// whether it was taken: not empty, while its prompt waits.
     pub fn submit_password(&mut self, id: &str, password: &str) -> bool {
         if password.is_empty() {
             return false;
@@ -2966,23 +2831,11 @@ impl AirPlaySpeakers {
                     self.label(id)
                 )
             });
-            let refused = self.start_pairing(id).err();
+            let started = self.start_pairing(id).is_ok();
             if ask.outlived_stream {
                 self.mark_outlived_stream(id, true);
             }
-            if self.pairings.contains_key(id) {
-                return true;
-            }
-            // It left the network, or its listing changed, while the prompt
-            // was open.
-            let owner = ask.target.clone().unwrap_or_else(|| id.to_owned());
-            if !self.can_join(&owner) {
-                let problem = refused.unwrap_or(AirPlayProblem::PairingFailed);
-                let mut off = Vec::new();
-                self.turn_off(&owner, problem, &mut off);
-                self.unpolled.extend(off);
-                return false;
-            }
+            return started;
         }
         if let Some(target) = ask.target {
             self.log.log(|| {
@@ -3086,11 +2939,11 @@ impl AirPlaySpeakers {
             return;
         }
         let position = sanitize_own(position);
-        // Set to where it already is, the speaker still isn't new any more (S503).
-        let entry = self.entry(id);
-        if entry.volume == position && entry.held_level.is_none() {
+        let settings = self.settings(id);
+        if settings.volume == position && settings.held_level.is_none() {
             return;
         }
+        let entry = self.entry(id);
         entry.volume = position;
         entry.held_level = None;
         let volume = self.volume_of(id);
@@ -3147,7 +3000,7 @@ impl AirPlaySpeakers {
 
     /// The device level D speaker `id` has: min(100, s × k), or with k at 0
     /// the level set on the speaker since (S290).
-    pub fn device_level_of(&self, id: &str) -> f64 {
+    fn device_level_of(&self, id: &str) -> f64 {
         let settings = self.settings(id);
         let level = device_level(settings.volume, self.zone(id));
         match settings.held_level {
@@ -3186,53 +3039,27 @@ impl AirPlaySpeakers {
     /// being in no zone; a speaker whose zone volume changed gets its new
     /// level at once.
     pub fn set_zones(&mut self, zones: BTreeMap<String, f64>) {
-        self.set_levels(zones, &BTreeMap::new());
-    }
-
-    /// [`AirPlaySpeakers::set_zones`], with the own volumes in `own` set in
-    /// the same step: a speaker given one is sent its final level only, and
-    /// nothing when that is the level it has (S518).
-    pub fn set_levels(&mut self, zones: BTreeMap<String, f64>, own: &BTreeMap<String, f64>) {
         let zones: BTreeMap<String, f64> = zones
             .into_iter()
             .filter_map(|(id, zone)| sanitize_position(zone).map(|zone| (id, zone)))
             .filter(|(_, zone)| *zone != NO_ZONE_POSITION)
             .collect();
-        let mut changed: BTreeSet<String> = self
+        let changed: BTreeSet<String> = self
             .zones
             .keys()
             .chain(zones.keys())
             .filter(|id| self.zones.get(*id) != zones.get(*id))
             .cloned()
             .collect();
-        let had: BTreeMap<&String, Volume> =
-            own.keys().map(|id| (id, self.volume_of(id))).collect();
         self.zones = zones;
         for id in &changed {
             if let Some(settings) = self.settings.get_mut(id) {
                 settings.held_level = None;
             }
         }
-        for (id, volume) in own {
-            let volume = sanitize_own(*volume);
-            // As in `set_volume`, given the level it has it still isn't new.
-            let entry = self.entry(id);
-            if entry.volume != volume || entry.held_level.is_some() {
-                entry.volume = volume;
-                entry.held_level = None;
-                self.log_row(id);
-                changed.insert(id.clone());
-            }
-        }
         let now = Instant::now();
         for id in changed {
             let volume = self.volume_of(&id);
-            if let Some(had) = had.get(&id) {
-                if same_volume(*had, volume) {
-                    continue;
-                }
-                self.remote.forget(&id);
-            }
             if let Some(added) = self.added.get_mut(&id) {
                 added.read.set(now);
                 added.set_volume(self.link.as_mut(), volume);
@@ -3520,19 +3347,6 @@ impl AirPlaySpeakers {
         self.added_target_of(id)
     }
 
-    /// The added rows that have the speaker `id`, by ID: itself and every
-    /// target it is a member of; `id` when none has it (S482).
-    fn rows_with(&self, id: &str) -> Vec<String> {
-        let rows: Vec<String> = (self.added.iter())
-            .filter(|(row, added)| *row == id || added.members.contains_key(id))
-            .map(|(row, _)| row.clone())
-            .collect();
-        if rows.is_empty() {
-            return vec![id.to_owned()];
-        }
-        rows
-    }
-
     /// A read answered `db` (S291): read after the volume was last set and
     /// not during a drag, the first reading near a level sent is its echo
     /// and the baseline; any other reading away from the baseline is a
@@ -3707,38 +3521,10 @@ impl AirPlaySpeakers {
         }
     }
 
-    /// The user picked row `id` again: one the core let go starts as a new
-    /// session, not as a take-back (S482).
-    pub fn picked(&mut self, id: &str) {
-        if self.let_go.remove(id) {
-            self.log
-                .log(|| format!("AirPlay speaker {} picked again", self.label(id)));
-            self.reconcile();
-        }
-    }
-
-    /// Starts the member `id` of a pair or group again after its close; the
-    /// others play on (P181, S482).
-    pub fn retry_member(&mut self, id: &str) {
-        if let Some(key) = self.closed_keys.remove(id) {
-            self.log
-                .log(|| format!("AirPlay speaker {} started again", self.label(id)));
-            self.link.retry_closed(&key);
-        }
-    }
-
     /// The sender's takeover reports since the last call, by row and the
     /// receiver that closed: a pair's member or the row itself (P249).
     pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
         std::mem::take(&mut self.takeovers)
-    }
-
-    /// Whether another member of row `row` than `member` plays (S482).
-    pub fn partner_plays(&self, row: &str, member: &str) -> bool {
-        self.added.get(row).is_some_and(|added| {
-            let mut members = added.members.keys();
-            members.any(|id| id != member && self.playing.contains(id))
-        })
     }
 
     /// The rows whose receiver answered since the last call, each with that
@@ -3754,11 +3540,8 @@ impl AirPlaySpeakers {
         self.asleep = true;
     }
 
-    /// The PC woke after `slept` on the clock [`Instant`] reads, which
-    /// counts a sleep on Windows only: the speakers held back while it slept
-    /// join (S412).
-    pub fn woke(&mut self, slept: Duration) {
-        self.slept += slept;
+    /// The PC woke: the speakers held back while it slept join (S412).
+    pub fn woke(&mut self) {
         if std::mem::take(&mut self.asleep) {
             for id in std::mem::take(&mut self.changed_asleep) {
                 self.retake_records(&id);
@@ -3879,9 +3662,6 @@ impl AirPlaySpeakers {
             self.send_changed(before);
         }
         for id in joining {
-            for speaker in self.members_of(&id) {
-                self.forgotten_since_join.remove(&speaker);
-            }
             let options = self.options(&id);
             self.log.log(|| {
                 let paired = if options.credentials.is_some() {
@@ -3952,7 +3732,6 @@ impl AirPlaySpeakers {
             read: VolumeRead::new(Instant::now()),
             retries: Retries::default(),
             waiting: false,
-            in_trouble: false,
         }
     }
 
@@ -3982,7 +3761,7 @@ impl AirPlaySpeakers {
     /// Turns a speaker off because it can't play, and says so.
     fn turn_off(&mut self, id: &str, problem: AirPlayProblem, events: &mut Vec<BackendEvent>) {
         self.drop_password_ask(id, "the speaker was turned off");
-        self.forget_attempt_pairings(id);
+        self.paired_in_attempt.remove(id);
         if !self.settings(id).enabled {
             return;
         }
@@ -4045,7 +3824,7 @@ impl AirPlaySpeakers {
     /// Takes in what the sender reported since the last call and returns
     /// what the UI should know.
     pub fn poll(&mut self) -> Vec<BackendEvent> {
-        let mut events = std::mem::take(&mut self.unpolled);
+        let mut events = std::mem::take(&mut self.replaced);
         let mut changed = false;
         while let Some(event) = self.link.poll_event() {
             match event {
@@ -4057,8 +3836,6 @@ impl AirPlaySpeakers {
                     let id = speaker_id(&key);
                     if let SpeakerEvent::HomeKitPaired(_) = event {
                         self.homekit_keys.insert(id.clone(), key);
-                    } else if let SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) = event {
-                        self.closed_keys.insert(id.clone(), key);
                     }
                     changed |= self.speaker_event(&id, event, &mut events);
                 }
@@ -4397,16 +4174,11 @@ impl AirPlaySpeakers {
                 self.keep_homekit(id, credentials);
                 return true;
             }
-            // The password it turned down is never sent again (P235). A
-            // wrong PIN starts nothing again: the user cancelled it.
-            PairingEvent::Failed { error, .. } => {
-                if error.kind.user_reason() == UserReason::WrongPassword {
-                    self.passwords.remove(id);
-                }
-                false
-            }
-            // A session-only pairing left with its connection.
-            PairingEvent::PairedForSession | PairingEvent::Stopped => false,
+            // A wrong PIN starts nothing again: the user cancelled it. A
+            // session-only pairing left with its connection.
+            PairingEvent::PairedForSession
+            | PairingEvent::Failed { .. }
+            | PairingEvent::Stopped => false,
         };
         self.ending.remove(id);
         self.forgotten_while_ending.remove(id);
@@ -4441,7 +4213,6 @@ impl AirPlaySpeakers {
 
     /// Stores the credentials a pairing with the speaker `id` gave.
     fn keep_credentials(&mut self, id: &str, credentials: Credentials) {
-        self.pin_seen.remove(id);
         self.credentials_turned_down.remove(id);
         let stored = self.store.insert(id, credentials);
         self.store_written(stored.is_ok());
@@ -4506,22 +4277,6 @@ impl AirPlaySpeakers {
         });
     }
 
-    /// The speaker `id` is listed anew as `now`, or gone: a password or PIN
-    /// its last listing announced and this one doesn't is asked for no more,
-    /// since its owner removed it.
-    fn drop_withdrawn_asks(&mut self, id: &str, now: Option<&ReceiverInfo>) {
-        let Some(was) = self.listed.get(id).map(|listed| &listed.device().verdict) else {
-            return;
-        };
-        let now = now.map(|info| &info.device.verdict);
-        if was.needs_password && !now.is_some_and(|now| now.needs_password) {
-            self.password_seen.remove(id);
-        }
-        if was.needs_pairing && !now.is_some_and(|now| now.needs_pairing) {
-            self.pin_seen.remove(id);
-        }
-    }
-
     fn receiver_event(&mut self, event: ReceiverEvent) {
         match event {
             ReceiverEvent::Appeared(info) | ReceiverEvent::Changed(info) => {
@@ -4554,7 +4309,6 @@ impl AirPlaySpeakers {
                         )
                     });
                 }
-                self.drop_withdrawn_asks(&id, Some(&info));
                 self.listed.insert(id.clone(), Listed { info: *info });
                 if reconnect::records_wait_for_wake(self.asleep) {
                     self.changed_asleep.insert(id.clone());
@@ -4573,7 +4327,6 @@ impl AirPlaySpeakers {
                 if !self.in_sender(&id) {
                     self.reported_us.remove(&id);
                 }
-                self.drop_withdrawn_asks(&id, None);
                 if self.listed.remove(&id).is_some() {
                     self.log
                         .log(|| format!("AirPlay receiver gone: {}", self.label(&id)));
@@ -4725,11 +4478,6 @@ impl AirPlaySpeakers {
         if state != SpeakerState::Failed && std::mem::take(&mut added.waiting) {
             events.push(BackendEvent::AirPlayWaitOver { id: id.to_owned() });
         }
-        match state {
-            SpeakerState::Playing => added.in_trouble = false,
-            SpeakerState::Unannounced => added.in_trouble = true,
-            _ => {}
-        }
         added.retries.on_state(match state {
             SpeakerState::Playing => SessionState::Playing,
             SpeakerState::Unannounced => SessionState::Unannounced,
@@ -4737,10 +4485,9 @@ impl AirPlaySpeakers {
         });
         let mut relisted = false;
         if state == SpeakerState::Playing {
-            // Its password worked, or it needs none any more: one turned
-            // down later turns it off.
-            self.drop_password_ask(id, "the speaker plays");
-            self.forget_attempt_pairings(id);
+            // Its password worked: one turned down later turns it off.
+            self.password_attempts.remove(id);
+            self.paired_in_attempt.remove(id);
             relisted =
                 self.playing_proves_credentials(id) && self.credentials_turned_down.remove(id);
         }
@@ -4809,7 +4556,7 @@ impl AirPlaySpeakers {
                     return Some(self.target_state(target, events));
                 }
                 added.waiting = problem.waits();
-                let retry_at = retry_at.filter(|_| reconnect::stays_on_after(error.kind, true));
+                let retry_at = retry_at.filter(|_| problem.retried());
                 let error = reconnect::SpeakerError {
                     retried: retry_at.is_some(),
                     waits: problem.waits(),
@@ -4820,20 +4567,16 @@ impl AirPlaySpeakers {
                             added.state = SpeakerState::Retrying { at };
                         }
                         if notice {
-                            added.in_trouble = true;
                             events.push(BackendEvent::AirPlayTrouble {
                                 id: target.to_owned(),
                                 problem,
                             });
                         }
                     }
-                    ErrorReaction::Wait => {
-                        added.in_trouble = true;
-                        events.push(BackendEvent::AirPlayTrouble {
-                            id: target.to_owned(),
-                            problem,
-                        });
-                    }
+                    ErrorReaction::Wait => events.push(BackendEvent::AirPlayTrouble {
+                        id: target.to_owned(),
+                        problem,
+                    }),
                     ErrorReaction::TurnOff => self.turn_off(target, problem, events),
                 }
                 Some(true)
@@ -4873,30 +4616,18 @@ impl AirPlaySpeakers {
         reason: UserReason,
         events: &mut Vec<BackendEvent>,
     ) -> bool {
+        let turned_down =
+            self.passwords.remove(member).is_some() || reason == UserReason::WrongPassword;
         self.password_seen.insert(member.to_owned());
-        let in_attempt =
-            self.password_attempts.contains(target) && !self.gone_targets.contains(target);
-        let pair = self.store.homekit(member).is_some();
-        if pair && reason == UserReason::PairingRequired {
-            self.turn_down_credentials(member, "AirPlay 2 credentials");
-        }
-        // Reset, it turned its pairing down and not the password typed this
-        // run, which stays to pair it again, once in an attempt (S223, P235).
-        let password_stands = pair
-            && reason == UserReason::PairingRequired
-            && self.passwords.contains_key(member)
-            && !(in_attempt && self.paired_in_attempt.contains(member));
-        let turned_down = !password_stands
-            && (self.passwords.remove(member).is_some() || reason == UserReason::WrongPassword);
-        if in_attempt && let Some(added) = self.added.remove(target) {
+        if self.password_attempts.contains(target)
+            && !self.gone_targets.contains(target)
+            && let Some(added) = self.added.remove(target)
+        {
             added.remove(self.link.as_mut());
             self.forget_reported(target, &added);
             self.target_missing.remove(target);
-            if !password_stands {
-                self.queue_password_ask(member, turned_down, pair, Some(target));
-            } else if let Err(problem) = self.start_pairing(member) {
-                self.turn_off(target, problem, events);
-            }
+            let pair = self.store.homekit(member).is_some();
+            self.queue_password_ask(member, turned_down, pair, Some(target));
             return true;
         }
         self.drop_password_ask(target, "its member asks for a password");
@@ -4921,12 +4652,10 @@ impl AirPlaySpeakers {
     }
 
     /// Whether the listed speaker `id` asked for nothing: no PIN or password
-    /// in its flags and no stored credentials for its path, so a
-    /// PairingRequired from it came before any pairing step and its notice
-    /// names no code.
+    /// in its flags and no stored AirPlay 2 credentials, so a PairingRequired
+    /// from it came before any pairing step and its notice names no code.
     fn refused_unasked(&self, id: &str) -> bool {
         self.store.homekit(id).is_none()
-            && (self.over_airplay2(id) || !self.store.contains(id))
             && self.listed.get(id).is_some_and(|listed| {
                 let verdict = &listed.info.device.verdict;
                 !verdict.needs_password && !verdict.needs_pairing
@@ -4940,16 +4669,6 @@ impl AirPlaySpeakers {
         event: SpeakerEvent,
         events: &mut Vec<BackendEvent>,
     ) -> bool {
-        match &event {
-            SpeakerEvent::State(SpeakerState::Playing) => {
-                self.playing.insert(id.to_owned());
-            }
-            // The sender sends no state with a receiver's close (P249).
-            SpeakerEvent::State(_) | SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) => {
-                self.playing.remove(id);
-            }
-            _ => {}
-        }
         let path_changed = match &event {
             SpeakerEvent::Path(path) => return self.note_session_path(id, Some(*path)),
             SpeakerEvent::Error(_)
@@ -4985,8 +4704,8 @@ impl AirPlaySpeakers {
             event,
             SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
         ) {
-            let rows = self.rows_with(id).into_iter();
-            self.answered.extend(rows.map(|row| (row, id.to_owned())));
+            let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
+            self.answered.push((row, id.to_owned()));
         }
         // P184 stops reads for one session only: the next one is asked again.
         if let SpeakerEvent::State(state) = &event
@@ -5017,20 +4736,18 @@ impl AirPlaySpeakers {
                 // switching it on starts one, which pairs it.
                 let unasked = problem == AirPlayProblem::PairingNotYet
                     && pairing_rules::refused_unasked(
+                        self.over_airplay2(id),
                         self.password_attempts.contains(id),
                         self.refused_unasked(id),
                     );
-                // A speaker that wants a pairing: switching it on pairs it
-                // with a PIN, or over AirPlay 2 with its password when it
-                // asks for one (P46, P61, P154).
-                if problem == AirPlayProblem::PairingNotYet {
-                    let over_airplay2 = self.over_airplay2(id);
-                    if over_airplay2 && self.store.homekit(id).is_some() {
+                // A speaker reached over AirPlay 2 that wants a pairing:
+                // switching it on pairs it with a PIN, or with its password
+                // when it asks for one (P61, P154).
+                if problem == AirPlayProblem::PairingNotYet && self.over_airplay2(id) {
+                    if self.store.homekit(id).is_some() {
                         self.turn_down_credentials(id, "AirPlay 2 credentials");
-                    } else if !over_airplay2 && self.store.contains(id) {
-                        self.turn_down_credentials(id, "credentials");
                     }
-                    if over_airplay2 && self.asks_password_only(id) {
+                    if self.asks_password_only(id) {
                         problem = AirPlayProblem::NeedsPassword;
                     } else {
                         problem = AirPlayProblem::NeedsPin;
@@ -5038,23 +4755,14 @@ impl AirPlaySpeakers {
                             self.pin_seen.insert(id.to_owned());
                         }
                     }
+                } else if problem == AirPlayProblem::PairingNotYet && self.store.contains(id) {
+                    // Switching it on pairs it again (P154).
+                    problem = AirPlayProblem::NeedsPin;
+                    self.turn_down_credentials(id, "credentials");
                 }
-                let refused = pairing_rules::pin_refused(PinRefusal {
-                    in_attempt: self.password_attempts.contains(id),
-                    paired_in_attempt: self.paired_in_attempt.contains(id),
-                    joined: self.added.contains_key(id),
-                });
-                // Reset, it turned its pairing down and not the password
-                // typed this run, which stays to pair it again (S223, P235).
-                let password_stands = problem == AirPlayProblem::NeedsPassword
-                    && reason == UserReason::PairingRequired
-                    && error.kind != ErrorKind::PairingCancelled
-                    && self.store.homekit(id).is_some()
-                    && self.passwords.contains_key(id);
                 // The password it had, if any, is no good: it asks for one
                 // even if discovery didn't say so.
                 let turned_down = problem == AirPlayProblem::NeedsPassword
-                    && !password_stands
                     && pairing_rules::password_marked_wrong(
                         self.passwords.remove(id).is_some(),
                         reason == UserReason::WrongPassword,
@@ -5076,11 +4784,12 @@ impl AirPlaySpeakers {
                         self.label(id)
                     )
                 });
-                // A cancelled pairing turned nothing down, so it doesn't pair again (S222).
-                if (problem == AirPlayProblem::NeedsPin || password_stands)
-                    && error.kind != ErrorKind::PairingCancelled
-                {
-                    match refused {
+                if problem == AirPlayProblem::NeedsPin {
+                    match pairing_rules::pin_refused(PinRefusal {
+                        in_attempt: self.password_attempts.contains(id),
+                        paired_in_attempt: self.paired_in_attempt.contains(id),
+                        joined: self.added.contains_key(id),
+                    }) {
                         AfterPinRefusal::PairAgain => return self.pair_in_attempt(id, events),
                         AfterPinRefusal::StillNeedsCode => {
                             problem = AirPlayProblem::StillNeedsCode;
@@ -5107,7 +4816,7 @@ impl AirPlaySpeakers {
                     return false;
                 };
                 added.waiting = problem.waits();
-                let retry_at = retry_at.filter(|_| reconnect::stays_on_after(error.kind, true));
+                let retry_at = retry_at.filter(|_| problem.retried());
                 let error = reconnect::SpeakerError {
                     retried: retry_at.is_some(),
                     waits: problem.waits(),
@@ -5118,7 +4827,6 @@ impl AirPlaySpeakers {
                             added.state = SpeakerState::Retrying { at };
                         }
                         if notice {
-                            added.in_trouble = true;
                             events.push(BackendEvent::AirPlayTrouble {
                                 id: id.to_owned(),
                                 problem,
@@ -5126,13 +4834,10 @@ impl AirPlaySpeakers {
                         }
                     }
                     // The sender starts it once it has a place or PTP is free.
-                    ErrorReaction::Wait => {
-                        added.in_trouble = true;
-                        events.push(BackendEvent::AirPlayTrouble {
-                            id: id.to_owned(),
-                            problem,
-                        });
-                    }
+                    ErrorReaction::Wait => events.push(BackendEvent::AirPlayTrouble {
+                        id: id.to_owned(),
+                        problem,
+                    }),
                     ErrorReaction::TurnOff if unasked => {
                         self.turn_off(id, AirPlayProblem::NotAccepted, events)
                     }
@@ -5185,12 +4890,6 @@ impl AirPlaySpeakers {
                     .log(|| format!("AirPlay speaker {} server: {server}", self.label(id)));
                 false
             }
-            SpeakerEvent::HomeKitPaired(_) if self.forgotten_since_join.contains(id) => {
-                if let Some(key) = self.homekit_keys.remove(id) {
-                    self.link.forget_homekit(&key);
-                }
-                false
-            }
             SpeakerEvent::HomeKitPaired(credentials) => {
                 self.keep_homekit(id, credentials);
                 false
@@ -5224,9 +4923,8 @@ impl AirPlaySpeakers {
             SpeakerEvent::Takeover(report) => {
                 self.log
                     .log(|| format!("AirPlay speaker {}: {report:?}", self.label(id)));
-                for row in self.rows_with(id) {
-                    self.takeovers.push((row, id.to_owned(), report.clone()));
-                }
+                let row = self.row_of(id).unwrap_or_else(|| id.to_owned());
+                self.takeovers.push((row, id.to_owned(), report));
                 false
             }
             SpeakerEvent::Methods(_) | SpeakerEvent::AudioJack(_) | SpeakerEvent::Path(_) => false,
@@ -5430,7 +5128,7 @@ pub mod tests {
         airplay2_flagged(id, name, 0x4c)
     }
 
-    pub fn airplay2_flagged(id: u8, name: &str, flags: u64) -> Device {
+    fn airplay2_flagged(id: u8, name: &str, flags: u64) -> Device {
         let device_id = DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, id]);
         let record = ServiceRecord {
             kind: ServiceKind::AirPlay,
@@ -5519,7 +5217,6 @@ pub mod tests {
             delay: Duration,
         },
         Remove(String),
-        RetryClosed(String),
         Volume(String, Volume),
         KeepVolume(String, Volume),
         /// The stream's linear gain (S413).
@@ -5828,13 +5525,6 @@ pub mod tests {
                 .borrow_mut()
                 .calls
                 .push(Call::Remove(speaker_id(key)));
-        }
-
-        fn retry_closed(&mut self, key: &DeviceKey) {
-            self.0
-                .borrow_mut()
-                .calls
-                .push(Call::RetryClosed(speaker_id(key)));
         }
 
         fn add_target(
@@ -7823,31 +7513,6 @@ pub mod tests {
         the_new_pairing_goes_on(&fake, &mut airplay, &tv);
     }
 
-    // covers: S223, P235
-    #[test]
-    fn a_password_a_cancelled_pairing_reports_turned_down_is_never_sent_again() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let tv = device(6, "Den TV", APPLE_TV_TXT);
-        let id = id_of(&tv);
-        pin_shown(&fake, &mut airplay, &tv);
-        fake.pairing(&tv, pairing_failed(ErrorKind::PasswordRequired, false));
-        airplay.poll();
-        assert!(airplay.submit_password(&id, "hunter1"));
-        airplay.set_enabled(&id, false).unwrap();
-        // The TV turned the password down before the cancel reached it.
-        fake.pairing(&tv, pairing_failed(ErrorKind::WrongPassword, false));
-        airplay.poll();
-        fake.take_calls();
-
-        assert_eq!(
-            airplay.set_enabled(&id, true),
-            Err(AirPlayProblem::NeedsPin)
-        );
-        airplay.start_pairing(&id).expect("a new pairing starts");
-        assert_eq!(fake.take_calls(), [Call::StartPairing(id)]);
-    }
-
     // covers: S223
     #[test]
     fn a_cancelled_pairings_late_pin_request_shows_no_prompt() {
@@ -8230,80 +7895,6 @@ pub mod tests {
         assert!(airplay.enabled_ids().is_empty());
     }
 
-    // The sender would retry it, but the retry asks for the code again.
-    // covers: S222
-    #[test]
-    fn a_cancelled_pin_pairing_turns_the_speaker_off() {
-        use crate::audio::pairings::tests::credentials;
-
-        let fake = FakeAirPlay::new();
-        let mut store = PairingStore::in_memory();
-        let tv = device(6, "Den TV", APPLE_TV_TXT);
-        let id = id_of(&tv);
-        store
-            .insert(&id, credentials("0123456789ABCDEF", 3))
-            .unwrap();
-        let mut airplay = AirPlaySpeakers::new(fake.link(), 100.0, DebugLog::default(), store);
-        fake.appear(&tv);
-        airplay.poll();
-        airplay.set_streaming(true);
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.begin_attempt(&id);
-        fake.take_calls();
-        fake.fail(&tv, ErrorKind::PairingCancelled);
-        let events = airplay.poll();
-        assert!(
-            events.contains(&BackendEvent::AirPlayFailed {
-                id: id.clone(),
-                problem: AirPlayProblem::NeedsPin,
-            }),
-            "{events:?}"
-        );
-        let calls = fake.take_calls();
-        assert!(
-            !calls
-                .iter()
-                .any(|call| matches!(call, Call::StartPairing(_))),
-            "{calls:?}"
-        );
-        assert!(airplay.enabled_ids().is_empty());
-    }
-
-    // covers: S222
-    #[test]
-    fn an_airplay1_attempt_the_receiver_cant_take_keeps_the_speaker_on_while_it_moves_to_airplay2()
-    {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        fake.appear(&kitchen);
-        airplay.poll();
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.set_streaming(true);
-        fake.take_calls();
-        let kind = ErrorKind::Unsupported(UnsupportedReason::Methods);
-        fake.push(SenderEvent::Speaker {
-            key: kitchen.key.clone(),
-            event: SpeakerEvent::Error(SpeakerError {
-                error: SessionError::new(kind),
-                reason: kind.user_reason(),
-                retry_at: Some(Instant::now()),
-            }),
-        });
-        let events = airplay.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::AirPlayFailed { .. })),
-            "{events:?}"
-        );
-        assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
-        fake.state(&kitchen, SpeakerState::Playing);
-        airplay.poll();
-        assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
-    }
-
     // covers: S223, P154
     #[test]
     fn a_legacy_apple_tv_that_turns_its_credentials_down_pairs_again_in_the_same_attempt() {
@@ -8371,9 +7962,9 @@ pub mod tests {
         );
     }
 
-    // covers: S223, P154
+    // covers: S223
     #[test]
-    fn a_speaker_whose_listing_asks_no_pin_turning_its_credentials_down_pairs_again() {
+    fn a_speaker_whose_listing_asks_no_pin_turning_its_credentials_down_stops_with_the_notice() {
         use crate::audio::pairings::tests::credentials;
 
         let fake = FakeAirPlay::new();
@@ -8392,109 +7983,14 @@ pub mod tests {
         fake.take_calls();
         fake.fail(&kitchen, ErrorKind::PairingRequired);
         let events = airplay.poll();
-        let calls = fake.take_calls();
-        assert!(
-            calls.contains(&Call::StartPairing(id.clone())),
-            "{calls:?} {events:?}"
-        );
-        fake.pairing(&kitchen, PairingEvent::PinRequested);
-        airplay.poll();
-        assert!(airplay.submit_pin(&id, "4821"));
-        fake.pairing(
-            &kitchen,
-            PairingEvent::Paired(credentials("FEDCBA9876543210", 4)),
-        );
-        airplay.poll();
-        let calls = fake.take_calls();
-        assert!(
-            calls
-                .iter()
-                .any(|call| matches!(call, Call::Add { id: added, .. } if *added == id)),
-            "it joins with the new ones: {calls:?}"
-        );
-        assert_eq!(airplay.enabled_ids(), [id]);
-    }
-
-    // covers: S223, P46
-    #[test]
-    fn a_pairing_asked_for_at_connect_that_audiosync_cant_do_turns_the_speaker_off_saying_why() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        fake.appear(&kitchen);
-        airplay.poll();
-        airplay.set_streaming(true);
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.fail(&kitchen, ErrorKind::PairingRequired);
-        airplay.poll();
-        let kind = ErrorKind::Unsupported(UnsupportedReason::Methods);
-        fake.pairing(&kitchen, pairing_failed(kind, false));
-        let events = airplay.poll();
         assert!(
             events.contains(&BackendEvent::AirPlayFailed {
-                id,
-                problem: AirPlayProblem::Unsupported,
+                id: id.clone(),
+                problem: AirPlayProblem::NeedsPin,
             }),
             "{events:?}"
         );
         assert!(airplay.enabled_ids().is_empty());
-    }
-
-    // covers: S222, S356
-    #[test]
-    fn an_airplay1_speaker_refusing_for_a_pairing_outside_the_users_attempt_never_pairs() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        fake.appear(&kitchen);
-        airplay.poll();
-        airplay.set_streaming(true);
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        fake.take_calls();
-        fake.fail(&kitchen, ErrorKind::PairingRequired);
-        let events = airplay.poll();
-        assert!(
-            events.contains(&BackendEvent::AirPlayFailed {
-                id,
-                problem: AirPlayProblem::NotAccepted,
-            }),
-            "{events:?}"
-        );
-        assert!(
-            !fake
-                .take_calls()
-                .iter()
-                .any(|call| matches!(call, Call::StartPairing(_)))
-        );
-        assert_eq!(airplay.pin_prompt(), None);
-        assert!(airplay.enabled_ids().is_empty());
-    }
-
-    // covers: S223, P46
-    #[test]
-    fn an_airplay1_speaker_that_listed_no_pairing_and_refuses_for_one_pairs_in_the_users_attempt() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        fake.appear(&kitchen);
-        airplay.poll();
-        airplay.set_streaming(true);
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.take_calls();
-
-        fake.fail(&kitchen, ErrorKind::PairingRequired);
-        let events = airplay.poll();
-        let calls = fake.take_calls();
-        assert!(
-            calls.contains(&Call::StartPairing(id.clone())),
-            "{calls:?} {events:?}"
-        );
-        assert_eq!(airplay.enabled_ids(), [id], "on while it pairs");
     }
 
     // covers: S223
@@ -9221,14 +8717,14 @@ pub mod tests {
         );
         assert_eq!(
             airplay.set_enabled(&id, true),
-            Ok(()),
-            "its listing asks for none, so it joins again"
+            Err(AirPlayProblem::NeedsPassword),
+            "it asks for a password from then on"
         );
     }
 
     /// A Denon receiver's RAOP record: its identifier in a D&M block, a
     /// receiver model.
-    pub fn denon_receiver() -> Device {
+    fn denon_receiver() -> Device {
         let device_id = DeviceId([0x00, 0x05, 0xCD, 0x11, 0x22, 0x33]);
         let mut txt: Vec<Vec<u8>> = OPEN_TXT.iter().map(|s| s.as_bytes().to_vec()).collect();
         txt.push(b"am=AVR-X1700H".to_vec());
@@ -9243,7 +8739,7 @@ pub mod tests {
         Device::from_records(DeviceKey::Id(device_id), Some(&record), None).expect("a device")
     }
 
-    pub fn unanswered(fake: &FakeAirPlay, device: &Device) {
+    fn unanswered(fake: &FakeAirPlay, device: &Device) {
         fake.push(SenderEvent::Speaker {
             key: device.key.clone(),
             event: SpeakerEvent::Error(SpeakerError {
@@ -9262,32 +8758,6 @@ pub mod tests {
             .speakers()
             .iter()
             .any(|speaker| speaker.id == id && speaker.standby_hint)
-    }
-
-    // Windows' Instant counts a sleep: an hour asleep inside a 20 s run is
-    // no standby time, as on the Mac and Linux, whose clocks stand still.
-    // covers: P262
-    #[test]
-    fn the_standby_run_counts_awake_time_only() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let den = denon_receiver();
-        let id = id_of(&den);
-        fake.appear(&den);
-        airplay.poll();
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.set_streaming(true);
-        fake.state(&den, SpeakerState::Playing);
-        airplay.poll();
-        let start = Instant::now();
-        unanswered(&fake, &den);
-        airplay.poll();
-        assert!(!airplay.update_standby(start + Duration::from_secs(5)));
-        airplay.sleeping();
-        airplay.woke(Duration::from_secs(3600));
-        assert!(!airplay.update_standby(start + Duration::from_secs(3605)));
-        assert!(!hint(&airplay, &id), "5 s awake after the hour asleep");
-        assert!(airplay.update_standby(start + Duration::from_secs(3631)));
     }
 
     // The Windows and Linux host's part: the hint on the row 30 s into the
@@ -9496,37 +8966,6 @@ pub mod tests {
         fake.appear(den);
         fake.state(den, SpeakerState::Playing);
         airplay.poll();
-    }
-
-    // A sender that stopped reports nothing, so its silence isn't the
-    // receiver's: the notice with Retry says what is wrong.
-    // covers: P262, S222
-    #[test]
-    fn a_stopped_sender_never_makes_a_denon_receiver_read_as_asleep() {
-        let fake = FakeAirPlay::new();
-        let den = denon_receiver();
-        let (mut airplay, id) = denon_playing(&fake, &den);
-        fake.stop_running();
-        let stopped = Instant::now();
-        airplay.poll();
-        airplay.update_standby(stopped + Duration::from_secs(40));
-        assert!(!hint(&airplay, &id), "{:?}", airplay.speakers());
-    }
-
-    // As on the Mac, which starts a new sender from the stored marks alone.
-    // covers: P263, S222
-    #[test]
-    fn a_standby_hint_goes_once_the_sender_stops() {
-        let fake = FakeAirPlay::new();
-        let den = denon_receiver();
-        let (mut airplay, id) = denon_playing(&fake, &den);
-        let slept = Instant::now();
-        goodbye(&fake, &mut airplay, &den);
-        airplay.update_standby(slept + Duration::from_secs(40));
-        assert!(hint(&airplay, &id));
-        fake.stop_running();
-        airplay.poll();
-        assert!(!hint(&airplay, &id), "{:?}", airplay.speakers());
     }
 
     // The host's side of the fake television cells N1 to N8 (P265), the
@@ -9873,14 +9312,6 @@ pub mod tests {
         assert!(line.is_some_and(|line| line.starts_with("bad network: off, ")));
     }
 
-    #[test]
-    fn the_app_hands_the_sender_the_key_of_the_encrypted_airplay_1_form() {
-        assert_eq!(
-            airplay2_config(None, true).receiver_key,
-            Some(ReceiverKey::SHARED)
-        );
-    }
-
     // covers: S323
     #[test]
     fn the_app_raises_the_airplay_driver_thread_on_windows() {
@@ -10099,164 +9530,6 @@ pub mod tests {
 
     // covers: S223
     #[test]
-    fn a_speaker_whose_owner_removed_its_password_just_joins() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let study = password_asked(&fake, &mut airplay);
-        let id = id_of(&study);
-        assert!(airplay.submit_password(&id, "hunter1"));
-        fake.fail(&study, ErrorKind::WrongPassword);
-        airplay.poll();
-        airplay.cancel_password(&id);
-
-        fake.change(&device(2, "Study", OPEN_TXT));
-        airplay.poll();
-        assert_eq!(
-            airplay.speakers()[0].availability,
-            AirPlayAvailability::Open
-        );
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-    }
-
-    // covers: S223
-    #[test]
-    fn a_speaker_back_on_the_network_without_its_password_just_joins() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let study = password_asked(&fake, &mut airplay);
-        let id = id_of(&study);
-        assert!(airplay.submit_password(&id, "hunter1"));
-        fake.fail(&study, ErrorKind::WrongPassword);
-        airplay.poll();
-        airplay.cancel_password(&id);
-
-        fake.gone(&study);
-        airplay.poll();
-        fake.appear(&device(2, "Study", OPEN_TXT));
-        airplay.poll();
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-    }
-
-    // covers: S223
-    #[test]
-    fn a_speaker_that_plays_once_its_password_is_removed_closes_its_prompt() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let study = password_asked(&fake, &mut airplay);
-        let id = id_of(&study);
-        let open = device(2, "Study", OPEN_TXT);
-        fake.change(&open);
-        airplay.poll();
-        fake.state(&open, SpeakerState::Playing);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None);
-        assert_eq!(airplay.enabled_ids(), [id], "it plays on");
-    }
-
-    /// Loft, whose stored credentials a session of the user's turned down,
-    /// so its pairing runs.
-    fn loft_pairs_again(fake: &FakeAirPlay, loft: &Device) -> AirPlaySpeakers {
-        use crate::audio::pairings::tests::homekit;
-
-        let id = id_of(loft);
-        fake.set_airplay2(true);
-        let mut airplay = speakers(fake);
-        airplay.set_streaming(true);
-        airplay.store.open_airplay2();
-        airplay.store.insert_homekit(&id, homekit(0x33)).unwrap();
-        fake.appear(loft);
-        airplay.poll();
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.fail(loft, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert!(fake.take_calls().contains(&Call::StartPairing(id)));
-        airplay
-    }
-
-    // covers: S223, P61
-    #[test]
-    fn a_tv_that_announced_no_pin_asks_for_none_after_a_cancelled_pairing() {
-        let fake = FakeAirPlay::new();
-        let loft = airplay2_device(9, "Loft", false);
-        let id = id_of(&loft);
-        let mut airplay = loft_pairs_again(&fake, &loft);
-        airplay.cancel_pairing(&id);
-        fake.pairing(&loft, PairingEvent::Stopped);
-        airplay.poll();
-        assert_eq!(
-            airplay.speakers()[0].availability,
-            AirPlayAvailability::Open
-        );
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-    }
-
-    // covers: S223, P61
-    #[test]
-    fn a_tv_whose_owner_turned_its_pin_off_just_joins() {
-        let fake = FakeAirPlay::new();
-        let loft = airplay2_device(9, "Loft", true);
-        let id = id_of(&loft);
-        let mut airplay = loft_pairs_again(&fake, &loft);
-        fake.pairing(&loft, pairing_failed(ErrorKind::PairingFailed, false));
-        airplay.poll();
-        assert!(airplay.enabled_ids().is_empty());
-
-        fake.change(&airplay2_device(9, "Loft", false));
-        airplay.poll();
-        assert_eq!(
-            airplay.speakers()[0].availability,
-            AirPlayAvailability::Open
-        );
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-    }
-
-    // covers: S223, S224
-    #[test]
-    fn credentials_a_session_reports_after_forget_pairing_are_dropped() {
-        use crate::audio::pairings::tests::homekit;
-
-        let fake = FakeAirPlay::new();
-        fake.set_airplay2(true);
-        let mut airplay = speakers(&fake);
-        airplay.set_streaming(true);
-        let study = airplay2_flagged(0x41, "Study", 0x80);
-        let id = id_of(&study);
-        airplay.store.open_airplay2();
-        airplay.store.insert_homekit(&id, homekit(0x33)).unwrap();
-        fake.appear(&study);
-        airplay.poll();
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.forget_pairing(&id);
-        fake.take_calls();
-
-        let late = |byte| SenderEvent::Speaker {
-            key: study.key.clone(),
-            event: SpeakerEvent::HomeKitPaired(homekit(byte)),
-        };
-        fake.push(late(0x44));
-        airplay.poll();
-        assert_eq!(airplay.store.homekit(&id), None);
-        assert_eq!(
-            fake.take_calls(),
-            [Call::ForgetHomeKit(id.clone())],
-            "the sender's copy goes too"
-        );
-
-        // Switched on again, it pairs for good.
-        assert_eq!(
-            airplay.set_enabled(&id, true),
-            Err(AirPlayProblem::NeedsPassword)
-        );
-        airplay.ask_password(&id).expect("the prompt opens");
-        assert!(airplay.submit_password(&id, "hunter2"));
-        fake.push(late(0x55));
-        airplay.poll();
-        assert_eq!(airplay.store.homekit(&id), Some(&homekit(0x55)));
-    }
-
-    // covers: S223
-    #[test]
     fn a_password_turned_down_after_playing_turns_the_speaker_off() {
         let fake = FakeAirPlay::new();
         let mut airplay = speakers(&fake);
@@ -10304,35 +9577,6 @@ pub mod tests {
         assert_eq!(airplay.enabled_ids(), std::slice::from_ref(&id));
         assert!(airplay.submit_password(&id, "hunter2"));
         assert_eq!(fake.take_calls(), joined_with(&id, "hunter2"));
-    }
-
-    // covers: S223
-    #[test]
-    fn a_speaker_whose_password_was_never_announced_joins_once_its_owner_removed_it() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        fake.appear(&kitchen);
-        airplay.poll();
-        airplay.set_streaming(true);
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.begin_attempt(&id);
-        fake.fail(&kitchen, ErrorKind::PasswordRequired);
-        airplay.poll();
-        fake.take_calls();
-        fake.change(&kitchen);
-        airplay.poll();
-        assert!(airplay.password_prompt().is_some());
-        assert!(fake.take_calls().is_empty(), "it waits for its prompt");
-
-        airplay.cancel_password(&id);
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        let calls = fake.take_calls();
-        assert!(
-            calls.iter().any(|call| matches!(call, Call::Add { .. })),
-            "{calls:?}"
-        );
     }
 
     // covers: S223
@@ -10471,32 +9715,6 @@ pub mod tests {
         assert!(fake.take_calls().is_empty(), "no pairing runs any more");
     }
 
-    // covers: S223
-    #[test]
-    fn a_password_typed_for_a_pairing_whose_tv_left_turns_it_off_with_a_notice() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let tv = device(6, "Den TV", APPLE_TV_TXT);
-        let id = id_of(&tv);
-        pin_shown(&fake, &mut airplay, &tv);
-        fake.pairing(&tv, pairing_failed(ErrorKind::PasswordRequired, false));
-        airplay.poll();
-        assert!(airplay.password_prompt().is_some());
-
-        fake.gone(&tv);
-        let mut events = airplay.poll();
-        airplay.submit_password(&id, "hunter2");
-        events.extend(airplay.poll());
-        assert_eq!(airplay.password_prompt(), None);
-        assert!(airplay.enabled_ids().is_empty(), "not left on and silent");
-        assert!(
-            events.iter().any(
-                |event| matches!(event, BackendEvent::AirPlayFailed { id: off, .. } if *off == id)
-            ),
-            "{events:?}"
-        );
-    }
-
     /// A reset speaker that asks for a password turns its stored AirPlay 2
     /// credentials down; the password the user types then pairs it again
     /// instead of reopening the prompt (P235).
@@ -10542,117 +9760,6 @@ pub mod tests {
         assert!(
             calls.iter().any(|call| matches!(call, Call::Add { .. })),
             "it joins with the new credentials: {calls:?}"
-        );
-    }
-
-    // covers: S223
-    #[test]
-    fn forgetting_a_pairing_closes_the_speakers_password_prompt() {
-        use crate::audio::pairings::tests::homekit;
-
-        let fake = FakeAirPlay::new();
-        fake.set_airplay2(true);
-        let mut airplay = speakers(&fake);
-        airplay.set_streaming(true);
-        let study = airplay2_flagged(0x41, "Study", 0x80);
-        let id = id_of(&study);
-        airplay.store.open_airplay2();
-        airplay.store.insert_homekit(&id, homekit(0x33)).unwrap();
-        fake.appear(&study);
-        airplay.poll();
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.fail(&study, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert!(airplay.password_prompt().is_some());
-        assert!(
-            airplay.speakers()[0].holds_credentials,
-            "Forget Pairing is on offer"
-        );
-
-        airplay.forget_pairing(&id);
-        assert!(airplay.enabled_ids().is_empty());
-        assert_eq!(airplay.password_prompt(), None);
-    }
-
-    /// Study, a password speaker that plays after its owner reset it and the
-    /// user typed its password, which paired it again.
-    fn reset_study_plays(fake: &FakeAirPlay) -> (AirPlaySpeakers, Device) {
-        use crate::audio::pairings::tests::homekit;
-
-        fake.set_airplay2(true);
-        let mut airplay = speakers(fake);
-        airplay.set_streaming(true);
-        let study = airplay2_flagged(0x41, "Study", 0x80);
-        let id = id_of(&study);
-        airplay.store.open_airplay2();
-        airplay.store.insert_homekit(&id, homekit(0x33)).unwrap();
-        fake.appear(&study);
-        airplay.poll();
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.fail(&study, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert!(airplay.submit_password(&id, "hunter2"));
-        fake.pairing(&study, PairingEvent::HomeKitPaired(homekit(0x44)));
-        airplay.poll();
-        fake.state(&study, SpeakerState::Playing);
-        airplay.poll();
-        (airplay, study)
-    }
-
-    // covers: S223
-    #[test]
-    fn a_reset_password_speaker_pairs_again_with_the_password_typed_earlier_this_run() {
-        let fake = FakeAirPlay::new();
-        let (mut airplay, study) = reset_study_plays(&fake);
-        let id = id_of(&study);
-        assert_eq!(airplay.set_enabled(&id, false), Ok(()));
-
-        // Its owner resets it once more; its password is the same.
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.take_calls();
-        fake.fail(&study, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None, "typed once this run");
-        let calls = fake.take_calls();
-        assert!(calls.contains(&Call::StartPairing(id.clone())), "{calls:?}");
-        assert!(
-            calls.contains(&Call::Password(id, "hunter2".to_owned())),
-            "{calls:?}"
-        );
-    }
-
-    // covers: S223
-    #[test]
-    fn a_password_speaker_reset_while_it_plays_keeps_the_password_typed_this_run() {
-        let fake = FakeAirPlay::new();
-        let (mut airplay, study) = reset_study_plays(&fake);
-        let id = id_of(&study);
-        fake.take_calls();
-        fake.fail(&study, ErrorKind::PairingRequired);
-        assert!(airplay.poll().contains(&BackendEvent::AirPlayFailed {
-            id: id.clone(),
-            problem: AirPlayProblem::NeedsPassword
-        }));
-        assert!(airplay.enabled_ids().is_empty());
-        assert!(
-            !fake.take_calls().contains(&Call::StartPairing(id.clone())),
-            "it pairs only when the user turns it on"
-        );
-
-        assert_eq!(airplay.set_enabled(&id, true), Ok(()));
-        airplay.begin_attempt(&id);
-        fake.take_calls();
-        fake.fail(&study, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None, "typed once this run");
-        let calls = fake.take_calls();
-        assert!(calls.contains(&Call::StartPairing(id.clone())), "{calls:?}");
-        assert!(
-            calls.contains(&Call::Password(id, "hunter2".to_owned())),
-            "{calls:?}"
         );
     }
 
@@ -11346,7 +10453,7 @@ pub mod tests {
             airplay.sleeping();
             airplay.set_streaming(false);
             airplay.set_streaming(true);
-            airplay.woke(Duration::ZERO);
+            airplay.woke();
         });
         assert_eq!(sleep, 50.0, "a sleep");
     }
@@ -12058,40 +11165,6 @@ pub mod tests {
             fake.take_calls(),
             [Call::Volume(id.clone(), Volume::Db(-12.0))]
         );
-    }
-
-    // covers: S518, S290
-    #[test]
-    fn an_own_volume_set_with_the_zones_sends_one_level_or_none() {
-        let fake = FakeAirPlay::new();
-        let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
-        airplay.set_zones(BTreeMap::from([(id.clone(), 0.0)]));
-        settle(&mut airplay, &id);
-        read_now(&mut airplay);
-        report_volume(&fake, &kitchen, -6.0);
-        airplay.poll();
-        assert_eq!(airplay.device_level_of(&id), 80.0);
-        fake.take_calls();
-        // Out of the zone at the level set on the speaker while it was at 0.
-        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 80.0)]));
-        assert!(fake.take_calls().is_empty(), "the speaker has that level");
-        assert_eq!(airplay.speakers()[0].volume, 80.0);
-
-        let zones = BTreeMap::from([(id.clone(), 50.0)]);
-        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), 50.0)]));
-        assert_eq!(
-            fake.take_calls(),
-            [Call::Volume(id.clone(), Volume::Db(-22.5))]
-        );
-
-        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 7.0)]));
-        fake.take_calls();
-        // Through the zone it is 7 but for the last digit.
-        let own = (7.0_f64 / 0.3).next_down();
-        let zones = BTreeMap::from([(id.clone(), 30.0)]);
-        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), own)]));
-        let calls = fake.take_calls();
-        assert!(calls.is_empty(), "the level it has: {calls:?}");
     }
 
     // covers: S271, S291
@@ -13013,20 +12086,20 @@ pub mod tests {
         airplay.poll();
 
         // Turned down again with no switch-on of the user's: the pair goes
-        // off. Right's listing asks for no password, so the pair switched on
-        // joins, and Right asks for its password again.
+        // off, and switching it on asks for Right's password.
         fake.fail(&right, ErrorKind::WrongPassword);
         let events = airplay.poll();
         assert!(events.contains(&BackendEvent::AirPlayMemberNeedsPassword {
             id: PAIR.to_owned(),
             member_id: id_of(&right),
         }));
-        assert_eq!(airplay.set_enabled(PAIR, true), Ok(()));
-        airplay.begin_attempt(PAIR);
-        fake.fail(&right, ErrorKind::PasswordRequired);
-        airplay.poll();
+        assert_eq!(
+            airplay.set_enabled(PAIR, true),
+            Err(AirPlayProblem::NeedsPassword)
+        );
+        airplay.ask_password(PAIR).expect("the prompt opens");
         let prompt = airplay.password_prompt().expect("a prompt");
-        assert_eq!((prompt.name.as_str(), prompt.wrong), ("Right", false));
+        assert_eq!(prompt.name, "Right");
         airplay.cancel_password(&id_of(&right));
         assert!(airplay.enabled_ids().is_empty());
         assert_eq!(airplay.password_prompt(), None);
@@ -13258,136 +12331,6 @@ pub mod tests {
             ],
             "the first password pairs Right instead of joining the pair"
         );
-    }
-
-    // covers: S223, P235
-    #[test]
-    fn a_new_sender_that_drops_a_members_password_prompt_turns_its_pair_off() {
-        let fake = FakeAirPlay::new();
-        let (mut airplay, right) = reset_member_pair(&fake);
-        airplay.set_enabled(PAIR, true).expect("the pair can play");
-        airplay.begin_attempt(PAIR);
-        fake.fail(&right, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert!(airplay.password_prompt().is_some());
-
-        airplay.replace_link(FakeAirPlay::new().link());
-        assert_eq!(airplay.password_prompt(), None);
-        assert!(airplay.enabled_ids().is_empty(), "not left on and silent");
-        assert!(airplay.poll().contains(&BackendEvent::AirPlayFailed {
-            id: PAIR.to_owned(),
-            problem: AirPlayProblem::NeedsPassword
-        }));
-    }
-
-    // covers: S223, P235
-    #[test]
-    fn a_sender_that_goes_while_a_member_pairs_turns_its_pair_off() {
-        for replaced in [true, false] {
-            let fake = FakeAirPlay::new();
-            let (mut airplay, _) = reset_member_password_typed(&fake);
-            if replaced {
-                airplay.replace_link(FakeAirPlay::new().link());
-            } else {
-                fake.stop_running();
-            }
-            let events = airplay.poll();
-            assert!(
-                airplay.enabled_ids().is_empty(),
-                "replaced {replaced}: not left on and silent"
-            );
-            assert!(
-                events.contains(&BackendEvent::AirPlayFailed {
-                    id: PAIR.to_owned(),
-                    problem: AirPlayProblem::NeedsPassword
-                }),
-                "replaced {replaced}: {events:?}"
-            );
-        }
-    }
-
-    // covers: S223, P235
-    #[test]
-    fn a_password_member_reset_twice_in_a_run_pairs_again_with_the_password_typed_once() {
-        use crate::audio::pairings::tests::homekit;
-
-        let fake = FakeAirPlay::new();
-        let (mut airplay, right) = reset_member_password_typed(&fake);
-        let id = id_of(&right);
-        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x44)));
-        airplay.poll();
-        airplay.set_enabled(PAIR, false).expect("off");
-
-        // Its owner resets it once more; its password is the same.
-        airplay.set_enabled(PAIR, true).expect("the pair can play");
-        airplay.begin_attempt(PAIR);
-        fake.take_calls();
-        fake.fail(&right, ErrorKind::PairingRequired);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None, "typed once this run");
-        assert_eq!(
-            fake.take_calls(),
-            [
-                Call::RemoveTarget(PAIR.to_owned()),
-                Call::StartPairing(id.clone()),
-                Call::Password(id, "hunter2".to_owned())
-            ],
-            "the pair waits while Right pairs"
-        );
-        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x55)));
-        airplay.poll();
-        assert!(matches!(&fake.take_calls()[..], [Call::AddTarget { id, .. }, ..] if id == PAIR));
-        assert_eq!(airplay.enabled_ids(), [PAIR]);
-    }
-
-    // covers: S223, P235
-    #[test]
-    fn a_password_member_reset_while_its_pair_plays_keeps_the_password_typed_this_run() {
-        use crate::audio::pairings::tests::homekit;
-
-        let fake = FakeAirPlay::new();
-        let (mut airplay, right) = reset_member_password_typed(&fake);
-        let id = id_of(&right);
-        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x44)));
-        airplay.poll();
-        fake.state(&right, SpeakerState::Playing);
-        airplay.poll();
-
-        // Its owner resets it.
-        fake.fail(&right, ErrorKind::PairingRequired);
-        assert!(
-            airplay
-                .poll()
-                .contains(&BackendEvent::AirPlayMemberNeedsPassword {
-                    id: PAIR.to_owned(),
-                    member_id: id.clone(),
-                })
-        );
-        assert!(airplay.enabled_ids().is_empty());
-
-        // Joined at once, Left would play before Right refuses, which ends
-        // the attempt and turns the pair off at every click.
-        assert_eq!(airplay.set_enabled(PAIR, true), Ok(()));
-        fake.take_calls();
-        airplay.begin_attempt(PAIR);
-        assert_eq!(
-            fake.take_calls(),
-            [
-                Call::RemoveTarget(PAIR.to_owned()),
-                Call::StartPairing(id.clone()),
-                Call::Password(id, "hunter2".to_owned())
-            ],
-            "Right pairs before the pair joins"
-        );
-        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x55)));
-        airplay.poll();
-        assert!(matches!(&fake.take_calls()[..], [Call::AddTarget { id, .. }, ..] if id == PAIR));
-        let (_, left, _) = stereo_pair();
-        fake.state(&left, SpeakerState::Playing);
-        fake.state(&right, SpeakerState::Playing);
-        airplay.poll();
-        assert_eq!(airplay.password_prompt(), None, "typed once this run");
-        assert_eq!(airplay.enabled_ids(), [PAIR]);
     }
 
     // covers: P235

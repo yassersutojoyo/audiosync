@@ -529,8 +529,8 @@ impl Speaker {
     /// Whether the speaker lists show it. A virtual output (a loopback
     /// driver, a voice changer, a meeting app's device) is listed only while
     /// Show Virtual Devices is on or while it is turned on. The main window
-    /// also lists one set to auto-connect, in a zone or in a preset, and keeps
-    /// one listed once it was shown (`ListedVirtual` in
+    /// also lists one set to auto-connect or in a zone, and keeps one listed
+    /// once it was shown (`ListedVirtual` in
     /// src/view.rs), so turning it off doesn't remove its row.
     pub fn is_listed(&self, show_virtual: bool) -> bool {
         show_virtual || self.enabled || self.kind != SpeakerKind::Virtual
@@ -1043,10 +1043,7 @@ pub fn show_presets(
                 .iter()
                 .map(|member| member.key.clone())
                 .collect(),
-            master: preset
-                .held_at()
-                .and(preset.master)
-                .map(|master| master.round() as i32),
+            master: preset.master.map(|master| master.round() as i32),
         })
         .collect();
 }
@@ -1614,17 +1611,6 @@ impl AppState {
         (this_pc, connected)
     }
 
-    /// The IDs of the speakers that are on, in [`AppState::layout`]'s order.
-    pub fn on_in_order(&self) -> Vec<String> {
-        let (this_pc, connected) = self.layout();
-        this_pc
-            .into_iter()
-            .chain(connected)
-            .filter(|s| s.enabled)
-            .map(|s| s.id.clone())
-            .collect()
-    }
-
     /// A section's speakers split into its full rows and, after them, the
     /// compact rows of those in a zone, each with its zone, grouped by zone
     /// in the order of each zone's first row, as the Mac's; order kept.
@@ -1804,17 +1790,6 @@ pub trait Backend {
     fn set_master_volume_by(&mut self, volume: f64, _by: MasterSource) {
         self.set_master_volume(volume);
     }
-    /// The master's [`epoch`](MasterView::epoch) now.
-    fn master_epoch(&self) -> u32 {
-        self.snapshot().master.epoch
-    }
-    /// A move of a master slider that was taken at `epoch`: its position is
-    /// none on the number AudioSync has put the master on since (S502).
-    fn slide_master_volume(&mut self, volume: f64, epoch: u32, by: MasterSource) {
-        if self.master_epoch() == epoch {
-            self.set_master_volume_by(volume, by);
-        }
-    }
     /// Mutes or unmutes the computer where its volume is the master (S496).
     fn mute_master(&mut self, muted: bool);
     /// Follows the volume changes the system just reported, and says
@@ -1943,10 +1918,6 @@ pub trait Backend {
     /// Test helper: clears every backend notice.
     #[cfg(test)]
     fn dismiss_all_notices(&mut self);
-    /// Test helper: AudioSync itself puts the master on another number, as
-    /// the fold does (S502).
-    #[cfg(test)]
-    fn renumber_master(&mut self, _volume: f64) {}
     fn refresh_devices(&mut self);
     #[cfg(test)]
     fn set_when_source_quits(&mut self, setting: WhenSourceQuits);
@@ -3165,7 +3136,13 @@ impl Backend for MockBackend {
     }
 
     fn new_zone(&mut self, name: &str) -> Result<(), ZoneError> {
-        let members = self.state.on_in_order();
+        let members: Vec<String> = self
+            .state
+            .speakers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
         if members.is_empty() {
             return Err(ZoneError::NoActiveSpeakers);
         }
@@ -3425,11 +3402,6 @@ impl Backend for MockBackend {
         self.state.notices.retain(|n| n.id != id);
     }
 
-    #[cfg(test)]
-    fn renumber_master(&mut self, volume: f64) {
-        self.state.master_volume = volume;
-        self.state.master.epoch += 1;
-    }
     #[cfg(test)]
     fn dismiss_all_notices(&mut self) {
         self.state.notices.clear();
