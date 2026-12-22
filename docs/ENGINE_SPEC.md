@@ -3379,6 +3379,7 @@ The checks for S172 to S179 in the Rust core, test functions with `// covers:` m
 | only_local_outputs_a_speakers_offset_is_applied | S176 |
 | the_built_in_output_with_the_smallest_endpoint_id_is_the_reference | S174 |
 | headphones_on_the_pc_jack_are_not_the_reference | S174 |
+| a_desktops_jack_and_display_dont_take_the_reference_from_its_speaker | S174 |
 | no_built_in_output_means_no_reference | S174 |
 | hold_backs_follow_the_offsets_of_the_outputs_taking_part | S174, S176 |
 | the_bus_tells_bluetooth_usb_and_software_devices (`desktop/src/audio/outputs.rs`) | S174 |
@@ -6005,6 +6006,7 @@ S231 has no Windows test: Windows reads no device latency.
 | sinks_are_listed_by_node_name_with_the_default_marked (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | hands_free_and_airplay_sinks_are_left_out_with_a_note (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | kinds_come_from_bus_form_factor_and_name (`desktop/src/audio/pipewire/graph.rs`) | S381 |
+| sinks_without_a_form_factor_leave_no_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | calibration_leaves_out_worn_and_virtual_sinks (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | removing_a_sink_says_the_listing_changed (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | built_in_outputs_are_listed_under_this_pc (`desktop/src/adapter.rs`) | S381 |

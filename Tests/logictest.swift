@@ -10426,6 +10426,18 @@ do {
     check(LocalDelay.reference(in: [usbDevice, btDevice]) == nil && LocalDelay.reference(in: []) == nil
             && holds([usb, bt], reference: nil) == [usb: 400, bt: 0],
           "local delay: no built-in output, no reference")
+    /// The reference on a Mac Studio, which lists its own speaker, its headphone jack and a display, in either order.
+    func studioReferences(speaker own: UInt32?, jack plugged: UInt32?) -> [String?] {
+        let outputs = [device(r, builtIn, terminal: own), device(headphones.uid, builtIn, terminal: plugged),
+                       device(tv, kAudioDeviceTransportTypeHDMI)]
+        return [outputs, Array(outputs.reversed())].map { LocalDelay.reference(in: $0) }
+    }
+    let studioRead = studioReferences(speaker: speakerTerminal, jack: headphoneTerminal)
+        + studioReferences(speaker: speakerTerminal, jack: nil)
+    check(studioRead.allSatisfy { $0 == r }
+            && [headphones.uid, tv].allSatisfy { LocalDelay.shownOffset($0, reference: r, offsets: [:]) == 0 },
+          "local delay: a Mac Studio's own speaker is the reference, and its headphone jack and display have a delay",
+          "\(studioRead)")
     // Switched off, R isn't among those taking part; the choice ignores the switches.
     check(LocalDelay.reference(in: [speakers, usbDevice, btDevice]) == r
             && holds([usb, bt]) == [usb: 400, bt: 0]
