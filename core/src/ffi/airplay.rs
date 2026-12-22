@@ -106,6 +106,7 @@ use crate::airplay2_identity::IdentityStore;
 use crate::airplay2_timing::{self, TimingStore};
 use crate::fade::InputFade;
 use crate::policy::Seconds;
+use crate::policy::airplay_reconnect::stays_on_after;
 use crate::policy::airplay_standby::Outcome;
 use crate::policy::airplay_volume::{
     MAC, Reads, kept_volume, refuses_reads, slider_held, within_echo_window,
@@ -529,7 +530,8 @@ pub struct AscAirPlayEvent {
     /// With `AIRPLAY_ERROR_UNSUPPORTED`, its `AIRPLAY_REASON_*`.
     pub unsupported: i32,
     /// Milliseconds until the next session of a retrying speaker, or of the
-    /// speaker an error event names; -1 when the user must act (P142).
+    /// speaker an error event names; -1 when the user must act (P142), and
+    /// for an error whose retry can't play without the user (S222).
     pub retry_ms: i64,
     /// A latency event's L + d_s, or a timeline event's L, in ms (P113).
     pub latency_ms: f64,
@@ -2320,7 +2322,10 @@ impl AscAirPlay {
                 event.kind = AIRPLAY_EVENT_ERROR;
                 event.standby = standby_outcome_code(Outcome::of_error(&error));
                 (event.error, event.unsupported) = error_code(reason);
-                event.retry_ms = retry_at.map_or(-1, millis_until);
+                // -1 turns the speaker off on the Mac (S222).
+                event.retry_ms = retry_at
+                    .filter(|_| stays_on_after(error.kind, true))
+                    .map_or(-1, millis_until);
                 (id, error.to_string())
             }
             Pending::Volume(id, position, level) => {
@@ -5953,6 +5958,43 @@ mod tests {
         }
         assert_eq!(inside(handle).added[id].position, own);
         assert!((inside(handle).added[id].level - 80.0).abs() < 1e-9);
+        // SAFETY: destroyed once, by this thread.
+        unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // covers: S222
+    #[test]
+    fn an_error_event_gives_a_retry_time_only_when_the_retry_can_play_without_the_user() {
+        let mut handle = create_with(quiet);
+        let record = airplay2_only();
+        let key = Device::from_records(record.device_key(), None, Some(&record))
+            .expect("a device")
+            .key;
+        for (kind, stays_on) in [
+            (ErrorKind::Lost, true),
+            (
+                ErrorKind::Unsupported(audiosync_airplay::error::UnsupportedReason::Methods),
+                true,
+            ),
+            (ErrorKind::PairingCancelled, false),
+        ] {
+            inside(handle).take_in(SenderEvent::Speaker {
+                key: key.clone(),
+                event: SpeakerEvent::Error(SpeakerError {
+                    error: audiosync_airplay::error::SessionError::new(kind),
+                    reason: kind.user_reason(),
+                    retry_at: Some(Instant::now() + Duration::from_secs(1)),
+                }),
+            });
+            let events = events_until(handle, |seen| {
+                seen.iter().any(|e| e.kind == AIRPLAY_EVENT_ERROR)
+            });
+            let error = events
+                .iter()
+                .find(|e| e.kind == AIRPLAY_EVENT_ERROR)
+                .unwrap_or_else(|| panic!("{kind:?}: {events:?}"));
+            assert_eq!(error.retry_ms >= 0, stays_on, "{kind:?}");
+        }
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }

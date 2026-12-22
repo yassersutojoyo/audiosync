@@ -285,16 +285,6 @@ enum NativeSpeakerEvent: Equatable {
         /// A pairing's receiver won't show a code to this sender (P58).
         case codeRefused = "code refused"
 
-        /// The sender tries again by itself, so the speaker stays on; any
-        /// other problem turns it off, except a speaker that waits, which
-        /// stays on (`NativeAirPlayModel.apply`).
-        var retried: Bool {
-            switch self {
-            case .notResponding, .connectionLost, .busy, .refused, .incompatible: return true
-            default: return false
-            }
-        }
-
         /// The sender keeps the speaker and starts it once it lets it (S285).
         var waits: Bool { self == .tooManyAirPlay2 || self == .ptpOtherNetwork }
 
@@ -1366,8 +1356,9 @@ struct NativeAirPlayModel {
                     ? .waiting(NativeAirPlayID.app(id), problem) : nil
             }
             waiting.removeValue(forKey: id)
-            if retryMs != nil && problem.retried {
-                // A retrying state event follows.
+            // The core sends a retry time only while the retry can play
+            // without the user (S222); a retrying state event follows.
+            if retryMs != nil {
                 guard !asleep else { return nil }
                 retriedErrors[id, default: 0] += 1
                 return retriedErrors[id] == 3 ? .reconnecting(NativeAirPlayID.app(id), problem) : nil
