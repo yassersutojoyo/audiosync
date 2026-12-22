@@ -1087,6 +1087,39 @@ unsafe extern "system" fn color_set_procedure(
     result
 }
 
+#[cfg(windows)]
+const SESSION_END_CLASS: windows::core::PCWSTR = windows::core::w!("AudioSyncSessionEnd");
+
+/// Asks AudioSync in the processes `ids` to quit, through the hidden window
+/// [`on_session_end`] made there (S519).
+#[cfg(windows)]
+pub fn ask_to_quit(ids: &[u32]) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetWindowThreadProcessId, PostMessageW, WM_CLOSE,
+    };
+    use windows::core::BOOL;
+
+    // SAFETY: called by EnumWindows below only, with `ids` behind the
+    // pointer; a window that is gone by now fails each call.
+    unsafe extern "system" fn ask(window: HWND, ids: LPARAM) -> BOOL {
+        let (mut id, mut class) = (0, [0; 64]);
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&raw mut id));
+            let length = GetClassNameW(window, &mut class) as usize;
+            if (*(ids.0 as *const &[u32])).contains(&id)
+                && class[..length] == *SESSION_END_CLASS.as_wide()
+            {
+                let _ = PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+        true.into()
+    }
+
+    // SAFETY: `ids` outlives the call, which runs `ask` on this thread.
+    let _ = unsafe { EnumWindows(Some(ask), LPARAM(&raw const ids as isize)) };
+}
+
 /// Runs `ending` on this thread when Windows ends the session (sign-out,
 /// shutdown or restart), which may end the process as soon as it returns.
 /// Returns the hidden window that receives that message, `None` without one.
@@ -1100,7 +1133,7 @@ pub fn on_session_end(ending: Box<dyn Fn()>) -> Option<isize> {
     SESSION_ENDING.with(|slot| *slot.borrow_mut() = Some(ending));
     let class = WNDCLASSW {
         lpfnWndProc: Some(session_end_procedure),
-        lpszClassName: w!("AudioSyncSessionEnd"),
+        lpszClassName: SESSION_END_CLASS,
         ..Default::default()
     };
     // SAFETY: the class names a procedure and a NUL-terminated literal that
@@ -1113,7 +1146,7 @@ pub fn on_session_end(ending: Box<dyn Fn()>) -> Option<isize> {
     let hwnd = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
-            w!("AudioSyncSessionEnd"),
+            SESSION_END_CLASS,
             w!("AudioSync"),
             WINDOW_STYLE(0),
             0,
@@ -1221,6 +1254,11 @@ unsafe extern "system" fn console_quit_procedure(event: u32) -> windows::core::B
         None => false.into(),
     }
 }
+
+/// Held by a test that asks this whole process, and so every test's hidden
+/// window, to quit.
+#[cfg(all(test, windows))]
+pub(crate) static ASKS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The quits asked for on this thread: in tests the stored quit only counts.
 #[cfg(all(test, windows))]
@@ -1614,6 +1652,33 @@ mod tests {
         assert!(!names_color_set(&wide("ImmersiveColorSetX")));
         assert!(!names_color_set(&wide("Environment")));
         assert!(!names_color_set(&[]));
+    }
+
+    // covers: S519
+    #[cfg(windows)]
+    #[test]
+    fn a_process_asked_to_quit_gets_one_close_request() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        let _alone = ASKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let window = on_session_end(Box::new(|| {})).expect("the hidden window");
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        ask_to_quit(&[]);
+        ask_to_quit(&[std::process::id()]);
+        let mut message = MSG::default();
+        // SAFETY: the window belongs to this thread, which handles its messages here.
+        unsafe {
+            while PeekMessageW(&mut message, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                DispatchMessageW(&message);
+            }
+            let _ = DestroyWindow(hwnd);
+        }
+        assert_eq!(counted_quits(), 1);
     }
 
     // covers: S212

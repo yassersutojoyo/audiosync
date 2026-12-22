@@ -19,6 +19,7 @@ use windows::core::{PCWSTR, w};
 use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::default_output::{Record, RecordStore};
 use crate::debug_log::DebugLog;
+use crate::launch_at_login;
 use crate::settings::{AppRecordFile, DefaultRecordFile, SettingsFile};
 use crate::single_instance;
 
@@ -29,6 +30,8 @@ const GUARD_ARG: &str = "--restore-guard";
 const RESTORE_ARG: &str = "--restore-outputs";
 /// What the sign-in entry passes.
 const SIGN_IN_ARG: &str = "--restore-at-sign-in";
+/// Followed by the process IDs of the copies the uninstaller stops (S519).
+const ASK_ARG: &str = "--ask-to-quit";
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
 /// How often a waiting guard looks for the closed app when Windows tells of
@@ -40,6 +43,7 @@ pub enum Command {
     Guard(u32),
     Restore,
     SignIn,
+    AskToQuit(Vec<u32>),
 }
 
 /// What the command line asks of this copy, `None` for a normal launch.
@@ -52,6 +56,9 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
         Some(Command::SignIn)
     } else if first == GUARD_ARG {
         args.next()?.to_str()?.parse().ok().map(Command::Guard)
+    } else if first == ASK_ARG {
+        let ids = args.filter_map(|id| id.to_str()?.parse().ok());
+        Some(Command::AskToQuit(ids.collect()))
     } else {
         None
     }
@@ -83,8 +90,12 @@ pub fn run(command: Command) {
         crate::audio::wasapi::parent_executable().as_deref(),
     ) {
         Command::Guard(parent) => guard(parent, &mut records, &mut ThisSession::new()),
-        Command::Restore => restore(&mut records, &mut RunEntry),
+        Command::Restore => restore(&mut records, &mut RunEntry, &mut || {
+            let mut store = launch_at_login::system_store();
+            launch_at_login::remove_own(&mut *store, launch_at_login::own_exe().as_deref());
+        }),
         Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession::new()),
+        Command::AskToQuit(ids) => crate::platform::ask_to_quit(&ids),
     }
     log.flush(crate::LOG_FLUSH_AT_EXIT);
 }
@@ -115,7 +126,8 @@ pub fn keeper() -> Box<dyn FnMut() + Send> {
 /// the restore the next launch would run.
 pub trait Records {
     fn on_disk(&mut self) -> bool;
-    fn restore(&mut self);
+    /// With `waits`, also for a VB-CABLE setup that may still run (VC42).
+    fn restore(&mut self, waits: bool);
     /// Puts back a moved app that was closed, once it runs again; true
     /// while one is still worth waiting for.
     fn retry_apps(&mut self) -> bool;
@@ -141,7 +153,7 @@ pub fn guard(parent: u32, records: &mut dyn Records, session: &mut dyn Session) 
             return;
         }
         if ended {
-            records.restore();
+            records.restore(true);
             wait_for_apps(records, session);
             return;
         }
@@ -163,7 +175,7 @@ fn wait_for_apps(records: &mut dyn Records, session: &mut dyn Session) {
 /// The sign-in entry's run (S484): restores, waits as the guard does, and
 /// removes the entry once no record is left.
 pub fn sign_in(records: &mut dyn Records, entry: &mut dyn SignInEntry, session: &mut dyn Session) {
-    records.restore();
+    records.restore(true);
     wait_for_apps(records, session);
     if !records.on_disk() {
         entry.remove();
@@ -177,10 +189,15 @@ pub trait SignInEntry: Send {
 }
 
 /// The uninstaller's restore: the sign-in entry goes even with a record left,
-/// since the file it runs is about to.
-pub fn restore(records: &mut dyn Records, entry: &mut dyn SignInEntry) {
-    records.restore();
+/// since the file it runs is about to, and so does Launch at Sign-In.
+pub fn restore(
+    records: &mut dyn Records,
+    entry: &mut dyn SignInEntry,
+    remove_launch_at_login: &mut dyn FnMut(),
+) {
+    records.restore(false);
     entry.remove();
+    remove_launch_at_login();
 }
 
 /// A restore record store that keeps the sign-in entry while any record is
@@ -341,12 +358,12 @@ impl Records for SettingsRecords {
         records_on_disk(&self.path) || crate::audio::wasapi::kept_on_disk()
     }
 
-    fn restore(&mut self) {
+    fn restore(&mut self, waits: bool) {
         match crate::audio::wasapi::open() {
             Ok(mut audio) => {
                 audio.set_debug_log(self.log.clone());
                 crate::os::restore_records(&mut audio, &self.log, self.path.as_deref());
-                crate::audio::wasapi::restore_kept(&self.log);
+                crate::audio::wasapi::restore_kept(waits, &self.log);
                 self.audio = Some(audio);
             }
             Err(error) => self
@@ -418,6 +435,7 @@ mod tests {
         restored: u32,
         /// How many looks find the moved app still closed.
         closed_for: u32,
+        log: Log,
     }
 
     impl Records for Fake {
@@ -425,8 +443,14 @@ mod tests {
             self.present
         }
 
-        fn restore(&mut self) {
+        fn restore(&mut self, waits: bool) {
             self.restored += 1;
+            let restored = if waits {
+                "restored, waiting"
+            } else {
+                "restored"
+            };
+            self.log.lock().unwrap().push(restored);
         }
 
         fn retry_apps(&mut self) -> bool {
@@ -683,16 +707,21 @@ mod tests {
     // covers: S484
     #[test]
     fn the_uninstallers_restore_never_waits_and_always_removes_the_entry() {
-        let log = Log::default();
-        let mut restored = Fake::default();
-        restore(&mut restored, &mut Entry(Arc::clone(&log)));
-        let mut kept = Fake {
-            present: true,
-            ..Fake::default()
-        };
-        restore(&mut kept, &mut Entry(Arc::clone(&log)));
-        assert_eq!((restored.restored, kept.restored), (1, 1));
-        assert_eq!(*log.lock().unwrap(), ["entry removed", "entry removed"]);
+        for present in [false, true] {
+            let log = Log::default();
+            let mut records = Fake {
+                present,
+                log: Arc::clone(&log),
+                ..Fake::default()
+            };
+            restore(&mut records, &mut Entry(Arc::clone(&log)), &mut || {
+                log.lock().unwrap().push("Launch at Sign-In removed");
+            });
+            assert_eq!(
+                *log.lock().unwrap(),
+                ["restored", "entry removed", "Launch at Sign-In removed"]
+            );
+        }
     }
 
     // covers: S484
@@ -712,6 +741,13 @@ mod tests {
         let asked = |arg: &str| command(["audiosync".into(), arg.into()]);
         assert_eq!(asked(SIGN_IN_ARG), Some(Command::SignIn));
         assert_eq!(asked(RESTORE_ARG), Some(Command::Restore));
+    }
+
+    // covers: S519
+    #[test]
+    fn the_uninstaller_names_the_copies_it_asks_to_quit() {
+        let asked = ["audiosync", "--ask-to-quit", "7", "41"].map(OsString::from);
+        assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
     }
 
     /// The value of a Pascal string expression up to its comma: literals,
@@ -894,5 +930,51 @@ class StandIn : Form {
         let mut copies = Copies::new("uninstall-O\u{2019}Brien\u{2018}\u{201a}\u{201b}'s");
         copies.start_app("quits");
         copies.uninstall();
+    }
+
+    // covers: S519
+    #[test]
+    fn the_install_script_asks_a_running_copy_to_quit_and_stops_when_it_wont() {
+        use windows::Win32::Foundation::HWND;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+        };
+
+        let script = include_str!("../../scripts/install.ps1").replace("\r\n", "\n");
+        let start = script
+            .find("  function Close-Running")
+            .expect("the script asks a running copy to quit");
+        let function = script[start..].split_inclusive("\n  }\n").next().unwrap();
+        let _alone = crate::platform::ASKS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let window = crate::platform::on_session_end(Box::new(|| {})).expect("the hidden window");
+        let hwnd = HWND(window as *mut core::ffi::c_void);
+        // This test stands in for a copy that hears the request and stays.
+        let id = std::process::id();
+        let script = std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command"])
+            .arg(format!("{function}\nClose-Running @(Get-Process -Id {id})"))
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .expect("PowerShell starts");
+        let done = std::thread::spawn(move || script.wait_with_output().unwrap());
+        let mut message = MSG::default();
+        while !done.is_finished() {
+            // SAFETY: the window belongs to this thread, which handles its messages here.
+            unsafe {
+                while PeekMessageW(&mut message, Some(hwnd), 0, 0, PM_REMOVE).as_bool() {
+                    DispatchMessageW(&message);
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        // SAFETY: made on this thread above.
+        let _ = unsafe { DestroyWindow(hwnd) };
+        let output = done.join().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(said.contains("still running after 10 s"), "{said}");
+        assert!(!output.status.success());
+        assert_eq!(crate::platform::counted_quits(), 1);
     }
 }
