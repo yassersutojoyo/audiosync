@@ -856,10 +856,11 @@ struct CastModel {
         return sender == id ? [id] : [id, sender]
     }
 
-    /// The sender's `manual:` IDs behind the listed `id`, for Remove to take back.
+    /// The sender's IDs of the listed `id`, for Remove to take back: its own, whose
+    /// typed addresses the sender forgets, and the `manual:` ones behind it.
     func manualSenderIDs(of id: String) -> [String] {
         if id.hasPrefix(Self.manualPrefix) { return [id] }
-        return listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
+        return [id] + listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
     }
 
     /// The user's Remove on a device added by address. One no browse found

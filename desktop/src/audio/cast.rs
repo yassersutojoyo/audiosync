@@ -512,6 +512,12 @@ impl CastLink for HostLink {
         browse_again(&mut self.browser, MdnsBrowser::new);
     }
 
+    fn keep_listed(&mut self, on: Option<DeviceId>) {
+        if let Some(browser) = self.browser.as_mut() {
+            browser.keep_listed(on);
+        }
+    }
+
     fn failed(&self) -> bool {
         !self.host.is_running()
     }
@@ -762,6 +768,7 @@ impl CastSpeakers {
             .find(|manual| manual.address == *address)
         {
             manual.found = DeviceId::parse(id);
+            self.keep_manual_listed();
             self.pending.push(BackendEvent::CastChanged);
         }
     }
@@ -863,15 +870,9 @@ impl CastSpeakers {
                     manual.resolved = Some(socket);
                     self.log.log(|| format!("Cast: {text} is at {socket}"));
                     self.pending.push(BackendEvent::CastChanged);
-                    let browsed = self
-                        .list
-                        .entries()
-                        .iter()
-                        .find_map(|entry| match entry.key {
-                            DeviceKey::Id(id) if entry.addresses.contains(&socket) => Some(id),
-                            _ => None,
-                        });
-                    if let Some(id) = browsed {
+                    let saved = manual.found;
+                    let browsed = self.list.at(socket);
+                    if let Some(id) = browsed.filter(|&id| saved.is_none_or(|saved| saved == id)) {
                         self.identified(socket, id);
                     }
                 }
@@ -910,6 +911,9 @@ impl CastSpeakers {
             if manual.address.socket_address().is_none() {
                 let host = manual.address.host();
                 self.list.set_host_name(socket, host, self.resolver);
+            }
+            if let Some(id) = manual.found {
+                self.list.found_as(socket, id);
             }
             match self.list.add_manual(socket) {
                 ListEvent::Added(_) => self.pending.push(BackendEvent::CastChanged),
@@ -1010,9 +1014,7 @@ impl CastSpeakers {
         self.manual
             .iter()
             .find(|manual| {
-                manual
-                    .resolved
-                    .is_some_and(|socket| entry.addresses.contains(&socket))
+                manual.resolved.map(DeviceKey::Manual) == Some(entry.key)
                     || manual.found.map(DeviceKey::Id) == Some(entry.key)
             })
             .map(|manual| manual.address.text())
@@ -1934,6 +1936,9 @@ impl CastSpeakers {
     pub fn poll(&mut self) -> Vec<BackendEvent> {
         if self.link.as_ref().is_some_and(|link| link.failed()) {
             self.sender_failed();
+        }
+        if let Some(link) = self.link.as_mut() {
+            link.keep_listed(self.enabled);
         }
         for _ in 0..MAX_BROWSE_PER_POLL {
             let Some(event) = self.link.as_mut().and_then(|link| link.poll_browse()) else {
@@ -3039,6 +3044,26 @@ pub mod tests {
         for _ in 0..3 {
             fake.report(connect_failed(1, KITCHEN, ConnectError::NoAddress));
             notices.push(cast.poll().contains(&not_responding));
+        }
+        assert_eq!(notices, [false, false, true]);
+        assert!(!cast.speakers()[0].enabled);
+    }
+
+    // covers: C80, C129
+    #[test]
+    fn a_speaker_whose_key_nothing_vouches_for_goes_off_with_what_to_do() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        let not_genuine = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::NotGenuine,
+        };
+        let mut notices = Vec::new();
+        for _ in 0..3 {
+            let another = ConnectError::AnotherDevice("another device answers".into());
+            fake.report(connect_failed(1, KITCHEN, another));
+            notices.push(cast.poll().contains(&not_genuine));
         }
         assert_eq!(notices, [false, false, true]);
         assert!(!cast.speakers()[0].enabled);

@@ -12,7 +12,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use crate::digest::{self, Challenge};
-use crate::discovery::Features;
+use crate::discovery::{DeviceId, Features};
 use crate::error::{
     ConnectFailures, ErrorKind, OWN_NETWORK, SessionError, UnreachableCause, UnsupportedReason,
     Warning,
@@ -69,6 +69,9 @@ pub struct Ap2Config {
     /// The `_airplay._tcp` service's addresses in connect order (P17).
     pub addresses: Vec<SocketAddr>,
     pub initial_volume: Volume,
+    /// The other receivers seen in this run: one of them that answers
+    /// `/info` has the speaker's address by now (P41).
+    pub others: Vec<DeviceId>,
     /// The TXT `flags`, which P61 uses when `/info` has no `statusFlags`.
     pub txt_flags: Option<u64>,
     /// The features of the TXT record, replaced by those `/info` reports.
@@ -122,6 +125,7 @@ impl Ap2Config {
         Ap2Config {
             addresses,
             initial_volume,
+            others: Vec::new(),
             txt_flags: None,
             features: Features::default(),
             credentials: None,
@@ -1812,6 +1816,14 @@ impl Ap2Session {
                         None => format!("/info initialVolume absent (status {code})"),
                     };
                     self.event(Ap2Event::Trace(line));
+                }
+                if (answer.device_id).is_some_and(|told| self.config.others.contains(&told)) {
+                    return self.fail(
+                        ErrorKind::Unreachable,
+                        Some(method),
+                        None,
+                        Some("another receiver answers at the speaker's address"),
+                    );
                 }
                 self.reported_latency.audio_latencies_us = answer.audio_latencies_us;
                 self.event(Ap2Event::Info(answer.clone()));

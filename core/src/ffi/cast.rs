@@ -347,6 +347,10 @@ impl Browse for MdnsBrowser {
     fn browse_again(&mut self) {
         MdnsBrowser::browse_again(self);
     }
+
+    fn keep_listed(&mut self, on: Option<DeviceId>) {
+        MdnsBrowser::keep_listed(self, on);
+    }
 }
 
 type OpenBrowser = fn() -> Option<Box<dyn Browse>>;
@@ -573,6 +577,8 @@ pub struct AscCast {
     announcements: Announcements,
     browser: Option<Box<dyn Browse>>,
     open_browser: OpenBrowser,
+    /// The device the host says is on ([`asc_cast_set_selected`]).
+    selected: Option<DeviceId>,
     changes: VecDeque<Change>,
     /// The strings of the last device change handed out: ID, name, model.
     change_strings: [CString; 4],
@@ -896,6 +902,7 @@ impl AscCast {
         let Some(browser) = self.browser.as_mut() else {
             return;
         };
+        browser.keep_listed(self.selected);
         let mut found = Vec::new();
         while let Some(event) = browser.poll_event() {
             found.push(event);
@@ -1434,6 +1441,7 @@ fn create_with(
             announcements: Announcements::default(),
             browser: None,
             open_browser,
+            selected: None,
             changes: VecDeque::new(),
             change_strings: Default::default(),
             events: VecDeque::new(),
@@ -1578,11 +1586,16 @@ pub unsafe extern "C" fn asc_cast_expect_device(
     let address = unsafe { host_text(address) }.and_then(manual_address);
     // SAFETY: as the caller's.
     let id = unsafe { host_text(id) }.and_then(DeviceId::parse);
-    let (Some(_address), Some(_id)) = (address, id) else {
+    let (Some(address), Some(id)) = (address, id) else {
         return false;
     };
     // SAFETY: as the caller's.
-    unsafe { live(cast, false, |_| true) }
+    unsafe {
+        live(cast, false, |cast| {
+            cast.list.found_as(address, id);
+            true
+        })
+    }
 }
 
 /// Says the device just added at `address` was typed as the host name
@@ -1616,10 +1629,11 @@ pub unsafe extern "C" fn asc_cast_set_device_host(
     }
 }
 
-/// Takes back a device added by address that no browse has found yet, by
-/// its `manual:<ip:port>` ID; its gone change follows (C18). The host turns
-/// it off first. False for a null or dead handle, or an ID that names no
-/// such device: one a browse found stays listed under its `id`.
+/// Takes back a device added by address (C18): by its `manual:<ip:port>` ID
+/// one that no browse has found yet, whose gone change follows and which the
+/// host turns off first; by its `id` one a browse found, which stays listed
+/// and is no longer tried at the addresses it was added by. False for a null
+/// or dead handle, or an ID that names no such device.
 ///
 /// # Safety
 ///
@@ -1628,17 +1642,24 @@ pub unsafe extern "C" fn asc_cast_set_device_host(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_cast_remove_device(cast: *mut AscCast, id: *const c_char) -> bool {
     // SAFETY: as the caller's.
-    let Some(DeviceKey::Manual(address)) = unsafe { host_text(id) }.and_then(device_key) else {
+    let Some(key) = unsafe { host_text(id) }.and_then(device_key) else {
         return false;
     };
     // SAFETY: as the caller's.
     unsafe {
         live(cast, false, |cast| {
-            let Some(event) = cast.list.remove_manual(address) else {
-                return false;
+            let (typed, found) = match key {
+                DeviceKey::Manual(address) => (vec![address], false),
+                DeviceKey::Id(id) => (cast.list.typed_for(id), true),
             };
-            cast.listed(event);
-            true
+            let mut removed = found && !typed.is_empty();
+            for address in typed {
+                if let Some(event) = cast.list.remove_manual(address) {
+                    cast.listed(event);
+                    removed = true;
+                }
+            }
+            removed
         })
     }
 }
@@ -1759,9 +1780,9 @@ fn failure(cast: &mut AscCast) -> Option<AscCastEvent> {
     Some(cast.describe_event(pending))
 }
 
-/// Checks the ID of the device the user selected, or none with a null or
-/// empty `id`. Nothing holds it: the list's cap drops no listed device
-/// (C108), but the Mac app still names its selection. False for a null or
+/// Names the device the user selected, or none with a null or empty `id`:
+/// it stays listed when it doesn't answer a fresh browse, until it is off
+/// (S352). The list's cap drops no listed device (C108). False for a null or
 /// dead handle, or an ID that doesn't read.
 ///
 /// # Safety
@@ -1770,17 +1791,28 @@ fn failure(cast: &mut AscCast) -> Option<AscCastEvent> {
 /// `id` is null or a NUL-terminated string, unchanged during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_char) -> bool {
+    let mut on = None;
     if !id.is_null() {
         // SAFETY: non-null, and by the caller's contract NUL-terminated and
         // unchanged during the call.
         match unsafe { CStr::from_ptr(id) }.to_str() {
             Err(_) => return false,
-            Ok(text) if !text.is_empty() && device_key(text).is_none() => return false,
-            Ok(_) => {}
+            Ok("") => {}
+            Ok(text) => match device_key(text) {
+                None => return false,
+                Some(DeviceKey::Id(id)) => on = Some(id),
+                // No browse lists it, so none takes it off the list either.
+                Some(DeviceKey::Manual(_)) => {}
+            },
         }
     }
     // SAFETY: as the caller's.
-    unsafe { live(cast, false, |_| true) }
+    unsafe {
+        live(cast, false, |cast| {
+            cast.selected = on;
+            true
+        })
+    }
 }
 
 /// Starts a session on the listed device `id` in the background and
@@ -3033,6 +3065,8 @@ mod tests {
         };
         assert_eq!(code(ConnectError::NoAddress), CAST_ERROR_NO_ADDRESS);
         assert_eq!(code(ConnectError::NoStatus), CAST_ERROR_CONNECT);
+        let another = ConnectError::AnotherDevice("another device answers".into());
+        assert_eq!(code(another), CAST_ERROR_REFUSED);
         let own_network = ConnectError::Tcp {
             address: "192.0.2.1:8009".parse().unwrap(),
             error: std::io::Error::from(std::io::ErrorKind::NetworkDown),

@@ -280,6 +280,8 @@ final class CastSender {
                asc_cast_set_offset(handle, CastModel.manualPrefix + target, ms) {
                 self.saveMemory()
             }
+            // Another speaker at the address by now is not taken for the one found there (C18).
+            if let from = offsetFrom { _ = asc_cast_expect_device(handle, target, from) }
             guard asc_cast_add_device(handle, target) else {
                 DispatchQueue.main.async { completion(nil) }
                 return
@@ -295,8 +297,8 @@ final class CastSender {
         }
     }
 
-    /// Takes back a device added by address that no browse has found (C18);
-    /// it is off already, and its gone change comes with the next poll.
+    /// Takes back a device added by address (C18). One no browse has found
+    /// is off already, and its gone change comes with the next poll.
     func removeDevice(_ id: String) {
         queue.async { [weak self] in
             guard let self, let handle = self.handle else { return }

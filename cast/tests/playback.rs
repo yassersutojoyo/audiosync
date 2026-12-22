@@ -27,7 +27,7 @@ use audiosync_cast::session::{
 };
 use common::{
     Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
-    media_status,
+    media_status, move_records,
 };
 use serde_json::{Value, json};
 
@@ -932,7 +932,7 @@ fn a_device_that_moves_during_recovery_is_reconnected_at_its_new_address() {
     let deselect = Arc::clone(&selected);
     let mut session = CastSession::start(config, reader, selected, |_, _| {}).expect("plays");
     assert_eq!(records.get().reached, Some(device.address));
-    records.set_group(vec![moved.address]);
+    move_records(&records, moved.address);
     device.join();
     // Retries at the old address would hold the session forever.
     thread::spawn(move || {
@@ -1084,10 +1084,10 @@ fn the_stream_server_answers_the_address_the_channel_connected_to_whatever_the_r
     };
     let selected = Arc::new(AtomicBool::new(true));
     let session = CastSession::start(config, reader, selected, |_, _| {}).expect("plays");
-    records.set_group(vec![SocketAddr::new(
-        IpAddr::from([127, 0, 0, 2]),
-        device.address.port(),
-    )]);
+    move_records(
+        &records,
+        SocketAddr::new(IpAddr::from([127, 0, 0, 2]), device.address.port()),
+    );
     let (address, path) = http::split_url(session.stream_url()).expect("url");
     let request = format!("HEAD {path} HTTP/1.1\r\nHost: x\r\n\r\n");
     let mut fetch = http::request(address, &request).expect("connects");

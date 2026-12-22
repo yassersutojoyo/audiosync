@@ -18,6 +18,7 @@ use audiosync_cast::auth::{
 use audiosync_cast::client::{CastClient, DeviceAuth, FingerprintBook, FingerprintChange};
 use audiosync_cast::device_keys::{DeviceKeyBook, Entry, Verdict, decide};
 use audiosync_cast::discovery::{BrowseEvent, DeviceId, DeviceKey, DeviceList, ServiceRecord};
+use audiosync_cast::error::ConnectError;
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::ids::RequestIds;
 use audiosync_cast::media::Metadata;
@@ -828,17 +829,16 @@ fn another_device_at_a_speakers_old_address_is_let_go_after_the_challenge() {
     let deselect = Arc::clone(&selected);
     let mut failures = Vec::new();
     let started = CastSession::start(config, reader, selected, |error, _| {
-        failures.push(error.to_string());
+        let told = matches!(error, ConnectError::AnotherDevice(_));
+        failures.push((error.to_string(), told));
         deselect.store(false, Ordering::SeqCst);
     });
     assert!(started.is_err(), "Kitchen's music plays in Den");
-    assert_eq!(
-        failures,
-        [format!(
-            "cast auth {KITCHEN}: another device answers at {}",
-            den.address
-        )]
+    let line = format!(
+        "cast auth {KITCHEN}: another device answers at {}",
+        den.address
     );
+    assert_eq!(failures, [(line, true)]);
     assert!(
         (den.received().iter()).all(|(_, namespace, _)| namespace == NS_DEVICE_AUTH),
         "nothing but the challenge"

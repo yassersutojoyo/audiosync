@@ -24,7 +24,7 @@ use crate::device_keys::{Decision, DeviceKeyBook, Verdict, auth_wait, decide};
 use crate::discovery::{CastDevice, DeviceId, DeviceKind};
 use crate::error::{ConnectError, EndReason, LaunchError};
 use crate::framing::{FrameReader, encode_frame};
-use crate::group::MultizoneMessage;
+use crate::group::{GroupRecords, MultizoneMessage};
 use crate::ids::RequestIds;
 use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
 use crate::status::{AppSession, DeviceVolume, LostVolume, ReceiverStatus};
@@ -422,6 +422,8 @@ pub struct DeviceAuth {
     pub book: Arc<Mutex<DeviceKeyBook>>,
     /// The roots the reply's chain must reach: the embedded ones (C126).
     roots: Vec<Vec<u8>>,
+    /// The session's records, which say where the device is.
+    pub(crate) records: Option<GroupRecords>,
 }
 
 impl DeviceAuth {
@@ -431,7 +433,32 @@ impl DeviceAuth {
             group,
             book,
             roots: auth::ROOTS.iter().map(|root| root.to_vec()).collect(),
+            records: None,
         }
+    }
+
+    /// The device's entry: its `id`'s once a browse found it (C18).
+    pub(crate) fn entry_key(&self) -> String {
+        (self.records.as_ref())
+            .and_then(|records| records.get().id)
+            .map_or_else(|| self.key.clone(), |id| id.to_string())
+    }
+
+    /// The verdict on what the device at `address` answered.
+    fn judge(&self, address: SocketAddr, outcome: &Outcome) -> Decision {
+        let key = self.entry_key();
+        let mut book = self.book.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(records) = self.records.as_ref().filter(|_| !self.group) {
+            let own = records.get().own_records(address);
+            if let Some(verdict) = book.another_device(&key, outcome, own, Instant::now()) {
+                return Decision {
+                    verdict,
+                    warn: false,
+                    line: format!("cast auth {key}: another device answers at {address}"),
+                };
+            }
+        }
+        book.judge(&key, outcome, self.group)
     }
 
     /// Trusts `roots` in place of the embedded ones, for a test's own chain.
@@ -453,7 +480,7 @@ fn authenticate(
 ) -> Result<Outcome, ConnectError> {
     let entry = auth.and_then(|auth| {
         let book = auth.book.lock().unwrap_or_else(PoisonError::into_inner);
-        book.entry(&auth.key)
+        book.entry(&auth.entry_key())
     });
     let wait = auth_wait(entry);
     let nonce = auth::new_nonce()
@@ -677,10 +704,7 @@ impl CastClient {
         let mut reader = FrameReader::new();
         let outcome = authenticate(&mut stream, &mut reader, peer.as_deref(), auth, selected)?;
         let decision = match auth {
-            Some(auth) => {
-                let mut book = auth.book.lock().unwrap_or_else(PoisonError::into_inner);
-                book.judge(&auth.key, &outcome, auth.group)
-            }
+            Some(auth) => auth.judge(address, &outcome),
             None => decide(&address.to_string(), None, &outcome, false).0,
         };
         match decision.verdict {
@@ -691,6 +715,7 @@ impl CastClient {
                 return Err(ConnectError::Clock(decision.line));
             }
             Verdict::ConnectFailed => return Err(ConnectError::Unauthenticated(decision.line)),
+            Verdict::AnotherDevice => return Err(ConnectError::AnotherDevice(decision.line)),
             Verdict::Refused => {
                 let _ = stream.shutdown();
                 return Err(ConnectError::Refused(decision.line));

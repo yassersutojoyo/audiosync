@@ -15034,6 +15034,16 @@ do {
             && linkLocalOnly.apply(singleNoAddress) == .turnedOff(den, problem: .notResponding)
             && linkLocalOnly.enabled == nil,
           "cast: a speaker with no usable address goes off at its third connect failure (C80)")
+    var newKey = CastModel()
+    newKey.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = newKey.turnOn(den)
+    newKey.startSent(den)
+    _ = newKey.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+    let otherKey = CastEvent.connectFailed(attempt: 8, error: CastError(ASC_CAST_ERROR_REFUSED), retryMs: 1000)
+    // covers: C80, C129
+    check(newKey.apply(otherKey) == nil && newKey.apply(otherKey) == nil
+            && newKey.apply(otherKey) == .turnedOff(den, problem: .notGenuine) && newKey.enabled == nil,
+          "cast: a speaker whose new key nothing vouches for goes off with what to do (C80, C129)")
     var lidClosed = CastModel()
     lidClosed.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     _ = lidClosed.turnOn(den)

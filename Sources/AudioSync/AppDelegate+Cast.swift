@@ -372,7 +372,7 @@ extension AppDelegate {
         let unfound = castModel.devices[id]?.manual == true
         let manualIDs = castModel.manualSenderIDs(of: id)
         guard let address = castModel.removeManual(id) else { return }
-        castSender?.clearDeviceKeys([id] + manualIDs)
+        castSender?.clearDeviceKeys(manualIDs)
         for manualID in manualIDs { castSender?.removeDevice(manualID) }
         changeZones(ZoneEdit.removingCast(id, offList: unfound, from: zones))
         DebugTrace.log("[AudioSync] Cast: \(address.text) removed")

@@ -543,7 +543,7 @@ impl CastSession {
     /// [`CastSession::start`] with the host's quit flag: once it is set,
     /// teardowns keep to [`QUIT_BUDGET`].
     pub fn start_with(
-        config: SessionConfig,
+        mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
@@ -551,6 +551,9 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let group = config.group.clone();
         let records = group.clone().or_else(|| config.records.clone());
+        if let Some(auth) = &mut config.auth {
+            auth.records.clone_from(&records);
+        }
         let auth = config.auth.as_ref();
         let mut client = match &records {
             Some(records) => {
@@ -563,7 +566,7 @@ impl CastSession {
         // warning (C131) would go with them, and the next start warns again.
         let mut unsent = UnsentWarning(
             auth.filter(|_| decision.as_ref().is_some_and(|decision| decision.warn))
-                .map(|auth| (Arc::clone(&auth.book), auth.key.clone())),
+                .map(|auth| (Arc::clone(&auth.book), auth.entry_key())),
         );
         if let Some(records) = &records {
             records.set_reached(client.address());

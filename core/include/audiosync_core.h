@@ -2734,10 +2734,11 @@ bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
 bool asc_cast_set_device_host(AscCast *cast, const char *address, const char *host);
 
 /*
- * Takes back a device added by address that no browse has found yet, by its
- * "manual:<ip:port>" ID; its gone change follows. Turn it off first. Returns
- * false for a NULL or dead handle, or an ID that names no such device: one a
- * browse found stays listed under its id.
+ * Takes back a device added by address: by its "manual:<ip:port>" ID one
+ * that no browse has found yet, whose gone change follows (turn it off
+ * first); by its id one a browse found, which stays listed and is no longer
+ * tried at the addresses it was added by. Returns false for a NULL or dead
+ * handle, or an ID that names no such device.
  */
 bool asc_cast_remove_device(AscCast *cast, const char *id);
 
@@ -2750,9 +2751,10 @@ bool asc_cast_remove_device(AscCast *cast, const char *id);
 bool asc_cast_clear_device_key(AscCast *cast, const char *id);
 
 /*
- * Checks the ID of the device the user selected, or none with a NULL or empty
- * id. Nothing holds it: the list's cap of 128 devices drops no listed device
- * (C108). Returns false for a NULL or dead handle, or an ID that doesn't read.
+ * Names the device the user selected, or none with a NULL or empty id: it
+ * stays listed when it doesn't answer a fresh browse, until it is off. The
+ * list's cap of 128 devices drops no listed device (C108). Returns false for a
+ * NULL or dead handle, or an ID that doesn't read.
  */
 bool asc_cast_set_selected(AscCast *cast, const char *id);
 
