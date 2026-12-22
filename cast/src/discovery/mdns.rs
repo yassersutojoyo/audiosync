@@ -74,6 +74,9 @@ pub struct MdnsBrowser {
     /// since a new browse drops the receiver it replaces with any event still
     /// queued there.
     query_due: bool,
+    /// The query due goes out from a new daemon, since the running one would
+    /// answer it from its cache.
+    ask_all: bool,
     nets: Nets,
 }
 
@@ -89,27 +92,19 @@ impl fmt::Debug for MdnsBrowser {
 impl MdnsBrowser {
     /// Starts the daemon and browses the network.
     pub fn new() -> Result<MdnsBrowser, DiscoveryError> {
-        let daemon = ServiceDaemon::new().map_err(DiscoveryError)?;
-        match daemon.browse(SERVICE_TYPE) {
-            Ok(receiver) => Ok(MdnsBrowser {
-                source: Source::Daemon {
-                    current: receiver,
-                    previous: None,
-                },
-                daemon: Some(daemon),
-                dead: false,
-                resolved: Vec::new(),
-                others: Vec::new(),
-                leaving: Vec::new(),
-                queried: None,
-                query_due: false,
-                nets: Nets::Live(None),
-            }),
-            Err(error) => {
-                let _ = daemon.shutdown();
-                Err(DiscoveryError(error))
-            }
-        }
+        let (daemon, source) = start()?;
+        Ok(MdnsBrowser {
+            source,
+            daemon: Some(daemon),
+            dead: false,
+            resolved: Vec::new(),
+            others: Vec::new(),
+            leaving: Vec::new(),
+            queried: None,
+            query_due: false,
+            ask_all: false,
+            nets: Nets::Live(None),
+        })
     }
 
     /// A browser that reads `mdns-sd` events from a channel instead of the
@@ -124,6 +119,7 @@ impl MdnsBrowser {
             leaving: Vec::new(),
             queried: None,
             query_due: false,
+            ask_all: false,
             nets: Nets::Live(None),
         }
     }
@@ -178,13 +174,25 @@ impl MdnsBrowser {
             }
         }
         if std::mem::take(&mut self.query_due) {
+            let asks_all = std::mem::take(&mut self.ask_all);
+            if asks_all {
+                self.expect_all(now);
+            }
             self.queried = Some(now);
             for (_, _, at) in &mut self.leaving {
                 at.get_or_insert(now + CONFIRM_WAIT);
             }
             // Browsing again sends a new query; the daemon hands the browse's
             // events to the new receiver from then on.
-            if let (Some(daemon), Source::Daemon { current, previous }) =
+            if asks_all
+                && self.daemon.is_some()
+                && let Ok((daemon, source)) = start()
+            {
+                self.source = source;
+                if let Some(old) = self.daemon.replace(daemon) {
+                    let _ = old.shutdown();
+                }
+            } else if let (Some(daemon), Source::Daemon { current, previous }) =
                 (&self.daemon, &mut self.source)
                 && let Ok(receiver) = daemon.browse(SERVICE_TYPE)
             {
@@ -265,24 +273,53 @@ impl MdnsBrowser {
         self.query_due |= !queried;
     }
 
+    /// Every device found so far has to answer the query about to go out.
+    fn expect_all(&mut self, now: Instant) {
+        // One that is still there answers it too.
+        self.others.clear();
+        for (.., at) in &mut self.leaving {
+            *at = None;
+        }
+        for (name, _) in &self.resolved {
+            if !(self.leaving.iter()).any(|(held, ..)| held.eq_ignore_ascii_case(name)) {
+                self.leaving.push((name.clone(), now + HOLD_LIMIT, None));
+            }
+        }
+    }
+
     fn is_resolved(&self, fullname: &str) -> bool {
         (self.resolved.iter()).any(|(name, _)| name.eq_ignore_ascii_case(fullname))
     }
 
-    /// Browses afresh at the next poll, once what the running browse holds
-    /// is taken in; the devices found so far stay known (S352).
+    /// Asks the network for every device again at the next poll, once what
+    /// the running browse holds is taken in; one that doesn't answer within
+    /// [`CONFIRM_WAIT`] is reported gone (C134, S352).
     pub fn browse_again(&mut self) {
         self.query_due = true;
-    }
-
-    /// Whether a removal still waits for its query to go unanswered (C134).
-    pub fn holds_removal(&self) -> bool {
-        !self.leaving.is_empty()
+        self.ask_all = true;
     }
 
     /// The event source is gone; nothing will ever arrive again.
     pub fn is_dead(&self) -> bool {
         self.dead
+    }
+}
+
+/// A daemon that browses the network.
+fn start() -> Result<(ServiceDaemon, Source), DiscoveryError> {
+    let daemon = ServiceDaemon::new().map_err(DiscoveryError)?;
+    match daemon.browse(SERVICE_TYPE) {
+        Ok(current) => Ok((
+            daemon,
+            Source::Daemon {
+                current,
+                previous: None,
+            },
+        )),
+        Err(error) => {
+            let _ = daemon.shutdown();
+            Err(DiscoveryError(error))
+        }
     }
 }
 

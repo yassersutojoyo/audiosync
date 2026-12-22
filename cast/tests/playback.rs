@@ -915,7 +915,7 @@ fn after_a_drop_only_an_idle_device_is_relaunched_on() {
     device.join();
 }
 
-// covers: C111
+// covers: C18, C111
 #[test]
 fn a_device_that_moves_during_recovery_is_reconnected_at_its_new_address() {
     let device = FakeDevice::start(Behavior::default());
@@ -930,6 +930,7 @@ fn a_device_that_moves_during_recovery_is_reconnected_at_its_new_address() {
     let selected = Arc::new(AtomicBool::new(true));
     let deselect = Arc::clone(&selected);
     let mut session = CastSession::start(config, reader, selected, |_, _| {}).expect("plays");
+    assert_eq!(records.get().reached, Some(device.address));
     records.set_group(vec![moved.address]);
     device.join();
     // Retries at the old address would hold the session forever.
@@ -949,6 +950,7 @@ fn a_device_that_moves_during_recovery_is_reconnected_at_its_new_address() {
         "{seen:?}"
     );
     assert_eq!(moved.connection_count(), 1);
+    assert_eq!(records.get().reached, Some(moved.address));
     assert!(!moved.fetches().is_empty(), "the new address is served");
     session.stop();
     moved.join();

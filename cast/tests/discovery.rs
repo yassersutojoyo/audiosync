@@ -301,6 +301,12 @@ fn one_id_on_several_interfaces_is_one_device_with_ipv4_first() {
         ],
         "the address that worked stays first"
     );
+    list.remember_address(key, SocketAddr::new(v4(19), 8009));
+    assert_eq!(
+        list.get(key).expect("listed").addresses[0],
+        SocketAddr::new(v4(20), 8009),
+        "one its records no longer name is not tried again"
+    );
     list.remember_address(key, SocketAddr::new(v4(21), 8009));
 
     // A link-local IPv6 address has no scope here, so it is never offered.

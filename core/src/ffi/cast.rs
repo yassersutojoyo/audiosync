@@ -327,8 +327,9 @@ pub struct AscCastEvent {
 trait Browse {
     fn poll_event(&mut self) -> Option<BrowseEvent>;
     fn is_dead(&self) -> bool;
-    /// Whether a removal still waits to be reported (C134).
-    fn holds_removal(&self) -> bool;
+    /// Asks for every device found so far again; one that doesn't answer
+    /// is reported removed (C134, S352).
+    fn browse_again(&mut self);
 }
 
 impl Browse for MdnsBrowser {
@@ -340,8 +341,8 @@ impl Browse for MdnsBrowser {
         MdnsBrowser::is_dead(self)
     }
 
-    fn holds_removal(&self) -> bool {
-        MdnsBrowser::holds_removal(self)
+    fn browse_again(&mut self) {
+        MdnsBrowser::browse_again(self);
     }
 }
 
@@ -568,9 +569,6 @@ pub struct AscCast {
     list: DeviceList,
     announcements: Announcements,
     browser: Option<Box<dyn Browse>>,
-    /// Browsers a fresh one replaced, each until the removals it holds back
-    /// are reported or cancelled (S352, C134).
-    replaced: Vec<Box<dyn Browse>>,
     open_browser: OpenBrowser,
     changes: VecDeque<Change>,
     /// The strings of the last device change handed out: ID, name, model.
@@ -901,12 +899,6 @@ impl AscCast {
             return;
         };
         let mut found = Vec::new();
-        for old in &mut self.replaced {
-            while let Some(event) = old.poll_event() {
-                found.push(event);
-            }
-        }
-        self.replaced.retain(|old| old.holds_removal());
         while let Some(event) = browser.poll_event() {
             found.push(event);
         }
@@ -927,7 +919,6 @@ impl AscCast {
     /// one in a session, which stays as offline (C17).
     fn end_discovery(&mut self) {
         self.browser = None;
-        self.replaced.clear();
         let found: Vec<String> = self
             .list
             .entries()
@@ -1443,7 +1434,6 @@ fn create_with(
             list: DeviceList::new(),
             announcements: Announcements::default(),
             browser: None,
-            replaced: Vec::new(),
             open_browser,
             changes: VecDeque::new(),
             change_strings: Default::default(),
@@ -1506,9 +1496,9 @@ pub unsafe extern "C" fn asc_cast_destroy(cast: *mut *mut AscCast) {
 }
 
 /// Starts browsing for Cast devices over multicast DNS (C10); they arrive
-/// through [`asc_cast_next_device`]. When it runs already, a fresh browser
-/// takes the running one's place and the list stays (S352); without one the
-/// running browser stays. False when the handle is null or dead or multicast
+/// through [`asc_cast_next_device`]. When it runs already, the browser asks
+/// for every listed device again, and one that doesn't answer within ten
+/// seconds goes (S352). False when the handle is null or dead or multicast
 /// DNS can't start.
 ///
 /// # Safety
@@ -1521,11 +1511,9 @@ pub unsafe extern "C" fn asc_cast_start_discovery(cast: *mut AscCast) -> bool {
         live(cast, false, |cast| {
             // What the old browser still holds, a device that left included, counts first.
             cast.pump_discovery();
-            if let Some(fresh) = (cast.open_browser)()
-                && let Some(old) = cast.browser.replace(fresh)
-                && old.holds_removal()
-            {
-                cast.replaced.push(old);
+            match &mut cast.browser {
+                Some(running) => running.browse_again(),
+                None => cast.browser = (cast.open_browser)(),
             }
             cast.browser.is_some()
         })
@@ -2578,9 +2566,7 @@ mod tests {
             self.1 && self.0.is_empty()
         }
 
-        fn holds_removal(&self) -> bool {
-            false
-        }
+        fn browse_again(&mut self) {}
     }
 
     fn quiet() -> Option<Box<dyn Browse>> {
@@ -4163,19 +4149,36 @@ mod tests {
 
     const DEN: &str = "fedcba9876543210fedcba9876543210";
 
-    fn kitchen_and_den() -> Option<Box<dyn Browse>> {
-        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
-        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
-        let events = vec![BrowseEvent::Resolved(kitchen), BrowseEvent::Resolved(den)];
-        Some(Box::new(Script(events.into(), false)))
+    /// A running browser, and what it finds once it browses afresh.
+    struct Refreshed(VecDeque<BrowseEvent>, Vec<BrowseEvent>);
+
+    impl Browse for Refreshed {
+        fn poll_event(&mut self) -> Option<BrowseEvent> {
+            self.0.pop_front()
+        }
+
+        fn is_dead(&self) -> bool {
+            false
+        }
+
+        fn browse_again(&mut self) {
+            self.0.extend(self.1.drain(..));
+        }
+    }
+
+    fn refreshed(handle: *mut AscCast, running: BrowseEvent, afresh: Vec<BrowseEvent>) {
+        inside(handle).browser = Some(Box::new(Refreshed([running].into(), afresh)));
     }
 
     // covers: S352
     #[test]
     fn starting_discovery_again_browses_afresh_and_keeps_the_list() {
-        let handle = create_with("", None, kitchen_and_den);
+        let handle = create();
         let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
-        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
+        let kitchen = BrowseEvent::Resolved(kitchen);
+        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
+        let afresh = vec![kitchen.clone(), BrowseEvent::Resolved(den)];
+        refreshed(handle, kitchen, afresh);
         let first: Vec<(i32, String)> = devices(handle)
             .into_iter()
             .map(|c| (c.event, c.id))
@@ -4198,23 +4201,20 @@ mod tests {
         destroy(handle);
     }
 
-    fn den_only() -> Option<Box<dyn Browse>> {
-        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
-        Some(Box::new(Script(
-            vec![BrowseEvent::Resolved(den)].into(),
-            false,
-        )))
-    }
-
     // covers: S352
     #[test]
-    fn starting_discovery_again_first_takes_in_what_the_old_browser_held() {
-        let handle = create_with("", None, den_only);
+    fn starting_discovery_again_first_takes_in_what_the_browser_held() {
+        let handle = create();
         let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
         let fullname = kitchen.fullname.clone();
         browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
         assert_eq!(devices(handle).len(), 1);
-        browse(handle, vec![BrowseEvent::Removed { fullname }], false);
+        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
+        refreshed(
+            handle,
+            BrowseEvent::Removed { fullname },
+            vec![BrowseEvent::Resolved(den)],
+        );
         // SAFETY: a live handle, used by this thread only.
         assert!(unsafe { asc_cast_start_discovery(handle) });
         let seen: Vec<(i32, String)> = devices(handle)
@@ -4248,17 +4248,15 @@ mod tests {
             false
         }
 
-        fn holds_removal(&self) -> bool {
-            self.0.is_some()
-        }
+        fn browse_again(&mut self) {}
     }
 
     // A device that said goodbye goes, also when discovery starts again
     // while its removal is held back.
     // covers: S352, C134
     #[test]
-    fn starting_discovery_again_keeps_a_removal_the_old_browser_held_back() {
-        let handle = create_with("", None, den_only);
+    fn starting_discovery_again_keeps_a_removal_the_browser_held_back() {
+        let handle = create();
         let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
         let fullname = kitchen.fullname.clone();
         browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
@@ -4271,8 +4269,7 @@ mod tests {
         for _ in 0..10 {
             seen.extend(devices(handle).into_iter().map(|c| (c.event, c.id)));
         }
-        assert!(seen.contains(&(CAST_APPEARED, DEN.to_owned())), "{seen:?}");
-        assert!(seen.contains(&(CAST_GONE, KITCHEN.to_owned())), "{seen:?}");
+        assert_eq!(seen, [(CAST_GONE, KITCHEN.to_owned())]);
         destroy(handle);
     }
 

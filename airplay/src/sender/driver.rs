@@ -30,8 +30,8 @@ use crate::audio::SAMPLE_RATE;
 use crate::bad_network::{BadNetwork, Fate, Shaper};
 use crate::connects::{ConnectQueue, StartKind};
 use crate::discovery::{
-    Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features, ProtocolPath,
-    ScopedAddr, Verdict,
+    BrowseEvent, Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features,
+    ProtocolPath, ScopedAddr, ServiceKind, Verdict,
 };
 use crate::encrypted::{Encryption, ReceiverKey};
 use crate::error::{
@@ -68,6 +68,8 @@ const PRECISE_WAIT: Duration = Duration::from_millis(20);
 const IDLE_TURN: Duration = Duration::from_millis(100);
 /// How often discovery is polled.
 const DISCOVERY_POLL: Duration = Duration::from_millis(20);
+/// How long a receiver found before has to answer a fresh browse (P18).
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 /// How long the end of a shutdown waits for the I/O threads. The UDP
 /// threads end once their close's wake-up datagram reaches them, the RTSP
 /// reader within `transport::POLL_INTERVAL`. Two end later and nothing
@@ -174,6 +176,17 @@ enum Phase {
     Failed,
     /// Nothing runs: after a teardown during shutdown.
     Idle,
+}
+
+impl Phase {
+    /// Its session reached the stream.
+    fn played(&self) -> bool {
+        match self {
+            Phase::Active(active) => active.played,
+            Phase::Ap2(active) => active.played,
+            _ => false,
+        }
+    }
 }
 
 /// A pairing the host asked for: the legacy one of an Apple TV (P46), or a
@@ -474,6 +487,9 @@ pub(crate) struct Driver {
     ap2_refusals: u64,
     directory: Directory,
     browser: Option<Box<dyn Browser + Send>>,
+    /// Services an earlier browser found that the running one has not yet,
+    /// and until when it may (P18).
+    unconfirmed: BTreeMap<(ServiceKind, String), (DeviceKey, Instant)>,
     reported: BTreeSet<DeviceKey>,
     /// What is playing, and when the host set it.
     now_playing: Option<(NowPlaying, Instant)>,
@@ -590,6 +606,7 @@ impl Driver {
             ap2_refusals: 0,
             directory: Directory::new(),
             browser: None,
+            unconfirmed: BTreeMap::new(),
             reported: BTreeSet::new(),
             now_playing: None,
             retired: Vec::new(),
@@ -1030,7 +1047,7 @@ impl Driver {
         for key in unclaimed {
             self.drop_held(&key);
         }
-        self.poll_discovery();
+        self.poll_discovery(now);
         let (done, running): (Vec<_>, Vec<_>) = self
             .retired
             .drain(..)
@@ -1590,11 +1607,7 @@ impl Driver {
         let was_ap2 = matches!(speaker.phase, Phase::Ap2(_));
         // Only a session that played was taken; a close during its setup
         // is retried as before.
-        let played = match &speaker.phase {
-            Phase::Active(active) => active.played,
-            Phase::Ap2(active) => active.played,
-            _ => false,
-        };
+        let played = speaker.phase.played();
         let closing = speaker.removing || self.stopping.is_some();
         let alac_retry = error.fallback == Some(Codec::Alac) && !closing;
         // A refusal after an encrypted ANNOUNCE doesn't choose the path (P59).
@@ -2336,7 +2349,10 @@ impl Driver {
                     self.report_changes(changes);
                 }
                 self.browser = Some(browser);
-                self.poll_discovery();
+                self.unconfirmed = (self.directory.services())
+                    .map(|(id, key)| (id.clone(), (key.clone(), now + CONFIRM_WAIT)))
+                    .collect();
+                self.poll_discovery(now);
             }
             Command::StopDiscovery => self.stop_discovery(),
             Command::ArrivalTime(n, reply) => {
@@ -3041,15 +3057,39 @@ impl Driver {
         }
     }
 
-    fn poll_discovery(&mut self) {
+    fn poll_discovery(&mut self, now: Instant) {
         let Some(browser) = self.browser.as_mut() else {
             return;
         };
-        let mut changes = Vec::new();
+        let mut events = Vec::new();
         while let Some(event) = browser.poll_event() {
-            changes.extend(self.directory.apply(event));
+            if let BrowseEvent::Resolved(record) = &event {
+                self.unconfirmed
+                    .remove(&(record.kind, record.instance.clone()));
+            }
+            events.push(event);
         }
         let dead = browser.is_dead();
+        let speakers = &self.speakers;
+        self.unconfirmed.retain(|(kind, instance), (key, until)| {
+            if *until > now {
+                return true;
+            }
+            match speakers.get(key) {
+                Some(speaker) => !speaker.phase.played(),
+                None => {
+                    events.push(BrowseEvent::Removed {
+                        kind: *kind,
+                        instance: instance.clone(),
+                    });
+                    false
+                }
+            }
+        });
+        let mut changes = Vec::new();
+        for event in events {
+            changes.extend(self.directory.apply(event));
+        }
         self.report_changes(changes);
         if dead {
             // Nothing will change the list any more: drop it rather than
@@ -3130,6 +3170,7 @@ impl Driver {
     /// directory keeps what it learned about PCM refusals (P74).
     fn stop_discovery(&mut self) {
         self.browser = None;
+        self.unconfirmed.clear();
         self.directory.clear_services();
         for key in std::mem::take(&mut self.reported) {
             self.emit(SenderEvent::Receiver(ReceiverEvent::Gone(key)));
@@ -3909,12 +3950,7 @@ mod tests {
         let browse = |driver: &mut Driver, answering: &[u8], at: Instant| {
             let records = answering
                 .iter()
-                .map(|&n| {
-                    BrowseEvent::Resolved(crate::discovery::ServiceRecord {
-                        instance: format!("02005E0053{n:02X}@Speaker {n}"),
-                        ..place_record(ServiceKind::Raop, n, 7000)
-                    })
-                })
+                .map(|&n| BrowseEvent::Resolved(place_record(ServiceKind::AirPlay, n, 7000)))
                 .collect();
             driver.command(Command::StartDiscovery(Box::new(Held(records))), at);
         };

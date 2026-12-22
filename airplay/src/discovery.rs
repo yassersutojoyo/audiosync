@@ -1032,6 +1032,11 @@ impl Directory {
         self.devices.clear();
     }
 
+    /// Each service in view, and the device it belongs to.
+    pub fn services(&self) -> impl Iterator<Item = (&(ServiceKind, String), &DeviceKey)> {
+        self.services.iter().map(|(id, (key, ..))| (id, key))
+    }
+
     /// `None` when the device is listed and its records changed nothing.
     fn rebuild(&mut self, key: DeviceKey) -> Option<DirectoryEvent> {
         let find = |kind: ServiceKind| {

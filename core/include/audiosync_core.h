@@ -2695,9 +2695,10 @@ void asc_cast_destroy(AscCast **cast);
 
 /*
  * Starts browsing the local network for Cast devices over multicast DNS;
- * they arrive through asc_cast_next_device. When it runs already, a fresh
- * browser takes the running one's place and the list stays. Returns false
- * when the handle is NULL or dead or multicast DNS can't start.
+ * they arrive through asc_cast_next_device. When it runs already, the
+ * browser asks for every listed device again, and one that doesn't answer
+ * within ten seconds is reported gone. Returns false when the handle is
+ * NULL or dead or multicast DNS can't start.
  */
 bool asc_cast_start_discovery(AscCast *cast);
 
