@@ -21773,6 +21773,27 @@ do {
         check(app.others == 0, "system master: headphones in the jack of a muted Mac leave the others silent, \(order)", "\(app.others)")
     }
 
+    // covers: S384, S506 (the default output plugged into another port between sessions, whose own level is 100)
+    for silent in [false, true] {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers)
+        let before = app.others
+        if silent { mac.change(41) { $0.muted = true } }
+        app.master.stop()
+        mac.outputs[41] = nil
+        app.master.follow(headphones)
+        mac.outputs[74] = .init(position: 1)
+        let ported = SystemMaster.Output(uid: "built-in-port-2", device: 74)
+        app.master.moved("built-in", to: "built-in-port-2")
+        app.rows["built-in-port-2"] = app.rows["built-in"]
+        app.master.follow(ported)
+        app.master.start(ported)
+        check(near(app.others, silent ? 0 : before) && mac.outputs[74]?.position == 1,
+              "system master: a default output plugged into another port at 100 raises no other speaker, \(silent ? "muted" : "playing") before",
+              "\(app.others) \(before)")
+    }
+
     // covers: S502 (killed before the lower volume shows)
     do {
         let mac = macWith(0.9)

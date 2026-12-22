@@ -220,16 +220,14 @@ impl SystemMaster {
         self.check_soon();
     }
 
-    /// Output `from` is listed under the new ID `to` (S384): its fold, its
-    /// place as the last default output and its unmute levels follow it.
+    /// Output `from` is listed under the new ID `to` (S384): its fold and its
+    /// unmute levels follow it. Its place as the last default output doesn't,
+    /// since the new port's level isn't the user's (S506).
     pub(super) fn moved(&mut self, from: &str, to: &str) {
-        if let Some(stored) = &mut self.stored {
-            if stored.folded.remove(from) {
-                stored.folded.insert(to.to_owned());
-            }
-            if stored.output.as_deref() == Some(from) {
-                stored.output = Some(to.to_owned());
-            }
+        if let Some(stored) = &mut self.stored
+            && stored.folded.remove(from)
+        {
+            stored.folded.insert(to.to_owned());
         }
         let port = format!("{from}/");
         let keys: Vec<String> = self

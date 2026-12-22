@@ -757,14 +757,13 @@ fn a_folded_default_output_listed_under_a_new_id_is_not_folded_again() {
     let (fake, _store) = with_stand_in(&mut backend);
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
-    let (left, _) = volume(&mut backend, SPEAKERS);
     let heard = gain_db(&backend, DESK);
     backend.stop();
     backend.poll();
-    // The same device plugged into another port, at the level it was left at.
+    // The same device plugged into another port, whose own level is 100.
     backend.disconnect_output(SPEAKERS);
     backend.connect_output_as(MOVED, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(MOVED, left);
+    backend.set_output_level(MOVED, 1.0);
     backend.set_default_output(MOVED);
     {
         let mut fake = fake.0.borrow_mut();
@@ -779,8 +778,23 @@ fn a_folded_default_output_listed_under_a_new_id_is_not_folded_again() {
     backend.move_output_settings(SPEAKERS, MOVED).unwrap();
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
-    near(level(&mut backend, MOVED), f64::from(left));
+    near(level(&mut backend, MOVED), 1.0);
     near(gain_db(&backend, DESK), heard);
+}
+
+// covers: S384, S506
+#[test]
+fn a_default_output_left_at_0_and_back_at_100_under_a_new_id_keeps_the_others_silent() {
+    const MOVED: &str = "{0.0.0.00000000}.speakers-in-another-port";
+    let mut backend = stopped_at_0();
+    backend.disconnect_output(SPEAKERS);
+    follow_default(&mut backend);
+    backend.connect_output_as(MOVED, "Speakers", OutputKind::BuiltIn);
+    backend.set_output_level(MOVED, 1.0);
+    backend.set_default_output(MOVED);
+    backend.list_outputs().unwrap();
+    backend.move_output_settings(SPEAKERS, MOVED).unwrap();
+    assert_eq!(others_after_a_start(backend), 0.0);
 }
 
 // covers: S475
