@@ -523,7 +523,6 @@ export component EqualizerWindow inherits Window {
             // Escape drops the curve name, even before the field has the focus.
             if event.text == Key.Escape && root.naming-curve {
                 root.naming-curve = false;
-                keys.focus();
                 return accept;
             }
             if event.text == Key.Escape || (event.modifiers.control && !event.modifiers.alt && !event.modifiers.shift && !event.modifiers.meta && event.text.to-lowercase() == "w") {
@@ -604,8 +603,6 @@ export component EqualizerWindow inherits Window {
                     }
                     accepted(text) => {
                         root.curve-named(text, true);
-                        // The field goes while it has the focus, which Escape and the Ctrl keys need.
-                        keys.focus();
                     }
                     changed has-focus => {
                         if !self.has-focus && root.naming-curve {

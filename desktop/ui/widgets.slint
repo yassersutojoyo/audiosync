@@ -3713,19 +3713,12 @@ export component MenuRow inherits Rectangle {
     accessible-checkable: root.checks;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
-    // An open row offers Narrator Invoke in place of its state: Slint passes
-    // no Collapse on, and UI Automation gives a row with a state no Invoke.
-    accessible-expandable: root.submenu && (!root.expanded || Platform.os != OperatingSystemType.windows);
+    accessible-expandable: root.submenu;
     accessible-expanded: root.expanded;
     accessible-label: root.text;
     accessible-description: root.keys;
     accessible-action-default => {
         root.run();
-    }
-    accessible-action-expand => {
-        if root.submenu && !root.expanded {
-            root.run();
-        }
     }
 
     TouchArea {
@@ -4069,22 +4062,6 @@ export component SpeakerRow inherits Rectangle {
     changed sync-shown => {
         if !self.sync-shown {
             root.sync-focused = false;
-        }
-    }
-    // The System slider goes with its panel, and the focus with it.
-    property <bool> system-focused;
-    property <bool> system-shown: root.item.system-volume >= 0 && root.item.system-open;
-    changed system-shown => {
-        if !self.system-shown && root.system-focused {
-            options.focus();
-        }
-    }
-    // The status's info button goes the same way.
-    property <bool> info-focused;
-    changed has-info => {
-        if !self.has-info && root.info-focused {
-            root.info-focused = false;
-            options.focus();
         }
     }
     property <RowPart> focused-part: self.name-focused ? RowPart.name : self.sync-focused ? RowPart.sync : self.options-focused ? RowPart.options : self.delay-focused ? RowPart.delay : volume-slider.slider-focused || self.fix-focused || self.mute-focused || self.resync-focused ? RowPart.volume : self.badge-focused ? RowPart.toggle : RowPart.none;
@@ -4438,7 +4415,6 @@ export component SpeakerRow inherits Rectangle {
                                             self.toggle();
                                         }
                                         focus-changed(focused) => {
-                                            root.info-focused = focused;
                                             if !focused && StatusPop.id == root.item.id {
                                                 StatusPop.close(false);
                                             }
@@ -4943,7 +4919,7 @@ export component SpeakerRow inherits Rectangle {
                 // The reference's panel: its Windows volume, no delay
                 // controls. The slider follows what Windows reports.
                 system-pane := FoldPane {
-                    open: root.system-shown;
+                    open: root.item.system-volume >= 0 && root.item.system-open;
 
                     if system-pane.shown: VerticalLayout {
                         padding-left: Fluent.name-inset - Fluent.row-padding-x;
@@ -4969,9 +4945,6 @@ export component SpeakerRow inherits Rectangle {
                                 height: parent.height;
                                 volume: max(root.item.system-volume, 0);
                                 label: Strings.system-volume-slider(root.item.name);
-                                changed slider-focused => {
-                                    root.system-focused = self.slider-focused;
-                                }
                                 changed(value) => {
                                     root.system-volume-changed(value);
                                 }
@@ -5671,14 +5644,8 @@ export component ZoneHeader inherits Rectangle {
         }
     }
     property <RowPart> focused-part: self.name-focused ? RowPart.name : self.options-focused ? RowPart.options : volume-slider.slider-focused ? RowPart.volume : self.badge-focused ? RowPart.toggle : self.arrow-focused ? RowPart.arrow : RowPart.none;
-    // The volume hides, and drops the focus, once the zone's last speaker is off.
-    property <bool> volume-held;
     changed focused-part => {
         root.focus-changed(self.focused-part);
-        if root.volume-held && self.focused-part == RowPart.none && root.item.on == 0 {
-            options.focus();
-        }
-        root.volume-held = self.focused-part == RowPart.volume;
     }
     // The options reveal as a speaker row's do (MainWindow.swift:2055).
     property <float> reveal: hover.has-hover || (MenuState.open != 0 && MenuState.open == root.menu-serial) || root.focused-part == RowPart.options ? 1 : 0;

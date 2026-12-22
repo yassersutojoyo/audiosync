@@ -13,7 +13,7 @@ use audiosync_core::policy::system_volume::{
 use super::device_volume::{device_volume, outcome};
 use super::{Controller, Driver, ROUTING_INTERVAL, label};
 use crate::audio::backend::{BackendError, BackendEvent};
-use crate::audio::default_output::{MirrorStart, Record, Role, StandInVolume};
+use crate::audio::default_output::{DefaultSwitch, MirrorStart, Record, Role, StandInVolume};
 use crate::audio::system_master::{
     FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
 };
@@ -419,6 +419,14 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
                 level: f64::from(volume.level),
                 muted: volume.muted,
             })
+    }
+
+    /// Sends each call to the output it plays on: one that followed the
+    /// default onto the silent endpoint would be captured there (S486).
+    fn before_move(&mut self, record: &Record) {
+        self.0.default_switch = DefaultSwitch::moved_by(record);
+        self.0.sync_call_listeners();
+        self.0.default_switch = DefaultSwitch::default();
     }
 
     fn after_move(&mut self, record: &Record) {

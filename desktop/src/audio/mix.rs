@@ -84,6 +84,9 @@ struct Lane {
     /// Whether its stream is in the mix. A closed lane still hands on what
     /// it holds, but no longer sets the pace.
     open: bool,
+    /// Whether it sets the pace while open: one kept unheard would cut those
+    /// heard (S480).
+    paces: bool,
     /// The level its frames are mixed at, moving to `target` by one
     /// [`FADE_FRAMES`] step per frame.
     gain: f32,
@@ -105,6 +108,7 @@ impl Lane {
             owed: 0,
             missed: 0,
             open: true,
+            paces: true,
             gain: 1.0,
             target: 1.0,
             comp: [1.0, 1.0],
@@ -118,6 +122,13 @@ impl Lane {
         let paid = self.owed.min(frames);
         self.owed -= paid;
         paid
+    }
+
+    /// Drops all but its newest `frames` frames.
+    fn keep_newest(&mut self, frames: usize) {
+        let old = self.len.saturating_sub(frames);
+        self.start = (self.start + old) % LANE_FRAMES;
+        self.len -= old;
     }
 
     /// Appends `frames` frames of silence; the caller keeps them within room.
@@ -136,7 +147,7 @@ impl Lane {
     fn append(&mut self, stereo: &[f32], filled: bool) {
         let frames = stereo.as_chunks::<2>().0;
         let paid = self.pay(frames.len());
-        if !filled {
+        if !filled && self.paces {
             self.missed =
                 (self.missed + paid * KEPT_PER_MISSED).saturating_sub(frames.len() - paid);
         }
@@ -256,6 +267,7 @@ impl StreamMixer {
         joining.owed = 0;
         joining.missed = 0;
         joining.open = true;
+        joining.paces = true;
         joining.comp = [1.0, 1.0];
         joining.comp_target = [1.0, 1.0];
         joining.comp_left = 0;
@@ -276,11 +288,12 @@ impl StreamMixer {
             .is_some_and(|lane| !lane.open && lane.len == 0)
     }
 
-    /// The frames waiting in the open lane furthest behind.
+    /// The frames waiting in the lane furthest behind of those that set the
+    /// pace.
     fn slowest(&self) -> Option<usize> {
         self.lanes
             .iter()
-            .filter(|lane| lane.open)
+            .filter(|lane| lane.open && lane.paces)
             .map(|lane| lane.len)
             .min()
     }
@@ -300,7 +313,7 @@ impl StreamMixer {
         let lead = self
             .lanes
             .iter()
-            .filter(|lane| lane.open)
+            .filter(|lane| lane.open && lane.paces)
             .map(|lane| lane.len)
             .max()
             .unwrap_or(0);
@@ -313,6 +326,12 @@ impl StreamMixer {
                     lane.owed = 0;
                     lane.missed = 0;
                 }
+            }
+        }
+        for lane in self.lanes.iter_mut() {
+            // Only one that doesn't set the pace holds this much.
+            if lane.len > MAX_LAG_FRAMES + BACKLOG_FRAMES {
+                lane.keep_newest(MAX_LAG_FRAMES);
             }
         }
     }
@@ -657,6 +676,25 @@ impl<S: LaneStream> MixLanes<S> {
         self.withheld = false;
     }
 
+    /// Has the streams kept unheard leave the pace to the others, if there are
+    /// any. One that sets it again starts level with them, or the mix would
+    /// play again what it held meanwhile (S480).
+    fn set_pace(&mut self, now: u64) {
+        let unheard = self.heard.map_or(0, |(_, _, unheard)| unheard);
+        let kept = |slot: &Slot<S>| slot.opened.pid & unheard != 0;
+        let alone = self.slots.iter().flatten().all(kept);
+        let level = self.joins_at(now);
+        for (slot, lane) in self.slots.iter().zip(&mut self.mixer.lanes[1..]) {
+            let Some(slot) = slot else { continue };
+            let paces = alone || !kept(slot);
+            if paces && !lane.paces {
+                let held = slot.gaps.end().unwrap_or(level).saturating_sub(level);
+                lane.keep_newest((held * u64::from(SESSION_RATE) / HNS_PER_SECOND) as usize);
+            }
+            lane.paces = paces;
+        }
+    }
+
     /// When the first frame of a stream that joins at `now` is due: where the lane
     /// furthest behind, which it starts level with, has reached, to stay in step, but at most
     /// [`JOIN_LAG_HNS`] before the last read, or its first fill would silence that lane (S386).
@@ -664,6 +702,7 @@ impl<S: LaneStream> MixLanes<S> {
         self.slots
             .iter()
             .zip(&self.mixer.lanes[1..])
+            .filter(|(_, lane)| lane.paces)
             .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
             .min_by_key(|(lane, _)| lane.len)
             .map_or(now, |(lane, end)| {
@@ -815,6 +854,7 @@ impl<S: LaneStream> MixLanes<S> {
         retired: &mut impl FnMut(Box<Opened<S>>),
     ) -> Result<(), i32> {
         self.switch(now);
+        self.set_pace(now);
         self.read_at = now;
         let mut quiet = self.quiet;
         let sink = &mut |out: &[f32], frames: usize, filled: &[bool]| {
@@ -1955,6 +1995,51 @@ mod tests {
             .filter(|&&v| (v - 0.125).abs() > 1e-6)
             .count();
         assert_eq!(missing, 0, "frames of the player's last second");
+    }
+
+    /// Its clock runs ahead of the others', and it is to be heard later.
+    // covers: S386, S480
+    #[test]
+    fn a_stream_open_unheard_never_cuts_the_ones_heard() {
+        const PLAYER: u32 = 1 << 30;
+        const CALL: u64 = 1500;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint, player) = (script(), script(), script());
+        let mut lanes = MixLanes::new(0);
+        lanes.select(1, false, ENDPOINT, PLAYER);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), 0).is_ok());
+        assert!(lanes.adopt(opened(PLAYER | 3, &player), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        let mut before = 0;
+        for tick in 1..=CALL + 300 {
+            if tick == CALL {
+                before = mixed.len();
+                lanes.select(1, false, 0, ENDPOINT);
+                lanes.switch_at_once();
+            }
+            let start = (tick - 1) * 100_000;
+            own.borrow_mut().packets.push((start, 470, 0.5));
+            endpoint.borrow_mut().packets.push((start, 470, 0.25));
+            player.borrow_mut().packets.push((start, 480, 0.125));
+            lanes
+                .read(
+                    tick * 100_000,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        // Past the fade in, and past the fades to the player's own.
+        let missing = |heard: &[f32], level: f32| {
+            let other = heard.iter().filter(|&&v| (v - level).abs() > 1e-6);
+            other.count()
+        };
+        assert_eq!(missing(&mixed[960..before], 0.25), 0, "the music");
+        assert_eq!(missing(&mixed[before + 960..], 0.125), 0, "the player's");
+        assert!(mixed.len() - before <= 300 * 480, "nothing played twice");
     }
 
     // covers: S386

@@ -607,8 +607,6 @@ component RowEase inherits Rectangle {
 component AirPlayProblemRow inherits HorizontalLayout {
     in property <string> message;
     callback retry();
-    // Retry gained (true) or lost (false) keyboard focus.
-    callback focus-changed(bool);
 
     spacing: 8px;
     accessible-role: groupbox;
@@ -645,9 +643,6 @@ component AirPlayProblemRow inherits HorizontalLayout {
                     return accept;
                 }
                 return reject;
-            }
-            focus-changed-event => {
-                root.focus-changed(self.has-focus);
             }
         }
 
@@ -1074,13 +1069,6 @@ export component TrayFlyout inherits Window {
     out property <bool> zone-focused;
     out property <bool> speaker-focused;
     out property <bool> network-settings-focused;
-    // Retry under the list, which goes once AirPlay plays again.
-    property <bool> airplay-retry-focused;
-    changed airplay-problem => {
-        if root.airplay-problem == "" && root.airplay-retry-focused {
-            root.take-focus();
-        }
-    }
     // The height that shows every part down to the buttons, which the app
     // sizes the window to: Slint's own preferred height counts a wrapped
     // notice as one line. The parts sit at the top, so this holds at any
@@ -1115,7 +1103,6 @@ export component TrayFlyout inherits Window {
         root.zone-focused = false;
         root.speaker-focused = false;
         root.network-settings-focused = false;
-        root.airplay-retry-focused = false;
         focus.focus();
     }
 
@@ -1810,9 +1797,6 @@ export component TrayFlyout inherits Window {
                             message: root.airplay-problem;
                             retry => {
                                 root.notice-retry-requested(-1);
-                            }
-                            focus-changed(focused) => {
-                                root.airplay-retry-focused = focused;
                             }
                         }
 
