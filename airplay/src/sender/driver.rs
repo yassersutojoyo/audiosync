@@ -30,8 +30,8 @@ use crate::audio::SAMPLE_RATE;
 use crate::bad_network::{BadNetwork, Fate, Shaper};
 use crate::connects::{ConnectQueue, StartKind};
 use crate::discovery::{
-    Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features, ProtocolPath,
-    ScopedAddr, Verdict,
+    BrowseEvent, Browser, Device, DeviceKey, Directory, DirectoryEvent, Endpoint, Features,
+    ProtocolPath, ScopedAddr, ServiceKind, Verdict,
 };
 use crate::encrypted::{Encryption, ReceiverKey};
 use crate::error::{
@@ -68,6 +68,8 @@ const PRECISE_WAIT: Duration = Duration::from_millis(20);
 const IDLE_TURN: Duration = Duration::from_millis(100);
 /// How often discovery is polled.
 const DISCOVERY_POLL: Duration = Duration::from_millis(20);
+/// How long a receiver found before has to answer a fresh browse (P18).
+const CONFIRM_WAIT: Duration = Duration::from_secs(10);
 /// How long the end of a shutdown waits for the I/O threads. The UDP
 /// threads end once their close's wake-up datagram reaches them, the RTSP
 /// reader within `transport::POLL_INTERVAL`. Two end later and nothing
@@ -174,6 +176,17 @@ enum Phase {
     Failed,
     /// Nothing runs: after a teardown during shutdown.
     Idle,
+}
+
+impl Phase {
+    /// Its session reached the stream.
+    fn played(&self) -> bool {
+        match self {
+            Phase::Active(active) => active.played,
+            Phase::Ap2(active) => active.played,
+            _ => false,
+        }
+    }
 }
 
 /// A pairing the host asked for: the legacy one of an Apple TV (P46), or a
@@ -474,6 +487,9 @@ pub(crate) struct Driver {
     ap2_refusals: u64,
     directory: Directory,
     browser: Option<Box<dyn Browser + Send>>,
+    /// Services an earlier browser found that the running one has not yet,
+    /// and until when it may (P18).
+    unconfirmed: BTreeMap<(ServiceKind, String), (DeviceKey, Instant)>,
     reported: BTreeSet<DeviceKey>,
     /// What is playing, and when the host set it.
     now_playing: Option<(NowPlaying, Instant)>,
@@ -590,6 +606,7 @@ impl Driver {
             ap2_refusals: 0,
             directory: Directory::new(),
             browser: None,
+            unconfirmed: BTreeMap::new(),
             reported: BTreeSet::new(),
             now_playing: None,
             retired: Vec::new(),
@@ -1030,7 +1047,7 @@ impl Driver {
         for key in unclaimed {
             self.drop_held(&key);
         }
-        self.poll_discovery();
+        self.poll_discovery(now);
         let (done, running): (Vec<_>, Vec<_>) = self
             .retired
             .drain(..)
@@ -1590,11 +1607,7 @@ impl Driver {
         let was_ap2 = matches!(speaker.phase, Phase::Ap2(_));
         // Only a session that played was taken; a close during its setup
         // is retried as before.
-        let played = match &speaker.phase {
-            Phase::Active(active) => active.played,
-            Phase::Ap2(active) => active.played,
-            _ => false,
-        };
+        let played = speaker.phase.played();
         let closing = speaker.removing || self.stopping.is_some();
         let alac_retry = error.fallback == Some(Codec::Alac) && !closing;
         // A refusal after an encrypted ANNOUNCE doesn't choose the path (P59).
@@ -2336,7 +2349,10 @@ impl Driver {
                     self.report_changes(changes);
                 }
                 self.browser = Some(browser);
-                self.poll_discovery();
+                self.unconfirmed = (self.directory.services())
+                    .map(|(id, key)| (id.clone(), (key.clone(), now + CONFIRM_WAIT)))
+                    .collect();
+                self.poll_discovery(now);
             }
             Command::StopDiscovery => self.stop_discovery(),
             Command::ArrivalTime(n, reply) => {
@@ -2938,9 +2954,10 @@ impl Driver {
     }
 
     /// Discovery listed an unannounced speaker again, or one waiting to
-    /// retry on records that `changed`: a session starts now, the first of a
-    /// fresh schedule, unless the records still leave it unannounced (P215,
-    /// P142). A back-off the receiver asked for still holds (P154).
+    /// retry on records that `changed` since or after it had left: a session
+    /// starts now, the first of a fresh schedule, unless the records still
+    /// leave it unannounced (P215, P142). A back-off the receiver asked for
+    /// still holds (P154).
     fn announced(&mut self, key: &DeviceKey, changed: bool, now: Instant) {
         let Some(speaker) = self.speakers.get_mut(key) else {
             return;
@@ -3040,15 +3057,39 @@ impl Driver {
         }
     }
 
-    fn poll_discovery(&mut self) {
+    fn poll_discovery(&mut self, now: Instant) {
         let Some(browser) = self.browser.as_mut() else {
             return;
         };
-        let mut changes = Vec::new();
+        let mut events = Vec::new();
         while let Some(event) = browser.poll_event() {
-            changes.extend(self.directory.apply(event));
+            if let BrowseEvent::Resolved(record) = &event {
+                self.unconfirmed
+                    .remove(&(record.kind, record.instance.clone()));
+            }
+            events.push(event);
         }
         let dead = browser.is_dead();
+        let speakers = &self.speakers;
+        self.unconfirmed.retain(|(kind, instance), (key, until)| {
+            if *until > now {
+                return true;
+            }
+            match speakers.get(key) {
+                Some(speaker) => !speaker.phase.played(),
+                None => {
+                    events.push(BrowseEvent::Removed {
+                        kind: *kind,
+                        instance: instance.clone(),
+                    });
+                    false
+                }
+            }
+        });
+        let mut changes = Vec::new();
+        for event in events {
+            changes.extend(self.directory.apply(event));
+        }
         self.report_changes(changes);
         if dead {
             // Nothing will change the list any more: drop it rather than
@@ -3090,13 +3131,14 @@ impl Driver {
                     let mut info = Box::new(ReceiverInfo::new(*device));
                     info.target = after.get(&key).cloned();
                     self.rejoin_member(&key, Instant::now());
-                    let event = if self.reported.insert(key.clone()) {
+                    let appeared = self.reported.insert(key.clone());
+                    let event = if appeared {
                         ReceiverEvent::Appeared(info)
                     } else {
                         ReceiverEvent::Changed(info)
                     };
                     self.emit(SenderEvent::Receiver(event));
-                    self.announced(&key, changed, Instant::now());
+                    self.announced(&key, changed || appeared, Instant::now());
                 }
                 DirectoryEvent::Removed(key) => {
                     self.forget_outcome(&key, "its services went away");
@@ -3128,6 +3170,7 @@ impl Driver {
     /// directory keeps what it learned about PCM refusals (P74).
     fn stop_discovery(&mut self) {
         self.browser = None;
+        self.unconfirmed.clear();
         self.directory.clear_services();
         for key in std::mem::take(&mut self.reported) {
             self.emit(SenderEvent::Receiver(ReceiverEvent::Gone(key)));
@@ -3889,6 +3932,66 @@ mod tests {
                 (true, place_key(2))
             ]
         );
+    }
+
+    // A fresh browse asks for every receiver again. One that went without a
+    // goodbye never answers it and leaves the list after ten seconds, a
+    // speaker that is on once it is off; a session that plays is an answer.
+    // covers: P18
+    #[test]
+    fn a_receiver_that_does_not_answer_a_fresh_browse_leaves_after_ten_seconds_unless_it_is_on() {
+        use crate::discovery::{BrowseEvent, ServiceKind};
+        let now = Instant::now();
+        let (stream, _writer) = Stream::new(StreamConfig::default(), SenderClock::new(now), now);
+        let (inputs, receiver) = mpsc::channel();
+        let (events, seen) = mpsc::sync_channel(MAX_SENDER_EVENTS);
+        let latency = Arc::new(AtomicU32::new(0));
+        let mut driver = Driver::new(stream, receiver, inputs, events, latency);
+        let browse = |driver: &mut Driver, answering: &[u8], at: Instant| {
+            let records = answering
+                .iter()
+                .map(|&n| {
+                    BrowseEvent::Resolved(crate::discovery::ServiceRecord {
+                        instance: format!("02005E0053{n:02X}@Speaker {n}"),
+                        ..place_record(ServiceKind::Raop, n, 7000)
+                    })
+                })
+                .collect();
+            driver.command(Command::StartDiscovery(Box::new(Held(records))), at);
+        };
+        let listed = |driver: &Driver| -> Vec<u8> {
+            (1..=4)
+                .filter(|&n| driver.directory.device(&place_key(n)).is_some())
+                .collect()
+        };
+        browse(&mut driver, &[1, 2, 3, 4], now);
+        for on in [4, 3] {
+            let device = place_device(on, 7000, true, false);
+            driver.add_speaker(device, place_options(), place_counters(), now);
+        }
+        let playing = driver.speakers.get_mut(&place_key(4)).expect("on");
+        let Phase::Active(active) = &mut playing.phase else {
+            panic!("no session");
+        };
+        active.played = true;
+
+        browse(&mut driver, &[1], now);
+        driver.run_timers(now + Duration::from_millis(9_900));
+        assert_eq!(listed(&driver), [1, 2, 3, 4], "ten seconds to answer");
+        driver.run_timers(now + Duration::from_secs(10));
+        assert_eq!(listed(&driver), [1, 3, 4]);
+        let gone: Vec<DeviceKey> = seen
+            .try_iter()
+            .filter_map(|event| match event {
+                SenderEvent::Receiver(ReceiverEvent::Gone(key)) => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(gone, [place_key(2)]);
+
+        driver.speakers.clear();
+        driver.run_timers(now + Duration::from_secs(11));
+        assert_eq!(listed(&driver), [1, 4]);
     }
 
     fn place_options() -> SpeakerOptions {
@@ -4658,6 +4761,49 @@ mod tests {
         assert_eq!(
             relist_kitchen(&mut driver, &key, 5001, soon),
             Some(connect_kitchen(5001))
+        );
+    }
+
+    // A receiver with one service that left the network with a goodbye and
+    // is announced again before the 30 s wait is over: that is discovery
+    // listing it again, not the same records once more.
+    // covers: P142, P215
+    #[test]
+    fn a_speaker_that_left_and_came_back_while_waiting_to_retry_starts_at_once() {
+        use crate::discovery::ServiceKind;
+        let now = Instant::now();
+        let (mut driver, key) = kitchen_driver(now);
+        let leave = |driver: &mut Driver, kind: ServiceKind, instance: &str| {
+            let changes = driver.directory.apply(BrowseEvent::Removed {
+                kind,
+                instance: instance.to_owned(),
+            });
+            driver.report_changes(changes);
+        };
+        leave(&mut driver, ServiceKind::AirPlay, "Kitchen");
+        let mut failed_at = now;
+        for _ in 0..5 {
+            driver.on_failed(&key, SessionError::new(ErrorKind::Unreachable), failed_at);
+            let Phase::Waiting(at) = driver.speakers[&key].phase else {
+                panic!("not retried");
+            };
+            driver.run_timers(at);
+            assert_eq!(driver.next_output(&key), Some(connect_kitchen(5000)));
+            failed_at = at;
+        }
+        driver.on_failed(&key, SessionError::new(ErrorKind::Unreachable), failed_at);
+        let long_wait = failed_at + Duration::from_secs(30);
+        assert!(matches!(driver.speakers[&key].phase, Phase::Waiting(at) if at == long_wait));
+
+        leave(&mut driver, ServiceKind::Raop, "0123456789AB@Kitchen");
+        assert!(driver.directory.device(&key).is_none(), "it left");
+        assert_eq!(driver.next_output(&key), None);
+
+        let soon = failed_at + Duration::from_secs(5);
+        assert_eq!(
+            relist_kitchen(&mut driver, &key, 5000, soon),
+            Some(connect_kitchen(5000)),
+            "it is back"
         );
     }
 

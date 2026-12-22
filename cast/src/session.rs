@@ -543,7 +543,7 @@ impl CastSession {
     /// [`CastSession::start`] with the host's quit flag: once it is set,
     /// teardowns keep to [`QUIT_BUDGET`].
     pub fn start_with(
-        config: SessionConfig,
+        mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
@@ -551,10 +551,13 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let group = config.group.clone();
         let records = group.clone().or_else(|| config.records.clone());
+        if let Some(auth) = &mut config.auth {
+            auth.records.clone_from(&records);
+        }
         let auth = config.auth.as_ref();
         let mut client = match &records {
             Some(records) => {
-                connect_retrying_with(|| records.get().group, &selected, auth, on_failure)?
+                connect_retrying_with(|| records.look_up(&selected), &selected, auth, on_failure)?
             }
             None => connect_retrying(&config.addresses, &selected, auth, on_failure)?,
         };
@@ -563,10 +566,12 @@ impl CastSession {
         // warning (C131) would go with them, and the next start warns again.
         let mut unsent = UnsentWarning(
             auth.filter(|_| decision.as_ref().is_some_and(|decision| decision.warn))
-                .map(|auth| (Arc::clone(&auth.book), auth.key.clone())),
+                .map(|auth| (Arc::clone(&auth.book), auth.entry_key())),
         );
-        if let Some(group) = &group {
-            group.set_reached(client.address());
+        if let Some(records) = &records {
+            records.set_reached(client.address());
+        }
+        if group.is_some() {
             client.request_members();
         }
         client.set_selected(Arc::clone(&selected));
@@ -1544,9 +1549,11 @@ impl CastSession {
             {
                 self.report(event);
             }
-            match &self.group {
-                Some(group) => group.set_reached(self.client.address()),
-                None => self.server.admit_only(self.client.address().ip()),
+            if let Some(records) = &self.records {
+                records.set_reached(self.client.address());
+            }
+            if self.group.is_none() {
+                self.server.admit_only(self.client.address().ip());
             }
             // The stream URL names the local address of the channel (C55); one
             // on the old address may be out of reach, so the stream loads again.
@@ -1727,7 +1734,7 @@ impl CastSession {
                 return Err(SessionEnd::Deselected);
             }
             let addresses = match &self.records {
-                Some(records) => records.get().group,
+                Some(records) => records.look_up(&self.selected),
                 None => self.addresses.clone(),
             };
             let known = self.last_volume.as_ref();

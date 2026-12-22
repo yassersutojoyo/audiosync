@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use audiosync_cast::discovery::{DeviceKey, DeviceList};
 use audiosync_cast::framing::{FrameReader, encode_frame};
+use audiosync_cast::group::GroupRecords;
 use audiosync_cast::message::{
     CastMessage, DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_DEVICE_AUTH, NS_HEARTBEAT, NS_MEDIA,
     NS_MULTIZONE, NS_RECEIVER, PLATFORM, PayloadType, ProtocolVersion, SENDER,
@@ -28,6 +30,14 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::{CipherSuite, ServerConfig, ServerConnection, StreamOwned, SupportedCipherSuite};
 use serde_json::{Value, json};
+
+/// Moves a session's records to a device at `address`, as the host's list
+/// does.
+pub fn move_records(records: &GroupRecords, address: SocketAddr) {
+    let mut list = DeviceList::new();
+    list.add_manual(address);
+    list.follow(DeviceKey::Manual(address), records);
+}
 
 /// How the fake device answers `LAUNCH`.
 #[derive(Clone, Debug, PartialEq)]

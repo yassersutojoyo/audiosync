@@ -6,8 +6,13 @@ use std::collections::HashMap;
 use std::fmt;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use crate::auth::{AUTH_WAIT, Failure, KeyPin, MARKED_AUTH_WAIT, Outcome};
+
+/// How long a record of an address can outlive the device's stay there
+/// (RFC 6762 §10), and so how long a changed key may be another device's (C129).
+const STALE_RECORD: Duration = Duration::from_secs(120);
 
 /// What the host keeps for one device (C129).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,8 +28,19 @@ pub enum Verdict {
     Proceed,
     /// The connect fails and is retried (C80, C81).
     ConnectFailed,
+    /// Another device answered: the connect fails and is retried (C80, C81).
+    AnotherDevice,
     /// Not retried; the host turns the target off (C130).
     Refused,
+}
+
+/// What the device's own records in view say about an address.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OwnRecords {
+    Here,
+    Elsewhere,
+    /// The device has none.
+    Unseen,
 }
 
 /// A judged challenge: the verdict, whether the host shows the notice of
@@ -186,6 +202,9 @@ type SaveErrorReport = Box<dyn FnOnce(io::Error) + Send>;
 #[derive(Default)]
 pub struct DeviceKeyBook {
     entries: HashMap<String, Entry>,
+    /// By device, the key that answered in place of its pinned one, and since
+    /// when.
+    changed: HashMap<String, (KeyPin, Instant)>,
     file: Option<(PathBuf, BookWriter)>,
     report_save_error: Option<SaveErrorReport>,
 }
@@ -224,7 +243,7 @@ impl DeviceKeyBook {
         let book = DeviceKeyBook {
             entries,
             file: Some((path, Box::new(write))),
-            report_save_error: None,
+            ..DeviceKeyBook::default()
         };
         (book, error)
     }
@@ -238,6 +257,36 @@ impl DeviceKeyBook {
 
     pub fn entry(&self, key: &str) -> Option<Entry> {
         self.entries.get(key).copied()
+    }
+
+    /// The verdict when `outcome` comes from another device than `key`'s, by
+    /// all that is known at `now`: its key is not the pinned one (C129). Once
+    /// any out-of-date record of the address has expired, the device's own
+    /// tell its new key from another's, and with none in view only the user can.
+    pub fn another_device(
+        &mut self,
+        key: &str,
+        outcome: &Outcome,
+        records: OwnRecords,
+        now: Instant,
+    ) -> Option<Verdict> {
+        let (Outcome::Verified(answer) | Outcome::IntermediateExpired(answer)) = outcome else {
+            return None;
+        };
+        if !matches!(self.entry(key), Some(Entry::Pin(pin)) if pin != answer.key) {
+            self.changed.remove(key);
+            return None;
+        }
+        let seen = (self.changed.entry(key.to_owned())).or_insert((answer.key, now));
+        if seen.0 != answer.key {
+            *seen = (answer.key, now);
+        }
+        match records {
+            _ if now.duration_since(seen.1) < STALE_RECORD => Some(Verdict::AnotherDevice),
+            OwnRecords::Here => None,
+            OwnRecords::Elsewhere => Some(Verdict::AnotherDevice),
+            OwnRecords::Unseen => Some(Verdict::Refused),
+        }
     }
 
     /// Applies `outcome` to `key`'s entry (C129) and saves a change.

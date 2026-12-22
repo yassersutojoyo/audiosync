@@ -207,13 +207,6 @@ pub fn speakers_join(streaming: bool, asleep: bool) -> bool {
     streaming && !asleep
 }
 
-/// Whether a receiver's changed records wait for the wake: asleep, nothing
-/// restarts; awake, a speaker the sender retries takes them at once (P142,
-/// S412).
-pub fn records_wait_for_wake(asleep: bool) -> bool {
-    asleep
-}
-
 /// Whether a speaker in the sender stays there: while streaming runs and it
 /// is on, listed or not, as the sender keeps trying to reach it or waits
 /// until it is announced again, and its row stays with it (P215). One the
@@ -463,13 +456,11 @@ mod tests {
     }
 
     #[test]
-    fn asleep_speakers_only_leave_and_new_records_wait_for_the_wake() {
+    fn asleep_speakers_only_leave() {
         // covers: S412
         assert!(speakers_join(true, false));
         assert!(!speakers_join(true, true));
         assert!(!speakers_join(false, false));
-        assert!(records_wait_for_wake(true));
-        assert!(!records_wait_for_wake(false));
     }
 
     #[test]

@@ -313,6 +313,7 @@ fn unreachable(error: &io::Error) -> bool {
         io::ErrorKind::ConnectionRefused
             | io::ErrorKind::ConnectionReset
             | io::ErrorKind::HostUnreachable
+            | io::ErrorKind::NetworkDown
             | io::ErrorKind::NetworkUnreachable
             | io::ErrorKind::AddrNotAvailable
     )
@@ -1314,6 +1315,16 @@ mod tests {
         assert!(unreachable(&io::Error::from(
             io::ErrorKind::AddrNotAvailable
         )));
+    }
+
+    // Nor can a send with this computer's network down, as after Wi-Fi is
+    // switched off, which the connect errors already count that way.
+    // covers: P141
+    #[test]
+    fn a_send_with_our_network_down_is_unreachable() {
+        let down = io::Error::from(io::ErrorKind::NetworkDown);
+        assert!(own_network(&down), "a connect error reads it so");
+        assert!(unreachable(&down));
     }
 
     /// A driver that panics on the events `bug` picks, as a bug in a

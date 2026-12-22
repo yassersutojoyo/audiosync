@@ -54,6 +54,18 @@ enum Source {
     Channel(mpsc::Receiver<ServiceEvent>),
 }
 
+/// An instance whose removal is held (C134).
+struct Leaving {
+    fullname: String,
+    /// Reported then even while its query has not gone out ([`HOLD_LIMIT`]).
+    limit: Instant,
+    /// When the removal is due: `None` until the fresh query goes out.
+    due: Option<Instant>,
+    /// It went, and did not only leave a [`MdnsBrowser::browse_again`]
+    /// unanswered.
+    went: bool,
+}
+
 /// Browses `_googlecast._tcp.local.` and hands over what it finds.
 pub struct MdnsBrowser {
     source: Source,
@@ -63,14 +75,20 @@ pub struct MdnsBrowser {
     /// per `id`, the first as in C116; only their removals are held, so
     /// made-up instances can't crowd out a real one's (C134).
     resolved: Vec<(String, DeviceId)>,
-    /// Removed instances, the [`HOLD_LIMIT`] of each and when its removal is
-    /// due: `None` until the fresh query for it goes out.
-    leaving: Vec<(String, Instant, Option<Instant>)>,
+    /// The latest record of another instance naming an `id` above, one per
+    /// `id`: it takes the place of the first one once that goes (C116).
+    others: Vec<(ServiceRecord, DeviceId)>,
+    leaving: Vec<Leaving>,
+    /// The device that is on ([`MdnsBrowser::keep_listed`]).
+    on: Option<DeviceId>,
     queried: Option<Instant>,
     /// A fresh query is wanted; it goes out once both receivers are drained,
     /// since a new browse drops the receiver it replaces with any event still
     /// queued there.
     query_due: bool,
+    /// The query due goes out from a new daemon, since the running one would
+    /// answer it from its cache.
+    ask_all: bool,
     nets: Nets,
 }
 
@@ -86,26 +104,20 @@ impl fmt::Debug for MdnsBrowser {
 impl MdnsBrowser {
     /// Starts the daemon and browses the network.
     pub fn new() -> Result<MdnsBrowser, DiscoveryError> {
-        let daemon = ServiceDaemon::new().map_err(DiscoveryError)?;
-        match daemon.browse(SERVICE_TYPE) {
-            Ok(receiver) => Ok(MdnsBrowser {
-                source: Source::Daemon {
-                    current: receiver,
-                    previous: None,
-                },
-                daemon: Some(daemon),
-                dead: false,
-                resolved: Vec::new(),
-                leaving: Vec::new(),
-                queried: None,
-                query_due: false,
-                nets: Nets::Live(None),
-            }),
-            Err(error) => {
-                let _ = daemon.shutdown();
-                Err(DiscoveryError(error))
-            }
-        }
+        let (daemon, source) = start()?;
+        Ok(MdnsBrowser {
+            source,
+            daemon: Some(daemon),
+            dead: false,
+            resolved: Vec::new(),
+            others: Vec::new(),
+            leaving: Vec::new(),
+            on: None,
+            queried: None,
+            query_due: false,
+            ask_all: false,
+            nets: Nets::Live(None),
+        })
     }
 
     /// A browser that reads `mdns-sd` events from a channel instead of the
@@ -116,9 +128,12 @@ impl MdnsBrowser {
             daemon: None,
             dead: false,
             resolved: Vec::new(),
+            others: Vec::new(),
             leaving: Vec::new(),
+            on: None,
             queried: None,
             query_due: false,
+            ask_all: false,
             nets: Nets::Live(None),
         }
     }
@@ -139,7 +154,7 @@ impl MdnsBrowser {
     /// and is reported once [`CONFIRM_WAIT`] passed without the instance
     /// resolving again (C134).
     pub fn poll_event_at(&mut self, now: Instant) -> Option<BrowseEvent> {
-        if let Some(over) = (self.leaving.iter()).position(|&(_, limit, _)| limit <= now) {
+        if let Some(over) = self.first_over(now, |held| Some(held.limit)) {
             return Some(self.report(over));
         }
         while let Some(event) = self.next_event() {
@@ -147,43 +162,95 @@ impl MdnsBrowser {
                 Some(BrowseEvent::Removed { fullname }) => self.leave(fullname, now),
                 Some(BrowseEvent::Resolved(record)) => {
                     self.leaving
-                        .retain(|(name, ..)| !name.eq_ignore_ascii_case(&record.fullname));
-                    if let Ok(device) = CastDevice::from_record(&record)
-                        && self.resolved.len() < MAX_DEVICES
-                        && !(self.resolved.iter()).any(|(name, id)| {
+                        .retain(|held| !held.fullname.eq_ignore_ascii_case(&record.fullname));
+                    self.forget_other(&record.fullname);
+                    if let Ok(device) = CastDevice::from_record(&record) {
+                        let known = (self.resolved.iter()).find(|(name, id)| {
                             *id == device.id || name.eq_ignore_ascii_case(&record.fullname)
-                        })
-                    {
-                        self.resolved.push((record.fullname.clone(), device.id));
+                        });
+                        match known {
+                            None if self.resolved.len() < MAX_DEVICES => {
+                                self.resolved.push((record.fullname.clone(), device.id));
+                            }
+                            Some((name, id))
+                                if *id == device.id
+                                    && !name.eq_ignore_ascii_case(&record.fullname) =>
+                            {
+                                self.others.retain(|(_, id)| *id != device.id);
+                                self.others.push((record.clone(), device.id));
+                            }
+                            _ => {}
+                        }
                     }
                     return Some(BrowseEvent::Resolved(record));
                 }
-                None => {}
+                // The daemon reports no rename; `report` tells one from a removal.
+                Some(BrowseEvent::Renamed { .. }) | None => {}
             }
         }
         if std::mem::take(&mut self.query_due) {
+            let asks_all = std::mem::take(&mut self.ask_all);
+            if asks_all {
+                self.expect_all(now);
+            }
             self.queried = Some(now);
-            for (_, _, at) in &mut self.leaving {
-                at.get_or_insert(now + CONFIRM_WAIT);
+            for held in &mut self.leaving {
+                held.due.get_or_insert(now + CONFIRM_WAIT);
             }
             // Browsing again sends a new query; the daemon hands the browse's
             // events to the new receiver from then on.
-            if let (Some(daemon), Source::Daemon { current, previous }) =
+            if asks_all
+                && self.daemon.is_some()
+                && let Ok((daemon, source)) = start()
+            {
+                self.source = source;
+                if let Some(old) = self.daemon.replace(daemon) {
+                    let _ = old.shutdown();
+                }
+            } else if let (Some(daemon), Source::Daemon { current, previous }) =
                 (&self.daemon, &mut self.source)
                 && let Ok(receiver) = daemon.browse(SERVICE_TYPE)
             {
                 *previous = Some(std::mem::replace(current, receiver));
             }
         }
-        let due = (self.leaving.iter()).position(|(.., at)| at.is_some_and(|at| at <= now))?;
+        let due = self.first_over(now, |held| held.due)?;
         Some(self.report(due))
     }
 
+    /// The first held removal whose time, `at`, has come. One that only left
+    /// a fresh browse unanswered waits while it is on (S352).
+    fn first_over(&self, now: Instant, at: impl Fn(&Leaving) -> Option<Instant>) -> Option<usize> {
+        self.leaving.iter().position(|held| {
+            let on = (self.resolved.iter()).any(|(name, id)| {
+                self.on == Some(*id) && name.eq_ignore_ascii_case(&held.fullname)
+            });
+            at(held).is_some_and(|at| at <= now) && (held.went || !on)
+        })
+    }
+
     fn report(&mut self, index: usize) -> BrowseEvent {
-        let (fullname, ..) = self.leaving.remove(index);
+        let Leaving { fullname, .. } = self.leaving.remove(index);
+        for (name, id) in &mut self.resolved {
+            if name.eq_ignore_ascii_case(&fullname)
+                && let Some(other) = self.others.iter().position(|(_, other)| other == id)
+            {
+                let (record, _) = self.others.remove(other);
+                name.clone_from(&record.fullname);
+                return BrowseEvent::Renamed {
+                    from: fullname,
+                    record,
+                };
+            }
+        }
         self.resolved
             .retain(|(name, _)| !name.eq_ignore_ascii_case(&fullname));
         BrowseEvent::Removed { fullname }
+    }
+
+    fn forget_other(&mut self, fullname: &str) {
+        self.others
+            .retain(|(other, _)| !other.fullname.eq_ignore_ascii_case(fullname));
     }
 
     fn next_event(&mut self) -> Option<ServiceEvent> {
@@ -220,30 +287,85 @@ impl MdnsBrowser {
     /// One for an instance not resolved, or already held, is dropped. Within
     /// [`QUERY_GAP`] of a query the daemon's repeats of it cover the wait.
     fn leave(&mut self, fullname: String, now: Instant) {
-        if !self.is_resolved(&fullname)
-            || (self.leaving.iter()).any(|(name, ..)| name.eq_ignore_ascii_case(&fullname))
-        {
+        self.forget_other(&fullname);
+        let held =
+            (self.leaving.iter_mut()).find(|held| held.fullname.eq_ignore_ascii_case(&fullname));
+        if let Some(held) = held {
+            held.went = true;
+            return;
+        }
+        if !self.is_resolved(&fullname) {
             return;
         }
         let queried = self.queried.is_some_and(|at| now < at + QUERY_GAP);
-        let due = queried.then_some(now + CONFIRM_WAIT);
-        self.leaving.push((fullname, now + HOLD_LIMIT, due));
+        self.leaving.push(Leaving {
+            fullname,
+            limit: now + HOLD_LIMIT,
+            due: queried.then_some(now + CONFIRM_WAIT),
+            went: true,
+        });
         self.query_due |= !queried;
+    }
+
+    /// Every device found so far has to answer the query about to go out.
+    fn expect_all(&mut self, now: Instant) {
+        // One that is still there answers it too.
+        self.others.clear();
+        for held in &mut self.leaving {
+            held.due = None;
+        }
+        for (name, _) in &self.resolved {
+            if !(self.leaving.iter()).any(|held| held.fullname.eq_ignore_ascii_case(name)) {
+                self.leaving.push(Leaving {
+                    fullname: name.clone(),
+                    limit: now + HOLD_LIMIT,
+                    due: None,
+                    went: false,
+                });
+            }
+        }
     }
 
     fn is_resolved(&self, fullname: &str) -> bool {
         (self.resolved.iter()).any(|(name, _)| name.eq_ignore_ascii_case(fullname))
     }
 
-    /// Browses afresh at the next poll, once what the running browse holds
-    /// is taken in; the devices found so far stay known (S352).
+    /// Asks the network for every device again at the next poll, once what
+    /// the running browse holds is taken in; one that doesn't answer within
+    /// [`CONFIRM_WAIT`] is reported gone (C134, S352).
     pub fn browse_again(&mut self) {
         self.query_due = true;
+        self.ask_all = true;
+    }
+
+    /// The device that is on: one that doesn't answer
+    /// [`MdnsBrowser::browse_again`] is not reported gone until it is off
+    /// (S352).
+    pub fn keep_listed(&mut self, on: Option<DeviceId>) {
+        self.on = on;
     }
 
     /// The event source is gone; nothing will ever arrive again.
     pub fn is_dead(&self) -> bool {
         self.dead
+    }
+}
+
+/// A daemon that browses the network.
+fn start() -> Result<(ServiceDaemon, Source), DiscoveryError> {
+    let daemon = ServiceDaemon::new().map_err(DiscoveryError)?;
+    match daemon.browse(SERVICE_TYPE) {
+        Ok(current) => Ok((
+            daemon,
+            Source::Daemon {
+                current,
+                previous: None,
+            },
+        )),
+        Err(error) => {
+            let _ = daemon.shutdown();
+            Err(DiscoveryError(error))
+        }
     }
 }
 

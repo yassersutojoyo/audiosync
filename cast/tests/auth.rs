@@ -4,10 +4,12 @@
 
 mod common;
 
-use std::sync::atomic::AtomicBool;
+use std::net::SocketAddr;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use audiosync_cast::audio::{StreamFormat, audio_ring};
 use audiosync_cast::auth::{
     self, AuthChallenge, AuthError, AuthResponse, CAST_ROOT_CA, DeviceAuthMessage, EUREKA_ROOT_CA,
     Failure, HASH_SHA1, HASH_SHA256, KeyPin, Outcome, SIGNATURE_RSASSA_PKCS1V15,
@@ -15,11 +17,15 @@ use audiosync_cast::auth::{
 };
 use audiosync_cast::client::{CastClient, DeviceAuth, FingerprintBook, FingerprintChange};
 use audiosync_cast::device_keys::{DeviceKeyBook, Entry, Verdict, decide};
-use audiosync_cast::discovery::DeviceId;
+use audiosync_cast::discovery::{BrowseEvent, DeviceId, DeviceKey, DeviceList, ServiceRecord};
+use audiosync_cast::error::ConnectError;
+use audiosync_cast::group::GroupRecords;
 use audiosync_cast::ids::RequestIds;
+use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{
     CastMessage, NS_DEVICE_AUTH, PLATFORM, PayloadType, ProtocolVersion, SENDER,
 };
+use audiosync_cast::session::{CastSession, SessionConfig};
 use common::{Behavior, FakeDevice, OnAuth};
 use prost::Message;
 use rcgen::{
@@ -765,6 +771,85 @@ fn a_genuine_device_is_verified_and_pinned_over_the_wire() {
 
 /// A chain whose one intermediate passed its not-after a day before [`NOW`],
 /// everything else valid.
+// Kitchen is gone and Den answers at its last address, before Den's own
+// records say so.
+// covers: C18, C119, C129
+#[test]
+fn another_device_at_a_speakers_old_address_is_let_go_after_the_challenge() {
+    const KITCHEN: &str = "3f2a8c41d27e4b8f9a06c1d5e7f80b12";
+    let den = FakeDevice::start(Behavior {
+        on_auth: OnAuth::Answer(genuine_answer),
+        ..Behavior::default()
+    });
+    let kitchen = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
+    let announced = |address: SocketAddr| {
+        BrowseEvent::Resolved(ServiceRecord {
+            fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+            port: address.port(),
+            txt: vec![format!("id={KITCHEN}").into_bytes()],
+            addresses: vec![address.ip()],
+        })
+    };
+    let mut list = DeviceList::new();
+    list.add_manual(den.address);
+    list.apply(announced(den.address));
+    list.apply(announced(SocketAddr::from(([192, 0, 2, 21], 8009))));
+    list.set_in_session(kitchen, true);
+    list.apply(BrowseEvent::Removed {
+        fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+    });
+    let records = GroupRecords::new(Vec::new());
+    list.follow(kitchen, &records);
+    assert_eq!(records.get().group, [den.address]);
+
+    let book = Arc::new(Mutex::new(DeviceKeyBook::new()));
+    let own = Verified {
+        key: KeyPin([3; 32]),
+        sha1: false,
+        nonce_echoed: true,
+        audio_only: false,
+        crl: None,
+    };
+    (book.lock().expect("book")).judge(KITCHEN, &Outcome::Verified(own), false);
+    let (_writer, reader) = audio_ring(48_000);
+    let config = SessionConfig {
+        addresses: vec![den.address],
+        format: StreamFormat::wav(48_000).expect("rate"),
+        metadata: Metadata::default(),
+        artwork: None,
+        group: None,
+        records: Some(records),
+        fingerprints: None,
+        auth: Some(
+            DeviceAuth::new(KITCHEN.to_owned(), false, Arc::clone(&book))
+                .with_roots(vec![wire_chain().root.clone()]),
+        ),
+    };
+    let selected = Arc::new(AtomicBool::new(true));
+    let deselect = Arc::clone(&selected);
+    let mut failures = Vec::new();
+    let started = CastSession::start(config, reader, selected, |error, _| {
+        let told = matches!(error, ConnectError::AnotherDevice(_));
+        failures.push((error.to_string(), told));
+        deselect.store(false, Ordering::SeqCst);
+    });
+    assert!(started.is_err(), "Kitchen's music plays in Den");
+    let line = format!(
+        "cast auth {KITCHEN}: another device answers at {}",
+        den.address
+    );
+    assert_eq!(failures, [(line, true)]);
+    assert!(
+        (den.received().iter()).all(|(_, namespace, _)| namespace == NS_DEVICE_AUTH),
+        "nothing but the challenge"
+    );
+    assert_eq!(
+        book.lock().expect("book").entry(KITCHEN),
+        Some(Entry::Pin(KeyPin([3; 32])))
+    );
+    den.join();
+}
+
 fn lapsed_chain() -> Chain {
     let mut lapsed = ca("Test Intermediate", None);
     lapsed.not_after = rcgen::date_time_ymd(2030, 1, 1);

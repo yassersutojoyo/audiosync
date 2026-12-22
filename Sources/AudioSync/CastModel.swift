@@ -856,10 +856,11 @@ struct CastModel {
         return sender == id ? [id] : [id, sender]
     }
 
-    /// The sender's `manual:` IDs behind the listed `id`, for Remove to take back.
+    /// The sender's IDs of the listed `id`, for Remove to take back: its own, whose
+    /// typed addresses the sender forgets, and the `manual:` ones behind it.
     func manualSenderIDs(of id: String) -> [String] {
         if id.hasPrefix(Self.manualPrefix) { return [id] }
-        return listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
+        return [id] + listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
     }
 
     /// The user's Remove on a device added by address. One no browse found
@@ -1052,7 +1053,7 @@ struct CastModel {
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
             enabled = nil
-            return .turnedOff(id, problem: .notResponding)
+            return .turnedOff(id, problem: error == .notGenuine ? .notGenuine : .notResponding)
         case .volume(_, let volume, let answersMute):
             attempt?.reportedMute = nil
             return volumeReported(id, volume, answersMute: answersMute)
@@ -1616,7 +1617,8 @@ struct CastMemoryStore {
 
 /// A Google Cast device the user adds by address when multicast DNS is
 /// blocked (C18): an IPv4 address or a host name, and a port, 8009 when
-/// none is typed. A host name is looked up when the device is added.
+/// none is typed. A host name is looked up when the device is added, and
+/// again by the sender at every new connection.
 struct CastManualAddress: Hashable {
     static let defaultPort: UInt16 = 8009
 

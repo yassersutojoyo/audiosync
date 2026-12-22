@@ -17,7 +17,7 @@ use audiosync_cast::discovery::{
     Announcements, BrowseEvent, CastDevice, DEVICE_PORT, DeviceId, DeviceKey, DeviceKind,
     DeviceList, ListEvent, MAX_DEVICES, SERVICE_TYPE, ServiceRecord, Skipped, Txt,
 };
-use audiosync_cast::group::{MemberList, MultizoneMessage};
+use audiosync_cast::group::{GroupRecords, MemberList, MultizoneMessage};
 use audiosync_cast::media::{IdleReason, MediaStatus};
 use audiosync_cast::status::ReceiverStatus;
 use common::{Behavior, FakeDevice};
@@ -301,6 +301,12 @@ fn one_id_on_several_interfaces_is_one_device_with_ipv4_first() {
         ],
         "the address that worked stays first"
     );
+    list.remember_address(key, SocketAddr::new(v4(19), 8009));
+    assert_eq!(
+        list.get(key).expect("listed").addresses[0],
+        SocketAddr::new(v4(20), 8009),
+        "one its records no longer name is not tried again"
+    );
     list.remember_address(key, SocketAddr::new(v4(21), 8009));
 
     // A link-local IPv6 address has no scope here, so it is never offered.
@@ -445,6 +451,143 @@ fn instances_sharing_one_id_leave_room_to_hold_a_real_speakers_goodbye() {
         browser.poll_event_at(start + CONFIRM_WAIT),
         Some(BrowseEvent::Removed { fullname })
     );
+}
+
+// A speaker that took another instance name, as after a name conflict, says
+// goodbye under the old one only once both were announced.
+// covers: C16, C116, C134
+#[test]
+fn a_device_under_a_new_instance_name_stays_when_the_old_name_goes() {
+    for in_session in [false, true] {
+        let (send, receive) = mpsc::channel();
+        let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+        let mut list = DeviceList::new();
+        let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+        let mut follow = |list: &mut DeviceList, at: Instant| {
+            while let Some(event) = browser.poll_event_at(at) {
+                list.apply(event);
+            }
+        };
+        let start = Instant::now();
+        let new_name = "Chromecast-3f2a (2)";
+        for name in ["Chromecast-3f2a", new_name] {
+            send.send(resolved(name, 8009, &[v4(10)], &[("id", ID)]))
+                .expect("send");
+        }
+        follow(&mut list, start);
+        list.set_in_session(key, in_session);
+        let goodbye = |name: &str| {
+            ServiceEvent::ServiceRemoved(SERVICE_TYPE.to_owned(), format!("{name}.{SERVICE_TYPE}"))
+        };
+        send.send(goodbye("Chromecast-3f2a")).expect("send");
+        follow(&mut list, start);
+        let due = start + CONFIRM_WAIT;
+        follow(&mut list, due);
+        let entry = list.get(key).expect("still listed");
+        assert!(entry.online);
+        assert_eq!(
+            entry.device.as_ref().map(|device| device.instance.clone()),
+            Some(format!("{new_name}.{SERVICE_TYPE}"))
+        );
+
+        list.set_in_session(key, false);
+        send.send(goodbye(new_name)).expect("send");
+        follow(&mut list, due);
+        follow(&mut list, due + CONFIRM_WAIT);
+        assert!(list.entries().is_empty(), "gone under its new name too");
+    }
+}
+
+// Its old name is gone before the new one is announced, while it plays.
+// covers: C16, C17, C116
+#[test]
+fn a_playing_device_back_under_a_new_instance_name_is_online_again() {
+    let mut list = DeviceList::new();
+    let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+    let named = |name: &str| record(name, 8009, &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"]);
+    let old = "A._googlecast._tcp.local.";
+    let new = "A (2)._googlecast._tcp.local.";
+    list.apply(BrowseEvent::Resolved(named(old)));
+    list.set_in_session(key, true);
+    list.apply(BrowseEvent::Removed {
+        fullname: old.to_owned(),
+    });
+    assert_eq!(
+        list.apply(BrowseEvent::Resolved(named(new))),
+        ListEvent::Updated(key)
+    );
+    assert!(list.get(key).expect("listed").online);
+    list.set_in_session(key, false);
+    assert!(list.get(key).is_some(), "it stays when the session ends");
+}
+
+// Refresh Devices asks for every device again: one that went without a
+// goodbye never answers, one that did not go does.
+// covers: C134
+#[test]
+fn a_device_that_does_not_answer_a_fresh_browse_is_reported_gone_after_ten_seconds() {
+    let (send, receive) = mpsc::channel();
+    let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+    let den = "4f2a8c41d27e4b8f9a06c1d5e7f80b12";
+    let start = Instant::now();
+    let kitchen = resolved("Kitchen", 8009, &[v4(10)], &[("id", ID)]);
+    send.send(kitchen).expect("send");
+    let den = || resolved("Den", 8009, &[v4(11)], &[("id", den)]);
+    send.send(den()).expect("send");
+    while browser.poll_event_at(start).is_some() {}
+
+    browser.browse_again();
+    assert_eq!(browser.poll_event_at(start), None);
+    send.send(den()).expect("send");
+    let almost = start + CONFIRM_WAIT - Duration::from_millis(1);
+    assert!(matches!(
+        browser.poll_event_at(almost),
+        Some(BrowseEvent::Resolved(_))
+    ));
+    assert_eq!(browser.poll_event_at(almost), None, "ten seconds to answer");
+    let due = start + CONFIRM_WAIT;
+    assert_eq!(
+        browser.poll_event_at(due),
+        Some(BrowseEvent::Removed {
+            fullname: format!("Kitchen.{SERVICE_TYPE}")
+        })
+    );
+    assert_eq!(browser.poll_event_at(due), None);
+}
+
+// It is on, though nothing plays on it: it leaves once it is off. Its own
+// goodbye still counts at once.
+// covers: C134
+#[test]
+fn a_device_that_is_on_stays_after_a_fresh_browse_it_does_not_answer() {
+    let id = DeviceId::parse(ID).expect("id");
+    let fullname = format!("Kitchen.{SERVICE_TYPE}");
+    let gone = Some(BrowseEvent::Removed {
+        fullname: fullname.clone(),
+    });
+    let start = Instant::now();
+    let refreshed = || {
+        let (send, receive) = mpsc::channel();
+        let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+        let kitchen = resolved("Kitchen", 8009, &[v4(10)], &[("id", ID)]);
+        send.send(kitchen).expect("send");
+        while browser.poll_event_at(start).is_some() {}
+        browser.keep_listed(Some(id));
+        browser.browse_again();
+        assert_eq!(browser.poll_event_at(start), None);
+        (send, browser)
+    };
+    let later = start + Duration::from_secs(60);
+    let (_send, mut browser) = refreshed();
+    assert_eq!(browser.poll_event_at(later), None, "it is on");
+    browser.keep_listed(None);
+    assert_eq!(browser.poll_event_at(later), gone);
+
+    let (send, mut browser) = refreshed();
+    let goodbye = ServiceEvent::ServiceRemoved(SERVICE_TYPE.to_owned(), fullname);
+    send.send(goodbye).expect("send");
+    assert_eq!(browser.poll_event_at(start), None);
+    assert_eq!(browser.poll_event_at(start + CONFIRM_WAIT), gone);
 }
 
 // covers: C134
@@ -766,6 +909,46 @@ fn poll_until_changed(reach: &mut Reachability, list: &mut DeviceList) -> Vec<Li
 static STALE_PROBES: AtomicUsize = AtomicUsize::new(0);
 static STALE_ANSWER: AtomicBool = AtomicBool::new(true);
 
+// covers: C18
+#[test]
+fn a_typed_host_name_is_looked_up_again_by_every_check() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let mut list = DeviceList::new();
+    list.add_manual(at(10));
+    list.set_host_name(at(10), "speaker.local", |_, port| {
+        Ok(SocketAddr::new(v4(11), port))
+    });
+    let mut reach = Reachability::new(|address| address == SocketAddr::new(v4(11), 8009));
+    let typed = DeviceKey::Manual(at(10));
+    assert_eq!(
+        poll_until_changed(&mut reach, &mut list),
+        [ListEvent::Updated(typed)]
+    );
+    let entry = list.get(typed).expect("keeps its key");
+    assert!(entry.online);
+    assert_eq!(entry.addresses, [at(11)]);
+
+    let named = |last: u8, name: &str| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses: vec![v4(last)],
+            ..record(
+                &format!("{name}._googlecast._tcp.local."),
+                8009,
+                &[format!("id=0000000000000000000000000000000{name}").as_bytes()],
+            )
+        })
+    };
+    assert!(
+        matches!(list.apply(named(10, "b")), ListEvent::Added(_)),
+        "another device has its old address"
+    );
+    assert!(matches!(
+        list.apply(named(11, "a")),
+        ListEvent::Identified { from, .. } if from == at(10)
+    ));
+    assert_eq!(list.entries().len(), 2);
+}
+
 // covers: C17, C18
 // A check that started before a session opened and ended says nothing
 // about the device now; it is dropped, and a fresh one runs at once.
@@ -1070,30 +1253,214 @@ fn a_record_from_another_instance_never_moves_a_listed_device() {
     );
 }
 
-// covers: C116
+// covers: C18, C116
 #[test]
-fn a_record_naming_a_manual_address_adds_none_of_its_other_addresses() {
+fn a_device_added_by_address_is_where_its_records_say_then_where_it_worked_then_where_typed() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let moved = |addresses: Vec<IpAddr>| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses,
+            ..record(
+                "A._googlecast._tcp.local.",
+                8009,
+                &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+            )
+        })
+    };
+    let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+    let mut list = DeviceList::new();
+    list.add_manual(at(10));
+    list.apply(moved(vec![v4(9), v4(10)]));
+    assert_eq!(list.entries()[0].addresses, [at(10)], "it has not moved");
+    list.apply(moved(vec![v4(11), v4(13)]));
+    assert_eq!(list.entries()[0].addresses, [at(11), at(13), at(10)]);
+    list.remember_address(key, at(11));
+    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
+    list.apply(moved(vec![v4(12)]));
+    list.remember_address(key, at(11));
+    assert_eq!(list.entries()[0].addresses, [at(12), at(11), at(10)]);
+
+    assert_eq!(
+        list.add_manual(at(10)),
+        ListEvent::Updated(key),
+        "the typed address still names it"
+    );
+    assert_eq!(list.entries().len(), 1);
+
+    list.set_in_session(key, true);
+    list.apply(BrowseEvent::Removed {
+        fullname: "A._googlecast._tcp.local.".to_owned(),
+    });
+    assert_eq!(list.entries()[0].addresses, [at(11), at(10)]);
+}
+
+// Both typed addresses are old by the time the speaker moves once more.
+// covers: C16, C18
+#[test]
+fn a_device_typed_at_two_addresses_stays_one_row_when_it_moves_again() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let moved = |last: u8| {
+        BrowseEvent::Resolved(ServiceRecord {
+            addresses: vec![v4(last)],
+            ..record(
+                "A._googlecast._tcp.local.",
+                8009,
+                &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+            )
+        })
+    };
+    let mut list = DeviceList::new();
+    list.add_manual(at(10));
+    list.apply(moved(10));
+    list.add_manual(at(11));
+    for last in [11, 12] {
+        list.apply(moved(last));
+        list.add_manual(at(10));
+        list.add_manual(at(11));
+        assert_eq!(list.entries().len(), 1, "at {last}");
+        assert_eq!(list.entries()[0].addresses[0], at(last));
+    }
+    list.remove_manual(at(10));
+    list.remove_manual(at(11));
+    assert_eq!(list.entries()[0].addresses, [at(12)]);
+}
+
+// The user takes back the address of a speaker that has moved to another
+// one since: from then on its own records say where it is.
+// covers: C15, C18, C116
+#[test]
+fn a_device_whose_typed_address_was_taken_back_follows_its_records() {
     let mut list = DeviceList::new();
     let typed = SocketAddr::new(v4(10), 8009);
     list.add_manual(typed);
-    let posing = ServiceRecord {
-        addresses: vec![v4(10), v4(66)],
-        ..record(
-            "A._googlecast._tcp.local.",
-            8009,
-            &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
-        )
-    };
-    list.apply(BrowseEvent::Resolved(posing.clone()));
-    assert_eq!(list.entries().len(), 1);
-    assert_eq!(list.entries()[0].addresses, [typed]);
+    let found = record(
+        "A._googlecast._tcp.local.",
+        8009,
+        &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+    );
+    list.apply(BrowseEvent::Resolved(found.clone()));
     let moved = ServiceRecord {
-        addresses: vec![v4(66)],
-        ..posing
+        addresses: vec![v4(11)],
+        ..found
     };
+    list.apply(BrowseEvent::Resolved(moved.clone()));
+
+    list.remove_manual(typed);
     list.apply(BrowseEvent::Resolved(moved));
     assert_eq!(list.entries().len(), 1);
-    assert_eq!(list.entries()[0].addresses, [typed], "nor a later record");
+    assert_eq!(list.entries()[0].addresses, [SocketAddr::new(v4(11), 8009)]);
+}
+
+// A listed speaker got a new address and the user adds that one before its
+// records say so: once they do, it is one row again.
+// covers: C16, C18, C116
+#[test]
+fn a_listed_device_added_again_at_its_new_address_stays_one_row() {
+    let mut list = DeviceList::new();
+    let found = record(
+        "A._googlecast._tcp.local.",
+        8009,
+        &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+    );
+    list.apply(BrowseEvent::Resolved(found.clone()));
+    let new_address = SocketAddr::new(v4(11), 8009);
+    list.add_manual(new_address);
+
+    let moved = ServiceRecord {
+        addresses: vec![v4(11)],
+        ..found
+    };
+    list.apply(BrowseEvent::Resolved(moved));
+    let keys: Vec<DeviceKey> = list.entries().iter().map(|entry| entry.key).collect();
+    let id = DeviceId::parse(ID).expect("id");
+    assert_eq!(keys, [DeviceKey::Id(id)]);
+    assert_eq!(list.entries()[0].addresses, [new_address]);
+}
+
+const DEN: &str = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+
+/// The records of the speaker `name`, device `id`, at the address ending
+/// in `last`.
+fn announced(name: &str, id: &str, last: u8) -> BrowseEvent {
+    BrowseEvent::Resolved(ServiceRecord {
+        addresses: vec![v4(last)],
+        ..record(
+            &format!("{name}._googlecast._tcp.local."),
+            8009,
+            &[format!("id={id}").as_bytes()],
+        )
+    })
+}
+
+// The router hands out new addresses: Kitchen goes from .20 to .21 and Den
+// gets .20. Kitchen loses power, and its music never plays in Den.
+// covers: C18, C111
+#[test]
+fn a_speaker_is_never_tried_where_another_ones_records_say_it_is() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let kitchen = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+    let den = DeviceKey::Id(DeviceId::parse(DEN).expect("id"));
+    for typed in [true, false] {
+        let mut list = DeviceList::new();
+        if typed {
+            list.add_manual(at(20));
+        }
+        list.apply(announced("Kitchen", ID, 20));
+        let records = GroupRecords::new(vec![at(20)]);
+        list.set_in_session(kitchen, true);
+        records.set_reached(at(20));
+        let tried = |list: &mut DeviceList| {
+            list.follow(kitchen, &records);
+            records.get().group
+        };
+        assert_eq!(tried(&mut list), [at(20)]);
+
+        list.apply(announced("Den", DEN, 20));
+        assert_eq!(tried(&mut list), [], "typed: {typed}, before its own news");
+        list.apply(announced("Kitchen", ID, 21));
+        assert_eq!(tried(&mut list), [at(21)], "typed: {typed}");
+        list.apply(BrowseEvent::Removed {
+            fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+        });
+        assert_eq!(tried(&mut list), [at(21)], "typed: {typed}, no power");
+        assert_eq!(list.get(den).expect("listed").addresses, [at(20)]);
+    }
+}
+
+// Kitchen, typed at .20, is off and out of the browse when Den gets .20.
+// covers: C16, C18
+#[test]
+fn a_typed_address_stays_its_speakers_when_another_one_gets_it() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let typed = DeviceKey::Manual(at(20));
+    let den = DeviceKey::Id(DeviceId::parse(DEN).expect("id"));
+    let mut list = DeviceList::new();
+    list.add_manual(at(20));
+    list.apply(announced("Kitchen", ID, 20));
+    list.apply(BrowseEvent::Removed {
+        fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+    });
+    assert_eq!(list.add_manual(at(20)), ListEvent::Added(typed));
+    assert_eq!(list.get(typed).expect("listed").addresses, [at(20)]);
+
+    for _ in 0..2 {
+        let change = list.apply(announced("Den", DEN, 20));
+        assert!(
+            matches!(change, ListEvent::Added(key) | ListEvent::Updated(key) if key == den),
+            "{change:?}"
+        );
+        assert_eq!(list.add_manual(at(20)), ListEvent::Updated(typed));
+        assert_eq!(list.get(typed).expect("listed").addresses, []);
+    }
+    list.apply(announced("Den", DEN, 22));
+    assert_eq!(list.get(typed).expect("listed").addresses, [at(20)]);
+
+    let id = DeviceId::parse(ID).expect("id");
+    assert_eq!(
+        list.apply(announced("Kitchen", ID, 21)),
+        ListEvent::Identified { from: at(20), id }
+    );
+    assert_eq!(list.entries().len(), 2);
 }
 
 // covers: C136
