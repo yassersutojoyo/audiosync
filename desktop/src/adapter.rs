@@ -20323,6 +20323,23 @@ mod tests {
         assert_eq!(rows, [60.0; 3], "the headphones, Kitchen and Late");
     }
 
+    // covers: S384, S515
+    #[test]
+    fn a_usb_speaker_left_off_at_60_isnt_new_in_another_port() {
+        // Met in an earlier run, with nothing else set.
+        let mut adapter = system_master_adapter(Settings {
+            met_speakers: Some(BTreeSet::from([key(DAC_PORT_1)])),
+            ..Settings::default()
+        });
+        // Under full, so that a new speaker's row is above 60.
+        adapter.audio.set_output_level(SPEAKERS, 0.2);
+        plug_dac(&mut adapter, DAC_PORT_1);
+        unplug(&mut adapter, DAC_PORT_1);
+        plug_dac(&mut adapter, DAC_PORT_2);
+        turn_on(&mut adapter, DAC_PORT_2);
+        assert_eq!(speaker_of(&adapter, &key(DAC_PORT_2)).volume, 60.0);
+    }
+
     // covers: S515
     #[test]
     fn after_a_damaged_settings_file_an_unknown_speaker_starts_at_60() {

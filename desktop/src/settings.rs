@@ -1943,7 +1943,14 @@ impl SettingsFile {
         self.keep_aside.set(read.is_err());
         match read {
             Ok(read) => read,
-            Err(reason) => (Settings::default(), Loaded::Ignored(reason)),
+            Err(reason) => {
+                // Not a fresh install: the file may have named speakers (spec S515).
+                let settings = Settings {
+                    met_speakers: None,
+                    ..Settings::default()
+                };
+                (settings, Loaded::Ignored(reason))
+            }
         }
     }
 

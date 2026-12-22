@@ -17416,6 +17416,10 @@ do {
               "moved output: a new uid takes nothing with two of its name and transport gone or appearing, when it "
                 + "was listed before, from another transport, from a gone one with nothing set, or with settings "
                 + "of its own")
+        let metOnly = SpeakerIDMigration.movedOutputs(appeared: [dac("portB")], seen: seen, listed: listed,
+                                                      saved: empty, met: ["lc:portA"])
+        // covers: S515
+        check(metOnly == ["portB": "portA"], "moved output: one left off at 60 with nothing else set isn't new in another port")
     }
 
     // covers: S339
