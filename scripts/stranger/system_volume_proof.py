@@ -104,6 +104,16 @@ now = time.perf_counter
 MUTED_AT_MOST = 2.4
 
 
+def dumped(text):
+    """pw-dump's objects. It prints one more list when the graph changes while it reads, and the last word on an ID counts."""
+    found, decoder = {}, json.JSONDecoder()
+    while text := text.lstrip():
+        objects, end = decoder.raw_decode(text)
+        found.update((o["id"], o) for o in objects)
+        text = text[end:]
+    return found.values()
+
+
 def until(seconds, step):
     """Whether `step` came to hold within so many seconds."""
     end = now() + seconds
@@ -752,7 +762,7 @@ class Linux(Host):
 
     def nodes(self):
         """Each node's ID and info, by its name."""
-        dump = json.loads(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
+        dump = dumped(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
         found = ((o["id"], o.get("info") or {}) for o in dump)
         return {info.get("props", {}).get("node.name"): (id_, info) for id_, info in found}
 
