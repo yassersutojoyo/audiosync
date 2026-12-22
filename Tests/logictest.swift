@@ -21885,6 +21885,18 @@ do {
             && callWatching.contains("listen: { callInputListeners.add($0, $1, $2) }")
             && callWatching.components(separatedBy: "self.pollCalls()").count == 4,
           "calls: the capture polls at once when a running-input flag or the list of audio processes changes")
+    // A capture that restarts as the output's rate changes in a call had the caller until the next poll.
+    let callTapStart = callCapture.components(separatedBy: "private func startSystem() throws {").last?
+        .components(separatedBy: "private func startApps(").first ?? ""
+    let callTapOpened = callCapture.components(separatedBy: "private func tapOpened(").last?
+        .components(separatedBy: "private func settleCancelled() {").first ?? ""
+    // covers: S485
+    check(callTapStart.contains("leftOut: AudioProcesses.listeningApps()")
+            && callTapStart.contains("openTap(Self.describe(excluded, excluding: true))"),
+          "calls: a tap that starts during a call leaves it out from its first frame")
+    // covers: S485
+    check(callTapOpened.contains("if callWatch != nil { pollCalls() }"),
+          "calls: a call that began while the tap was being made leaves as soon as it is read")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []

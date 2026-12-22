@@ -158,6 +158,10 @@ const START_ROUTING_INTERVAL: Duration = Duration::from_millis(250);
 
 const START_ROUTING_WINDOW: Duration = Duration::from_secs(2);
 
+/// Seconds after which an app that listens to a microphone and never played
+/// is a recorder to the capture, not a call about to sound (S480).
+pub(super) const LISTENS_ONLY_AFTER: f64 = 60.0;
+
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
 const MIX_FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
@@ -317,7 +321,7 @@ pub trait CaptureHandle {
         self.format_changed();
     }
 
-    /// Whether no endpoint loopback is heard any more since `route(None)`;
+    /// Whether no endpoint loopback of an earlier route is heard any more;
     /// true for any other capture.
     fn left_route(&self) -> bool {
         true
@@ -986,8 +990,8 @@ struct RoutingState {
     /// How the whole system is captured besides process loopback (S480);
     /// `None` while process loopback alone is heard.
     route: Option<SystemRoute>,
-    /// The endpoint the capture is leaving for a local output there, which
-    /// starts once it has left.
+    /// The endpoint the capture is leaving, for a local output there or, in
+    /// a call, for another endpoint: a copy starts there once it has left.
     leaving: Option<String>,
     /// The endpoints apps played on, with their processes, when process
     /// loopback was last kept for them, for the log.
@@ -1176,6 +1180,13 @@ pub struct Controller<D: Driver> {
     calls_refused: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
+    /// Whether a call left out was sent to an output, and the default as first
+    /// read after its return, beside which it stays there (S486, S487).
+    calls_sent: bool,
+    calls_default: Option<String>,
+    /// When each app left out was first found listening, by executable, on
+    /// the clock `calls_clock` starts; infinite once it played (S480).
+    listened_since: BTreeMap<String, f64>,
     /// The endpoints as listed for a running call, until the outputs change
     /// (S509).
     call_outputs: Option<Vec<Candidate>>,
@@ -1443,6 +1454,9 @@ impl<D: Driver> Controller<D> {
             calls_stayed: Vec::new(),
             calls_refused: Vec::new(),
             calls_released: Vec::new(),
+            calls_sent: false,
+            calls_default: None,
+            listened_since: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
             app_said: Vec::new(),
@@ -2114,6 +2128,18 @@ impl<D: Driver> Controller<D> {
             },
             now,
         );
+        let returned = self.default_switch.record().is_none();
+        let default = match self.default_output.as_mut() {
+            Some((endpoints, _)) if returned && self.calls_sent => {
+                endpoints.default_id(Role::Console).ok().flatten()
+            }
+            _ => None,
+        };
+        if !returned || self.calls_default.is_none() {
+            self.calls_default.clone_from(&default);
+        }
+        // As without AudioSync, a call then follows the default.
+        let picked_another = default.is_some() && default != self.calls_default;
         // A pin the rule no longer holds (an earlier run's, or one whose app
         // quit before it rejoined) is put back once the app runs.
         let leftover: Vec<String> = self
@@ -2124,7 +2150,9 @@ impl<D: Driver> Controller<D> {
                     .calls
                     .iter()
                     .map(|app| app.exe.clone())
-                    .filter(|exe| !self.call_listeners.left_out().any(|out| out == exe))
+                    .filter(|exe| {
+                        picked_another || !self.call_listeners.left_out().any(|out| out == exe)
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -2198,11 +2226,16 @@ impl<D: Driver> Controller<D> {
                     ));
                 }
             }
+        } else if picked_another {
+            for exe in self.call_listeners.left_out() {
+                self.driver.target_streams(&pids(exe), None);
+            }
         }
         // Listed again once a device change woke the poll, so a call follows
         // its output out of the active list (S509, S511).
         if self.call_listeners.left_out().next().is_none() {
             self.call_outputs = None;
+            self.calls_sent = false;
         } else if self.call_outputs.is_none()
             && let Some((endpoints, _)) = self.default_output.as_mut()
         {
@@ -2223,6 +2256,7 @@ impl<D: Driver> Controller<D> {
             }
             return;
         }
+        self.calls_sent |= target.is_some();
         let audible: Option<Vec<String>> = listed.map(|listed| {
             let heard = listed
                 .iter()
@@ -3194,7 +3228,7 @@ impl<D: Driver> Controller<D> {
     fn start_outputs(&mut self) -> Vec<(String, BackendError)> {
         self.cancel_stale_fresh_restarts();
         let held_out = self.held_out();
-        let Some(session) = self.session.as_mut() else {
+        let Some(session) = self.session.as_ref() else {
             return Vec::new();
         };
         let active: Vec<&str> = session.outputs.keys().map(String::as_str).collect();
@@ -3207,19 +3241,16 @@ impl<D: Driver> Controller<D> {
         }
         // AudioSync's copy must not reach the endpoint the whole system is
         // captured from: the capture leaves it before the output starts.
-        if let Some(route) = &self.routing.route
-            && plan
-                .attach
-                .iter()
-                .any(|endpoint| endpoint.id == route.endpoint)
+        let captured = self.routing.route.as_ref();
+        let captured = captured.map(|route| route.endpoint.clone());
+        if let Some(captured) = captured
+            && plan.attach.iter().any(|endpoint| endpoint.id == captured)
         {
-            if let Some(capture) = session.capture.as_mut() {
-                capture.route(None);
-            }
-            self.log
-                .log(|| "whole system: captured by process loopback without AudioSync".to_owned());
-            self.routing.leaving = self.routing.route.take().map(|route| route.endpoint);
+            self.leave_endpoint(captured);
         }
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
         if let Some(leaving) = &self.routing.leaving {
             if session
                 .capture
@@ -4868,6 +4899,10 @@ impl<D: Driver> Controller<D> {
                     session.reopen = None;
                     session.trial_polls = RESTART_TRIAL_POLLS;
                 }
+                // The new capture knows no route and no call yet (S485).
+                self.routing.route = None;
+                self.routing.left_out.clear();
+                self.sync_call_listeners();
                 if let Some(since) = busy_since {
                     self.log.log(|| {
                         format!(
@@ -5324,6 +5359,8 @@ impl<D: Driver> Controller<D> {
             audio_check: Some(Instant::now() + FIRST_AUDIO_CHECK),
             said_waiting: false,
         });
+        // A call already running leaves now, not at the first poll (S485).
+        self.sync_call_listeners();
         self.refresh_if_needed(false);
         // An app already playing is moved, then holds its output out from
         // the first pass, not the first poll (S470, S471).
@@ -5608,6 +5645,10 @@ impl<D: Driver> Controller<D> {
         // A call leaves the stream first: the other apps are heard from their
         // own streams then, which follow the default however late this pass is.
         self.sync_call_listeners();
+        // One left out for its microphone earlier may only play from now on.
+        if !self.routing.left_out.is_empty() {
+            self.check_routing_as(now, false);
+        }
         // A call's microphone on a cable's recording side ends the cable's
         // use as the silent endpoint (S469). Checked before the routing, so
         // the capture moves once for the call, not again at the next poll.
@@ -5779,29 +5820,38 @@ impl<D: Driver> Controller<D> {
             && let [activation] = activations.as_slice()
             && activation.mode == LoopbackMode::ExcludeTree
         {
+            let counted = self.with_awaited_calls(&endpoints, &processes);
             let mut local = rendered.clone();
-            local.extend(self.routing.leaving.clone());
+            let so_far = self.routing.route.as_ref().map(|route| &route.endpoint);
+            if so_far.is_none() || so_far == self.routing.leaving.as_ref() {
+                local.extend(self.routing.leaving.clone());
+            }
+            let left_out = self.left_out_pids(&processes);
             let route = system_route(
-                &endpoints,
+                &counted,
                 activation.target_pid,
                 &processes,
                 &local,
                 self.system_endpoint.as_deref(),
-                &self.left_out_pids(&processes),
+                &left_out,
             );
-            // A loopback of AudioSync's own copy would come back as an echo, so
-            // the endpoint captured so far stays (S480).
-            let taken = self.routing.route.as_ref().map(|route| &route.endpoint);
-            let taken = taken
+            // Where a copy plays the players alone are heard (S480), so the
+            // endpoint captured so far stays unless the copy is on it too.
+            let taken = so_far
                 .or(self.routing.leaving.as_ref())
                 .filter(|id| !rendered.contains(id));
-            let route = route.and_then(|route| {
-                if !local.contains(&route.endpoint) {
-                    return Some(route);
-                }
-                let endpoint = taken.cloned()?;
-                Some(SystemRoute { endpoint, ..route })
+            let route = route.map(|route| match taken {
+                Some(taken) if local.contains(&route.endpoint) => SystemRoute {
+                    endpoint: taken.clone(),
+                    ..route
+                },
+                _ => route,
             });
+            // Windows lists no default for a moment as one goes, and process
+            // loopback alone would carry the call meanwhile (S485).
+            let default = endpoints.iter().any(|endpoint| endpoint.is_default);
+            let stays = !left_out.is_empty() && !default;
+            let route = route.or_else(|| self.routing.route.clone().filter(|_| stays));
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
                     .map(|endpoint| format!("{} {:?}", endpoint.name, endpoint.active_pids))
@@ -5875,6 +5925,52 @@ impl<D: Driver> Controller<D> {
         self.hold_at_start_briefly();
     }
 
+    /// `endpoints`, with an app left out that plays nowhere, or that was sent
+    /// to an output and may follow the default again (S486), counted on the
+    /// one captured, since its call may sound there any moment; one that only
+    /// ever listened counts for [`LISTENS_ONLY_AFTER`] (S480).
+    fn with_awaited_calls(
+        &mut self,
+        endpoints: &[EndpointAudio],
+        processes: &ProcessTable,
+    ) -> Vec<EndpointAudio> {
+        let now = self.calls_clock.elapsed().as_secs_f64();
+        let playing: Vec<u32> = endpoints
+            .iter()
+            .flat_map(|endpoint| endpoint.active_pids.iter().copied())
+            .collect();
+        let plays = |exe: &str| processes.running(exe).any(|pid| playing.contains(&pid));
+        for exe in self.call_listeners.left_out() {
+            self.listened_since.entry(exe.to_owned()).or_insert(now);
+        }
+        for (exe, since) in &mut self.listened_since {
+            if plays(exe) {
+                *since = f64::INFINITY;
+            }
+        }
+        let sent = self.calls_sent && !self.default_switch.switched();
+        let mut awaited = self.left_out_pids(processes);
+        awaited.retain(|pid| {
+            processes.get(*pid).is_some_and(|entry| {
+                let exe = &entry.executable;
+                let since = self.listened_since.get(exe);
+                let new = since.is_some_and(|since| now - since < LISTENS_ONLY_AFTER);
+                sent || !plays(exe) && new
+            })
+        });
+        let mut counted = endpoints.to_vec();
+        // On two endpoints it would pass for a relay.
+        for endpoint in &mut counted {
+            endpoint.active_pids.retain(|pid| !awaited.contains(pid));
+        }
+        let named = self.system_endpoint.as_deref();
+        let mut captured = counted.iter_mut();
+        if let Some(endpoint) = captured.find(|endpoint| endpoint.is_captured(named)) {
+            endpoint.active_pids.extend(awaited);
+        }
+        counted
+    }
+
     /// Moves the whole system's capture to `route` (S480).
     fn route_system(&mut self, route: Option<SystemRoute>) {
         if let Some(capture) = self
@@ -5900,10 +5996,33 @@ impl<D: Driver> Controller<D> {
                 },
                 None => "whole system: captured by process loopback without AudioSync".to_owned(),
             });
-            // No copy starts there until the capture has left it.
+            // No copy starts there until the capture has left it; in a call it
+            // hears the old endpoint until the new one's loopback is open.
             let old = self.routing.route.take().map(|old| old.endpoint);
-            self.routing.leaving = old.filter(|_| route.is_none());
+            let in_call = !self.routing.left_out.is_empty();
+            let new = route.as_ref().map(|route| &route.endpoint);
+            if old.is_some() && (new.is_none() || in_call && new != old.as_ref()) {
+                self.routing.leaving = old;
+            } else if !in_call {
+                self.routing.leaving = None;
+            }
             self.routing.route = route;
+        }
+    }
+
+    /// Has the capture stop hearing `endpoint`, where a copy is to start: for
+    /// the players' own streams in a call, which process loopback alone would
+    /// carry (S485), else for process loopback alone (S480).
+    fn leave_endpoint(&mut self, endpoint: String) {
+        self.routing.leaving = Some(endpoint);
+        if !self.routing.left_out.is_empty() {
+            self.check_routing_as(Instant::now(), false);
+        }
+        let heard = |route: &SystemRoute| {
+            route.players.is_none() && self.routing.leaving.as_ref() == Some(&route.endpoint)
+        };
+        if self.routing.route.as_ref().is_some_and(heard) {
+            self.route_system(None);
         }
     }
 
@@ -9144,6 +9263,179 @@ mod tests {
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
+    /// Music and a call left out play on the speakers, the default output,
+    /// and AudioSync's copy plays on the headphones.
+    #[cfg(windows)]
+    fn in_a_call_on_the_default() -> MockBackend {
+        let mut backend = with_the_default_held_out();
+        backend.connect_output_as(TV, "TV", OutputKind::Hdmi);
+        backend.add_app(CALL_PID, "call.exe");
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.play_on(CALL_PID, SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend
+    }
+
+    /// Process loopback alone, which carries the call, was never heard since
+    /// the capture had `before` routes.
+    #[cfg(windows)]
+    #[track_caller]
+    fn call_was_never_captured(backend: &MockBackend, before: usize) {
+        let routes = backend.driver().capture_routes();
+        assert!(!routes[before..].contains(&None), "{routes:?}");
+    }
+
+    // covers: S485
+    #[test]
+    fn a_stream_that_starts_during_a_call_leaves_it_out_before_the_first_poll() {
+        let mut backend = backend();
+        backend.add_app(CALL_PID, "call");
+        backend.play_on(CALL_PID, SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+    }
+
+    // covers: S329, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_capture_lost_during_a_call_opens_again_without_the_call() {
+        let mut backend = in_a_call_on_the_default();
+        backend.fail_capture(BackendError::DeviceGone);
+        poll_quietly(&mut backend, RESTART_DELAY_POLLS + 1);
+        assert_eq!(backend.driver().captures_started().len(), 2);
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_stays_out_while_windows_lists_no_default_output() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        backend.disconnect_output(SPEAKERS);
+        backend.follow_outputs();
+        call_was_never_captured(&backend, before);
+        backend.set_default_output(TV);
+        backend.move_session(PLAYER_PID, SPEAKERS, TV);
+        backend.move_session(CALL_PID, SPEAKERS, TV);
+        backend.follow_outputs();
+        call_was_never_captured(&backend, before);
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&Some(TV.to_owned()))
+        );
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    // covers: S470, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_stays_out_as_the_default_and_a_copy_trade_outputs() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        backend.set_default_output(HEADPHONES);
+        backend.move_session(PLAYER_PID, SPEAKERS, HEADPHONES);
+        backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.follow_outputs();
+        backend.poll();
+        assert_eq!(playing(&backend), [SPEAKERS]);
+        call_was_never_captured(&backend, before);
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&Some(HEADPHONES.to_owned()))
+        );
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    /// Music plays on the speakers, the default output, beside an app that
+    /// can call and does nothing yet.
+    #[cfg(windows)]
+    fn beside_a_silent_call_app() -> MockBackend {
+        let mut backend = with_the_default_held_out();
+        backend.add_app(CALL_PID, "call.exe");
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.poll();
+        assert_eq!(backend.driver().capture_players(), None);
+        backend
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_app_that_takes_its_microphone_first_is_out_before_its_first_sound() {
+        let mut backend = beside_a_silent_call_app();
+        let before = backend.driver().capture_routes().len();
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.open_session(CALL_PID, SPEAKERS);
+        backend.follow_new_sessions();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        call_was_never_captured(&backend, before);
+        // On another output the music needs no streams of its own.
+        backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+    }
+
+    /// A dictation or a recorder: the music is on the endpoint's loopback
+    /// again after a minute, and stays there from then on.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn an_app_that_only_listens_takes_the_music_off_its_route_once() {
+        let mut backend = beside_a_silent_call_app();
+        let on_their_own = |backend: &mut MockBackend| {
+            backend.check_routing_now();
+            backend.driver().capture_players().is_some()
+        };
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert!(on_their_own(&mut backend));
+        backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
+        assert!(!on_their_own(&mut backend));
+        backend.listen(CALL_PID, false);
+        backend.poll();
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert!(backend.driver().capture_left_out().is_empty());
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert!(!on_their_own(&mut backend), "known to only listen");
+        // Once it played, it may do so again right after its microphone.
+        backend.open_session(CALL_PID, SPEAKERS);
+        backend.follow_new_sessions();
+        assert!(on_their_own(&mut backend));
+        backend.pause_on(CALL_PID, SPEAKERS);
+        backend.poll();
+        assert!(on_their_own(&mut backend));
+    }
+
+    /// The capture hears the old default output until the new one's loopback
+    /// is open, and a copy there meanwhile would come back as an echo.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_waits_in_a_call_until_the_capture_has_left_the_old_default_output() {
+        let mut backend = in_a_call_on_the_default();
+        backend.driver().hold_capture_move(true);
+        backend.set_default_output(TV);
+        backend.move_session(PLAYER_PID, SPEAKERS, TV);
+        backend.move_session(CALL_PID, SPEAKERS, TV);
+        assert!(backend.follow_outputs(), "the capture is still there");
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.driver().hold_capture_move(false);
+        assert!(!backend.follow_outputs());
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
     // The adapter redraws only on a poll with events, so each flip of a
     // row's held-out state must come with one.
     // covers: S470
@@ -9651,11 +9943,18 @@ mod tests {
         backend.stop();
     }
 
-    // covers: S480, S486
+    /// Music plays on the cable, the default the switch chose, beside an app
+    /// that can call; a call that records the cable gives the default back.
     #[cfg(windows)]
-    #[test]
-    fn the_music_is_on_its_own_stream_before_a_call_gives_the_default_back() {
-        let (mut backend, log, dir) = logged_backend("controller-call-before-default");
+    fn beside_a_call_app_on_the_cable(
+        name: &str,
+    ) -> (
+        MockBackend,
+        switch_fakes::Shared<switch_fakes::Fake>,
+        DebugLog,
+        PathBuf,
+    ) {
+        let (mut backend, log, dir) = logged_backend(name);
         backend.connect_output(switch_fakes::CABLE, "Cable");
         backend.connect_output(switch_fakes::SPEAKERS, "Original");
         backend.add_app(CALL_PID, "call.exe");
@@ -9676,6 +9975,15 @@ mod tests {
         backend.set_default_output(switch_fakes::CABLE);
         backend.play_on(PLAYER_PID, switch_fakes::CABLE);
         backend.poll();
+        (backend, switch, log, dir)
+    }
+
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn the_music_is_on_its_own_stream_before_a_call_gives_the_default_back() {
+        let (mut backend, switch, log, dir) =
+            beside_a_call_app_on_the_cable("controller-call-before-default");
         // The call records the cable, so the default goes back (S469) and
         // takes the music's stream along.
         switch.0.borrow_mut().endpoints[2].relayed = true;
@@ -9690,6 +9998,39 @@ mod tests {
             ],
         );
         backend.stop();
+    }
+
+    /// Its microphone comes first, just before or more than a minute ago.
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn the_music_is_on_its_own_stream_before_a_call_without_a_sound_gives_the_default_back() {
+        for long_ago in [false, true] {
+            let (mut backend, switch, log, dir) =
+                beside_a_call_app_on_the_cable("controller-listener-before-default");
+            backend.listen(CALL_PID, true);
+            if long_ago {
+                backend.poll();
+                backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
+                backend.check_routing_now();
+                assert_eq!(backend.driver().capture_players(), None);
+            }
+            let before = logged(&log, &dir).len();
+            switch.0.borrow_mut().endpoints[2].relayed = true;
+            backend.open_session(CALL_PID, switch_fakes::CABLE);
+            if !long_ago {
+                backend.pause_on(CALL_PID, switch_fakes::CABLE);
+            }
+            backend.follow_new_sessions();
+            assert_in_order(
+                &logged(&log, &dir)[before..],
+                &[
+                    "whole system: a call plays on endpoint",
+                    "default output: Console restored",
+                ],
+            );
+            backend.stop();
+        }
     }
 
     // covers: S486, S510
