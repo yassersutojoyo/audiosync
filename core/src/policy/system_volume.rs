@@ -329,7 +329,10 @@ impl Arrival {
         let row = match (self.before, self.target_db()) {
             (Before::Same(_), _) => None,
             (Before::FreshInstall, _) => Some(100.0),
-            (_, Some(target)) if !level.is_zero() && target < level.db - DB_SLACK => {
+            // An old master of 0 leaves no remainder, even when the write to 0 was refused.
+            (_, Some(target))
+                if target.is_finite() && !level.is_zero() && target < level.db - DB_SLACK =>
+            {
                 // Row 0 would silence the output.
                 let row = (master_for_gain(target - level.db) + ROUND_SLACK).floor();
                 Some(row.max(1.0))

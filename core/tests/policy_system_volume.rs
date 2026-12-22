@@ -267,6 +267,7 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         .settle(Some(at(found)))
         .unwrap();
     for settled in [met, refused] {
+        assert_eq!(settled.row, Some(100.0));
         let held = Master {
             held: settled.held,
             ..system(found, settled.offset)
