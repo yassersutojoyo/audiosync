@@ -190,6 +190,11 @@ impl MediaStatus {
         }
     }
 
+    /// `IDLE` with `INTERRUPTED`: another `LOAD` ended this media session.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.player_state == PlayerState::Idle && self.idle_reason == Some(IdleReason::Interrupted)
+    }
+
     fn parse(value: &Value) -> Option<MediaStatus> {
         let object = value.as_object()?;
         Some(MediaStatus {

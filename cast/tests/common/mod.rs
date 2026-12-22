@@ -273,6 +273,9 @@ pub enum Command {
     /// started on the device while the sender is cut off. Asked for another
     /// media session by its id, it finds none.
     AppMedia(Option<String>),
+    /// The device gave up on its fetch of the stream: until the next `LOAD`
+    /// a media `GET_STATUS` finds its media session `IDLE` with `ERROR`.
+    FetchDied,
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -421,6 +424,7 @@ impl FakeDevice {
             media_session: 0,
             content: None,
             app_media: None,
+            fetch_died: false,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
@@ -654,6 +658,7 @@ struct Device {
     content: Option<Value>,
     /// Set by [`Command::AppMedia`].
     app_media: Option<Option<String>>,
+    fetch_died: bool,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
@@ -864,7 +869,10 @@ impl Device {
                         NS_MEDIA,
                         json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
                             "mediaSessionId": self.media_session,
-                            "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
+                            "idleReason": self.fetch_died.then_some("ERROR"),
+                            "playerState": if self.fetch_died {
+                                "IDLE"
+                            } else if self.behavior.on_media_status == OnMediaStatus::Paused {
                                 "PAUSED"
                             } else if self.buffering {
                                 "BUFFERING"
@@ -905,6 +913,7 @@ impl Device {
 
     fn load(&mut self, message: &CastMessage, payload: &Value, id: u64) -> Vec<CastMessage> {
         self.app_media = None;
+        self.fetch_died = false;
         let transport = message.destination_id.clone();
         let content_type = payload["media"]["contentType"].as_str().unwrap_or("");
         let on_load = match &self.behavior.on_load_of {
@@ -1195,6 +1204,7 @@ fn serve(
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
                 Ok(Command::AppMedia(media)) => device.app_media = Some(media),
+                Ok(Command::FetchDied) => device.fetch_died = true,
                 Ok(Command::SetVolume(level, muted)) => {
                     device.behavior.volume["level"] = json!(level);
                     device.behavior.volume["muted"] = json!(muted);

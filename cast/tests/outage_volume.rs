@@ -11,9 +11,9 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
-use audiosync_cast::message::{NS_RECEIVER, PLATFORM};
+use audiosync_cast::message::{CastMessage, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEvent};
-use common::{Behavior, Command, FakeDevice, json_message};
+use common::{Behavior, Command, FakeDevice, OnLoad, json_message, media_status};
 use serde_json::{Value, json};
 
 struct Feed {
@@ -312,6 +312,106 @@ fn a_louder_relaunch_is_set_back_before_its_load_and_never_reaches_the_host() {
         .filter(|kind| ["LAUNCH", "SET_VOLUME", "LOAD"].contains(&kind.as_str()))
         .collect();
     assert_eq!(order, ["LAUNCH", "LOAD", "LAUNCH", "SET_VOLUME", "LOAD"]);
+    player.stop();
+}
+
+/// The type and payload of every message the device got.
+fn received(log: &Mutex<Vec<CastMessage>>) -> Vec<(String, Value)> {
+    log.lock()
+        .expect("log")
+        .iter()
+        .filter_map(|message| message.json_payload().ok())
+        .map(|payload| {
+            let kind = payload["type"].as_str().unwrap_or("").to_owned();
+            (kind, Value::Object(payload))
+        })
+        .collect()
+}
+
+// covers: C81, C104
+#[test]
+fn a_tv_that_comes_up_louder_while_it_loads_is_set_back_before_it_plays() {
+    // The user has 0.3; the TV's level when it answers again, and the one
+    // its sound comes up with once the stream loads, if it says another then.
+    let mut wrong = Vec::new();
+    for (back_at, comes_up_at) in [
+        (0.6, None),
+        (1.0, None),
+        (0.3, Some(1.0)),
+        (0.6, Some(0.6)),
+        (0.6, Some(1.0)),
+        (0.2, Some(0.6)),
+    ] {
+        let mut player = Player::start(Behavior {
+            on_load: OnLoad::NeverPlay,
+            load_script: vec![OnLoad::Play],
+            ..Behavior::default()
+        });
+        player.session.set_volume(0.3).expect("sent");
+        player.run(300);
+        let (log, commands) = (Arc::clone(&player.device.log), player.device.commands());
+        let tv = thread::spawn(move || {
+            let until = Instant::now() + Duration::from_secs(20);
+            let loads = || {
+                let kinds = received(&log);
+                kinds.iter().filter(|(kind, _)| kind == "LOAD").count()
+            };
+            while loads() < 2 {
+                assert!(Instant::now() < until, "no second LOAD");
+                thread::sleep(Duration::from_millis(5));
+            }
+            thread::sleep(Duration::from_millis(300));
+            if let Some(level) = comes_up_at {
+                let _ = commands.send(Command::SetVolume(level, false));
+                let _ = commands.send(report(level));
+            }
+            thread::sleep(Duration::from_millis(700));
+            // The latest of what the TV set itself and what it was sent since.
+            let set_itself = comes_up_at.map_or("LAUNCH", |_| "LOAD");
+            let first_heard = received(&log)
+                .iter()
+                .rev()
+                .take_while(|(kind, _)| kind != set_itself)
+                .find_map(|(_, payload)| payload["volume"]["level"].as_f64())
+                .unwrap_or(comes_up_at.unwrap_or(back_at));
+            let playing = media_status("transport-2", 0, 2, "PLAYING", None);
+            let _ = commands.send(Command::Send(playing));
+            first_heard
+        });
+        let (seen, _) = player.come_back(back_at, false, true);
+        let first_heard = tv.join().expect("the TV");
+        let slider = player.plays_at().0;
+        let shown_louder = seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.3));
+        let measured = format!(
+            "back at {back_at}, then {comes_up_at:?}: first heard at {first_heard}, slider {slider}"
+        );
+        println!("{measured}");
+        if first_heard != 0.3 || slider != 0.3 || shown_louder {
+            wrong.push(measured);
+        }
+
+        // Once it plays, a level set on the TV is the user's.
+        let sent = player.volumes().len();
+        player.device.send(Command::SetVolume(0.7, false));
+        player.device.send(report(0.7));
+        player.run(300);
+        assert_eq!(player.plays_at(), (0.7, false));
+        assert_eq!(player.volumes().len(), sent, "nothing sent back");
+        player.stop();
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: C70, C81
+#[test]
+fn a_level_set_on_the_tv_during_an_outage_after_its_relaunch_stays() {
+    let mut player = Player::start(Behavior::default());
+    player.come_back(0.4, false, true);
+    let (_, sent) = player.come_back(0.7, false, false);
+    assert!(sent.is_empty(), "{sent:?}");
+    assert_eq!(player.plays_at(), (0.7, false));
     player.stop();
 }
 

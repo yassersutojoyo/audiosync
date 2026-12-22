@@ -1228,8 +1228,10 @@ impl CastSession {
         }
         let media = self.client.media_sessions().unwrap_or_default();
         media.iter().any(|media| {
-            let over = media.player_state == PlayerState::Idle && media.idle_reason.is_some();
-            !over && !self.is_own(media, self.media_session_id)
+            // Nothing plays there: it ended, or never named its content.
+            let empty = media.player_state == PlayerState::Idle
+                && (media.idle_reason.is_some() || media.content_id.is_none());
+            !empty && !self.is_own(media, self.media_session_id)
         })
     }
 

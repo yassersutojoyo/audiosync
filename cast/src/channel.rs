@@ -891,7 +891,10 @@ impl Channel {
         if answered == Some(Request::Load) {
             // A reply without a media session leaves it to the first status
             // that names one.
-            media.media_session_id = statuses.iter().find_map(|status| status.media_session_id);
+            media.media_session_id = statuses
+                .iter()
+                .filter(|status| !status.is_interrupted())
+                .find_map(|status| status.media_session_id);
             if let Some(media_session_id) = media.media_session_id {
                 self.events.push_back(Event::Loaded { media_session_id });
             }
@@ -922,6 +925,13 @@ impl Channel {
             .content_id
             .as_ref()
             .is_some_and(|content| *content != media.content_id);
+        // The stream this LOAD replaces ends this way too, at times without
+        // an id, or on a channel that never knew its id (C43).
+        let own_id =
+            status.media_session_id.is_some() && status.media_session_id == media.media_session_id;
+        if !media.played && status.is_interrupted() && !own_id {
+            return;
+        }
         if media.media_session_id.is_none()
             && !awaiting_reply
             && !other_content
