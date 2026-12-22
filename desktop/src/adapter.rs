@@ -783,7 +783,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// variable that asked for it, no speaker is switched on by itself in
     /// this run and nothing is saved.
     pub fn launched(
-        audio: A,
+        mut audio: A,
         clock: fn() -> String,
         log: DebugLog,
         read: (Settings, settings::Loaded),
@@ -791,6 +791,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         skip_auto_connect: Option<&'static str>,
     ) -> AudioAdapter<A> {
         let (saved, loaded) = read;
+        // A file freed since the restore read it gets no later read (S212).
+        audio.restore_after_late_read();
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -17728,6 +17730,39 @@ mod tests {
         for _ in 0..KEEP_ASIDE_RETRY_POLLS {
             adapter.poll();
         }
+        adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
+        adapter.poll();
+        let back = Some(switch_fakes::SPEAKERS.to_owned());
+        assert_eq!(fake.0.borrow().console, back);
+        assert_eq!(fake.0.borrow().multimedia, back);
+        assert_eq!(SettingsFile::at(path).load().0.default_output, None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S212, S469
+    #[test]
+    fn a_restore_record_held_only_at_the_launchs_first_read_puts_the_default_back() {
+        use crate::audio::default_output::tests as switch_fakes;
+        use crate::audio::test_cells::SyncRefCell;
+        let dir = test_dir("adapter-settings-held-first-read");
+        let path = dir.join(settings::FILE_NAME);
+        std::fs::create_dir(&path).expect("the folder is made");
+        let calls = switch_fakes::Calls::default();
+        let fake =
+            switch_fakes::Shared(Arc::new(SyncRefCell::new(switch_fakes::Fake::new(&calls))));
+        fake.0.borrow_mut().console = Some(switch_fakes::CABLE.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::CABLE.to_owned());
+        let mut audio = launch_audio();
+        let store = settings::DefaultRecordFile(Some(path.clone()));
+        audio.set_default_switch(Box::new(fake.clone()), Box::new(store));
+        // The other program lets go before the settings are read.
+        std::fs::remove_dir(&path).expect("the folder is removed");
+        let users = Settings {
+            default_output: Some(switch_fakes::the_record()),
+            ..Settings::default()
+        };
+        std::fs::write(&path, users.to_json()).expect("written");
+        let mut adapter = launch(audio, &path);
         adapter.set_speaker_volume(&key(SPEAKERS), 40.0);
         adapter.poll();
         let back = Some(switch_fakes::SPEAKERS.to_owned());

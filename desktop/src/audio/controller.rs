@@ -1581,6 +1581,7 @@ impl<D: Driver> Controller<D> {
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
+        self.system_master.check_soon();
         for line in lines {
             self.log.log(|| line);
         }
@@ -7814,6 +7815,43 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
         assert_eq!(store.0.borrow().record, None);
         assert_eq!(backend.default_output_record(), None);
+    }
+
+    // covers: S212, S469
+    #[test]
+    fn a_record_read_while_the_whole_system_streams_never_plays_it_twice() {
+        // The default a crash left on the cable, and one back on the
+        // speakers, which the stream moves itself.
+        for left_on in [switch_fakes::CABLE, switch_fakes::SPEAKERS] {
+            let mut backend = backend();
+            let calls = switch_fakes::Calls::default();
+            let mut fake = switch_fakes::Fake::new(&calls);
+            fake.console = Some(left_on.to_owned());
+            fake.multimedia = Some(left_on.to_owned());
+            let fake = switch_fakes::Shared(Arc::new(SyncRefCell::new(fake)));
+            let mut store = switch_fakes::Store::new(&calls);
+            store.record = Some(switch_fakes::the_record());
+            store.held = true;
+            let store = switch_fakes::Shared(Arc::new(SyncRefCell::new(store)));
+            backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
+            store.0.borrow_mut().held = false;
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.restore_after_late_read();
+            assert_eq!(
+                console(&fake).as_deref(),
+                Some(switch_fakes::CABLE),
+                "the speakers play it and the copy, left on {left_on}"
+            );
+            backend.default_checked = None;
+            backend.poll();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+            assert!(backend.default_switch.switched());
+            let record = Some(switch_fakes::the_record());
+            assert_eq!(backend.default_output_record(), record);
+            backend.stop();
+            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+            assert_eq!(store.0.borrow().record, None);
+        }
     }
 
     /// The switch fake, noting the output-level writes made before each default move.
