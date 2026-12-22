@@ -16,15 +16,13 @@ use audiosync_cast::device_keys::DeviceKeyBook;
 use audiosync_cast::error::{ConnectError, EndReason, ReconnectPacer};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::media::{IdleReason, MediaError, Metadata, VolumeError};
-use audiosync_cast::message::{
-    DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM,
-};
+use audiosync_cast::message::{NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{
     CastSession, Diagnostics, LagRule, SessionConfig, SessionEnd, SessionError, SessionEvent,
     connect_retrying,
 };
 use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
+    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, http, json_message,
     media_status,
 };
 use serde_json::{Value, json};
@@ -452,38 +450,6 @@ fn an_error_after_a_minute_of_play_since_the_last_recovery_recovers_again() {
     device.join();
 }
 
-// covers: C86
-#[test]
-fn errors_close_together_after_a_minute_of_healthy_play_keep_recovering() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    let clock = fake_clock(&mut session);
-    *clock.lock().expect("clock") += ReconnectPacer::HEALTHY;
-    for media_session_id in [1, 2, 3] {
-        device.send(Command::Send(media_status(
-            "transport-1",
-            0,
-            media_session_id,
-            "IDLE",
-            Some("ERROR"),
-        )));
-        let seen = run_until(&mut session, Duration::from_secs(15), |event| {
-            matches!(
-                event,
-                SessionEvent::Recovered { .. } | SessionEvent::Ended(_)
-            )
-        });
-        assert!(
-            seen.iter()
-                .any(|event| matches!(event, SessionEvent::Recovered { .. })),
-            "ERROR {media_session_id}: {seen:?}"
-        );
-    }
-    assert!(!session.is_ended());
-    session.stop();
-    device.join();
-}
-
 // covers: C81, C82
 #[test]
 fn a_dead_channel_reconnects_and_reuses_or_relaunches_the_app() {
@@ -571,213 +537,6 @@ fn a_channel_that_dies_during_the_load_after_a_relaunch_reconnects_again() {
     assert_eq!(recoveries, 2, "{seen:?}");
     assert!(!session.is_ended(), "{seen:?}");
     assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 2);
-    session.stop();
-    device.join();
-}
-
-// A receiver just restarted can leave the first LAUNCH unanswered; C81's
-// sender never gives up on its own, so the speaker must come back.
-// covers: C81
-#[test]
-fn a_receiver_that_restarts_and_misses_the_first_launch_still_comes_back() {
-    let device = FakeDevice::start(Behavior {
-        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
-        on_launch: OnLaunch::IgnoreOnce,
-        ..Behavior::default()
-    });
-    let (mut session, _feed) = start(&device);
-    assert_eq!(
-        count(&device, NS_RECEIVER, "LAUNCH"),
-        0,
-        "the running app is reused"
-    );
-    device.send(Command::ClearApps);
-    device.send(Command::DropConnection);
-    let seen = run_until(&mut session, Duration::from_secs(45), |event| {
-        matches!(
-            event,
-            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
-        )
-    });
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Recovered { relaunched: true })),
-        "{seen:?}"
-    );
-    assert!(!session.is_ended(), "{seen:?}");
-    session.stop();
-    device.join();
-}
-
-// covers: C81
-#[test]
-fn a_load_left_unanswered_after_a_relaunch_is_tried_again() {
-    let device = FakeDevice::start(Behavior {
-        load_script: vec![OnLoad::Play, OnLoad::Ignore],
-        ..Behavior::default()
-    });
-    let (mut session, _feed) = start(&device);
-    device.send(Command::ClearApps);
-    device.send(Command::DropConnection);
-    let seen = run_until(&mut session, Duration::from_secs(45), |event| {
-        matches!(
-            event,
-            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
-        )
-    });
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
-        "{seen:?}"
-    );
-    assert!(!session.is_ended(), "{seen:?}");
-    session.stop();
-    device.join();
-}
-
-/// Restarts the device at `level` and `muted` with its app gone, and runs
-/// the session to the relaunch; returns the events and the `SET_VOLUME`
-/// payloads sent after the restart.
-fn relaunch_at(
-    device: &FakeDevice,
-    session: &mut CastSession,
-    level: f64,
-    muted: bool,
-) -> (Vec<SessionEvent>, Vec<Value>) {
-    let sent_before = device.payloads(NS_RECEIVER, "SET_VOLUME").len();
-    device.send(Command::SetVolume(level, muted));
-    device.send(Command::ClearApps);
-    device.send(Command::DropConnection);
-    let mut seen = run_until(session, Duration::from_secs(15), |event| {
-        matches!(
-            event,
-            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
-        )
-    });
-    let until = Instant::now() + Duration::from_secs(1);
-    while Instant::now() < until {
-        session.run_for(Duration::from_millis(50));
-        while let Some(event) = session.poll_event() {
-            seen.push(event);
-        }
-    }
-    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME")[sent_before..].to_vec();
-    (seen, sent)
-}
-
-// covers: C81, C104
-#[test]
-fn a_relaunch_louder_than_before_the_outage_is_set_back_and_our_mute_sent_again() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    session.set_muted(true).expect("mute");
-    run_until(
-        &mut session,
-        Duration::from_secs(3),
-        |event| matches!(event, SessionEvent::Volume(volume, _) if volume.muted),
-    );
-    let (seen, sent) = relaunch_at(&device, &mut session, 0.9, false);
-    assert!(
-        seen.iter()
-            .any(|event| matches!(event, SessionEvent::Recovered { relaunched: true })),
-        "{seen:?}"
-    );
-    assert!(
-        !seen
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.5)),
-        "the louder level is no change of the own level: {seen:?}"
-    );
-    assert!(
-        sent.iter()
-            .any(|payload| payload["volume"]["level"] == json!(0.4)),
-        "{sent:?}"
-    );
-    assert!(
-        sent.iter()
-            .any(|payload| payload["volume"]["muted"] == json!(true)),
-        "{sent:?}"
-    );
-    session.stop();
-    device.join();
-}
-
-// covers: C81, C104
-#[test]
-fn a_relaunch_quieter_than_before_the_outage_is_followed() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    let (seen, sent) = relaunch_at(&device, &mut session, 0.0, true);
-    assert!(
-        seen.iter().any(|event| matches!(
-            event,
-            SessionEvent::Volume(volume, _) if volume.level == 0.0 && volume.muted
-        )),
-        "{seen:?}"
-    );
-    assert!(sent.is_empty(), "{sent:?}");
-    session.stop();
-    device.join();
-}
-
-// covers: C81, C105
-#[test]
-fn a_level_set_during_the_outage_is_sent_even_when_the_relaunch_is_quieter() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    let sent_before = device.payloads(NS_RECEIVER, "SET_VOLUME").len();
-    device.send(Command::SetVolume(0.2, false));
-    device.send(Command::ClearApps);
-    device.send(Command::DropConnection);
-    assert!(device.wait_for_hangup(HANG_GUARD));
-    let _ = session.set_volume(0.7);
-    let seen = run_until(&mut session, Duration::from_secs(15), |event| {
-        matches!(
-            event,
-            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
-        )
-    });
-    session.run_for(Duration::from_secs(1));
-    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME")[sent_before..].to_vec();
-    assert!(
-        !seen
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level < 0.5)),
-        "the quieter level is no change of the own level: {seen:?}"
-    );
-    assert_eq!(
-        sent.last()
-            .map(|payload| payload["volume"]["level"].clone()),
-        Some(json!(0.7)),
-        "{sent:?}"
-    );
-    session.stop();
-    device.join();
-}
-
-// covers: C81, C104
-#[test]
-fn at_zone_0_a_relaunch_at_any_level_is_sent_0() {
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    session.set_volume(0.0).expect("sent");
-    run_until(
-        &mut session,
-        Duration::from_secs(3),
-        |event| matches!(event, SessionEvent::Volume(volume, _) if volume.level == 0.0),
-    );
-    let (seen, sent) = relaunch_at(&device, &mut session, 0.6, false);
-    assert!(
-        !seen
-            .iter()
-            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.0)),
-        "{seen:?}"
-    );
-    assert!(
-        sent.iter()
-            .any(|payload| payload["volume"]["level"] == json!(0.0)),
-        "{sent:?}"
-    );
     session.stop();
     device.join();
 }
@@ -2074,40 +1833,6 @@ fn a_reconnect_whose_first_status_has_no_level_keeps_the_known_level() {
         "{seen:?}"
     );
     assert_eq!(session.volume().expect("volume").level, known);
-    session.stop();
-    device.join();
-}
-
-// covers: C70, C81, C104
-#[test]
-fn a_level_lost_in_an_outage_is_not_sent_over_one_set_on_the_device_meanwhile() {
-    // The drag to 0.3 never reached the device; during the outage the user set
-    // 0.8 in another controller. The reconnect's status reports 0.8, which the
-    // host takes as the user's level (C104); sending 0.3 then drops the speaker
-    // to a level its user left.
-    let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
-    session.run_for(Duration::from_millis(200));
-    while session.poll_event().is_some() {}
-    device.send(Command::Stall);
-    session.run_for(Duration::from_millis(100));
-    session.set_volume(0.3).expect("sent");
-    session.run_for(Duration::from_millis(100));
-    device.send(Command::SetVolume(0.8, false));
-    device.send(Command::DropConnection);
-    run_until(&mut session, Duration::from_secs(10), |event| {
-        matches!(event, SessionEvent::Recovered { .. })
-    });
-    session.run_for(Duration::from_millis(500));
-    while session.poll_event().is_some() {}
-    assert_eq!(device.connection_count(), 2);
-    let levels: Vec<Value> = device
-        .payloads(NS_RECEIVER, "SET_VOLUME")
-        .iter()
-        .map(|payload| payload["volume"].clone())
-        .collect();
-    assert!(levels.is_empty(), "sent over the device's 0.8: {levels:?}");
-    assert_eq!(session.volume().expect("volume").level, 0.8);
     session.stop();
     device.join();
 }

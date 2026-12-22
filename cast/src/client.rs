@@ -26,8 +26,8 @@ use crate::error::{ConnectError, EndReason, LaunchError};
 use crate::framing::{FrameReader, encode_frame};
 use crate::group::MultizoneMessage;
 use crate::ids::RequestIds;
-use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
-use crate::status::{AppSession, DeviceVolume, LostVolume, ReceiverStatus};
+use crate::media::{LoadRequest, MediaError, VolumeError};
+use crate::status::{AppSession, DeviceVolume, ReceiverStatus};
 
 /// TCP connect and TLS handshake limit per address.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -824,37 +824,6 @@ impl CastClient {
         }
     }
 
-    /// See [`Channel::disown_app`].
-    pub fn disown_app(&mut self) {
-        self.channel.disown_app();
-    }
-
-    /// The running app's media sessions (C81); [`MediaError::Timeout`] when
-    /// it does not answer.
-    pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
-        let since = self.next_event;
-        self.channel.probe_media(Instant::now())?;
-        loop {
-            let found = self
-                .events
-                .iter()
-                .position(|(seq, event)| *seq >= since && matches!(event, Event::MediaProbed(_)));
-            if let Some(index) = found {
-                return match self.events.remove(index) {
-                    Some((_, Event::MediaProbed(Some(sessions)))) => Ok(sessions),
-                    _ => Err(MediaError::Timeout),
-                };
-            }
-            if let Some(reason) = self.end_reason() {
-                return Err(MediaError::Ended(reason));
-            }
-            if self.deselected() {
-                return Err(MediaError::Ended(EndReason::Stopped));
-            }
-            self.step(READ_SLICE);
-        }
-    }
-
     /// Picks the app back up after a reconnect (C81); see
     /// [`Channel::resume`].
     pub fn resume(
@@ -897,21 +866,8 @@ impl CastClient {
 
     /// The level still waiting for its interval or for its answer (C70),
     /// taken off the channel.
-    pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
-        self.channel.take_lost_volume()
-    }
-
-    /// See [`Channel::volume_awaited`].
-    pub fn volume_awaited(&self) -> bool {
-        self.channel.volume_awaited()
-    }
-
-    /// Reports `level` as one no status will answer (C70), after the events
-    /// already waiting, so the host first reads the status that settled it.
-    pub(crate) fn give_up_volume(&mut self, ask: u64, level: f64) {
-        let event = Event::VolumeUnanswered { level, ask };
-        queue_event(&mut self.events, (self.next_event, event));
-        self.next_event += 1;
+    pub fn take_unanswered_volume(&mut self) -> Option<(u64, f64)> {
+        self.channel.take_unanswered_volume()
     }
 
     /// Mutes or unmutes the device (C65).

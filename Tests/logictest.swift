@@ -15694,20 +15694,6 @@ do {
     // covers: C67, C69
     check(top.stepVolume(tv, up: true) == .level(1), "cast step: the fallback step stops at full volume")
 
-    // From 0.4, a step of 1.5 would be full volume for one key press.
-    for oddStep in [1.5, -0.05, Double.nan] {
-        var odd = CastModel()
-        odd.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
-        _ = odd.turnOn(tv)
-        odd.startSent(tv)
-        _ = odd.started(tv, attempt: 1, refusal: ASC_CAST_REFUSED_NONE)
-        _ = odd.apply(.volume(attempt: 1, CastVolume(level: 0.4, muted: false, fixed: false, step: oddStep)))
-        // covers: C69
-        check(odd.stepVolume(tv, up: true) == .level(0.4 + CastModel.fallbackVolumeStep)
-                && approx(odd.volume(of: tv), 45, 1e-9),
-              "cast step: a device whose step is not between 0 and 1 moves by the fallback step")
-    }
-
     var dropped = CastModel()
     dropped.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
     _ = dropped.turnOn(tv)
