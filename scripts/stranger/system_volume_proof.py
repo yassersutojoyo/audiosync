@@ -35,7 +35,8 @@ sound of its own, one that never plays, and an output or a speaker changed durin
 of every one. The rows 12-linux-together to 12-linux-no-speaker, Linux with REAL_APPS only, are the calls
 call_count.py --linux counts: the microphone and the sound at once, the sound 1 to 20 s after the microphone, a call
 that runs as the stream starts, a new default output or an output that leaves during it, and no speaker on as it
-begins; 12-linux-each is one session of every one. Without --new-rules a row only
+begins; 12-linux-each is one session of every one. Row 15, Linux only: nobody ever picked a default output, and
+AudioSync stops, quits or crashes. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -793,6 +794,22 @@ class Linux(Host):
 
     def set_default(self, sink):
         self.pactl("set-default-sink", sink)
+
+    def picked_default(self):
+        """The sink somebody made the default, from PipeWire itself; None while nobody has."""
+        key = "default.configured.audio.sink"
+        told = subprocess.run(["pw-metadata", "0", key], check=True, capture_output=True, text=True, timeout=20).stdout
+        value = re.search(rf"key:'{re.escape(key)}' value:'(.*?)' type:", told)
+        return value and json.loads(value.group(1))["name"]
+
+    def forget_default(self):
+        subprocess.run(["wpctl", "clear-default"], check=True, timeout=20)
+
+    def plug_in(self, name, priority):
+        subprocess.run(["pw-cli", "create-node", "adapter",
+                        f"{{ factory.name=support.null-audio-sink node.name={name} media.class=Audio/Sink "
+                        f"object.linger=true priority.session={priority} audio.position=[FL FR] }}"],
+                       check=True, stdout=subprocess.DEVNULL, timeout=20)
 
     def sink(self, name):
         return next(s for s in json.loads(self.pactl("--format=json", "list", "sinks")) if s["name"] == name)
@@ -1939,6 +1956,46 @@ class Proof:
                   for tag in ("quit", "again")),
                 *((f"{s}_same_again_0.5dB", abs(steps[f"{s}_again"] - steps[f"{s}_before"]) <= 0.5)
                   for s in ["a", *self.others()])]
+
+    def default_never_picked(self):
+        """Nobody picked a default output: after AudioSync the system still picks it, a sink added later included."""
+        host = self.host
+        for how in ("stop", "quit", "crash"):
+            self.set_up(0.7)
+            # A reader that finds no key where there is one would pass every check below.
+            if host.picked_default() != host.ids["A"]:
+                raise RuntimeError(f"the default picked reads {host.picked_default()}, not {host.ids['A']}")
+            host.forget_default()
+            time.sleep(2)
+            steps = {"picked_found": host.picked_default(), "found": host.default()}
+            host.launch()
+            steps["streaming"] = host.default()
+            if how == "stop":
+                host.stream(False)
+            elif how == "quit":
+                host.end_app()
+            else:
+                os.killpg(host.app.pid, 9)
+                host.app.wait(15)
+            if how != "stop":
+                shutil.copy(host.log, os.path.join(host.options.work, f"app-{host.options.rows}-{how}.log"))
+                host.app = None
+            if how == "crash":
+                steps["picked_crashed"] = host.picked_default()
+                host.start()
+            time.sleep(SETTLE)
+            steps["picked_after"], steps["after"] = host.picked_default(), host.default()
+            host.plug_in("proof-later", 3000)
+            time.sleep(2)
+            steps["later"] = host.default()
+            host.remove("proof-later")
+            time.sleep(1)
+            self.row(f"15-default-never-picked-{how}",
+                     [("none_picked_before", steps["picked_found"] is None),
+                      ("moved_while_streaming", steps["streaming"] == "audiosync-silent"),
+                      ("none_picked_after", steps["picked_after"] is None),
+                      ("same_in_use_after", steps["after"] == steps["found"]),
+                      ("later_sink_becomes_the_default", steps["later"] == "proof-later")], **steps)
 
     def default_change_in_silence(self):
         """The default moved to C at 40% and back while the volume is muted or at 0: nothing comes in by itself."""
@@ -3525,6 +3582,7 @@ class Proof:
                  "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
                  "14t": [[self.two_apps_two_tones]] * 2,
                  "14b": [[self.surround_two_apps]],
+                 "15": [[self.default_never_picked]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
