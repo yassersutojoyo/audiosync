@@ -859,6 +859,8 @@ pub struct AscAirPlay {
     /// The key of each receiver that closed, by its ID, for a retry of that
     /// member alone (P181).
     closed_keys: HashMap<String, DeviceKey>,
+    /// The receivers whose session plays, for a pair's partner (S482).
+    playing: HashSet<String>,
     /// The start of the window the policy takes next, and the largest
     /// peak handed over since.
     demand_fed: Option<Instant>,
@@ -1262,6 +1264,17 @@ impl AscAirPlay {
             }
             SenderEvent::Speaker { key, mut event } => {
                 let id = receiver_id(&key);
+                match &event {
+                    SpeakerEvent::State(SpeakerState::Playing) => {
+                        self.playing.insert(id.clone());
+                    }
+                    // The sender sends no state with a receiver's close (P249).
+                    SpeakerEvent::State(_)
+                    | SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) => {
+                        self.playing.remove(&id);
+                    }
+                    _ => {}
+                }
                 if let SpeakerEvent::Path(path) = event {
                     self.note_session_path(&id, Some(path));
                     return;
@@ -1987,7 +2000,9 @@ impl AscAirPlay {
                     self.let_go(row, true);
                 }
                 TakeoverReport::NoEvidence => {
-                    let action = self.on_demand.no_evidence(&row, &id, now);
+                    let mut members = self.added[&row].members.iter();
+                    let partner_plays = members.any(|m| *m != id && self.playing.contains(m));
+                    let action = self.on_demand.no_evidence(&row, &id, partner_plays, now);
                     self.carry_out(action.into_iter().collect());
                 }
             }
@@ -2872,6 +2887,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 on_demand: OnDemand::new(0.0),
                 taking_back: HashSet::new(),
                 closed_keys: HashMap::new(),
+                playing: HashSet::new(),
                 demand_fed: None,
                 demand_peak: 0.0,
             })),

@@ -436,6 +436,125 @@ fn a_default_headset_met_in_a_call_is_folded_at_the_next_start_after_it() {
     near(gain_db(&backend, DESK), desk);
 }
 
+/// A headset that is the default output at 30 % and has streamed once.
+fn streamed_on_a_headset(stand_in: bool) -> MockBackend {
+    let mut backend = backend(true);
+    backend.connect_output(HEADSET, "Headset");
+    headset_port(&mut backend, JACKS[0]);
+    backend.set_default_output(HEADSET);
+    backend.set_output_level(HEADSET, 0.3);
+    if stand_in {
+        let (fake, _) = with_stand_in(&mut backend);
+        let mut fake = fake.0.borrow_mut();
+        fake.console = Some(HEADSET.to_owned());
+        fake.multimedia = Some(HEADSET.to_owned());
+    }
+    backend.list_outputs().unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(
+        gain_db(&backend, DESK),
+        row_db(60.0, position_db(f64::from(0.3_f32) * 100.0)),
+    );
+    backend
+}
+
+/// Has the headset play through port `factor`.
+fn headset_port(backend: &mut MockBackend, factor: u32) {
+    backend.set_output_traits(
+        HEADSET,
+        DeviceTraits {
+            form_factor: Some(factor),
+            ..DeviceTraits::default()
+        },
+    );
+}
+
+/// The call's level is the system's own, no move of the user's.
+// covers: S512, S506
+#[test]
+fn a_start_in_a_call_keeps_the_others_at_their_last_gain() {
+    for stand_in in [false, true] {
+        for call in [1.0, 0.1] {
+            let case = format!("stand-in {stand_in}, call at {call}");
+            let mut backend = streamed_on_a_headset(stand_in);
+            let heard = gain_db(&backend, DESK);
+            for in_call in [true, false] {
+                backend.stop();
+                backend.poll();
+                if in_call {
+                    backend.enter_call_mode(HEADSET, call);
+                } else {
+                    backend.leave_call_mode(HEADSET, 0.3);
+                }
+                backend.follow_volumes();
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+                let now = gain_db(&backend, DESK);
+                assert!(
+                    (now - heard).abs() < 0.02,
+                    "{case}, in it {in_call}: {now} and {heard}"
+                );
+                let own = if in_call { call } else { 0.3 };
+                near(level(&mut backend, HEADSET), f64::from(own));
+            }
+        }
+    }
+}
+
+/// The headset's modes may be a port each, which changes before the volume
+/// or after it.
+// covers: S512, S506
+#[test]
+fn a_call_while_the_headset_streams_moves_no_other_speaker() {
+    for stand_in in [false, true] {
+        for ports in [&[false][..], &[true, false], &[false, true]] {
+            for call in [1.0, 0.1] {
+                let case = format!("stand-in {stand_in}, ports {ports:?}, call at {call}");
+                let mut backend = streamed_on_a_headset(stand_in);
+                let heard = gain_db(&backend, DESK);
+                for in_call in [true, false] {
+                    for port in ports {
+                        if *port {
+                            headset_port(&mut backend, JACKS[usize::from(in_call)]);
+                        } else if in_call {
+                            backend.enter_call_mode(HEADSET, call);
+                        } else {
+                            backend.leave_call_mode(HEADSET, 0.3);
+                        }
+                        backend.follow_volumes();
+                        let now = gain_db(&backend, DESK);
+                        assert!(
+                            (now - heard).abs() < 0.02,
+                            "{case}, in it {in_call}: {now} and {heard}"
+                        );
+                    }
+                }
+                near(backend.master_volume(), 30.0);
+            }
+        }
+    }
+}
+
+/// Until the write shows, the headset still reads the call's own level.
+// covers: S512, S496
+#[test]
+fn a_move_of_the_master_in_a_call_never_raises_the_others_first() {
+    for stand_in in [false, true] {
+        let mut backend = streamed_on_a_headset(stand_in);
+        let heard = gain_db(&backend, DESK);
+        backend.enter_call_mode(HEADSET, 1.0);
+        backend.follow_volumes();
+        backend.delay_volume_writes();
+        backend.set_master_volume(20.0);
+        near(gain_db(&backend, DESK), heard);
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+        }
+        near(gain_db(&backend, DESK), row_db(60.0, position_db(20.0)));
+    }
+}
+
 // covers: S506
 #[test]
 fn leaving_an_output_at_0_holds_the_others_silent_until_the_next_move() {

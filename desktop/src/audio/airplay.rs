@@ -1224,6 +1224,8 @@ pub struct AirPlaySpeakers {
     /// The key of each receiver that closed, by speaker ID, for a retry of
     /// that member alone (P181).
     closed_keys: BTreeMap<String, DeviceKey>,
+    /// The receivers whose session plays, for a pair's partner (S482).
+    playing: BTreeSet<String>,
     /// Rows whose receiver answered since the last call (S482).
     answered: Vec<(String, String)>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
@@ -1350,6 +1352,7 @@ impl AirPlaySpeakers {
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
             closed_keys: BTreeMap::new(),
+            playing: BTreeSet::new(),
             answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
             session_paths: BTreeMap::new(),
@@ -3583,6 +3586,14 @@ impl AirPlaySpeakers {
         std::mem::take(&mut self.takeovers)
     }
 
+    /// Whether another member of row `row` than `member` plays (S482).
+    pub fn partner_plays(&self, row: &str, member: &str) -> bool {
+        self.added.get(row).is_some_and(|added| {
+            let mut members = added.members.keys();
+            members.any(|id| id != member && self.playing.contains(id))
+        })
+    }
+
     /// The rows whose receiver answered since the last call, each with that
     /// receiver: a pair's member or the row itself (S482).
     pub fn take_answered(&mut self) -> Vec<(String, String)> {
@@ -4730,6 +4741,16 @@ impl AirPlaySpeakers {
         event: SpeakerEvent,
         events: &mut Vec<BackendEvent>,
     ) -> bool {
+        match &event {
+            SpeakerEvent::State(SpeakerState::Playing) => {
+                self.playing.insert(id.to_owned());
+            }
+            // The sender sends no state with a receiver's close (P249).
+            SpeakerEvent::State(_) | SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) => {
+                self.playing.remove(id);
+            }
+            _ => {}
+        }
         let path_changed = match &event {
             SpeakerEvent::Path(path) => return self.note_session_path(id, Some(*path)),
             SpeakerEvent::Error(_)
