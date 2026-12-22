@@ -939,7 +939,7 @@ fn write_replacing(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
 
@@ -1301,7 +1301,7 @@ mod tests {
         parent.join(pid)
     }
 
-    fn scratch(name: &str) -> PathBuf {
+    pub(crate) fn scratch(name: &str) -> PathBuf {
         let dir = process_folder(
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("target")

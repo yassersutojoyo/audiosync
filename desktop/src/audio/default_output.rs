@@ -690,7 +690,7 @@ pub(crate) mod tests {
     pub(crate) struct Store {
         calls: Calls,
         pub(crate) record: Option<Record>,
-        pub(crate) fails: bool,
+        fails: bool,
     }
 
     impl Store {
