@@ -4895,6 +4895,10 @@ impl<D: Driver> Controller<D> {
                     session.reopen = None;
                     session.trial_polls = RESTART_TRIAL_POLLS;
                 }
+                // The new capture knows no route and no call yet (S485).
+                self.routing.route = None;
+                self.routing.left_out.clear();
+                self.sync_call_listeners();
                 if let Some(since) = busy_since {
                     self.log.log(|| {
                         format!(
@@ -5351,6 +5355,8 @@ impl<D: Driver> Controller<D> {
             audio_check: Some(Instant::now() + FIRST_AUDIO_CHECK),
             said_waiting: false,
         });
+        // A call already running leaves now, not at the first poll (S485).
+        self.sync_call_listeners();
         self.refresh_if_needed(false);
         // An app already playing is moved, then holds its output out from
         // the first pass, not the first poll (S470, S471).

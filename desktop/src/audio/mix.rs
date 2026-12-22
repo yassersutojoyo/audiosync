@@ -2215,6 +2215,47 @@ mod tests {
         }
     }
 
+    // After a stall the first stream's whole backlog is read before the next
+    // stream's, which only looks late then.
+    // covers: S386
+    #[test]
+    fn stalls_of_the_capture_thread_cut_no_stream_and_add_no_delay() {
+        let scripts = [(1, 0.25), (2, 0.5)].map(|(pid, value)| {
+            let script: Rc<RefCell<Script>> = Rc::default();
+            (pid, script, value)
+        });
+        let mut lanes = MixLanes::new(0);
+        for (pid, script, _) in &scripts {
+            assert!(lanes.adopt(opened(*pid, script), 0).is_ok());
+        }
+        let mut mixed: Vec<f32> = Vec::new();
+        let mut tick = 0_u64;
+        for wake in 0..6_000_u64 {
+            // Once a second, 30 to 100 ms, all that a loopback's buffer holds.
+            let ticks = match wake % 100 {
+                0 => 3 + wake / 100 % 8,
+                _ => 1,
+            };
+            for (_, script, value) in &scripts {
+                let packets = (tick..tick + ticks).map(|at| (at * 100_000, 480, *value));
+                script.borrow_mut().packets.extend(packets);
+            }
+            tick += ticks;
+            let sink = &mut |out: &[f32], n: usize, _: &[bool]| {
+                mixed.extend(out[..n * 2].iter().step_by(2));
+            };
+            lanes.read(tick * 100_000, sink, &mut |_| {}).unwrap();
+        }
+        let cut = mixed.iter().filter(|&&v| v != 0.75).count();
+        assert_eq!(cut, 0, "of {} frames", mixed.len());
+        let due = tick as usize * 480;
+        assert!(
+            mixed.len() <= due && due - mixed.len() <= 960,
+            "{} of {due}",
+            mixed.len()
+        );
+    }
+
     // covers: S386
     #[test]
     fn a_free_lane_is_reused_only_once_it_handed_on_the_last_apps_audio() {
