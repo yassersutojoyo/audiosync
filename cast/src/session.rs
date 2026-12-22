@@ -390,9 +390,12 @@ pub struct CastSession {
     /// A `LOAD` went out and its reply never came: the device may play a
     /// media session of it whose id the sender never learned (C81).
     load_unanswered: bool,
-    /// The volume before the outage, held against the first level a
-    /// relaunch in the recovery reports (C81).
-    relaunch_check: Option<DeviceVolume>,
+    /// The level in force: the later of the last one the host sent, true
+    /// while no status has answered it, and the last one reported (C81).
+    in_force: Option<(f64, bool)>,
+    /// What the first level a relaunch in the recovery reports is held
+    /// against (C81).
+    relaunch_check: Option<RelaunchCheck>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -601,6 +604,7 @@ impl CastSession {
             recovery_sink: None,
             recovering: false,
             load_unanswered: false,
+            in_force: None,
             relaunch_check: None,
             ended: false,
             last_volume: None,
@@ -723,6 +727,7 @@ impl CastSession {
     /// [`CastSession::set_volume`] under the host's `ask`, which a report
     /// that no status will answer it carries (C70).
     pub fn ask_volume(&mut self, ask: u64, level: f64) -> Result<(), VolumeError> {
+        self.ask_in_force(level);
         let result = self.client.set_volume(ask, level);
         if result.is_err() {
             self.report(SessionEvent::VolumeUnanswered { level, ask });
@@ -744,7 +749,17 @@ impl CastSession {
     }
 
     pub fn step_volume(&mut self, up: bool) -> Result<f64, VolumeError> {
-        self.client.step_volume(up)
+        let level = self.client.step_volume(up)?;
+        self.ask_in_force(level);
+        Ok(level)
+    }
+
+    fn ask_in_force(&mut self, level: f64) {
+        let answered = self
+            .last_volume
+            .as_ref()
+            .is_some_and(|volume| answers_volume(level, volume));
+        self.in_force = Some((level, !answered));
     }
 
     /// Keeps `metadata` for the next `LOAD` (a Resync); the playing stream
@@ -1206,30 +1221,38 @@ impl CastSession {
         self.report(SessionEvent::Playing);
     }
 
-    /// C81: a relaunch's level above the one before the outage goes back to
-    /// it, and a mute that was on goes back on.
-    fn hold_relaunch_volume(&mut self, volume: &mut DeviceVolume, before: &DeviceVolume) {
-        if before.muted && !volume.muted && self.client.set_muted(true).is_ok() {
+    /// C81: a relaunch's level above the cap, or any level but an
+    /// unanswered one the host sent, gets the cap; a mute that was on goes
+    /// back on. True when the level was held.
+    fn hold_relaunch_volume(&mut self, volume: &mut DeviceVolume, check: RelaunchCheck) -> bool {
+        if check.muted && !volume.muted && self.client.set_muted(true).is_ok() {
             volume.muted = true;
         }
-        if volume.level > before.level
-            && !answers_volume(before.level, volume)
-            && self
-                .client
-                .set_volume(new_volume_ask(), before.level)
-                .is_ok()
-        {
-            volume.level = before.level;
+        let hold = !answers_volume(check.cap, volume) && (check.asked || volume.level > check.cap);
+        if hold && self.client.set_volume(new_volume_ask(), check.cap).is_ok() {
+            volume.level = check.cap;
+            return true;
         }
+        false
     }
 
     fn on_event(&mut self, event: Event) {
         match event {
             Event::Status(mut status) => {
+                let mut held = false;
                 if status.volume.has_level
-                    && let Some(before) = self.relaunch_check.take()
+                    && let Some(check) = self.relaunch_check.take()
                 {
-                    self.hold_relaunch_volume(&mut status.volume, &before);
+                    held = self.hold_relaunch_volume(&mut status.volume, check);
+                }
+                if status.volume.has_level
+                    && !held
+                    && self
+                        .last_volume
+                        .as_ref()
+                        .is_none_or(|volume| volume.level != status.volume.level)
+                {
+                    self.in_force = Some((status.volume.level, false));
                 }
                 // The host shows a mute at once, so the device's next status wins even
                 // when it changed nothing, as when the device ignored the mute (C70).
@@ -1436,7 +1459,11 @@ impl CastSession {
                 return self.end(SessionEnd::Failed(quiet));
             } else {
                 launch_unanswered = true;
-                self.relaunch_check = self.last_volume.clone();
+                self.relaunch_check = self.in_force.map(|(cap, asked)| RelaunchCheck {
+                    cap,
+                    asked,
+                    muted: self.last_volume.as_ref().is_some_and(|volume| volume.muted),
+                });
                 match self.client.launch() {
                     Ok(app) => {
                         launch_unanswered = false;
@@ -1561,6 +1588,15 @@ impl CastSession {
         }
         self.selected.load(Ordering::SeqCst)
     }
+}
+
+/// The cap a relaunch's first level is held to (C81).
+#[derive(Clone, Copy, Debug)]
+struct RelaunchCheck {
+    cap: f64,
+    /// The host sent the cap and no status had answered it: the user's act.
+    asked: bool,
+    muted: bool,
 }
 
 fn queue_report(events: &mut VecDeque<SessionEvent>, mut event: SessionEvent) {

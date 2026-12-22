@@ -255,7 +255,8 @@ pub enum Command {
     SetVolume(f64, bool),
     /// What a media `GET_STATUS` finds until the next `LOAD`: no media
     /// session for `None`, one playing this content for `Some`, as an app
-    /// started on the device while the sender is cut off.
+    /// started on the device while the sender is cut off. Asked for another
+    /// media session by its id, it finds none.
     AppMedia(Option<String>),
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
@@ -791,13 +792,15 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") if self.app_media.is_some() => {
+                let session = json!(self.media_session + 100);
+                let asked = payload.get("mediaSessionId");
                 let entries = match self.app_media.clone().flatten() {
-                    Some(content) => json!([{
-                        "mediaSessionId": self.media_session + 100,
+                    Some(content) if asked.is_none_or(|asked| *asked == session) => json!([{
+                        "mediaSessionId": session,
                         "playerState": "PLAYING",
                         "media": {"contentId": content},
                     }]),
-                    None => json!([]),
+                    _ => json!([]),
                 };
                 vec![json_message(
                     &message.destination_id,

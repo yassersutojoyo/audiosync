@@ -548,6 +548,38 @@ fn a_dead_channel_reconnects_and_reuses_or_relaunches_the_app() {
     device.join();
 }
 
+// covers: C36, C81
+#[test]
+fn a_volume_write_that_fails_starts_the_recovery() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_volume_interval(Duration::ZERO);
+    device.send(Command::DropConnection);
+    assert!(device.wait_for_hangup(HANG_GUARD));
+    // The first write into the closed connection may still succeed; a write
+    // that failed leaves a channel that takes no more levels.
+    let until = Instant::now() + HANG_GUARD;
+    let mut level = 0.5;
+    while session.set_volume(level).is_ok() {
+        assert!(Instant::now() < until, "no write failed");
+        level += 0.001;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let seen = run_until(&mut session, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    session.stop();
+    device.join();
+}
+
 // covers: C81
 #[test]
 fn a_channel_that_dies_during_the_load_after_a_relaunch_reconnects_again() {
