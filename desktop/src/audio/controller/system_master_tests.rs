@@ -791,6 +791,29 @@ fn unmuting_in_a_session_started_in_a_call_brings_back_its_own_level() {
     near(backend.master_volume(), 20.0);
 }
 
+/// The others play at 0 dB beside a headset at 30 %, and stop in a call.
+// covers: S512, S503
+#[test]
+fn an_output_first_met_in_a_call_gets_its_row_from_the_others_last_gain() {
+    let mut backend = backend(true);
+    backend.set_output_level(SPEAKERS, 1.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.3);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    near(gain_db(&backend, DESK), row_db(60.0, 0.0));
+    backend.enter_call_mode(HEADSET, 0.4);
+    backend.follow_volumes();
+    backend.stop();
+    backend.poll();
+    backend.connect_output("kitchen", "Kitchen");
+    backend.poll();
+    backend.set_output_enabled("kitchen", true).unwrap();
+    near(backend.policy.settings("kitchen").volume, 60.0);
+}
+
 // covers: S506
 #[test]
 fn leaving_an_output_at_0_holds_the_others_silent_until_the_next_move() {

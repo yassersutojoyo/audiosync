@@ -333,6 +333,9 @@ impl SystemMaster {
 
     /// Keeps the level for unmuting at 0, where the master is the system's.
     fn note_level(&mut self) {
+        if self.rests_in_call {
+            return;
+        }
         let Some(live) = &self.live else {
             return;
         };
@@ -481,6 +484,7 @@ impl<D: Driver> Controller<D> {
             self.master_rests(heard, reading, first);
             return;
         }
+        self.system_master.rests_in_call = false;
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
         let mut live = match settled {
             Ok(live) => live,
