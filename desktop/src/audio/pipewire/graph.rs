@@ -594,12 +594,22 @@ impl Graph {
         }
     }
 
-    /// Takes the links of the streams owned by `pids` out of a capture's
-    /// `links`: a call plays on the original output and nowhere else (S487).
-    /// The default output's monitor stays, so nothing else changes route.
-    pub fn leave_out(&self, links: &mut BTreeSet<Link>, pids: &[u32], processes: &ProcessTable) {
-        let streams = self.streams_of(pids, processes);
-        links.retain(|link| !streams.contains(&link.output_node));
+    /// [`Graph::capture_links`] without the streams owned by `left_out`: a
+    /// call plays on its own output and nowhere else (S485, S487). While one
+    /// of them plays in the default output, that output's monitor would carry
+    /// it, so each other stream is linked instead (S473).
+    pub fn capture_links_leaving_out(
+        &self,
+        capture: u32,
+        whole_system: bool,
+        takes: impl Fn(u32) -> bool,
+        left_out: &[u32],
+        processes: &ProcessTable,
+    ) -> BTreeSet<Link> {
+        let streams = self.streams_of(left_out, processes);
+        self.capture_links(capture, whole_system, |id| {
+            !streams.contains(&id) && takes(id)
+        })
     }
 
     /// The default output's monitor into `capture`, while it holds none of
@@ -1266,14 +1276,20 @@ mod tests {
     fn a_call_on_another_output_is_not_captured_and_keeps_the_monitor() {
         let (mut graph, processes) = monitored_graph();
         let capture = |graph: &Graph| -> BTreeSet<u32> {
-            let mut links = graph.capture_links(90, true, |id| {
-                Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
-            });
-            graph.leave_out(&mut links, &[60], &processes);
-            links.into_iter().map(|link| link.output_node).collect()
+            graph
+                .capture_links_leaving_out(
+                    90,
+                    true,
+                    |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes),
+                    &[60],
+                    &processes,
+                )
+                .into_iter()
+                .map(|link| link.output_node)
+                .collect()
         };
-        // Not moved yet: the rest of the default output keeps its route.
-        assert_eq!(capture(&graph), BTreeSet::from([1]));
+        // Not moved yet: the default output's monitor would carry the call.
+        assert_eq!(capture(&graph), BTreeSet::from([23]));
         for link in graph.links.values_mut() {
             if link.output_node == 22 {
                 link.input_node = 2;
@@ -1326,14 +1342,30 @@ mod tests {
         }
     }
 
+    /// Moves [`monitored_graph`]'s call (app 60) to the second output, as its
+    /// target does under S477.
+    fn call_moved_to_another_output(graph: &mut Graph) {
+        for link in graph.links.values_mut() {
+            if link.output_node == 22 {
+                link.input_node = 2;
+            }
+        }
+    }
+
     /// The sources of [`monitored_graph`]'s whole-system capture with app 60
     /// left out.
     fn captured_without_the_call(graph: &Graph, processes: &ProcessTable) -> BTreeSet<u32> {
-        let mut links = graph.capture_links(90, true, |id| {
-            Filter::Except(50).takes(graph.owner_pid(id, processes), processes)
-        });
-        graph.leave_out(&mut links, &[60], processes);
-        links.iter().map(|link| link.output_node).collect()
+        graph
+            .capture_links_leaving_out(
+                90,
+                true,
+                |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
+                &[60],
+                processes,
+            )
+            .iter()
+            .map(|link| link.output_node)
+            .collect()
     }
 
     // An equalizer sink that was the default: its playback stream, the other
@@ -1475,6 +1507,7 @@ mod tests {
     #[test]
     fn a_loopback_beside_a_sink_of_the_same_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
+        call_moved_to_another_output(&mut graph);
         graph.add(130, Kind::Client, props(&[("pipewire.sec.pid", "7")]));
         sink(
             &mut graph,
@@ -1519,6 +1552,7 @@ mod tests {
     #[test]
     fn a_stream_of_the_session_managers_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
+        call_moved_to_another_output(&mut graph);
         graph.add(140, Kind::Client, props(&[("pipewire.sec.pid", "8")]));
         graph
             .nodes
