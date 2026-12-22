@@ -1488,8 +1488,8 @@ impl Settings {
         }
     }
 
-    /// The presets with the own volumes above 100 of speakers that left their
-    /// zone before S521 read as they played: see [`Preset::read_left_zones`].
+    /// The presets with what an edit of the zones before S521 left in them
+    /// read as it played: see [`Preset::read_left_zones`].
     pub fn with_left_zones_read(mut self) -> Settings {
         let zones = self.stored_zones();
         for saved in &mut self.speaker_presets {

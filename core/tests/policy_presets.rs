@@ -879,6 +879,16 @@ fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
             quieter(&deleted, "its zone deleted");
             let left = deleted.recalled();
             assert!((left - heard).abs() < SLACK, "deleted: {case}: {left}");
+
+            // Before S521 only an own volume above 100 told that a speaker had left.
+            if own > 100.0 {
+                let mut older = saved.clone();
+                older.zones.remove_speaker(key);
+                older.zones.delete("z2");
+                older.own = heard;
+                older.preset.read_left_zones(&older.zones);
+                quieter(&older, "taken out before, then the other zone deleted");
+            }
         }
     }
 }
@@ -967,6 +977,19 @@ fn a_zone_deleted_before_goes_into_an_older_presets_own_volumes_once() {
         "at the lowest of the two that are gone"
     );
     assert!(preset.zones.is_empty(), "{:?}", preset.zones);
+}
+
+// covers: S251, S521
+#[test]
+fn a_speaker_that_left_a_zone_that_stays_is_read_at_it_when_another_is_gone() {
+    let mut house = House::saved("ap:kitchen", 500.0, 10.0, 50.0);
+    house.zones.remove_speaker("ap:kitchen");
+    house.zones.delete("z2");
+    house.preset.read_left_zones(&house.zones);
+    assert_eq!(house.recalled(), 50.0, "as it was heard, not 100");
+    let porch = house.preset.members[1].volume;
+    assert_eq!(porch, Some(50.0), "at the one that is gone");
+    assert_eq!(zone_ids(&house.preset), ["z1"]);
 }
 
 // covers: S251, S521

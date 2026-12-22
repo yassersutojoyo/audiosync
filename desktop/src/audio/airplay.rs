@@ -934,6 +934,14 @@ fn describe_reported(us: u64, sources: LatencySources) -> String {
     )
 }
 
+/// Whether `a` and `b` are one level: only the arithmetic differs.
+fn same_volume(a: Volume, b: Volume) -> bool {
+    match (a, b) {
+        (Volume::Db(a), Volume::Db(b)) => (a - b).abs() < 1e-9,
+        _ => a == b,
+    }
+}
+
 /// A volume as the debug log writes it.
 fn describe_volume(volume: Volume) -> String {
     match volume {
@@ -3104,7 +3112,7 @@ impl AirPlaySpeakers {
         for id in changed {
             let volume = self.volume_of(&id);
             if let Some(had) = had.get(&id) {
-                if *had == volume {
+                if same_volume(*had, volume) {
                     continue;
                 }
                 self.remote.forget(&id);

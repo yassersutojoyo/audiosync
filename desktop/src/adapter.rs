@@ -94,7 +94,7 @@ use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::{NoticeSubject, Notices, SpeakerKey, compare_names};
 use audiosync_core::policy::zones::{self, CastLeftOff, MemberKind, Situation, Step, Zone, Zones};
 use audiosync_core::reader::DRIFT_TOLERANCE_MS;
-use audiosync_core::volume::{NO_ZONE_POSITION, device_level, row_level};
+use audiosync_core::volume::{NO_ZONE_POSITION, device_level, own_joining, row_level};
 use icu_normalizer::DecomposingNormalizerBorrowed;
 
 use crate::audio::backend::{
@@ -2625,10 +2625,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// zone that held it; returns its name.
     fn add_zone(&mut self, typed: &str, members: &[String]) -> String {
         let before = self.zones.clone();
-        // Presets keep deleted zones, whose IDs are never reused (S245).
-        let in_presets = self.presets.iter().flat_map(|preset| &preset.zones);
         let ids = self.zones.list().iter().map(|zone| zone.id.as_str());
-        let ids = ids.chain(in_presets.map(|zone| zone.id.as_str()));
         self.last_zone_id = ui_model::next_id("zone:", ids, self.last_zone_id);
         let id = format!("zone:{}", self.last_zone_id);
         let name = self
@@ -2641,7 +2638,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         for member in members {
             self.zones.move_speaker(member, &id);
         }
-        self.push_left_zones(&before);
+        self.push_moved_speakers(&before);
         name
     }
 
@@ -5350,30 +5347,34 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Sends the zone volumes after an edit of the zones. Each speaker that
-    /// left one since `before` keeps the level heard there as its own volume,
-    /// here and in the presets (S521).
-    fn push_left_zones(&mut self, before: &Zones) {
+    /// left or joined one since `before` gets the own volume that keeps the
+    /// level heard, here and in the presets (S521).
+    fn push_moved_speakers(&mut self, before: &Zones) {
         let mut own = Vec::new();
-        for (member, zone) in self.zones.left_since(before) {
+        for moved in self.zones.moved_since(before) {
             for preset in &mut self.presets {
-                preset.left_zone(member, &zone.id);
+                preset.zone_changed(&moved);
             }
-            let Some(key) = SpeakerKey::parse(member) else {
+            let Some(key) = SpeakerKey::parse(moved.key) else {
                 continue;
             };
+            let volume = |zone: Option<&Zone>| zone.map_or(NO_ZONE_POSITION, |zone| zone.volume);
+            let (from, to) = (volume(moved.from), volume(moved.to));
             // Set again, an unchanged volume would end S503's first time on.
-            if matches!(key, SpeakerKey::Local(_)) && zone.volume == NO_ZONE_POSITION {
+            if matches!(key, SpeakerKey::Local(_)) && from == to && to == NO_ZONE_POSITION {
                 continue;
             }
-            let mut heard = self.audio.level_heard(&key);
+            let heard = self.audio.level_heard(&key);
+            let mut kept = heard.map(|level| own_joining(level, to));
             // What a speaker that isn't listed is saved with.
             if let SpeakerKey::AirPlay(id) = &key
                 && let Some(saved) = self.saved.airplay.get_mut(id)
             {
-                saved.volume = heard.unwrap_or_else(|| device_level(saved.volume, zone.volume));
-                heard = Some(saved.volume);
+                saved.volume =
+                    kept.unwrap_or_else(|| own_joining(device_level(saved.volume, from), to));
+                kept = Some(saved.volume);
             }
-            own.extend(heard.map(|level| (key, level)));
+            own.extend(kept.map(|volume| (key, volume)));
         }
         self.push_zone_volumes(&own);
     }
@@ -6086,7 +6087,10 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
             self.calibrate_all
                 .zone
                 .take_if(|measured| measured.id == id);
-            self.push_left_zones(&before);
+            for preset in &mut self.presets {
+                preset.read_left_zones(&self.zones);
+            }
+            self.push_moved_speakers(&before);
         }
     }
 
@@ -6095,7 +6099,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         if self.zones.move_speaker(speaker_id, zone_id) {
             self.log
                 .log(|| format!("{speaker_id} moved to zone {zone_id}"));
-            self.push_left_zones(&before);
+            self.push_moved_speakers(&before);
         }
     }
 
@@ -6103,7 +6107,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         let before = self.zones.clone();
         if self.zones.remove_speaker(speaker_id) {
             self.log.log(|| format!("{speaker_id} left its zone"));
-            self.push_left_zones(&before);
+            self.push_moved_speakers(&before);
         }
     }
 
@@ -6127,7 +6131,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
                 if self.audio.airplay_holding_target(&id)
                     .is_some_and(|held| airplay_key(&held.id) == target.id))
         });
-        self.push_left_zones(&before);
+        self.push_moved_speakers(&before);
     }
 
     fn set_equalizer(&mut self, settings: EqSettings) {
@@ -20531,6 +20535,30 @@ mod tests {
         adapter.poll();
         adapter.recall_preset("preset:1");
         assert_eq!(levels_sent(&fake, &kitchen), [50.0]);
+    }
+
+    // covers: S251, S252, S521
+    #[test]
+    fn an_older_files_preset_plays_a_speaker_at_the_zone_it_left_when_another_is_gone() {
+        let (mut adapter, fake, kitchen, _) = airplay_adapter();
+        let stored = |id: &str, volume| settings::SavedPresetZone {
+            id: id.to_owned(),
+            volume,
+        };
+        adapter.restore(Settings {
+            speaker_zones: vec![SavedZone {
+                volume: 10.0,
+                ..zone(Vec::new())
+            }],
+            speaker_presets: vec![SavedPreset {
+                zones: vec![stored("zone:1", 10.0), stored("zone:2", 50.0)],
+                ..saved_preset(&[(ap(&kitchen), Some(500.0))])
+            }],
+            ..Settings::default()
+        });
+        adapter.poll();
+        adapter.recall_preset("preset:1");
+        assert_eq!(levels_sent(&fake, &kitchen), [50.0], "as it was heard");
     }
 
     // covers: S251, S252, S521

@@ -138,21 +138,22 @@ struct SpeakerZone: Codable, Equatable {
             .filter { (before[$0] ?? noZoneVolume) != (after[$0] ?? noZoneVolume) }
     }
 
-    /// The speakers an edit took out of a zone, for none or another one,
-    /// each with the zone it left (S521).
-    static func left(_ old: [SpeakerZone], _ new: [SpeakerZone]) -> [(key: String, zone: SpeakerZone)] {
-        old.flatMap { zone in
-            zone.members.filter { key in new.first { $0.members.contains(key) }?.id != zone.id }
-                .map { (key: $0, zone: zone) }
-        }
+    /// The speakers an edit took from one zone or none to another or none (S521).
+    static func moved(_ old: [SpeakerZone], _ new: [SpeakerZone]) -> [(key: String, from: SpeakerZone?, to: SpeakerZone?)] {
+        func holder(_ key: String, _ zones: [SpeakerZone]) -> SpeakerZone? { zones.first { $0.members.contains(key) } }
+        let before = old.flatMap(\.members)
+        let joined = new.flatMap(\.members).filter { !before.contains($0) }
+        return (before + joined)
+            .map { (key: $0, from: holder($0, old), to: holder($0, new)) }
+            .filter { $0.from?.id != $0.to?.id }
     }
 
-    /// The own volume that plays speaker `key` in no zone as loud as `own`
-    /// does in a zone at `zone` (S521).
-    static func ownHeard(_ key: String, own: Double, zone: Double) -> Double {
-        let level = asc_airplay_device_level(own, zone)
+    /// The own volume that keeps speaker `key` at the level `heard` in a zone
+    /// at `zone`, or quieter: it stops at 100 (S521).
+    static func own(_ key: String, heard: Double, joining zone: Double) -> Double {
+        let own = asc_zone_own_joining(heard, zone)
         // As the Cast model gives it back, so the preset still counts as the one that plays (S253).
-        return SpeakerKey.parseAny(key)?.kind == .cast ? level / 100 * 100 : level
+        return SpeakerKey.parseAny(key)?.kind == .cast ? own / 100 * 100 : own
     }
 }
 

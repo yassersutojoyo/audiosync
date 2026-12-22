@@ -266,7 +266,7 @@ struct AppSettings: Equatable {
         s.groups = decodeGroups(read(Keys.groups) as? Data)
         s.zones = decodeZones(read(Keys.zones) as? Data)
         s.zonesNoticeDue = read(Keys.zonesNoticeDue) as? Bool ?? false
-        s.presets = decodePresets(read(Keys.presets) as? Data).map { $0.readingLeftZones(s.zones) }
+        s.presets = decodePresets(read(Keys.presets) as? Data)
         s.presetsListOpen = read(Keys.presetsListOpen) as? Bool ?? false
         s.showVirtualDevices = read(Keys.showVirtualDevices) as? Bool ?? false
         s.volumeKeys = read(Keys.volumeKeys) as? Bool ?? true
@@ -454,12 +454,23 @@ struct SettingsStore {
     }
 
     /// Brings older forms up to date (`migrate`, `migrateZones`,
-    /// `migratePresets`), then reads every setting.
+    /// `migratePresets`, `readLeftZones`), then reads every setting.
     func load() -> AppSettings {
         migrate()
         migrateZones()
         migratePresets()
+        readLeftZones()
         return AppSettings.load(read)
+    }
+
+    /// Takes the zones deleted before S521 out of the presets
+    /// (`readingLeftZones`), saved at once: the zones are stored apart, so a
+    /// speaker's next zone could hide at the next launch that it left one.
+    private func readLeftZones() {
+        let stored = AppSettings.decodePresets(read(Keys.presets) as? Data)
+        let zones = AppSettings.decodeZones(read(Keys.zones) as? Data)
+        let kept = stored.map { $0.readingLeftZones(zones) }
+        if kept != stored { save(presets: kept) }
     }
 
     /// The one-time move of the groups that lost a member to the zones to

@@ -895,6 +895,8 @@ do {
     let edited = [SpeakerPreset(id: "p1", name: "Evening",
                                 members: [.init(key: "lc:usb:out", volume: 35.5), .init(key: "cc:Group-7", volume: nil)],
                                 zones: [.init(id: "z1", volume: 40)], master: 70, gains: [3, -2.5, 0, 0, 0, 0, 0, 0, 1, 12])]
+    store.save(zones: [SpeakerZone(id: "z1", name: "Kitchen", members: ["cc:x", "ap:c"], volume: 100),
+                       SpeakerZone(id: "z2", name: "Den", members: [], volume: 100)])
     store.save(presets: edited)
     check(store.load().presets == edited, "presets: presets round-trip through the user defaults, a fixed Cast volume included")
     let messy = [SpeakerPreset(id: "p1", name: "A",
@@ -905,7 +907,6 @@ do {
                                gains: [0.3, 20, -20, 0, 0, 0, 0, 0, 0, 0]),
                  SpeakerPreset(id: "p1", name: "A again", members: [], zones: [], master: 50, gains: flat),
                  SpeakerPreset(id: "p2", name: "Short", members: [], zones: [], master: 50, gains: [0, 0])]
-    store.save(zones: [SpeakerZone(id: "z1", name: "Kitchen", members: ["cc:x", "ap:c"], volume: 100)])
     store.save(presets: messy)
     check(store.load().presets == [SpeakerPreset(id: "p1", name: "A",
                                                  members: [.init(key: "lc:a", volume: 100), .init(key: "cc:x", volume: 125),
@@ -942,7 +943,7 @@ do {
     stored.values[Keys.presets] = Data(#"{"id":"p1"}"#.utf8)
     check(store.load().presets.isEmpty, "presets: stored presets that aren't a list read as none")
 
-    // covers: S245 (the Mac host: a preset keeps a deleted zone's ID and volume)
+    // covers: S245, S521 (the Mac host: a deleted zone leaves the presets)
     let twoZones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["lc:usb:out"], volume: 60),
                     SpeakerZone(id: "z2", name: "Den", members: ["cc:Group-7"], volume: 80)]
     let bothRooms = SpeakerPreset(id: "p5", name: "Both rooms",
@@ -952,8 +953,12 @@ do {
     store.save(presets: [bothRooms])
     store.save(zones: twoZones.filter { $0.id != "z1" })   // what Delete Zone stores (`deleteZone`)
     let afterDelete = store.load()
-    check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [bothRooms],
-          "presets: a preset keeps a deleted zone's ID and volume across a save and reload (the stored side of S245)", "\(afterDelete.presets)")
+    let denOnly = SpeakerPreset(id: "p5", name: "Both rooms",
+                                members: [.init(key: "lc:usb:out", volume: 20), .init(key: "cc:Group-7", volume: nil)],
+                                zones: [.init(id: "z2", volume: 70)], master: 90, gains: flat)
+    check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [denOnly]
+            && AppSettings.decodePresets(stored.values[Keys.presets] as? Data) == [denOnly] && store.load().presets == [denOnly],
+          "presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good", "\(afterDelete.presets)")
 }
 
 // MARK: Output devices — virtual ones hidden unless asked for or chosen
@@ -15858,23 +15863,39 @@ do {
     let downstairs = SpeakerZone(id: "z1", name: "Downstairs", members: ["lc:desk", "ap:kitchen"], volume: 10)
     let upstairs = SpeakerZone(id: "z2", name: "Upstairs", members: ["cc:den"], volume: 50)
     let rooms = [downstairs, upstairs]
-    func left(_ edited: [SpeakerZone]) -> [String] {
-        SpeakerZone.left(rooms, edited).map { "\($0.key) left \($0.zone.id)" }
+    func moves(_ edited: [SpeakerZone]) -> [String] {
+        SpeakerZone.moved(rooms, edited).map { "\($0.key) \($0.from?.id ?? "none") to \($0.to?.id ?? "none")" }
     }
     var turnedDown = rooms
     turnedDown[0].volume = 5
     // covers: S521
-    check(left(ZoneEdit.removing("ap:kitchen", from: rooms)) == ["ap:kitchen left z1"]
-            && left(ZoneEdit.moving("lc:desk", to: "z2", in: rooms)) == ["lc:desk left z1"]
-            && left(ZoneEdit.adding(id: "z3", name: "New", members: ["cc:den"], to: rooms)) == ["cc:den left z2"]
-            && left([upstairs]) == ["lc:desk left z1", "ap:kitchen left z1"]
-            && left(turnedDown).isEmpty && left(ZoneEdit.moving("ap:attic", to: "z2", in: rooms)).isEmpty,
-          "zones: an edit tells which speakers left which zone")
+    check(moves(ZoneEdit.removing("ap:kitchen", from: rooms)) == ["ap:kitchen z1 to none"]
+            && moves(ZoneEdit.moving("lc:desk", to: "z2", in: rooms)) == ["lc:desk z1 to z2"]
+            && moves(ZoneEdit.adding(id: "z3", name: "New", members: ["cc:den"], to: rooms)) == ["cc:den z2 to z3"]
+            && moves([upstairs]) == ["lc:desk z1 to none", "ap:kitchen z1 to none"]
+            && moves(ZoneEdit.moving("ap:attic", to: "z2", in: rooms)) == ["ap:attic none to z2"]
+            && moves(turnedDown).isEmpty,
+          "zones: an edit tells which speakers went from which zone to which")
     // covers: S521
-    check(SpeakerZone.ownHeard("ap:kitchen", own: 500, zone: 10) == 50
-            && SpeakerZone.ownHeard("lc:desk", own: 50, zone: 10) == 5
-            && SpeakerZone.ownHeard("ap:kitchen", own: 500, zone: 100) == 100,
-          "zones: a speaker that leaves its zone takes the level heard there as its own volume")
+    check(SpeakerZone.own("ap:kitchen", heard: 50, joining: 100) == 50 && SpeakerZone.own("lc:desk", heard: 5, joining: 10) == 50
+            && SpeakerZone.own("lc:desk", heard: 50, joining: 10) == 100 && SpeakerZone.own("lc:desk", heard: 50, joining: 0) == 50,
+          "zones: a speaker that leaves or joins a zone keeps the level heard, up to an own volume of 100")
+    var louder: [String] = [], lost: [String] = []
+    for zone in [0.0, 10, 50, 100] {
+        for row in [0.0, 5, 50, 100] {
+            for key in ["lc:desk", "ap:kitchen", "cc:den"] {
+                let before = asc_airplay_device_level(row, zone)
+                let out = SpeakerZone.own(key, heard: before, joining: 100)
+                let back = SpeakerZone.own(key, heard: asc_airplay_device_level(out, 100), joining: zone)
+                let levels = [asc_airplay_device_level(out, 100), asc_airplay_device_level(back, zone)]
+                if levels.contains(where: { $0 > before + 1e-9 }) { louder.append("\(key) \(row) in \(zone): \(levels)") }
+                if zone > 0, abs(back - row) > 1e-6 { lost.append("\(key) \(row) in \(zone): \(back)") }
+            }
+        }
+    }
+    // covers: S521
+    check(louder.isEmpty && lost.isEmpty,
+          "zones: a speaker taken out of its zone and put back has its row back and is never louder", "\(louder) \(lost)")
 
     let noGains = [Double](repeating: 0, count: Equalizer.frequencies.count)
     func evening(_ kitchen: Double, _ desk: Double, _ den: Double?) -> SpeakerPreset {
@@ -15884,10 +15905,13 @@ do {
                       zones: [.init(id: "z1", volume: 50), .init(id: "z2", volume: 20)], master: nil, gains: noGains)
     }
     // covers: S521
-    check(evening(160, 40, nil).leavingZone("ap:kitchen", "z1") == evening(80, 40, nil)
-            && evening(160, 40, nil).leavingZone("cc:den", "z2") == evening(160, 40, nil)
-            && evening(160, 40, nil).leavingZone("lc:desk", "z9") == evening(160, 40, nil),
-          "presets: a preset plays a speaker that left its zone as loud as before")
+    check(evening(160, 40, nil).changingZone("ap:kitchen", from: "z1", to: nil) == evening(80, 40, nil)
+            && evening(80, 40, nil).changingZone("lc:desk", from: nil, to: "z1") == evening(80, 80, nil)
+            && evening(20, 40, nil).changingZone("ap:kitchen", from: "z1", to: "z2") == evening(50, 40, nil)
+            && evening(160, 40, nil).changingZone("ap:kitchen", from: "z1", to: "z2") == evening(100, 40, nil)
+            && evening(160, 40, nil).changingZone("cc:den", from: "z2", to: nil) == evening(160, 40, nil)
+            && evening(160, 40, nil).changingZone("ap:kitchen", from: "z9", to: nil) == evening(160, 40, nil),
+          "presets: a preset plays a speaker that left or joined a zone as loud as before, or quieter")
 
     final class SavedValues { var values: [String: Any] = [Keys.zonesMigrated: true, Keys.presetsMigrated: true] }
     let kept = SavedValues()
@@ -15895,12 +15919,30 @@ do {
     settings.save(presets: [evening(300, 40, 100)])
     settings.save(zones: rooms)
     let zoneHolds = settings.load().presets
+    settings.save(zones: ZoneEdit.removing("ap:kitchen", from: rooms))
+    let kitchenOut = settings.load().presets
+    // covers: S251, S521
+    check(zoneHolds == [evening(300, 40, 100)] && kitchenOut == [evening(60, 40, 100)],
+          "presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker",
+          "\(zoneHolds) \(kitchenOut)")
+    settings.save(presets: [evening(300, 40, 100)])
     settings.save(zones: [upstairs])
     let zoneGone = settings.load().presets
+    settings.save(zones: ZoneEdit.moving("lc:desk", to: "z2", in: [upstairs]))
+    var upstairsOnly = evening(60, 20, 100)
+    upstairsOnly.zones.removeFirst()
     // covers: S251, S521
-    check(zoneHolds == [evening(300, 40, 100)] && zoneGone == [evening(60, 40, 100)],
-          "presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker",
-          "\(zoneHolds) \(zoneGone)")
+    check(zoneGone == [upstairsOnly] && settings.load().presets == [upstairsOnly],
+          "presets: a deleted zone goes into the own volumes of the speakers no other stored zone holds, whatever zone they join later",
+          "\(zoneGone)")
+    // The kitchen left z2 at 10 before S521, where it was heard at 50; then z1 was deleted.
+    let olderPreset = SpeakerPreset(id: "p2", name: "Older", members: [.init(key: "ap:kitchen", volume: 500)],
+                                    zones: [.init(id: "z1", volume: 50), .init(id: "z2", volume: 10)], master: nil, gains: noGains)
+    let olderRead = olderPreset.readingLeftZones([upstairs])
+    // covers: S251, S521
+    check(olderRead.members == [.init(key: "ap:kitchen", volume: 50)] && olderRead.zones.map(\.id) == ["z2"],
+          "presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone",
+          "\(olderRead)")
 
     let tv = "tv1"
     func listed(zone: Double) -> CastModel {
@@ -15932,6 +15974,13 @@ do {
     check(approx(idleHeard, 50, 1e-9) && idleSent == nil && approx(idle.volume(of: tv), 50, 1e-9)
             && listed(zone: 10).levelHeard(tv, zone: 10) == nil,
           "zones: a Cast speaker that is off leaves its zone at the level heard, and one whose own level isn't known has none")
+    var joining = playing(zone: 100, row: 20)
+    let joined = SpeakerZone.own(CastID.key(tv), heard: joining.levelHeard(tv, zone: 100) ?? -1, joining: 50)
+    let joinSent = joining.setZones([tv: 50], own: [tv: joined])
+    // covers: S521
+    check(joinSent == nil && approx(joining.volume(of: tv), 40, 1e-9) && joining.rowVolume(of: tv) == 20,
+          "zones: a playing Cast speaker that joins a zone keeps its level and is sent none",
+          "sent \(String(describing: joinSent)), own \(joining.volume(of: tv))")
     var recalled = playing(zone: 10, row: 20)
     let oneLevel = recalled.setZones([tv: 50], own: [tv: 80]) ?? -1
     // covers: S252, S521
