@@ -218,8 +218,9 @@ enum Command {
         change: Change,
         reply: mpsc::Sender<Result<(), BackendError>>,
     },
+    /// `None` clears the configured default sink.
     SetDefault {
-        sink: String,
+        sink: Option<String>,
         reply: mpsc::Sender<Result<(), BackendError>>,
     },
     Target {
@@ -435,6 +436,27 @@ impl SinkDefaults {
             .clone()
             .or(graph.default_sink))
     }
+
+    /// Writes the configured default sink, or clears it with `None`, and
+    /// waits up to [`DEFAULT_READ_BACK`] until `done` holds of the default.
+    fn write(&self, sink: Option<&str>, done: impl Fn(Option<&str>) -> bool) -> Result<(), String> {
+        let (reply, answer) = mpsc::channel();
+        self.commands
+            .send(Command::SetDefault {
+                sink: sink.map(str::to_owned),
+                reply,
+            })
+            .map_err(|_| BackendError::ServiceNotRunning.to_string())?;
+        answer
+            .recv_timeout(SYNC_TIMEOUT)
+            .map_err(|_| BackendError::NotResponding.to_string())?
+            .map_err(|error| error.to_string())?;
+        let deadline = std::time::Instant::now() + DEFAULT_READ_BACK;
+        while !done(self.configured()?.as_deref()) && std::time::Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    }
 }
 
 impl DefaultEndpoints for SinkDefaults {
@@ -446,22 +468,16 @@ impl DefaultEndpoints for SinkDefaults {
         if self.configured()?.as_deref() == Some(id) {
             return Ok(());
         }
-        let (reply, answer) = mpsc::channel();
-        self.commands
-            .send(Command::SetDefault {
-                sink: id.to_owned(),
-                reply,
-            })
-            .map_err(|_| BackendError::ServiceNotRunning.to_string())?;
-        answer
-            .recv_timeout(SYNC_TIMEOUT)
-            .map_err(|_| BackendError::NotResponding.to_string())?
-            .map_err(|error| error.to_string())?;
-        let deadline = std::time::Instant::now() + DEFAULT_READ_BACK;
-        while self.configured()?.as_deref() != Some(id) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        Ok(())
+        self.write(Some(id), |now| now == Some(id))
+    }
+
+    fn is_configured(&mut self) -> Option<bool> {
+        Some(locked(&self.shared.configured_sink).is_some())
+    }
+
+    /// Done once the session manager uses another sink than the own one.
+    fn clear_default(&mut self) -> Result<(), String> {
+        self.write(None, |now| now != Some(OWN_SINK))
     }
 
     /// Every listed sink, each other virtual one counted as listened to
@@ -619,7 +635,7 @@ fn serve(
             Command::SetDefault { sink, reply } => {
                 let written = match session.try_borrow().as_deref() {
                     Ok(Some(held)) if !held.lost.get() => {
-                        set_default(&held.defaults.borrow(), &sink)
+                        set_default(&held.defaults.borrow(), sink.as_deref())
                     }
                     _ => Err(BackendError::ServiceNotRunning),
                 };
@@ -1049,20 +1065,20 @@ fn own_sink(core: &pw::core::CoreRc) -> Option<NodeProxy> {
 }
 
 /// Makes `sink` the configured default sink through the bound `default`
-/// metadata.
+/// metadata, or with `None` clears it.
 fn set_default(
     defaults: &Slot<(Metadata, MetadataListener)>,
-    sink: &str,
+    sink: Option<&str>,
 ) -> Result<(), BackendError> {
     let Some((_, (metadata, _))) = &defaults.held else {
         return Err(BackendError::NotResponding);
     };
-    let value = serde_json::json!({ "name": sink }).to_string();
+    let value = sink.map(|sink| serde_json::json!({ "name": sink }).to_string());
     metadata.set_property(
         pw::core::PW_ID_CORE,
         "default.configured.audio.sink",
-        Some("Spa:String:JSON"),
-        Some(&value),
+        value.as_ref().map(|_| "Spa:String:JSON"),
+        value.as_deref(),
     );
     Ok(())
 }
