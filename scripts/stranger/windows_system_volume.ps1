@@ -19,7 +19,7 @@ param(
   # With one card: C is VB-CABLE's 16-channel output, since machines with two cards are lost.
   # Not for row 8: it shares one stream with the output AudioSync moves the default to.
   [switch] $CableAsC,
-  # Row 9u: the installer that updates the one in -Setup.
+  # Row 9u: the installer that updates the one in -Setup. Rows 16: the one of the version before.
   [string] $Update = '',
   # The second card is B, a speaker AudioSync plays on, in place of C.
   [switch] $SecondIsB

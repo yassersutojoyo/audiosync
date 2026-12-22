@@ -32,7 +32,9 @@ music each speaker loses, with AudioSync and without it; 12j an app that starts 
 thread stands still. 12k1 and 12j1 are one session of each. The rows 12-mic-first to 12-call-back-new-default, also
 counted there, are the ways a caller could still reach the receiver: an app that opens its microphone before any
 sound of its own, one that never plays, and an output or a speaker changed during the call; 12-each is one session
-of every one. Without --new-rules a row only
+of every one. Row 15, Linux only, runs what is no stall and must not read as one, and rows 16-quieter and
+16-louder start the version before (--update-to) on this one's settings; check_count.py gives both verdicts.
+Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -46,6 +48,7 @@ import collections
 import ctypes
 import datetime
 import faulthandler
+import hashlib
 import http.server
 import json
 import math
@@ -70,6 +73,9 @@ from remote import Remote, pairing_code, wait  # noqa: E402
 WINDOWS = sys.platform == "win32"
 PORT = 18731
 RECEIVER = "Stranger Receiver"
+RECEIVER_KEY = "ap:02005E005399"
+# Row 15's output that nothing else plays on or records, so it is suspended whenever AudioSync leaves it.
+SLEEPER = "proof-sleeper"
 TONE_PEAK = 0.25
 TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
 # Whole cycles in a 10 ms block, so neither tone shows in the other's level.
@@ -119,6 +125,17 @@ def clock():
 def gain_db(percent):
     """The local volume curve (engine spec S70): 60 log10 of the slider."""
     return 60 * math.log10(percent / 100) if percent > 0 else SILENT
+
+
+def same(one, other):
+    """Whether two settings are the same one, a number within the half step a slider shows."""
+    if isinstance(one, (int, float)) and isinstance(other, (int, float)):
+        return abs(one - other) <= 0.5
+    if isinstance(one, (list, tuple)) and isinstance(other, (list, tuple)):
+        return len(one) == len(other) and all(map(same, one, other))
+    if isinstance(one, dict) and isinstance(other, dict):
+        return one.keys() == other.keys() and all(same(one[key], other[key]) for key in one)
+    return one == other
 
 
 def block_db(samples):
@@ -669,10 +686,21 @@ class Host:
         speakers = (self.state() or {}).get("speakers", [])
         return next((s for s in speakers if name in s["name"] and s.get("available")), None)
 
-    def turn(self, part, on):
-        """The switch of the speaker with this in its name or its ID, moved as a paired phone moves it."""
+    def change(self, part, **what):
+        """The speaker with this in its name or its ID, moved as a paired phone moves it."""
         speaker = next(s for s in self.state()["speakers"] if part in s["name"] or part in s["id"])
-        self.remote.call("POST", "/api/speakers/" + urllib.parse.quote(speaker["id"], safe=""), {"on": on})
+        self.remote.call("POST", "/api/speakers/" + urllib.parse.quote(speaker["id"], safe=""), what)
+
+    def turn(self, part, on):
+        self.change(part, on=on)
+
+    def preset(self, name):
+        return next((p["id"] for p in (self.state() or {}).get("presets", []) if p["name"] == name), None)
+
+    def recall(self, name):
+        status, text = self.remote.call("POST", "/api/presets/" + urllib.parse.quote(self.preset(name), safe=""), {"recall": True})
+        if status >= 300:
+            raise RuntimeError(f"the recall of {name}: {status} {text}")
 
     def quit(self):
         """Streaming off first, so every restore record is settled."""
@@ -715,6 +743,27 @@ class Linux(Host):
             for _ in range(30 * 60):
                 out.writeframes(cycle.tobytes() * 1000)
         self.play_again()
+        self.pulls = None
+
+    def open_app(self, env):
+        if os.environ.get("PULLS_SHIM"):
+            self.pulls = os.path.join(self.options.work, f"pulls-{self.options.rows}-{self.starts:02}.txt")
+            env = dict(env, LD_PRELOAD=os.environ["PULLS_SHIM"], PULLS=self.pulls)
+        return super().open_app(env)
+
+    def asked(self):
+        """What PipeWire asked each output's stream for so far, as (stream, buffers, frames) at every change (linux_pulls.c)."""
+        if not self.pulls or not os.path.exists(self.pulls):
+            return []
+        with open(self.pulls, encoding="ascii") as file:
+            return [(name, int(buffers), int(frames)) for name, buffers, frames in map(str.split, file)]
+
+    def update(self, package):
+        subprocess.run(["sudo", "dpkg", "-i", package], check=True, timeout=240)
+
+    def version(self):
+        with open(os.path.realpath(self.options.app), "rb") as program:
+            return hashlib.sha256(program.read()).hexdigest()[:16]
 
     def play_again(self):
         """A new player per row: one outlived by AudioSync's own sink can stay silent."""
@@ -773,30 +822,50 @@ class Linux(Host):
     def step_up(self, sink):
         self.pactl("set-sink-volume", sink, "+5%")
 
-    def stream(self, on):
+    def control(self, name):
+        """The button or switch with this name in the app's windows, or None."""
         import gi
         gi.require_version("Atspi", "2.0")
         from gi.repository import Atspi, GLib
 
-        def switch():
-            desktop = Atspi.get_desktop(0)
-            for i in range(desktop.get_child_count()):
-                try:
-                    app = desktop.get_child_at_index(i)
-                    if app is None or app.get_process_id() != self.app.pid:
-                        continue
-                    nodes = [app]
-                    while nodes:
-                        node = nodes.pop()
-                        actions = node.get_action_iface()
-                        if node.get_name() == "Streaming" and actions and actions.get_n_actions() > 0:
-                            return node
-                        nodes += [n for n in map(node.get_child_at_index, range(node.get_child_count())) if n]
-                except GLib.Error:
+        desktop = Atspi.get_desktop(0)
+        for i in range(desktop.get_child_count()):
+            try:
+                app = desktop.get_child_at_index(i)
+                if app is None or app.get_process_id() != self.app.pid:
                     continue
-            return None
+                nodes = [app]
+                while nodes:
+                    node = nodes.pop()
+                    actions = node.get_action_iface()
+                    if node.get_name() == name and actions and actions.get_n_actions() > 0:
+                        return node
+                    nodes += [n for n in map(node.get_child_at_index, range(node.get_child_count())) if n]
+            except GLib.Error:
+                continue
+        return None
 
-        node = wait("the Streaming switch", 30, switch)
+    def press(self, name):
+        wait(name, 30, lambda: self.control(name)).get_action_iface().do_action(0)
+
+    def save_preset(self, name):
+        """As a person does; the name is typed, as the accessibility bus can't write into the field."""
+        def xdotool(*words):
+            return subprocess.run(["xdotool", *words], check=True, capture_output=True, text=True, timeout=20).stdout.split()
+
+        # Without a window manager no window has the keyboard until it is given.
+        xdotool("windowfocus", "--sync", xdotool("search", "--onlyvisible", "--name", "^AudioSync$")[0])
+        if not self.control("Save as Preset…"):
+            self.press("Presets")
+        self.press("Save as Preset…")
+        time.sleep(1)
+        xdotool("type", "--delay", "80", name)
+        xdotool("key", "Return")
+
+    def stream(self, on):
+        node = wait("the Streaming switch", 30, lambda: self.control("Streaming"))
+        from gi.repository import Atspi
+
         states = node.get_state_set()
         is_on = states.contains(Atspi.StateType.CHECKED) or states.contains(Atspi.StateType.PRESSED)
         if is_on != on:
@@ -1576,6 +1645,14 @@ def make_windows():
             print(done.stdout.strip(), done.stderr.strip(), flush=True)
             if done.returncode:
                 raise RuntimeError("the Streaming switch could not be used")
+
+        def save_preset(self, name):
+            script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_save_preset.ps1")
+            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid), name],
+                                  capture_output=True, text=True, timeout=120)
+            print(done.stdout.strip(), done.stderr.strip(), flush=True)
+            if done.returncode:
+                raise RuntimeError("the preset could not be saved in the window")
 
         def end_app(self):
             subprocess.run(["taskkill", "/PID", str(self.app.pid), "/F"], capture_output=True, check=False,
@@ -3329,6 +3406,246 @@ class Proof:
                   *((f"{s}_back_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_on"]) <= 0.5)
                     for s in ["a", *self.others()] for tag in ("unmuted", "back"))], **steps)
 
+    def stalls_told(self):
+        """The app's log lines on an output it took for stalled, by its rule for one PipeWire asks nothing of (S513) or another."""
+        with open(self.host.log, encoding="utf-8", errors="replace") as log:
+            return [line.rstrip() for line in log if "stalled: it took no frame" in line or "stopped: its render loop panicked" in line]
+
+    def not_stalls(self, kind, runs, act):
+        """Runs of `act`, which is no stall, on two outputs. It returns whether the run was what it is meant to be, a fault
+        ("none") and what it measured."""
+        host, seen = self.host, 0
+
+        def tell(run, counted, fault, **numbers):
+            nonlocal seen
+            stalls = self.stalls_told()
+            told = " ".join(f"{k}={f'{v:.0f}' if isinstance(v, float) else v}" for k, v in numbers.items())
+            self.line(f"STALLRUN kind={kind} run={run} counted={'yes' if counted else 'no'} fault={fault} "
+                      f"stalls={len(stalls) - seen} {told}".rstrip())
+            for line in stalls[seen:]:
+                print(f"app log: {line[:260]}", flush=True)
+            seen = len(stalls)
+
+        self.set_up(0.7)
+        host.start()
+        host.stream(True)
+        time.sleep(SETTLE + 3)
+        tell("start", False, "none")
+        for run in range(1, runs + 1):
+            counted, fault, numbers = act(run)
+            tell(run, counted, fault, **numbers)
+        # A stall takes 2 s to count and up to 1 s more to reach the log.
+        time.sleep(3.5)
+        tell("end", False, "none")
+
+    def paused(self, run):
+        """The music stopped, and started again after the 5 s in which WirePlumber suspends an idle output."""
+        host, both = self.host, [self.host.recordings[name] for name in "AB"]
+        host.player.kill()
+        host.player.wait(10)
+        time.sleep(6.5)
+        silent = all(recording.level(1.0) < SILENT_BELOW for recording in both)
+        again = now()
+        host.play_again()
+        back = until(5, lambda: all(recording.first_sound(again) < math.inf for recording in both))
+        time.sleep(2.6)
+        first = max(recording.first_sound(again) for recording in both)
+        gap = max(recording.longest_gap(first + 0.1, now() - 0.3) for recording in both)
+        return silent, "none" if back else "not-back", {"back_ms": 1000 * (first - again), "gap_ms": gap}
+
+    def requantized(self, run):
+        """Another quantum on the whole graph, as a program that asks for a low or a high latency brings."""
+        host, frames = self.host, (256, 2048, 512, 4096, 1024)[run % 5]
+        changed = now()
+        self.force_quantum(frames)
+        time.sleep(4)
+        asks = list({name: asked for name, _, asked in host.asked()}.values())[-2:]
+        gap = max(host.recordings[name].longest_gap(changed, now() - 0.3) for name in "AB")
+        # A resampler asks for a few frames more or less than the quantum.
+        right = len(asks) == 2 and all(abs(asked - frames) <= frames / 20 for asked in asks)
+        return right, "none", {"quantum": frames, "asked": "+".join(map(str, asks)) or "unknown", "gap_ms": gap}
+
+    def force_quantum(self, frames):
+        subprocess.run(["pw-metadata", "-n", "settings", "0", "clock.force-quantum", str(frames)], check=True, timeout=20,
+                       stdout=subprocess.DEVNULL)
+
+    def woken(self, run):
+        """A speaker switched on whose output is suspended, and off again."""
+        host = self.host
+        slept = until(10, lambda: time.sleep(0.2) or host.node_states(SLEEPER) == ["suspended"])
+        told = len(host.asked())
+        host.turn(SLEEPER, True)
+        until(6, lambda: time.sleep(0.1) or any(buffers == 1 for _, buffers, _ in host.asked()[told:]))
+        time.sleep(4)
+        lines = host.asked()[told:]
+        opened = [name for name, buffers, _ in lines if buffers == 1]
+        asks = [(buffers, frames) for name, buffers, frames in lines if name in opened[:1]]
+        runs = host.node_states(SLEEPER) == ["running"]
+        host.turn(SLEEPER, False)
+        first = next((buffers for buffers, frames in asks if frames), None)
+        return (slept and runs and len(opened) == 1, "never-asked" if asks and not first else "none",
+                {"first_requested": asks[0][1] if asks else "unknown", "zero_buffers": first - 1 if first else "unknown"})
+
+    def frozen(self, _):
+        """PipeWire itself stands still, a real stall: unless this one is told, a count of none proves nothing."""
+        subprocess.run(["pkill", "-STOP", "-x", "pipewire"], check=True, timeout=20)
+        try:
+            time.sleep(4)
+        finally:
+            subprocess.run(["pkill", "-CONT", "-x", "pipewire"], check=True, timeout=20)
+        time.sleep(4)
+        return True, "none", {}
+
+    def stalls_in_silence(self):
+        self.not_stalls("silence", 23, self.paused)
+
+    def stalls_at_another_quantum(self):
+        try:
+            self.not_stalls("quantum", 46, self.requantized)
+        finally:
+            self.force_quantum(0)
+
+    def stalls_from_suspended(self):
+        if SLEEPER not in self.host.pactl("list", "short", "sinks"):
+            subprocess.run(["pw-cli", "create-node", "adapter",
+                            f"{{ factory.name=support.null-audio-sink node.name={SLEEPER} node.description=\"proof sleeper\" "
+                            "media.class=Audio/Sink object.linger=true session.suspend-timeout-seconds=1 audio.position=[FL FR] }"],
+                           check=True, timeout=20, stdout=subprocess.DEVNULL)
+        self.not_stalls("suspend", 23, self.woken)
+
+    def stalls_when_frozen(self):
+        self.not_stalls("control", 1, self.frozen)
+
+    def settings_shown(self, keys):
+        """What the app shows of its settings, as the phone page has them."""
+        state = self.host.state()
+        speakers = {speaker["id"]: speaker for speaker in state["speakers"]}
+        shown = {f"{what}-{name}": speakers[key][field] for name, key in keys.items()
+                 for what, field in (("row", "volume"), ("delay", "delay_ms"), ("on", "on"))}
+        return shown | {"zones": [(zone["name"], zone["volume"], zone["members"]) for zone in state["zones"]],
+                        "presets": [preset["name"] for preset in state["presets"]]}
+
+    def heard_at(self, version, scene, keys):
+        """What each speaker plays, with the AirPlay one's own volume, -30 to 0 dB over its row, added to its stream's level."""
+        host = self.host
+        time.sleep(SETTLE + 3)
+        found, rows = self.levels("now"), self.settings_shown(keys)
+        levels = {name: found[f"{name.lower()}_now"] for name in self.names}
+        if levels.get("R", SILENT) > SILENT_BELOW:
+            levels["R"] += 0.3 * rows["row-R"] - 30
+        self.line(f"AT visit={host.options.rows} version={version} scene={scene} computer={100 * host.volume(host.default()):.0f} "
+                  f"master={found['master_now']:.1f} " + " ".join(f"{name}={level:.2f} row_{name}={rows[f'row-{name}']:.1f}"
+                                                                 for name, level in levels.items()))
+        return levels
+
+    def back_to_the_version_before(self, saved_at, left_at, playing):
+        """The version before (--update-to) on the settings this one left (S516): each speaker's level in both, as left and
+        on a recall of a preset from each version, and the settings it still has. Quit while it streams when `playing`."""
+        host, visit, system = self.host, self.host.options.rows, "windows" if WINDOWS else "linux"
+        if not host.options.update_to:
+            raise RuntimeError("the version before was not given")
+        keys = {name: f"lc:{host.ids[name]}" if name in host.ids else RECEIVER_KEY for name in self.names}
+        # The curve leaves the 1 kHz tone alone.
+        gains, zone, in_preset = [3.0] + [0.0] * 9, 90, {"A": 80, "B": 60, "R": 70}
+
+        def kept(what, before, after):
+            self.line(f"KEPT system={system} visit={visit} what={what} kept={'yes' if same(before, after) else 'no'} "
+                      f"had={json.dumps(before, separators=(',', ':'))} older={json.dumps(after, separators=(',', ':'))}")
+
+        def written():
+            path = os.path.join(host.data, "settings.json")
+            shutil.copy(path, os.path.join(host.options.work, f"settings-{visit}-{host.starts}.json"))
+            with open(path, encoding="utf-8") as file:
+                return json.load(file)
+
+        self.set_up(saved_at)
+        # As the version before left them.
+        host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": 80,
+                    "outputs": {host.ids[name]: {"enabled": True, "volume": row, "delay_ms": delay}
+                                for name, row, delay in (("A", 80, 0), ("B", 50, 35)) if name in host.ids},
+                    "equalizer": {"enabled": True, "preamp_db": 0.0, "gains_db": gains},
+                    "speaker_zones": [{"id": "zone:1", "name": "Desk", "members": [keys["A"]], "volume": zone}],
+                    "speaker_zones_migrated": True, "last_zone_id": 1,
+                    "speaker_presets": [{"id": "preset:1", "name": "old", "master_volume": 70, "gains_db": gains,
+                                         "members": [{"key": key, "volume": in_preset[name]} for name, key in keys.items()],
+                                         "zones": [{"id": "zone:1", "volume": zone}], "reference_member": True}],
+                    "speaker_presets_migrated": True, "last_preset_id": 1})
+        host.launch(receiver_row=40)
+        self.move(level=saved_at)
+        had = {"saved": self.heard_at("new", "saved", keys)}
+        try:
+            host.save_preset("new")
+            wait("the new preset", 15, lambda: host.preset("new"))
+        except (Exception, SystemExit) as error:  # noqa: BLE001 - the other scenes still count
+            self.line(f"NOT_SAVED visit={visit} why={type(error).__name__}: {error}")
+        presets = [name for name in ("old", "new") if host.preset(name)]
+        self.move(level=left_at)
+        # The old preset as the version before played it when it was saved.
+        own = min(host.volume_db(sink) for sink in (host.ids["A"], host.default()))
+        first = {"A": own + gain_db(70) + gain_db(80) + gain_db(zone), "B": gain_db(70) + gain_db(60),
+                 "R": gain_db(70) + 0.3 * 70 - 30}
+        for name in presets:
+            host.recall(name)
+            had[name] = self.heard_at("new", name, keys)
+        for name, row in (("A", 95), ("B", 75), ("R", 65)):
+            if name in keys:
+                host.change(keys[name], volume=row)
+        had["left"] = self.heard_at("new", "left", keys)
+        shown = self.settings_shown(keys)
+        shutil.copy(host.log, os.path.join(host.options.work, f"app-{visit}-{host.starts:02}-before-quit.log"))
+        if not playing:
+            host.stream(False)
+            time.sleep(3)
+        if WINDOWS:
+            host.quit_as_a_person()
+        else:
+            host.end_app()
+            host.app = None
+        time.sleep(3)
+        wrote = written()
+
+        self.begin(f"{visit} in the version before")
+        mine = host.version()
+        host.update(host.options.update_to)
+        if host.version() == mine:
+            raise RuntimeError("the version before was not put in")
+        host.start()
+        wait("the receiver", 60, lambda: host.speaker(RECEIVER))
+        found = self.settings_shown(keys)
+        # Whether an AirPlay speaker joins again at a start is the same rule in both, and no setting lost.
+        print(f"the receiver is {'on' if found['on-R'] else 'off'} at the start", flush=True)
+        for what in shown:
+            if what != "on-R":
+                kept(what, shown[what], found[what])
+        if not found["on-R"]:
+            host.turn(RECEIVER, True)
+            wait("the receiver on", 60, lambda: (host.speaker(RECEIVER) or {}).get("on"))
+        host.stream(True)
+        for scene in ("left", *presets):
+            if scene != "left":
+                host.recall(scene)
+            older = self.heard_at("older", scene, keys)
+            for name in self.names:
+                most = max(had[scene][name], had["saved"][name] if scene == "new" else SILENT,
+                           first[name] if scene == "old" else SILENT)
+                self.line(f"BACK system={system} visit={visit} scene={scene} speaker={name} had={most:.2f} "
+                          f"now={had[scene][name]:.2f} older={older[name]:.2f}")
+        host.quit()
+        left = written()
+        parts = ("id", "name", "members", "zones", "gains_db", "reference_member")
+        kept("saved-presets", *([{part: preset.get(part) for part in parts} for preset in settings["speaker_presets"]]
+                                for settings in (wrote, left)))
+        kept("equalizer", wrote["equalizer"], left["equalizer"])
+        # What only the newer version knows, for the way back up.
+        kept("newer-fields", *([field for field in ("system_master", "met_speakers") if field in settings]
+                               for settings in (wrote, left)))
+
+    def back_from_a_quieter_computer(self):
+        self.back_to_the_version_before(0.9, 0.6, playing=True)
+
+    def back_from_a_louder_computer(self):
+        self.back_to_the_version_before(0.5, 0.9, playing=False)
+
     def run(self, rows):
         self.begin("calibrate")
         self.calibrate()
@@ -3381,6 +3698,15 @@ class Proof:
                  "14a": [[self.surround_one_app]] * 3 + [[self.surround_two_apps]],
                  "14t": [[self.two_apps_two_tones]] * 2,
                  "14b": [[self.surround_two_apps]],
+                 # 92 runs of each kind; a second row, as a process has 15 min.
+                 "15-silence": [[self.stalls_in_silence]] * 2,
+                 "15-silence-2": [[self.stalls_in_silence]] * 2,
+                 "15-quantum": [[self.stalls_at_another_quantum]] * 2,
+                 "15-suspend": [[self.stalls_from_suspended]] * 2,
+                 "15-suspend-2": [[self.stalls_from_suspended]] * 2,
+                 "15-control": [[self.stalls_when_frozen]],
+                 "16-quieter": [[self.back_from_a_quieter_computer]],
+                 "16-louder": [[self.back_from_a_louder_computer]],
                  "7": [[self.every_channel]],
                  "8b": [[self.started_through_another]],
                  "8d": [[self.started_through_another_beside_one]],
@@ -3427,7 +3753,7 @@ def main():
     parser.add_argument("--receiver", default="")
     parser.add_argument("--rows", default="6,1,4,5")
     parser.add_argument("--new-rules", action="store_true")
-    # Windows, row 9u: the installer of the version that takes over the record.
+    # Windows, row 9u: the installer of the version that takes over the record; rows 16: the package of the version before.
     parser.add_argument("--update-to", default="")
     # Windows: without this script's recorders beside AudioSync, which it captures as it would an app.
     parser.add_argument("--only-receiver", action="store_true")
