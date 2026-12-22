@@ -138,6 +138,8 @@ struct Shared {
     graph: Mutex<Graph>,
     synced: AtomicBool,
     outputs_changed: AtomicBool,
+    /// A capture stream started recording a source (S514).
+    new_recording: AtomicBool,
     failed: AtomicBool,
     watched: Mutex<BTreeSet<String>>,
     volume_changes: Mutex<BTreeSet<String>>,
@@ -159,6 +161,27 @@ impl Shared {
 }
 
 static WAKE: OnceLock<fn()> = OnceLock::new();
+
+static RECORDING_WAKE: OnceLock<fn()> = OnceLock::new();
+
+/// Has `wake` called on the graph thread when a capture stream starts
+/// recording a source and none was waiting to be taken (S514). The first
+/// call wins.
+#[cfg_attr(test, allow(dead_code))]
+pub fn on_new_recording(wake: fn()) {
+    let _ = RECORDING_WAKE.set(wake);
+}
+
+/// Marks a capture stream that started recording a source in `graph`,
+/// and wakes the controller for it (S514).
+fn note_recording(shared: &Shared, graph: &mut Graph) {
+    if graph.take_new_recording()
+        && !shared.new_recording.swap(true, Ordering::AcqRel)
+        && let Some(wake) = RECORDING_WAKE.get()
+    {
+        wake();
+    }
+}
 
 /// Has `wake` called on the graph thread when the outputs or the default one
 /// change and no change was waiting to be taken (S473). The first call wins.
@@ -280,6 +303,10 @@ impl Registry {
 
     pub fn take_outputs_changed(&self) -> bool {
         self.shared.outputs_changed.swap(false, Ordering::AcqRel)
+    }
+
+    pub fn take_new_recording(&self) -> bool {
+        self.shared.new_recording.swap(false, Ordering::AcqRel)
     }
 
     pub fn watch(&self, id: &str) {
@@ -655,7 +682,11 @@ fn connect(
                 };
                 let props = owned(props);
                 let class = props.get("media.class").cloned().unwrap_or_default();
-                if locked(&shared.graph).add(global.id, kind, props) {
+                let mut graph = locked(&shared.graph);
+                let outputs = graph.add(global.id, kind, props);
+                note_recording(&shared, &mut graph);
+                drop(graph);
+                if outputs {
                     shared.note_outputs();
                 }
                 if kind == Kind::Client {
@@ -904,8 +935,13 @@ fn bind_node(
             move |info| {
                 let running = matches!(info.state(), NodeState::Running);
                 let mut graph = locked(&shared.graph);
-                if let Some(node) = graph.nodes.get_mut(&id) {
+                if let Some(node) = graph.nodes.get_mut(&id)
+                    && node.running != running
+                {
                     node.running = running;
+                    note_recording(&shared, &mut graph);
+                }
+                if let Some(node) = graph.nodes.get_mut(&id) {
                     // An info event without the PROPS flag carries no properties.
                     if output
                         && info.change_mask().contains(NodeChangeMask::PROPS)

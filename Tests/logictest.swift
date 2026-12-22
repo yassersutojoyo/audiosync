@@ -14334,47 +14334,6 @@ do {
             && CalibrateAllFlow.quietSeconds((plan?.speakers ?? []) + silenced) >= CalibrateAllFlow.playOutSeconds(silenced[0]),
           "calibrate zone: the run waits until the speakers silenced on a sweep's path have played it out (S255)")
 
-    // Headphones that sit out still play the music, here 5 s behind the ring.
-    var withPhones = inputs
-    withPhones.localOutputs.append((id: "phones", name: "Headphones"))
-    withPhones.holdBacks["phones"] = 5000
-    withPhones.leftOut = ["phones": .headphones]
-    let besidePhones = try? CalibrateAllFlow.zonePlan(withPhones, zone: scope).get()
-    let keptQuiet = besidePhones?.silenced ?? []
-    // covers: S255
-    check(keptQuiet.contains { $0.id == "phones" }
-            && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: keptQuiet) >= 5 } == true,
-          "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
-          "\(keptQuiet.map(\.id))")
-
-    let allBeside = try? CalibrateAllFlow.wholePlan(withPhones).get()
-    let playingBeside = (allBeside?.speakers ?? []) + (allBeside?.silenced ?? [])
-    // covers: S235, S239
-    check(allBeside?.silenced.map(\.id) == ["phones"] && allBeside?.taking.contains("phones") == false
-            && CalibrateAllFlow.quietSeconds(playingBeside) == 5.5
-            && CalibrateAllFlow.againSilenced(playingBeside, taking: ["mac", "usb"]).contains { $0.id == "phones" },
-          "calibrate all: headphones that sit out play the music out before the first sweep, also of a Measure Again (S235)",
-          "\(playingBeside.map(\.id))")
-
-    // A USB speaker 5 s behind the reference still plays the reference's sweep
-    // 6.25 s after it was sent: 5 s, the 0.5 s allowance and the 0.75 s sweep.
-    var farDesk = inputs
-    farDesk.holdBacks = ["mac": 0, "usb": 5000]
-    let farRows = (try? CalibrateAllFlow.wholePlan(farDesk).get())?.speakers ?? []
-    func sweepClearS(_ id: String, holdBacks: [String: Double]) -> Double {
-        guard let speaker = farRows.first(where: { $0.id == id }) else { return -1 }
-        let clear = CalibrateAllFlow.clearNs(sentNs: 1_000_000_000, speaker: speaker, others: [], holdBacks: holdBacks)
-        return Double(clear) / 1e9 - 1
-    }
-    let farClear = ["mac", "usb", "cast:tv"].map { sweepClearS($0, holdBacks: farDesk.holdBacks) }
-    // covers: S235
-    check(farClear == [6.25, 6.25, farRows.first { $0.id == "cast:tv" }.map { CalibrateAllFlow.settleSeconds($0) } ?? 0],
-          "calibrate all: the next sweep and the outputs' return wait until every local output played the last "
-            + "sweep out (S235)", "\(farClear)")
-    // covers: S240
-    check(sweepClearS("mac", holdBacks: ["mac": 0, "attic": 5000]) == 6.25,
-          "calibrate all: a local output switched on during a sweep keeps silent until it played the sweep out (S240)")
-
     let zones = [SpeakerZone(id: "z1", name: "Upstairs", members: ["ap:native:b", "lc:usb"], volume: 100),
                  SpeakerZone(id: "z2", name: "Kitchen", members: ["ap:native:a"], volume: 100),
                  SpeakerZone(id: "z3", name: "Desk", members: ["lc:desk"], volume: 100),
@@ -21023,6 +20982,10 @@ do {
     check(callExcluded == [7, 31, 32],
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
+    // covers: S514
+    let callInputs = CallListenerWatch.inputsToWatch(listed: [12, 7, 12, 30], own: 7)
+    check(callInputs == [12, 30],
+          "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []

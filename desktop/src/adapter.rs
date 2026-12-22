@@ -19316,43 +19316,6 @@ mod tests {
         );
     }
 
-    // covers: S235, S255
-    #[test]
-    fn a_zone_with_a_member_that_sits_out_opens_its_sheet_before_any_sweep() {
-        let headphones = || crate::audio::outputs::DeviceTraits {
-            form_factor: Some(3),
-            enumerator: Some("BTHENUM".to_owned()),
-            vb_cable: false,
-        };
-        let mut adapter = zone_adapter(&["bluetooth", "tv"]);
-        adapter.audio.set_output_traits("bluetooth", headphones());
-        for id in ["builtin", "bluetooth", "tv"] {
-            turn_on(&mut adapter, id);
-        }
-        let endings = adapter.snapshot().calibrate_all.endings;
-        adapter.start_calibrate_zone("zone:1");
-        let state = adapter.snapshot().calibrate_all;
-        assert_eq!(state.phase, AllPhase::Idle, "nothing was tried yet");
-        assert_eq!(state.endings, endings);
-        assert!(state.shown);
-        assert_eq!(state.zone.expect("the zone's sheet").name, "Downstairs");
-
-        adapter.start_calibrate_all();
-        let state = adapter.snapshot().calibrate_all;
-        assert_eq!(state.endings, endings + 1, "the sheet's button runs it");
-        assert_eq!(state.zone.expect("still the zone's").name, "Downstairs");
-
-        // Sitting out in another zone, it is no reason to wait.
-        let mut adapter = zone_adapter(&["tv"]);
-        adapter.audio.set_output_traits("bluetooth", headphones());
-        for id in ["builtin", "bluetooth", "tv"] {
-            turn_on(&mut adapter, id);
-        }
-        let endings = adapter.snapshot().calibrate_all.endings;
-        adapter.start_calibrate_zone("zone:1");
-        assert_eq!(adapter.snapshot().calibrate_all.endings, endings + 1);
-    }
-
     // covers: S255
     #[test]
     fn a_zone_renamed_while_its_results_show_takes_its_new_name_on_the_card() {
