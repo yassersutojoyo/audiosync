@@ -35,6 +35,9 @@ pub struct StoredMaster {
     /// The one-time notice was shown (S507).
     pub notice_shown: bool,
     pub unmute: UnmuteLevels,
+    /// AudioSync's own master as this file has it, 0 to 100: another value
+    /// there at the next start is an older version's (S516).
+    pub in_app: Option<f64>,
 }
 
 /// The system volume's last levels, 0 to 100, for unmuting at 0 (S493).
@@ -84,6 +87,7 @@ impl StoredMaster {
         let level = |level: &f64| (0.0..=100.0).contains(level);
         self.unmute.outputs.retain(|_, kept| level(kept));
         self.unmute.last = self.unmute.last.filter(level);
+        self.in_app = self.in_app.filter(level);
         self
     }
 }

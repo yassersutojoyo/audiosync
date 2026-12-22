@@ -2852,9 +2852,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
         id: &str,
         keep_off: &[String],
     ) -> Option<Vec<(String, LeftOff)>> {
-        let preset = self.presets.iter().find(|preset| preset.id == id)?.clone();
+        let mut preset = self.presets.iter().find(|preset| preset.id == id)?.clone();
         self.picked_preset = Some(preset.id.clone());
         let state = self.snapshot();
+        let (master, held_at) = (preset.master, preset.held_at());
+        preset.members.retain(|member| {
+            let speaker = state.speaker(&member.key);
+            let fixed = speaker
+                .and_then(|speaker| speaker.cast.as_ref())
+                .is_some_and(|cast| cast.volume_fixed);
+            let has_row = member.volume.is_some() && !fixed;
+            !presets::stays_off(state.master.model(), master, held_at, has_row)
+        });
         let mut members: Vec<(SpeakerKey, Option<f64>, String, RecallMember)> = Vec::new();
         for member in &preset.members {
             let Some(key) = SpeakerKey::parse(&member.key) else {
@@ -3433,6 +3442,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// rows as they were, but for one saved since.
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
+            if fold.arrival.loses_the_old_master(fold.read_back) {
+                for preset in &mut self.presets {
+                    preset.fold_master(0.0, None, &self.zones);
+                }
+            }
             let key = speaker_key(&fold.output);
             let last = self.preset_fold.take();
             let last = last.filter(|(last, _)| fold.repeats(last));
@@ -20051,7 +20065,7 @@ mod tests {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
-        adapter.audio.set_output_level(SPEAKERS, volume);
+        adapter.audio.set_output_level(SPEAKERS, volume as f32);
         adapter.restore(saved);
         adapter.poll();
         turn_on(&mut adapter, SPEAKERS);

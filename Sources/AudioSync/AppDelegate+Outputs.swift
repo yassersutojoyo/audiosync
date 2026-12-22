@@ -135,6 +135,10 @@ extension AppDelegate {
             guard let self else { return }
             self.presets = self.presetFolds.folded(self.presets, SpeakerKey.make(id: uid, airplay: false), fold)
         }
+        host.foldPresetsWhole = { [weak self] in
+            guard let self else { return }
+            self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
+        }
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }

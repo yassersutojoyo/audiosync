@@ -209,6 +209,7 @@ impl SystemMaster {
     pub(super) fn stored(&self) -> Option<StoredMaster> {
         self.stored.clone().map(|stored| StoredMaster {
             unmute: self.unmute.clone(),
+            in_app: Some(self.in_app),
             ..stored
         })
     }

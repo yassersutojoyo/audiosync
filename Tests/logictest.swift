@@ -8935,7 +8935,9 @@ do {
     let firstSaved = PresetEdit.saving("Evening", scene: evening, id: "p1", to: [], numbered: numbered) ?? []
     let saved = PresetEdit.saving("", scene: evening, id: "p2", to: firstSaved, numbered: numbered) ?? []
     check(saved.map(\.id) == ["p1", "p2"] && saved.map(\.name) == ["Evening", presetText.numberedPreset(2)]
-            && saved.first == firstSaved.first && saved.last?.zones == [SpeakerPreset.ZoneVolume(id: "z1", volume: 60)],
+            && saved.first == firstSaved.first
+            && saved.last?.zones == [SpeakerPreset.ZoneVolume(id: "z1", volume: 60),
+                                     SpeakerPreset.ZoneVolume(id: ASC_PRESET_FOLDED_ZONE, volume: 80)],
           "presets: a save appends, so the other shortcuts keep their keys", "\(saved.map(\.name))")
 
     // covers: S251, S252, S253 (the master is the default output's volume, so no preset holds or compares one)
@@ -9954,6 +9956,7 @@ do {
     wanted.enabledAirPlay = ["airplay-1", "airplay-2"]
     wanted.enabledLocal = ["BuiltInSpeakerDevice"]
     wanted.master = 72.5
+    wanted.masterLeft = 72.5
     wanted.localVolumes = ["BuiltInSpeakerDevice": 60, "usb:out": 33.3]
     wanted.localDelays = ["BuiltInSpeakerDevice": 1820, "usb:out": 0]
     wanted.airplayVolumes = ["airplay-1": 45]
@@ -10078,7 +10081,7 @@ do {
     // Existing installs read these exact strings; a rename loses the setting.
     let pinned: [(String, String)] = [
         (Keys.source, "audioSourceBundleID"), (Keys.enabledAirPlay, "enabledAirPlayIds"),
-        (Keys.enabledLocal, "enabledLocalUIDs"), (Keys.master, "masterVolume"),
+        (Keys.enabledLocal, "enabledLocalUIDs"), (Keys.master, "masterVolume"), (Keys.masterLeft, "masterVolumeLeft"),
         (Keys.localVolumes, "localVolumePosByUID"), (Keys.localDelays, "localDelayMsByUID"),
         (Keys.airplayVolumes, "airPlayVolumeByID"), (Keys.groups, "speakerGroups"),
         (Keys.autoConnect, "autoConnectSpeakers"), (Keys.showVirtualDevices, "showVirtualOutputDevices"),
@@ -21337,6 +21340,7 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var presets: [SpeakerPreset] = []
+        var zones: [SpeakerZone] = []
         private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
         var unmuteTo: Double?
@@ -21358,6 +21362,9 @@ do {
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
             host.foldPresets = { [unowned self] uid, fold in
                 self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, fold)
+            }
+            host.foldPresetsWhole = { [unowned self] in
+                self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
             }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
@@ -21384,6 +21391,7 @@ do {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
             let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
             app.presets = presets
+            app.zones = zones
             return app
         }
     }
@@ -21461,8 +21469,10 @@ do {
         let presetRowsOf = { (presets: [SpeakerPreset]) -> [[Double]] in presets.map { $0.members.map { ($0.volume ?? -1).rounded() } } }
         var old = oldPresets(50, [50, 25, 0, 100])
         old.presets = old.foldedPresets
-        check(old.foldedPresets == old.presets && old.presets.allSatisfy { $0.master == nil },
+        check(old.foldedPresets == old.presets && old.presets.allSatisfy(\.isFolded),
               "old presets: a second launch before the first start folds nothing again")
+        check(old.presets.map(\.master) == [50, 25, 0, 100],
+              "old presets: each keeps its master for an older version", "\(old.presets.map(\.master))")
         let mac = macWith(0.9)
         mac.late = late
         var app = FakeApp(mac, rows: ["built-in": 80], inApp: 50)
@@ -21472,7 +21482,7 @@ do {
         mac.deliver()
         app.master.stop()
         app.master.start(speakers)
-        let foldedRows: [[Double]] = [[100, 40, 160, 30], [50, 20, 40, 0], [0, 0, 0, 0], [100, 40, 160, 30]]
+        let foldedRows: [[Double]] = [[80, 40, 160, 30], [40, 20, 40, 0], [0, 0, 0, 0], [80, 40, 160, 30]]
         check(presetRowsOf(app.presets) == foldedRows && app.rows["built-in"] == 100,
               "old presets: each gives up once what its master was below the last one, and none gets louder "
                 + "(shown late: \(late), killed: \(killed))", "\(presetRowsOf(app.presets)) \(app.rows)")
@@ -21481,6 +21491,40 @@ do {
         check(old.foldedPresets == old.presets, "old presets: one saved since the update keeps its rows")
         check(presetRowsOf(oldPresets(0, [50, 0]).foldedPresets) == [[40, 20, 40, 0], [0, 0, 0, 0]],
               "old presets: after an old master of 0 each gives up the whole of its own")
+
+        // No master is on the default output, so it gives up the whole 25.
+        old.presets.append(contentsOf: oldPresets(50, [25]).presets)
+        check(presetRowsOf(old.foldedPresets) == presetRowsOf(app.presets) + [[20, 20, 40, 0]],
+              "old presets: one saved in an older version after the update is folded too",
+              "\(presetRowsOf(old.foldedPresets))")
+
+        old.masterLeft = 50
+        check(old.afterOlderVersion == old, "older version: one that left the master where it was changed nothing")
+        // Cut there from 50 to 10, or raised to 100.
+        for (left, again) in [(10.0, 10.0), (100, 50)] {
+            var visited = old
+            visited.master = left
+            visited = visited.afterOlderVersion
+            let back = FakeApp(macWith(1), rows: ["built-in": 100], inApp: visited.master,
+                               kept: visited.masterMemory ?? MasterMemory())
+            back.master.start(speakers)
+            check(near(back.others, again), "older version: a master it changed from 50 to \(left) makes no speaker louder",
+                  "\(back.others)")
+        }
+    }
+
+    // covers: S516
+    do {
+        let silent = FakeApp(macWith(0), rows: ["built-in": 80], inApp: 50)
+        silent.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
+        silent.presets = [
+            SpeakerPreset(id: "p1", name: "", members: [
+                .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40), .init(key: "ap:kitchen", volume: 160),
+            ], zones: [.init(id: "z1", volume: 50)], master: 50, gains: []).foldingMaster(at: 50, zones: silent.zones),
+        ]
+        silent.master.start(speakers)
+        let rows = silent.presets[0].members.map { ($0.volume ?? -1).rounded() }
+        check(rows == [40, 20, 40], "old presets: after an update at volume 0 each gives up the whole of its own", "\(rows)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)

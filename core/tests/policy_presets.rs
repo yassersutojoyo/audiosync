@@ -9,7 +9,7 @@ use audiosync_core::policy::presets::{
 };
 use audiosync_core::policy::system_volume::{
     Arrival, Before, Level, Lower, Master, MasterModel, SavedMaster, master_after_older,
-    master_for_gain, others_position, position_db,
+    master_for_gain, master_for_older, others_position, position_db,
 };
 use audiosync_core::policy::zones::{MemberKind, SavedGroup, Zone, Zones};
 
@@ -719,6 +719,39 @@ fn a_preset_never_stores_sets_or_compares_the_system_volume() {
     assert_eq!(saved(SystemVolume).sanitized().master, None);
 }
 
+// covers: S251, S252, S253, S516
+#[test]
+fn a_preset_saved_on_the_system_volume_has_a_master_for_older_versions_only() {
+    use MasterModel::{InAppMaster, SystemVolume};
+    let zones = zones();
+    let speakers = [on("lc:desk", Some(30.0))];
+    let scene = |master_model, master| Scene {
+        on: &speakers,
+        zones: &zones,
+        master,
+        master_model,
+        gains_db: GAINS,
+    };
+    // Volume 20 with the others at 15, and one saved while they were silent.
+    for heard in [15.0, 0.0] {
+        let saved = Preset::capture("p", "P", &scene(SystemVolume, 20.0));
+        let mut saved = saved.with_master_for_older(heard).sanitized();
+        assert_eq!(saved.master, Some(heard), "an older version recalls it");
+        assert_eq!(saved.held_at(), None);
+        for model in [SystemVolume, InAppMaster] {
+            assert_eq!(recall_master(&saved, model), None);
+            assert!(saved.is_current(&scene(model, 90.0)));
+            assert!(!stays_off(model, saved.master, saved.held_at(), false));
+        }
+        let rows = saved.members.clone();
+        saved.fold_master(100.0, None, &zones);
+        assert!(saved.is_folded());
+        assert_eq!(saved.members, rows, "its rows go with no master");
+    }
+    let own = Preset::capture("p", "P", &scene(InAppMaster, 80.0));
+    assert_eq!(own.clone().with_master_for_older(15.0), own);
+}
+
 /// A preset saved at master `saved_at`: the desk and the kitchen in zone z1
 /// at 50, the study and a Cast speaker alone.
 fn old_preset(saved_at: f64) -> Preset {
@@ -893,9 +926,10 @@ fn heard_before(preset: &Preset, volume: f64) -> [f64; 3] {
 /// The settings a start reads and leaves.
 #[derive(Clone)]
 struct File {
+    /// AudioSync's own master, since the update where the others are heard.
     in_app: f64,
     row: f64,
-    /// The in-app master as this version left it, and what it kept.
+    /// `in_app` as this version left it, and what it kept.
     kept: Option<(f64, SavedMaster)>,
     preset: Preset,
 }
@@ -946,14 +980,16 @@ impl File {
             *row = row.map(|row| arrival.preset_row(row, lowered));
         }
         self.row = settled.row.unwrap_or(self.row);
-        self.kept = Some((self.in_app, settled.saved));
-        Master {
+        let now = Master {
             model: MasterModel::SystemVolume,
             level: lowered.unwrap_or(found),
             offset: settled.offset,
             muted: false,
             held: settled.held,
-        }
+        };
+        self.in_app = master_for_older(settled.saved, Some(now));
+        self.kept = Some((self.in_app, settled.saved));
+        now
     }
 
     /// [`heard`] now, or, where the start left all silent, once the user has
@@ -977,6 +1013,30 @@ fn never_louder(now: [f64; 3], saved: [f64; 3], cell: &str) {
     }
 }
 
+/// Within 1 dB of `saved`, but for what no row can give back.
+fn never_quieter(now: [f64; 3], saved: [f64; 3], old: &File, cell: &str) {
+    let master = old.preset.master.unwrap_or(100.0);
+    // Saved above the last master, which a recall can't raise.
+    let over = (position_db(master) - position_db(old.in_app)).max(0.0);
+    let row = old.preset.members[0].volume.unwrap_or(0.0) * (master / old.in_app).min(1.0);
+    // Over the output's own row, where its slider ends at 100.
+    let past_the_end = (position_db(row) - position_db(LIVE_ROW)).max(0.0);
+    for (index, (now, saved)) in now.into_iter().zip(saved).enumerate() {
+        let owed = match index {
+            0 => over + past_the_end,
+            1 => over,
+            // A device level that ran out of steps is silence.
+            _ if now == f64::NEG_INFINITY => f64::INFINITY,
+            _ => over,
+        };
+        assert!(
+            saved == f64::NEG_INFINITY || now >= saved - owed - 1.0,
+            "{cell}: {} at {now}, not {saved}",
+            TABLE[index]
+        );
+    }
+}
+
 /// Every way of one cell through the update, with the default output found
 /// at `found`.
 fn walk(cell: &str, old: &File, found: Level) {
@@ -987,17 +1047,34 @@ fn walk(cell: &str, old: &File, found: Level) {
     let left = updated.start(found);
     let now = updated.heard(left, VOLUME);
     never_louder(now, saved, &format!("{cell}, updated"));
+    if left.level != ZERO {
+        never_quieter(now, saved, old, cell);
+    }
 
     let mut crashed = old.clone();
     let again = crashed.start(left.level);
     let now = crashed.heard(again, VOLUME);
     never_louder(now, saved, &format!("{cell}, quit before the save"));
 
-    let there = heard_before(&updated.preset, VOLUME);
+    let volume = if left.level == ZERO {
+        VOLUME
+    } else {
+        left.level.db
+    };
+    let there = heard_before(&updated.preset, volume);
     never_louder(there, saved, &format!("{cell}, in the older version"));
+
+    let mut untouched = updated.clone();
+    let master = untouched.start(left.level);
+    let now = untouched.heard(master, VOLUME);
+    never_louder(now, saved, &format!("{cell}, back with nothing changed"));
+    if left.level != ZERO {
+        never_quieter(now, saved, old, cell);
+    }
+
     // What a recall there leaves, or the user.
     let recalled = updated.preset.master.unwrap_or(100.0);
-    for in_app in [old.in_app, recalled, 30.0, 10.0] {
+    for in_app in [recalled, 30.0, 10.0] {
         let mut back = File {
             in_app,
             ..updated.clone()
@@ -1005,7 +1082,7 @@ fn walk(cell: &str, old: &File, found: Level) {
         let master = back.start(left.level);
         let others = |master: Master| 20.0 * master.gains().others.log10();
         assert!(
-            others(master) <= position_db(in_app).min(others(left)) + 1e-6,
+            left.level == ZERO || others(master) <= position_db(in_app).min(others(left)) + 1e-6,
             "{cell}: the others play louder than left at {in_app}"
         );
         let now = back.heard(master, VOLUME);
@@ -1017,15 +1094,44 @@ fn walk(cell: &str, old: &File, found: Level) {
             preset: old.preset.clone(),
             ..updated.clone()
         };
-        let volume = if left.level == ZERO {
-            VOLUME
-        } else {
-            left.level.db
-        };
         let saved = heard_before(&back.preset, volume);
         let master = back.start(left.level);
         let now = back.heard(master, VOLUME);
         never_louder(now, saved, &format!("{cell}, saved again at {in_app}"));
+    }
+}
+
+// covers: S516
+#[test]
+fn an_older_version_never_plays_louder_than_this_one_left_it() {
+    for in_app in [10.0, 30.0, 100.0] {
+        let mut file = File {
+            in_app,
+            row: LIVE_ROW,
+            kept: None,
+            preset: table_preset(None, 40.0),
+        };
+        let left = file.start(level(-10.0));
+        let (_, kept) = file.kept.unwrap();
+        // The computer's volume moved since, up, down or to nothing.
+        for volume in [-1.0, -10.0, -30.0, -60.0] {
+            let now = Master {
+                level: level(volume),
+                ..left
+            };
+            let master = master_for_older(kept, Some(now));
+            let preset = table_preset(None, 40.0).with_master_for_older(master);
+            let here = heard(&preset, volume, 0.0, 20.0 * now.gains().others.log10());
+            let there = heard_before(&preset, volume);
+            let cell = format!("master {in_app}, volume {volume}");
+            never_louder(there, here, &cell);
+            assert!(there[1] > here[1] - 0.1, "{cell}: as loud on the others");
+        }
+        let silent = Master {
+            level: ZERO,
+            ..left
+        };
+        assert_eq!(master_for_older(kept, Some(silent)), 0.0);
     }
 }
 

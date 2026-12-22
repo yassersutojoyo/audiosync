@@ -50,6 +50,7 @@ use audiosync_core::policy::on_demand;
 use audiosync_core::policy::presets::{self, Preset, PresetMember, PresetZone};
 use audiosync_core::policy::source_quit::WhenSourceQuits;
 use audiosync_core::policy::speakers::SpeakerKey;
+use audiosync_core::policy::system_volume::{master_after_older, others_position};
 use audiosync_core::policy::zones::{self, DEFAULT_ZONE_VOLUME, Zone, Zones};
 use audiosync_core::volume::{
     DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, sanitize_own, sanitize_position,
@@ -368,7 +369,8 @@ pub struct SavedPreset {
     #[serde(deserialize_with = "entries_that_read")]
     pub zones: Vec<SavedPresetZone>,
     /// Null for a preset saved with the master as the system volume (spec
-    /// S251); versions before that read it as 100.
+    /// S251); versions before that read it as 100, so a folded one keeps the
+    /// one it had (S516).
     #[serde(deserialize_with = "number_or_null")]
     pub master_volume: Option<f64>,
     /// Band 0 (32 Hz) to band 9 (16 kHz), in dB; an entry without ten is
@@ -424,6 +426,16 @@ impl From<Preset> for SavedPreset {
 }
 
 impl SavedPreset {
+    /// [`Preset::fold_master`] on the preset as stored.
+    fn fold_master(&mut self, old_master: f64, output: Option<&str>, zones: &Zones) {
+        let mut preset = self.preset();
+        preset.fold_master(old_master, output, zones);
+        *self = SavedPreset {
+            reference_member: self.reference_member,
+            ..SavedPreset::from(preset)
+        };
+    }
+
     /// The core's preset, as stored; [`presets::from_stored`] makes it
     /// follow S251.
     pub fn preset(&self) -> Preset {
@@ -1499,22 +1511,33 @@ impl Settings {
         }
     }
 
-    /// The one-time fold of the masters the presets keep from before the
-    /// system volume was the master (spec S516), after
-    /// [`Settings::with_presets_migrated`]: the same save sets
-    /// `system_master`, which ends it.
+    /// The fold of the masters the presets keep from before the system
+    /// volume was the master (spec S516), after
+    /// [`Settings::with_presets_migrated`]: of all at the first start after
+    /// the update, else of those an older version saved since. That is a
+    /// first start again once an older version changed AudioSync's own master.
     pub fn with_presets_folded(mut self) -> Settings {
-        if self.system_master.is_some() {
-            return self;
+        if let Some(last) = &self.system_master
+            && (last.system_volume || last.output.is_none())
+            && let Some(left) = last.in_app
+            && let Some(master) = master_after_older(left, self.master_volume, last.saved())
+        {
+            self.master_volume = master;
+            self.system_master = None;
         }
+        let (old_master, output) = match &self.system_master {
+            Some(last) if last.system_volume => {
+                let output = last.output.clone().map(SpeakerKey::Local);
+                (others_position(last.saved()), output)
+            }
+            _ => (self.master_volume, None),
+        };
+        let output = output.map(|output| output.to_string());
         let zones = self.stored_zones();
         for saved in &mut self.speaker_presets {
-            let mut preset = saved.preset();
-            preset.fold_master(self.master_volume, &zones);
-            *saved = SavedPreset {
-                reference_member: saved.reference_member,
-                ..SavedPreset::from(preset)
-            };
+            if self.system_master.is_none() || !saved.preset().is_folded() {
+                saved.fold_master(old_master, output.as_deref(), &zones);
+            }
         }
         self
     }
@@ -2104,6 +2127,12 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
         }
+        if fold.arrival.loses_the_old_master(fold.read_back) {
+            let zones = settings.stored_zones();
+            for saved in &mut settings.speaker_presets {
+                saved.fold_master(0.0, None, &zones);
+            }
+        }
         let key = SpeakerKey::Local(fold.output.clone()).to_string();
         let presets = settings.speaker_presets.iter_mut();
         for member in presets.flat_map(|preset| &mut preset.members) {
@@ -2111,7 +2140,10 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
                 member.volume = member.volume.map(|row| fold.row(row));
             }
         }
-        settings.system_master = Some(master.clone());
+        settings.system_master = Some(StoredMaster {
+            in_app: Some(settings.master_volume),
+            ..master.clone()
+        });
         file.save(&settings)
             .map(|_| ())
             .map_err(|error| error.to_string())

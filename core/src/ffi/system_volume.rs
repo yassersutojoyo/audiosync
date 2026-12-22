@@ -498,7 +498,7 @@ mod tests {
         let row = |row| asc_master_preset_row(update(), true, read_back, row);
         let settled = asc_master_settle(update(), true, read_back);
         assert!(settled.row > update().row);
-        assert_eq!(row(update().row), update().row);
+        assert_eq!(row(update().row), settled.row);
         assert_eq!(row(0.0), 0.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
@@ -506,6 +506,7 @@ mod tests {
             db: -65.25,
         };
         assert!(asc_master_loses_old(update(), true, zero));
+        assert_eq!(asc_master_preset_row(update(), true, zero, 30.0), 30.0);
     }
 
     // covers: S516
@@ -519,6 +520,19 @@ mod tests {
         assert!((asc_master_others_position(kept) - 30.0).abs() < 1e-9);
         assert_eq!(asc_master_after_older(30.0, 10.0, kept), 10.0);
         assert!(asc_master_after_older(30.0, 30.0, kept).is_nan());
+        let now = AscMaster {
+            model: MASTER_SYSTEM_VOLUME,
+            level: level(-6.0),
+            offset: AscMasterOffset {
+                k_db: 0.0,
+                anchor_db: 0.0,
+            },
+            muted: false,
+            held: false,
+        };
+        let six_under = asc_master_for_gain(-6.0);
+        assert!((asc_master_for_older(kept, true, now) - six_under).abs() < 1e-9);
+        assert!((asc_master_for_older(kept, false, now) - 30.0).abs() < 1e-9);
     }
 
     // covers: S503, S505
