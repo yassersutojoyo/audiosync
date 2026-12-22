@@ -201,6 +201,36 @@ fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() 
     near(backend.master_volume(), 45.0);
 }
 
+// covers: S469, S497
+#[test]
+fn the_last_output_on_going_off_gives_the_speaker_back_at_the_level_in_force() {
+    let (mut backend, fake, store) = started();
+    backend.set_output_enabled(SPEAKERS, false).unwrap();
+    backend.fail_output(DESK, Some(BackendError::DeviceBusy));
+    backend.end_renderer(DESK);
+    backend.poll();
+    backend.set_output_level(CABLE, 0.45);
+    backend.follow_volumes();
+    for _ in 0..60 {
+        backend.poll();
+    }
+    assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
+    near(level(&mut backend, SPEAKERS), 0.45);
+    let before = backend.volume_record().writes().len();
+    backend.set_output_enabled(DESK, false).unwrap();
+    backend.poll();
+    assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
+    assert_eq!(store.0.borrow().record, None);
+    near(level(&mut backend, SPEAKERS), 0.45);
+    near(level(&mut backend, CABLE), 0.33);
+    let writes = backend.volume_record().writes().split_off(before);
+    assert!(
+        writes.iter().all(|write| !matches!(write,
+            VolumeWrite::Level { id, level } if id == SPEAKERS && *level > 0.451)),
+        "{writes:?}"
+    );
+}
+
 // covers: S497
 #[test]
 fn a_record_a_crash_left_puts_the_stand_ins_level_back_at_the_next_launch() {

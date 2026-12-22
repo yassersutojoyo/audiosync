@@ -6474,6 +6474,7 @@ do {
         goneNotices.deviceGone("hdmi")
         goneNotices.deviceGone("bt")
         let goneDue = goneNotices.settle(enabled: ["usb", "hdmi"], listed: ["hdmi", "builtin"])
+        goneNotices.started("hdmi")
         let goneAgain = goneNotices.settle(enabled: ["usb", "hdmi"], listed: [])
         check(goneDue.post == ["usb"] && goneAgain.post.isEmpty,
               "EC1 unplug: a speaker whose device left the list gets the disconnected notice once; one listed again or switched off gets none",
@@ -6507,6 +6508,7 @@ do {
         lossRetry.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"], nowS: 10.1)
         let lossLeft = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossRetry.started("hdmi", nowS: 10.5)
+        lossNotices.started("hdmi")
         let lossStayed = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossNotices.lost("hdmi", .formatChanged(old: OutputDeviceFormat(rate: 48000, channels: 2),
                                                 new: OutputDeviceFormat(rate: 44100, channels: 2)))
@@ -6515,6 +6517,20 @@ do {
                 && lossStep == .reopenNow && lossRetry.tracked == ["hdmi"],
               "EC2 Bluetooth: a stall or a runaway whose device leaves the list gets the disconnected notice; one still listed is reopened with none",
               "\(lossLeft) \(lossStayed) \(lossFormat) \(lossStep) \(lossRetry.tracked)")
+    }
+    // covers: S68, S331, S334 (a speaker that never started again before its device left the list, as on Windows)
+    do {
+        var leftNotices = OutputGoneNotices()
+        var leftRetry = OutputStallRetry()
+        leftNotices.lost("den", .stalled(quietS: 2, sign: .none))
+        _ = leftRetry.stalled("den", nowS: 10)
+        let leftStill = leftNotices.settle(enabled: ["den"], listed: ["den"])
+        _ = leftRetry.refused("den", nowS: 10.4)
+        leftRetry.settle(enabled: ["den"], listed: [], nowS: 14)
+        let leftGone = leftNotices.settle(enabled: ["den"], listed: [])
+        check(leftStill.post.isEmpty && leftGone.post == ["den"],
+              "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
+              "\(leftStill) \(leftGone)")
     }
     check(LocalOutputSync.plan(enabled: ["usb"], active: [], available: ["usb", "builtin"]) == P(attach: ["usb"], detach: []),
           "EC1 replug: the speaker is attached again once its device is listed")
@@ -20953,6 +20969,16 @@ do {
             "hadSpeaker: CaptureOpen.hadSpeaker(starting: engine.isStarting, startHad: startHadSpeaker,")
             && tapOpenPart(tapOpenAppEngine, "func startEngine(").contains("startHadSpeaker = hasSpeaker"),
           "capture start off main: the last speaker switched off while a start opens stops it, judged by the speakers that start had")
+    let refusedFirstStart = tapOpenPart(tapOpenOutputs, "private func outputRefused(")
+        .components(separatedBy: "case .refused?:").dropFirst().first?
+        .components(separatedBy: "case .lost?:").first ?? ""
+    // covers: S68, S331
+    check(refusedFirstStart.contains("goneNotices.deviceGone(uid)"),
+          "S331 refused start: a speaker that never started gets the disconnected notice once its device leaves the list, as on Windows")
+    let rebuiltStartLines = tapOpenPart(tapOpenAppEngine, "func startEngine(").components(separatedBy: "\n")
+    // covers: S331
+    check(rebuiltStartLines.contains { $0.contains("clearNotices(") && $0.contains("refusalRetry.") },
+          "S331 refused start: a new session ends the busy notice of the last one, so none stays up once the device refuses for another reason or leaves the list")
     let tapOpenInputBody = tapOpenPart(tapOpenSource, "private func startInput(_ uid: String) throws {")
     let tapOpenSettleAt = tapOpenInputBody.range(of: "settleCancelled()")
     let tapOpenInputIOAt = tapOpenInputBody.range(of: "IOLink(device: device, sink: sink)")

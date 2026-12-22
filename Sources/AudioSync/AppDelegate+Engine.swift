@@ -78,9 +78,9 @@ extension AppDelegate {
         briefLoss.restart()   // a new session counts only the devices listed now (S328)
         clearNotices(stallRetry.lost.map { SpeakerKey.make(id: $0, airplay: false) })   // every output opens anew
         clearNotices(runawayRetry.struggling.map { SpeakerKey.make(id: $0, airplay: false) })
+        clearNotices(refusalRetry.reset().map { SpeakerKey.make(id: $0, airplay: false) })
         stallRetry.reset()
         runawayRetry.reset()
-        refusalRetry.reset()
         func finish(_ failure: Error?) {
             startFinished(failure, origin: origin, rebuild: rebuild, switching: switching,
                           onCaptureFailure: onCaptureFailure, fromRate: fromRate, hasSpeaker: hasSpeaker,
