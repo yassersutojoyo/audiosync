@@ -535,6 +535,8 @@ pub struct AllRun {
     /// The speakers that play and aren't measured, kept quiet in the mix
     /// send by the solo until the run gives the outputs back (S255).
     silenced: Vec<Member>,
+    /// The listed speakers whose switch was off at the start.
+    switched_off: Vec<(Class, String)>,
     /// The row a Measure Again measures.
     again: Option<usize>,
     rate: u32,
@@ -833,6 +835,7 @@ impl AllRun {
             taking_part,
             started_ms,
             silenced,
+            switched_off: lineup.switched_off.clone(),
             again,
             rate,
             reference,
@@ -1088,7 +1091,8 @@ impl AllRun {
                 Some(_) => {}
             }
         }
-        // A silenced speaker turned off, or any other turned on, changes the list.
+        // A silenced speaker turned off, or any other turned on, changes the
+        // list, one switched on since the start before it connected too.
         let known = |now: &Member| {
             self.taking_part
                 .iter()
@@ -1097,7 +1101,11 @@ impl AllRun {
                 .any(|m| m.same(now))
         };
         let listed = |m: &Member| lineup.members.iter().any(|now| now.same(m));
-        if !lineup.members.iter().all(known) || !self.silenced.iter().all(listed) {
+        let mut on = lineup.switched_on.iter();
+        if on.any(|speaker| self.switched_off.contains(speaker))
+            || !lineup.members.iter().all(known)
+            || !self.silenced.iter().all(listed)
+        {
             return Some(EndReason::SpeakersChanged);
         }
         let moved = self
@@ -2165,6 +2173,31 @@ pub(crate) mod tests {
             .rev()
             .find(|(since, _)| *since <= at_ns)
             .is_none_or(|(_, solo)| solo.as_deref().is_none_or(|solo| solo == key))
+    }
+
+    // covers: S235, S240
+    #[test]
+    fn a_speaker_switched_on_during_a_sweep_is_silent_until_it_played_the_sweep_out() {
+        let mut rig = FakeRig::new();
+        let mut run = start(&mut rig);
+        let mut played = None;
+        run_to_end(&mut rig, &mut run, |rig, _| {
+            if played.is_none() && rig.tap.played_at_ns().is_some() {
+                played = rig.tap.played_at_ns();
+                let attic = member(Class::Local, "attic", Some(3000.0), 5500.0);
+                rig.lineup.members.push(attic);
+                rig.lineup.hold_backs_ms.insert("attic".to_owned(), 5000.0);
+            }
+        });
+        let from = played.expect("a sweep played") + ns(5.0);
+        for at in [from, from + ns(calibrate::SIGNAL_SECONDS)] {
+            assert!(
+                !audible(&rig, "local:attic", at),
+                "the attic plays the cut sweep 5 s later: {:?}",
+                rig.solo_times
+            );
+        }
+        given_back(&rig);
     }
 
     /// The AirPlay sweeps that entered the feed, by speaker. A new sweep's
