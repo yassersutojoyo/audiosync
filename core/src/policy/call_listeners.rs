@@ -77,6 +77,16 @@ impl CallListeners {
         }
     }
 
+    /// The system refused the host's act for `app` (Windows refuses a pin
+    /// it can't apply): nothing moved, so this is no stayed case, and the
+    /// host tries again at the next poll (S510).
+    pub fn refused(&mut self, app: &str) {
+        if let Some(out) = self.out.get_mut(app) {
+            out.move_at = None;
+            out.checked = false;
+        }
+    }
+
     /// One poll at `now`.
     pub fn update(&mut self, facts: Facts<'_>, now: Seconds) -> Vec<ListenerAction> {
         let mut actions = Vec::new();

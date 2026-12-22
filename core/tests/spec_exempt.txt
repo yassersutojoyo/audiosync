@@ -243,3 +243,5 @@ S497 host only (Windows, Linux): nothing written to the replaced speaker at a st
 S499 host only (Mac, Windows, Linux): how each system's volume is read in dB; the core only takes the value.
 S501 host only (Mac, Windows, Linux): the time from a volume change to the first sample with the new gain.
 S508 Windows host only: a switch of the whole system's mix waits for the first sound of a stream just taken in; the desktop test checks the mix keeps playing until then.
+S509 Windows host only: a call pinned to an output that leaves follows it to the communications output; the desktop tests check it with fakes of the default and per-app seams.
+S511 Linux host only: a call's playback follows its sink out of the PipeWire graph; the desktop graph tests check the sink chosen and the streams pointed again.
