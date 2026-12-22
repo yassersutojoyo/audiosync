@@ -26785,6 +26785,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// Enter or Escape in a preset's name field leaves the focus on its row,
+    /// where the next Enter recalls it.
+    // covers: S519
+    #[test]
+    fn a_renamed_presets_row_keeps_the_focus() {
+        let app = main_window_over(MockBackend::new());
+        app.save_preset("Evening");
+        app.update(|b| b.set_master_volume(30.0));
+        app.save_preset("Party");
+        let id = &preset_ids(&app)[0];
+        let window = app.main.window();
+        for (typed, end) in [("Late", Key::Return), ("Dropped", Key::Escape)] {
+            app.update(|b| b.set_master_volume(12.0));
+            app.ask_rename_preset(id);
+            draw_frames();
+            type_text(window, typed);
+            press(window, end);
+            assert_eq!(
+                preset_rows(&app),
+                [("Late".into(), false), ("Party".into(), false)],
+                "{typed}"
+            );
+            press(window, Key::Return);
+            assert_eq!(
+                preset_rows(&app),
+                [("Late".into(), true), ("Party".into(), false)],
+                "{typed}: Enter recalls the renamed preset"
+            );
+        }
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a

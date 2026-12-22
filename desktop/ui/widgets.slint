@@ -3713,7 +3713,9 @@ export component MenuRow inherits Rectangle {
     accessible-checkable: root.checks;
     accessible-checked: root.checked;
     accessible-enabled: root.enabled;
-    accessible-expandable: root.submenu;
+    // An open row offers Narrator Invoke in place of its state: Slint passes
+    // no Collapse on, and UI Automation gives a row with a state no Invoke.
+    accessible-expandable: root.submenu && (!root.expanded || Platform.os != OperatingSystemType.windows);
     accessible-expanded: root.expanded;
     accessible-label: root.text;
     accessible-description: root.keys;
