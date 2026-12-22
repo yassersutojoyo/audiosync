@@ -1893,6 +1893,46 @@ mod tests {
         }
     }
 
+    // covers: S386
+    #[test]
+    fn a_stream_that_joins_at_the_wake_after_a_stall_is_heard() {
+        for stall in [0_u64, 6, 12, 20, 30] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, player) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &music), 0).is_ok());
+            let mut mixed: Vec<f32> = Vec::new();
+            let joins = 100 + stall;
+            for tick in (1..100).chain(joins..joins + 200) {
+                let mut first = tick;
+                if tick == joins {
+                    // The loopback's buffer holds the last 100 ms.
+                    first = (tick - 9).max(100);
+                    assert!(lanes.adopt(opened(2, &player), tick * 100_000).is_ok());
+                } else if tick > joins {
+                    let start = (tick - 1) * 100_000;
+                    player.borrow_mut().packets.push((start, 480, 0.25));
+                }
+                for heard in first..=tick {
+                    let start = (heard - 1) * 100_000;
+                    music.borrow_mut().packets.push((start, 480, 0.5));
+                }
+                lanes
+                    .read(
+                        tick * 100_000,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.75).count();
+            assert_eq!(missing, 0, "frames of either stream, {stall}0 ms stall");
+        }
+    }
+
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
