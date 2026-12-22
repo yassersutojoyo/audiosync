@@ -353,9 +353,8 @@ pub fn install(platform: &dyn Platform, log: &mut dyn FnMut(String)) -> Result<(
 /// At launch and in S474's guard: VC40 for an install whose process ended
 /// before its own VC40 did (VC42). The setup may still be running, so this
 /// lasts until the cable's endpoints have been active for [`GUARD`], or
-/// [`ENDPOINT_WAIT`] when they never come. Without `waits` it sets the
-/// defaults back once and leaves the record.
-pub fn restore_kept(platform: &dyn Platform, waits: bool, log: &mut dyn FnMut(String)) {
+/// [`ENDPOINT_WAIT`] when they never come.
+pub fn restore_kept(platform: &dyn Platform, log: &mut dyn FnMut(String)) {
     let kept = match platform.kept_before() {
         Ok(Some(kept)) => kept,
         Ok(None) => return,
@@ -374,9 +373,6 @@ pub fn restore_kept(platform: &dyn Platform, waits: bool, log: &mut dyn FnMut(St
             return log("silent output: a later install keeps the record now".to_owned());
         }
         put_back(platform, before).into_iter().for_each(&mut *log);
-        if !waits {
-            return;
-        }
         let now = platform.now();
         let over = if platform.cable_endpoints().is_empty() {
             now >= started + ENDPOINT_WAIT
@@ -896,29 +892,9 @@ pub(crate) mod tests {
             Some(&before)
         );
         fake.world().ends_at = None;
-        restore_kept(&fake, true, &mut |_| {});
+        restore_kept(&fake, &mut |_| {});
         assert_eq!(fake.defaults(), before);
         assert_eq!(fake.world().kept, None);
-    }
-
-    // covers: VC42, S474
-    #[test]
-    fn a_restore_that_doesnt_wait_sets_the_defaults_back_once() {
-        let fake = fake();
-        let before = fake.defaults();
-        {
-            let mut world = fake.world();
-            world.moves_defaults = true;
-            world.ends_at = Some(Duration::from_secs(20));
-        }
-        let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fake.install()));
-        assert!(ended.is_err());
-        fake.world().ends_at = None;
-        let started = fake.now();
-        restore_kept(&fake, false, &mut |_| {});
-        assert_eq!(fake.now(), started);
-        assert_eq!(fake.defaults(), before);
-        assert!(fake.world().kept.is_some(), "the setup may still run");
     }
 
     // covers: VC42
@@ -935,7 +911,7 @@ pub(crate) mod tests {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fake.install()));
         assert!(ended.is_err());
         fake.world().ends_at = None;
-        restore_kept(&fake, true, &mut |_| {});
+        restore_kept(&fake, &mut |_| {});
         fake.pause(Duration::from_secs(20) + GUARD);
         assert_eq!(fake.defaults(), before);
         assert_eq!(fake.world().kept, None);
@@ -950,7 +926,7 @@ pub(crate) mod tests {
             world.kept = Some(Kept::new(world.defaults.clone()));
             world.fix_it_at = Some(Duration::from_secs(5));
         }
-        restore_kept(&fake, true, &mut |_| {});
+        restore_kept(&fake, &mut |_| {});
         assert!(fake.world().kept.is_some());
     }
 

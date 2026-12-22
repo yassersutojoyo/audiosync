@@ -24,7 +24,7 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{AppSession, DeviceVolume};
+use crate::status::{AppSession, DeviceVolume, LostVolume, answers_volume};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -90,6 +90,10 @@ pub type EventSink = Box<dyn FnMut(SessionEvent) -> Result<(), SessionEvent> + S
 /// The time the session reads its `FINISHED` window against (C86); a test
 /// may replace it.
 pub type Clock = Arc<dyn Fn() -> Instant + Send + Sync>;
+
+/// The newest level the host asked for, with its ask id, until the session
+/// sends it: a recovery sends it without waiting for the commands behind it.
+pub type AskedVolume = Arc<Mutex<Option<(u64, f64)>>>;
 
 /// Why a session could not start or carry on.
 #[derive(Debug)]
@@ -387,6 +391,20 @@ pub struct CastSession {
     /// would otherwise wait in `events` until the recovery is over.
     recovery_sink: Option<EventSink>,
     recovering: bool,
+    /// A `LOAD` went out and its reply never came: the device may play a
+    /// media session of it whose id the sender never learned (C81).
+    load_unanswered: bool,
+    /// The level in force: the later of the last one the host sent, true
+    /// while no status has answered it, and the last one reported (C81).
+    in_force: Option<(f64, bool)>,
+    /// The level the last channel left unanswered, until the session is back
+    /// and has sent it again or given it up (C70).
+    lost_volume: Option<LostVolume>,
+    /// The mute or unmute the last channel left unanswered (C70).
+    lost_mute: Option<bool>,
+    /// What a relaunch in the recovery is held to, until a status answers
+    /// it (C81).
+    relaunch_check: Option<RelaunchCheck>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -434,6 +452,10 @@ pub struct CastSession {
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
+    /// The first `PLAYING`, on `clock`.
+    first_played: Option<Instant>,
+    /// The session has had 60 s of healthy play: no `ERROR` ends it (C86).
+    healthy_minute: bool,
     /// When the latest unrequested `FINISHED` arrived, on `clock` (C86).
     last_finished: Option<Instant>,
     finished_window: Duration,
@@ -451,6 +473,9 @@ pub struct CastSession {
     fingerprints: Option<Fingerprints>,
     auth: Option<DeviceAuth>,
     pacer: ReconnectPacer,
+    asked: AskedVolume,
+    /// The newest ask a recovery took from `asked`.
+    taken_ask: u64,
     /// Set by the host when the device announces itself (C81).
     announced: Arc<AtomicBool>,
     /// Set by the host while its policy is Quiet (C141).
@@ -534,7 +559,8 @@ impl CastSession {
             auth.filter(|_| decision.as_ref().is_some_and(|decision| decision.warn))
                 .map(|auth| (Arc::clone(&auth.book), auth.key.clone())),
         );
-        if group.is_some() {
+        if let Some(group) = &group {
+            group.set_reached(client.address());
             client.request_members();
         }
         client.set_selected(Arc::clone(&selected));
@@ -590,6 +616,11 @@ impl CastSession {
             events: VecDeque::new(),
             recovery_sink: None,
             recovering: false,
+            load_unanswered: false,
+            in_force: None,
+            lost_volume: None,
+            lost_mute: None,
+            relaunch_check: None,
             ended: false,
             last_volume: None,
             mute_asked: false,
@@ -619,6 +650,8 @@ impl CastSession {
             lag_doublings: 0,
             lag_reload_held: None,
             error_recovered: None,
+            first_played: None,
+            healthy_minute: false,
             last_finished: None,
             finished_window: FINISHED_WINDOW,
             lag_rule: LagRule::default(),
@@ -631,6 +664,8 @@ impl CastSession {
             fingerprints: None,
             auth: config.auth,
             pacer: ReconnectPacer::default(),
+            asked: AskedVolume::default(),
+            taken_ask: 0,
             announced: Arc::new(AtomicBool::new(false)),
             quiet: Arc::new(AtomicBool::new(false)),
         };
@@ -709,7 +744,24 @@ impl CastSession {
     /// [`CastSession::set_volume`] under the host's `ask`, which a report
     /// that no status will answer it carries (C70).
     pub fn ask_volume(&mut self, ask: u64, level: f64) -> Result<(), VolumeError> {
+        if ask < self.taken_ask {
+            self.report(SessionEvent::VolumeUnanswered { level, ask });
+            return Ok(());
+        }
         let result = self.client.set_volume(ask, level);
+        if !level.is_nan() {
+            let asked = result.is_err() || self.client.volume_awaited();
+            self.in_force = Some((level.clamp(0.0, 1.0), asked));
+        }
+        let mut asked = self.asked.lock().unwrap_or_else(PoisonError::into_inner);
+        if asked.is_some_and(|(newest, _)| newest == ask) {
+            // A write that failed ended the channel; the recovery takes the level.
+            if result.is_err() && self.client.is_ended() && !self.ended {
+                return Ok(());
+            }
+            *asked = None;
+        }
+        drop(asked);
         if result.is_err() {
             self.report(SessionEvent::VolumeUnanswered { level, ask });
         }
@@ -730,7 +782,9 @@ impl CastSession {
     }
 
     pub fn step_volume(&mut self, up: bool) -> Result<f64, VolumeError> {
-        self.client.step_volume(up)
+        let level = self.client.step_volume(up)?;
+        self.in_force = Some((level, self.client.volume_awaited()));
+        Ok(level)
     }
 
     /// Keeps `metadata` for the next `LOAD` (a Resync); the playing stream
@@ -965,6 +1019,12 @@ impl CastSession {
         self.announced = announced;
     }
 
+    /// Where the host leaves each level it asks for, next to its
+    /// [`CastSession::ask_volume`], which waits while a recovery runs.
+    pub fn set_asked_volume(&mut self, asked: AskedVolume) {
+        self.asked = asked;
+    }
+
     /// The flag the host sets while its policy is Quiet: an outage that
     /// finds our session gone ends it instead of a relaunch (C141).
     pub fn set_quiet(&mut self, quiet: Arc<AtomicBool>) {
@@ -1129,8 +1189,12 @@ impl CastSession {
     /// (C85) and for failures (C83); resets the drift counters (C79).
     fn load_until_playing(&mut self) -> Result<(), MediaError> {
         self.playing = false;
+        // Before the LOAD, so a relaunched device never plays at another level (C81).
+        self.settle_volume();
         let fetches = self.server.stats().fetches;
+        self.load_unanswered = true;
         let media_session_id = self.client.load(&self.load)?;
+        self.load_unanswered = false;
         self.media_session_id = Some(media_session_id);
         let replied = Instant::now();
         loop {
@@ -1164,6 +1228,7 @@ impl CastSession {
         let stats = self.server.stats();
         self.playing = true;
         self.paused = false;
+        self.first_played.get_or_insert((self.clock)());
         self.load_sent_frames = stats.frames_sent;
         self.load_dropped_frames = stats.frames_dropped;
         self.load_underrun_frames = stats.underrun_frames;
@@ -1189,9 +1254,79 @@ impl CastSession {
         self.report(SessionEvent::Playing);
     }
 
+    /// Sends the level in force again when the device the session came back
+    /// to lacks it: after a relaunch the cap (C81), else the lost level the
+    /// device never got (C70). A lost level not sent is given up. The mute
+    /// follows, so an unmute never sounds at another level.
+    fn settle_volume(&mut self) {
+        let relaunched = self.relaunch_check == Some(RelaunchCheck::Due);
+        let lost = self.lost_volume.is_some() || self.lost_mute.is_some();
+        if self.client.is_ended() || !(relaunched || lost) {
+            return;
+        }
+        let status = self.client.status();
+        let volume = status
+            .map(|status| status.volume.clone())
+            .unwrap_or_default();
+        let lost = self.lost_volume.take();
+        let level = if relaunched {
+            self.in_force
+                .filter(|&(cap, asked)| {
+                    !answers_volume(cap, &volume) && (asked || volume.level > cap)
+                })
+                .map(|(cap, _)| cap)
+        } else {
+            lost.as_ref()
+                .filter(|lost| self.client.volume_awaited() || lost.never_arrived(&volume))
+                .map(|lost| lost.level)
+        };
+        let ask = lost
+            .as_ref()
+            .filter(|lost| Some(lost.level) == level)
+            .map(|lost| lost.ask);
+        let sent = level.is_some_and(|level| {
+            let ask = ask.unwrap_or_else(new_volume_ask);
+            self.client.set_volume(ask, level).is_ok()
+        });
+        if let Some(lost) = lost {
+            let last = (!sent || ask.is_none()).then_some((lost.ask, lost.level));
+            for (ask, level) in lost.earlier.into_iter().chain(last) {
+                self.client.give_up_volume(ask, level);
+            }
+        }
+        let was_muted = self.last_volume.as_ref().is_some_and(|last| last.muted);
+        let kept = (relaunched && was_muted).then_some(true);
+        if let Some(muted) = self.lost_mute.take().or(kept)
+            && muted != volume.muted
+        {
+            // A volume that came back fixed keeps the device's own mute (C68).
+            let _ = self.client.set_muted(muted);
+        }
+        if relaunched {
+            self.relaunch_check = Some(RelaunchCheck::Settled);
+        }
+    }
+
     fn on_event(&mut self, event: Event) {
         match event {
             Event::Status(status) => {
+                if status.volume.has_level
+                    && let Some(check) = self.relaunch_check
+                {
+                    // Until its level is settled, a status says what the device
+                    // came back with (C81).
+                    let latest = self.client.status();
+                    if check == RelaunchCheck::Due
+                        || self.client.volume_awaited()
+                        || latest.is_none_or(|latest| latest.volume != status.volume)
+                    {
+                        return;
+                    }
+                    self.relaunch_check = None;
+                }
+                if status.volume.has_level && !self.client.volume_awaited() {
+                    self.in_force = Some((status.volume.level, false));
+                }
                 // The host shows a mute at once, so the device's next status wins even
                 // when it changed nothing, as when the device ignored the mute (C70).
                 let changed = self.last_volume.as_ref() != Some(&status.volume);
@@ -1239,10 +1374,13 @@ impl CastSession {
             Event::PlaybackEnded(PlaybackEnd::Replaced) => self.end(SessionEnd::TakenOver),
             Event::PlaybackEnded(PlaybackEnd::Error(reason)) => {
                 let now = (self.clock)();
-                if self
+                let healthy =
+                    |at: Instant| now.saturating_duration_since(at) >= ReconnectPacer::HEALTHY;
+                self.healthy_minute |= self
                     .error_recovered
-                    .is_some_and(|at| now.saturating_duration_since(at) < ReconnectPacer::HEALTHY)
-                {
+                    .or(self.first_played)
+                    .is_some_and(healthy);
+                if !self.healthy_minute && self.error_recovered.is_some_and(|at| !healthy(at)) {
                     let reason = reason.unwrap_or(IdleReason::Error);
                     self.end(SessionEnd::Failed(MediaError::Idle(reason).into()));
                 } else {
@@ -1306,13 +1444,19 @@ impl CastSession {
     }
 
     fn recover_now(&mut self, mut reason: EndReason, reload: bool) {
-        // A level the dead channel never sent, or sent with no answer, goes on the new one.
-        let queued = self.client.take_unanswered_volume();
+        let mut launch_unanswered = false;
         loop {
             if self.ended {
                 return;
             }
-            self.report(SessionEvent::Recovering(reason));
+            if let Some(lost) = self.client.take_lost_volume() {
+                self.lost_volume = Some(lost);
+            }
+            if let Some(muted) = self.client.take_unanswered_mute() {
+                self.lost_mute = Some(muted);
+            }
+            self.relaunch_check = self.relaunch_check.map(|_| RelaunchCheck::Due);
+            self.report(SessionEvent::Recovering(reason.clone()));
             self.playing = false;
             // One connection per device at a time.
             self.client.disconnect();
@@ -1340,8 +1484,9 @@ impl CastSession {
             {
                 self.report(event);
             }
-            if self.group.is_none() {
-                self.server.admit_only(self.client.address().ip());
+            match &self.group {
+                Some(group) => group.set_reached(self.client.address()),
+                None => self.server.admit_only(self.client.address().ip()),
             }
             // The stream URL names the local address of the channel (C55); one
             // on the old address may be out of reach, so the stream loads again.
@@ -1358,7 +1503,16 @@ impl CastSession {
                     self.load.metadata.images = vec![url];
                 }
             }
-            let reload = reload || rebound;
+            let reload = reload || rebound || self.load_unanswered;
+            // The Default Media Receiver running after our own LAUNCH went
+            // unanswered is the app that LAUNCH started (C81).
+            let own_launch = launch_unanswered
+                && self.client.status().is_some_and(|status| {
+                    status
+                        .default_media_receiver()
+                        .and_then(|app| app.session())
+                        .is_some()
+                });
             let resumed = if reload {
                 self.client.resume(&self.app, None, &self.load.url, false)
             } else {
@@ -1369,6 +1523,9 @@ impl CastSession {
                     self.stall_since.is_some() || self.start_up_stall.is_some(),
                 )
             };
+            if resumed {
+                self.settle_volume();
+            }
             let result = if resumed && !reload {
                 self.playing = true;
                 self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
@@ -1377,29 +1534,31 @@ impl CastSession {
                 self.load_until_playing()
                     .map(|()| false)
                     .map_err(SessionError::from)
-            } else if self.client.status().is_some_and(|status| !status.is_idle()) {
+            } else if !own_launch && self.client.status().is_some_and(|status| !status.is_idle()) {
                 return self.end(SessionEnd::TakenOver);
             } else if self.quiet.load(Ordering::SeqCst) {
                 let quiet = SessionError::Launch(LaunchError::Quiet);
                 return self.end(SessionEnd::Failed(quiet));
             } else {
-                match self.client.launch() {
+                launch_unanswered = true;
+                self.take_asked();
+                self.relaunch_check = self.in_force.map(|_| RelaunchCheck::Due);
+                match self.launch_or_adopt(own_launch) {
                     Ok(app) => {
+                        launch_unanswered = false;
                         self.app = app;
                         self.load_until_playing()
                             .map(|()| true)
                             .map_err(SessionError::from)
                     }
-                    Err(error) => Err(error.into()),
+                    Err(error) => Err(error),
                 }
             };
             match result {
                 Ok(relaunched) => {
-                    if let Some((ask, level)) = queued
-                        && self.client.set_volume(ask, level).is_err()
-                    {
-                        self.report(SessionEvent::VolumeUnanswered { level, ask });
-                    }
+                    // After a failure it waits for the next channel.
+                    self.take_asked();
+                    self.settle_volume();
                     self.pacer.connected(Instant::now());
                     self.report(SessionEvent::Recovered { relaunched });
                     // A reload cleared it; without one the device may still be paused.
@@ -1420,6 +1579,11 @@ impl CastSession {
                     SessionError::Media(MediaError::Ended(next))
                     | SessionError::Launch(LaunchError::Ended(next)),
                 ) if !matches!(next, EndReason::AppClosed | EndReason::Stopped) => reason = next,
+                // A receiver that just restarted may leave a launch or load unanswered (C81).
+                Err(
+                    SessionError::Launch(LaunchError::Timeout)
+                    | SessionError::Media(MediaError::Timeout),
+                ) => {}
                 Err(error) => return self.end(SessionEnd::Failed(error)),
             }
         }
@@ -1427,6 +1591,61 @@ impl CastSession {
 }
 
 impl CastSession {
+    /// Puts a level the host asked for during the recovery in place of the
+    /// lost one (C70, C81).
+    fn take_asked(&mut self) {
+        let asked = self
+            .asked
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+        let Some((ask, level)) = asked else {
+            return;
+        };
+        self.taken_ask = ask;
+        let level = level.clamp(0.0, 1.0);
+        if !level.is_nan() {
+            self.in_force = Some((level, true));
+        }
+        let taken = LostVolume {
+            ask,
+            level,
+            earlier: Vec::new(),
+            before: None,
+            overtaken: false,
+        };
+        if let Some(lost) = self.lost_volume.replace(taken) {
+            for (ask, level) in lost.earlier.into_iter().chain([(lost.ask, lost.level)]) {
+                self.report(SessionEvent::VolumeUnanswered { level, ask });
+            }
+        }
+    }
+
+    /// The app a relaunch loads on. One that `adopt` takes over from our
+    /// cut-off `LAUNCH` may be another sender's until its media is known, so
+    /// a failure before that leaves it alone and unrecorded (C43, C81).
+    fn launch_or_adopt(&mut self, adopt: bool) -> Result<AppSession, SessionError> {
+        let launched = self.client.launch().map_err(SessionError::from);
+        if !adopt {
+            return launched;
+        }
+        let adopted = launched.and_then(|app| {
+            let sessions = self.client.media_sessions()?;
+            let other_content = sessions.iter().any(|media| {
+                media.media_session_id.is_some()
+                    && media.content_id.as_deref() != Some(self.load.url.as_str())
+            });
+            if other_content {
+                return Err(MediaError::Ended(EndReason::TakenOver).into());
+            }
+            Ok(app)
+        });
+        if adopted.is_err() {
+            self.client.disown_app();
+        }
+        adopted
+    }
+
     /// Connects again, spaced by [`ReconnectPacer`] while the device stays
     /// selected (C81). The device is resolved afresh before every attempt: a
     /// group's leader may have handed over (C90, C97), a single device may
@@ -1486,6 +1705,15 @@ impl CastSession {
         }
         self.selected.load(Ordering::SeqCst)
     }
+}
+
+/// Where holding a relaunched device to the level in force stands (C81).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum RelaunchCheck {
+    /// What this channel's device came back with is still to be checked.
+    Due,
+    /// It was, and the level or the mute sent where it differed.
+    Settled,
 }
 
 fn queue_report(events: &mut VecDeque<SessionEvent>, mut event: SessionEvent) {

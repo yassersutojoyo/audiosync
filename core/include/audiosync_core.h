@@ -2553,7 +2553,7 @@ typedef struct AscCastDevice {
  * it or its destroy.
  */
 typedef struct AscCastMember {
-    const char *id;   /* the listed device it is, as AscCastDevice.id; "" when none matches: show the name alone */
+    const char *id;   /* its device id, written as AscCastDevice.id, listed or not; "" when it has none that reads */
     const char *name; /* the name the group gives it, "" when none */
 } AscCastMember;
 

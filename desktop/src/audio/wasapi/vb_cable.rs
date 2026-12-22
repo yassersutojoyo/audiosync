@@ -213,14 +213,14 @@ pub fn kept_file() -> Option<PathBuf> {
     crate::data_folder::folder().map(|folder| folder.join(KEPT_FILE_NAME))
 }
 
-/// At launch, in S474's guard and, without `waits`, at an uninstall (VC42).
-pub fn restore_kept(waits: bool, log: &crate::debug_log::DebugLog) {
+/// At launch and in S474's guard (VC42).
+pub fn restore_kept(log: &crate::debug_log::DebugLog) {
     let platform = WindowsPlatform {
         user_agent: String::new(),
         data_folder: None,
         kept: kept_file(),
     };
-    crate::audio::silent_output::restore_kept(&platform, waits, &mut |line| log.log(|| line));
+    crate::audio::silent_output::restore_kept(&platform, &mut |line| log.log(|| line));
 }
 
 /// Whether VC30's defaults are kept on disk.

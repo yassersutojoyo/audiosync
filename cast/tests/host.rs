@@ -929,6 +929,57 @@ fn reconnects_are_spaced_and_an_announcement_cuts_the_wait_short() {
     assert!(host.shutdown());
 }
 
+// covers: C81, C105
+#[test]
+fn a_level_set_while_the_device_is_away_is_the_only_one_its_relaunch_gets() {
+    let device = FakeDevice::start(Behavior::default());
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    host.start(target(A, &device), 48_000, Metadata::default(), reader)
+        .expect("starts");
+    wait_for(&host, Duration::from_secs(10), started(A));
+    let recovered = |event: &HostEvent| {
+        matches!(
+            event,
+            HostEvent::Session {
+                event: SessionEvent::Recovered { .. },
+                ..
+            }
+        )
+    };
+    // The reconnect after a recent one waits 1 s, in which the user moves the level.
+    device.send(Command::DropConnection);
+    wait_for(&host, Duration::from_secs(10), recovered);
+    device.send(Command::SetVolume(0.9, false));
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    wait_for(&host, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            HostEvent::Session {
+                event: SessionEvent::Recovering(_),
+                ..
+            }
+        )
+    });
+    host.set_volume(0.3);
+    host.set_volume(0.2);
+    wait_for(&host, Duration::from_secs(10), recovered);
+    thread::sleep(Duration::from_millis(500));
+    let levels: Vec<Value> = device
+        .payloads(NS_RECEIVER, "SET_VOLUME")
+        .iter()
+        .map(|payload| payload["volume"]["level"].clone())
+        .collect();
+    assert!(
+        !levels.is_empty() && levels.iter().all(|level| *level == json!(0.2)),
+        "{levels:?}"
+    );
+    host.stop();
+    wait_for(&host, Duration::from_secs(3), ended(A));
+    assert!(host.shutdown());
+}
+
 // Partly C141: a channel that dies while the host is Quiet and finds our
 // app gone from an idle device ends the session as Quiet, with no LAUNCH.
 #[test]

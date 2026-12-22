@@ -26,8 +26,8 @@ use crate::error::{ConnectError, EndReason, LaunchError};
 use crate::framing::{FrameReader, encode_frame};
 use crate::group::MultizoneMessage;
 use crate::ids::RequestIds;
-use crate::media::{LoadRequest, MediaError, VolumeError};
-use crate::status::{AppSession, DeviceVolume, ReceiverStatus};
+use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
+use crate::status::{AppSession, DeviceVolume, LostVolume, ReceiverStatus};
 
 /// TCP connect and TLS handshake limit per address.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -802,7 +802,8 @@ impl CastClient {
     /// (C46, C49, C50). `PLAYING` is reported later as [`Event::Playing`].
     pub fn load(&mut self, request: &LoadRequest) -> Result<i64, MediaError> {
         let since = self.next_event;
-        self.channel.load(Instant::now(), request)?;
+        let sent = self.channel.load(Instant::now(), request);
+        sent.map_err(|error| self.end_or(error))?;
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Loaded { .. } | Event::LoadFailed(_))
@@ -812,6 +813,44 @@ impl CastClient {
                     Some((_, Event::Loaded { media_session_id })) => Ok(media_session_id),
                     Some((_, Event::LoadFailed(error))) => Err(error),
                     _ => unreachable!("position matched a load result"),
+                };
+            }
+            if let Some(reason) = self.end_reason() {
+                return Err(MediaError::Ended(reason));
+            }
+            if self.deselected() {
+                return Err(MediaError::Ended(EndReason::Stopped));
+            }
+            self.step(READ_SLICE);
+        }
+    }
+
+    /// The end of the channel, which one that ended since the launch reports
+    /// as [`MediaError::NotRunning`], so the recovery goes on (C81).
+    fn end_or(&self, error: MediaError) -> MediaError {
+        self.end_reason().map_or(error, MediaError::Ended)
+    }
+
+    /// See [`Channel::disown_app`].
+    pub fn disown_app(&mut self) {
+        self.channel.disown_app();
+    }
+
+    /// The running app's media sessions (C81); [`MediaError::Timeout`] when
+    /// it does not answer.
+    pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
+        let since = self.next_event;
+        let sent = self.channel.probe_media(Instant::now());
+        sent.map_err(|error| self.end_or(error))?;
+        loop {
+            let found = self
+                .events
+                .iter()
+                .position(|(seq, event)| *seq >= since && matches!(event, Event::MediaProbed(_)));
+            if let Some(index) = found {
+                return match self.events.remove(index) {
+                    Some((_, Event::MediaProbed(Some(sessions)))) => Ok(sessions),
+                    _ => Err(MediaError::Timeout),
                 };
             }
             if let Some(reason) = self.end_reason() {
@@ -866,8 +905,26 @@ impl CastClient {
 
     /// The level still waiting for its interval or for its answer (C70),
     /// taken off the channel.
-    pub fn take_unanswered_volume(&mut self) -> Option<(u64, f64)> {
-        self.channel.take_unanswered_volume()
+    pub fn take_lost_volume(&mut self) -> Option<LostVolume> {
+        self.channel.take_lost_volume()
+    }
+
+    /// See [`Channel::take_unanswered_mute`].
+    pub fn take_unanswered_mute(&mut self) -> Option<bool> {
+        self.channel.take_unanswered_mute()
+    }
+
+    /// See [`Channel::volume_awaited`].
+    pub fn volume_awaited(&self) -> bool {
+        self.channel.volume_awaited()
+    }
+
+    /// Reports `level` as one no status will answer (C70), after the events
+    /// already waiting, so the host first reads the status that settled it.
+    pub(crate) fn give_up_volume(&mut self, ask: u64, level: f64) {
+        let event = Event::VolumeUnanswered { level, ask };
+        queue_event(&mut self.events, (self.next_event, event));
+        self.next_event += 1;
     }
 
     /// Mutes or unmutes the device (C65).
@@ -894,6 +951,8 @@ impl CastClient {
             }
             self.step((until - now).min(READ_SLICE));
         }
+        // A write that failed between two runs ended the channel unreported.
+        self.collect_events();
     }
 
     /// The end of the channel, once it ended.
@@ -960,6 +1019,10 @@ impl CastClient {
         }
         self.channel.tick(Instant::now());
         self.flush();
+        self.collect_events();
+    }
+
+    fn collect_events(&mut self) {
         while let Some(event) = self.channel.poll_event() {
             if let Event::Ended(reason) = &event {
                 self.ended.get_or_insert_with(|| reason.clone());
