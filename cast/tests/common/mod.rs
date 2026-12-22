@@ -86,6 +86,9 @@ pub enum OnMediaStatus {
     Playing,
     /// One `PAUSED` entry for the current media session.
     Paused,
+    /// As `Playing`, but until a `LOAD` starts one `IDLE` entry that names
+    /// neither content nor a reason.
+    IdleUntilLoaded,
     /// A `MEDIA_STATUS` with an empty `status` list.
     Empty,
     /// The connection drops at the first question; later ones are answered
@@ -817,7 +820,10 @@ impl Device {
             (NS_MEDIA, "GET_STATUS")
                 if self.app_media.is_some()
                     || (self.content.is_none()
-                        && self.behavior.on_media_status == OnMediaStatus::Playing) =>
+                        && matches!(
+                            self.behavior.on_media_status,
+                            OnMediaStatus::Playing | OnMediaStatus::IdleUntilLoaded
+                        )) =>
             {
                 let session = json!(self.media_session + 100);
                 let asked = payload.get("mediaSessionId");
@@ -827,6 +833,11 @@ impl Device {
                         "playerState": "PLAYING",
                         "media": {"contentId": content},
                     }]),
+                    None if self.app_media.is_none()
+                        && self.behavior.on_media_status == OnMediaStatus::IdleUntilLoaded =>
+                    {
+                        json!([{"mediaSessionId": session, "playerState": "IDLE"}])
+                    }
                     _ => json!([]),
                 };
                 vec![json_message(
@@ -837,7 +848,7 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused => {
+                OnMediaStatus::Playing | OnMediaStatus::Paused | OnMediaStatus::IdleUntilLoaded => {
                     self.media_polls
                         .lock()
                         .expect("media polls")
