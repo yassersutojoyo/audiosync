@@ -102,6 +102,15 @@ impl EndpointAudio {
         self.volume
             .is_none_or(|volume| !volume.muted && volume.level > 0.0)
     }
+
+    /// Whether the whole system is captured from it: the default output, or
+    /// `named`, an ID or a name, when given (S480).
+    pub fn is_captured(&self, named: Option<&str>) -> bool {
+        match named {
+            Some(named) => self.id == named || self.name == named,
+            None => self.is_default,
+        }
+    }
 }
 
 /// An endpoint the source plays on, carried from one check to the next.

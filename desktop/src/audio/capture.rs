@@ -303,8 +303,8 @@ pub struct SystemRoute {
 /// processes there are taken by process loopback too, when their trees are
 /// apart from every other one taken, from AudioSync's and from `left_out`'s.
 /// While one of `local_outputs` (AudioSync's own copies) is on it and an app is
-/// left out, every process is heard on its own, and the caller captures another
-/// endpoint. `None`, process loopback without AudioSync's tree, when that endpoint
+/// left out, every process is heard on its own, and the caller leaves that
+/// endpoint unheard. `None`, process loopback without AudioSync's tree, when that endpoint
 /// isn't listed, such a copy is on it with no app left out, a tree captured on its
 /// own also plays there or holds AudioSync, or the trees would not fit one mix.
 pub fn system_route(
@@ -321,10 +321,7 @@ pub fn system_route(
         pids.retain(|pid| !relays.contains(pid));
         pids
     };
-    let endpoint = audio.iter().find(|endpoint| match named {
-        Some(named) => endpoint.id == named || endpoint.name == named,
-        None => endpoint.is_default,
-    })?;
+    let endpoint = audio.iter().find(|endpoint| endpoint.is_captured(named))?;
     let apart = |heard: &[u32], pid: u32| {
         let others = heard.iter().chain(left_out).chain([&own_pid]);
         others
