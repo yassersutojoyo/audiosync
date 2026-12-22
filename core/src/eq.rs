@@ -905,7 +905,8 @@ impl EqProcessor {
                     touched = index;
                     break;
                 }
-                let dry = f64::from(frame[channel]);
+                // Zeroed before the bands: in them it would cost the channel its state.
+                let dry = finite_or_zero(f64::from(frame[channel]));
                 let mut y = dry * ramped(from, to, ramp + index as u64 + 1, full);
                 for (band, z) in bands.iter().zip(state.iter_mut()) {
                     let x = y;
@@ -914,7 +915,7 @@ impl EqProcessor {
                     z.z2 = band.b2 * x - band.a2 * y;
                 }
                 frame[channel] = if !y.is_finite() {
-                    // NaN or ±infinity: this channel starts over from silence (S29).
+                    // The filters overflowed: this channel starts over from silence (S29).
                     state = [BandState::ZERO; BAND_COUNT];
                     resets += 1;
                     0.0
