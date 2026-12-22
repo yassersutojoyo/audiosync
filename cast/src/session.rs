@@ -387,9 +387,6 @@ pub struct CastSession {
     /// would otherwise wait in `events` until the recovery is over.
     recovery_sink: Option<EventSink>,
     recovering: bool,
-    /// A `LOAD` went out and its reply never came: the device may play a
-    /// media session of it whose id the sender never learned (C81).
-    load_unanswered: bool,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -437,10 +434,6 @@ pub struct CastSession {
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
-    /// The first `PLAYING`, on `clock`.
-    first_played: Option<Instant>,
-    /// The session has had 60 s of healthy play: no `ERROR` ends it (C86).
-    healthy_minute: bool,
     /// When the latest unrequested `FINISHED` arrived, on `clock` (C86).
     last_finished: Option<Instant>,
     finished_window: Duration,
@@ -597,7 +590,6 @@ impl CastSession {
             events: VecDeque::new(),
             recovery_sink: None,
             recovering: false,
-            load_unanswered: false,
             ended: false,
             last_volume: None,
             mute_asked: false,
@@ -627,8 +619,6 @@ impl CastSession {
             lag_doublings: 0,
             lag_reload_held: None,
             error_recovered: None,
-            first_played: None,
-            healthy_minute: false,
             last_finished: None,
             finished_window: FINISHED_WINDOW,
             lag_rule: LagRule::default(),
@@ -1140,9 +1130,7 @@ impl CastSession {
     fn load_until_playing(&mut self) -> Result<(), MediaError> {
         self.playing = false;
         let fetches = self.server.stats().fetches;
-        self.load_unanswered = true;
         let media_session_id = self.client.load(&self.load)?;
-        self.load_unanswered = false;
         self.media_session_id = Some(media_session_id);
         let replied = Instant::now();
         loop {
@@ -1176,7 +1164,6 @@ impl CastSession {
         let stats = self.server.stats();
         self.playing = true;
         self.paused = false;
-        self.first_played.get_or_insert((self.clock)());
         self.load_sent_frames = stats.frames_sent;
         self.load_dropped_frames = stats.frames_dropped;
         self.load_underrun_frames = stats.underrun_frames;
@@ -1252,13 +1239,10 @@ impl CastSession {
             Event::PlaybackEnded(PlaybackEnd::Replaced) => self.end(SessionEnd::TakenOver),
             Event::PlaybackEnded(PlaybackEnd::Error(reason)) => {
                 let now = (self.clock)();
-                let healthy =
-                    |at: Instant| now.saturating_duration_since(at) >= ReconnectPacer::HEALTHY;
-                self.healthy_minute |= self
+                if self
                     .error_recovered
-                    .or(self.first_played)
-                    .is_some_and(healthy);
-                if !self.healthy_minute && self.error_recovered.is_some_and(|at| !healthy(at)) {
+                    .is_some_and(|at| now.saturating_duration_since(at) < ReconnectPacer::HEALTHY)
+                {
                     let reason = reason.unwrap_or(IdleReason::Error);
                     self.end(SessionEnd::Failed(MediaError::Idle(reason).into()));
                 } else {
@@ -1324,12 +1308,11 @@ impl CastSession {
     fn recover_now(&mut self, mut reason: EndReason, reload: bool) {
         // A level the dead channel never sent, or sent with no answer, goes on the new one.
         let queued = self.client.take_unanswered_volume();
-        let mut launch_unanswered = false;
         loop {
             if self.ended {
                 return;
             }
-            self.report(SessionEvent::Recovering(reason.clone()));
+            self.report(SessionEvent::Recovering(reason));
             self.playing = false;
             // One connection per device at a time.
             self.client.disconnect();
@@ -1375,16 +1358,7 @@ impl CastSession {
                     self.load.metadata.images = vec![url];
                 }
             }
-            let reload = reload || rebound || self.load_unanswered;
-            // The Default Media Receiver running after our own LAUNCH went
-            // unanswered is the app that LAUNCH started (C81).
-            let own_launch = launch_unanswered
-                && self.client.status().is_some_and(|status| {
-                    status
-                        .default_media_receiver()
-                        .and_then(|app| app.session())
-                        .is_some()
-                });
+            let reload = reload || rebound;
             let resumed = if reload {
                 self.client.resume(&self.app, None, &self.load.url, false)
             } else {
@@ -1403,16 +1377,14 @@ impl CastSession {
                 self.load_until_playing()
                     .map(|()| false)
                     .map_err(SessionError::from)
-            } else if !own_launch && self.client.status().is_some_and(|status| !status.is_idle()) {
+            } else if self.client.status().is_some_and(|status| !status.is_idle()) {
                 return self.end(SessionEnd::TakenOver);
             } else if self.quiet.load(Ordering::SeqCst) {
                 let quiet = SessionError::Launch(LaunchError::Quiet);
                 return self.end(SessionEnd::Failed(quiet));
             } else {
-                launch_unanswered = true;
                 match self.client.launch() {
                     Ok(app) => {
-                        launch_unanswered = false;
                         self.app = app;
                         self.load_until_playing()
                             .map(|()| true)
@@ -1448,11 +1420,6 @@ impl CastSession {
                     SessionError::Media(MediaError::Ended(next))
                     | SessionError::Launch(LaunchError::Ended(next)),
                 ) if !matches!(next, EndReason::AppClosed | EndReason::Stopped) => reason = next,
-                // A receiver that just restarted may leave a launch or load unanswered (C81).
-                Err(
-                    SessionError::Launch(LaunchError::Timeout)
-                    | SessionError::Media(MediaError::Timeout),
-                ) => {}
                 Err(error) => return self.end(SessionEnd::Failed(error)),
             }
         }

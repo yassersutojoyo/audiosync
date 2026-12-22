@@ -65,9 +65,6 @@ pub enum OnLoad {
     /// No reply; the connection drops, as on a device whose network went
     /// away during the `LOAD`.
     Drop,
-    /// The device starts a new media session for the `LOAD`, then the
-    /// connection drops before any reply.
-    DropAfterStart,
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
@@ -250,9 +247,6 @@ pub enum Command {
     ForgetLevel,
     /// Report a fixed volume control in every later status.
     FixVolume,
-    /// Set the level and mute without telling anyone, as a device that
-    /// restarts at a volume of its own.
-    SetVolume(f64, bool),
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -848,11 +842,6 @@ impl Device {
             let _ = self.commands.send(Command::DropConnection);
             return Vec::new();
         }
-        if on_load == OnLoad::DropAfterStart {
-            self.media_session += 1;
-            let _ = self.commands.send(Command::DropConnection);
-            return Vec::new();
-        }
         if on_load == OnLoad::TakeOver {
             self.apps.clear();
             return vec![self.status(0)];
@@ -1111,10 +1100,6 @@ fn serve(
                 Ok(Command::FixVolume) => {
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
-                Ok(Command::SetVolume(level, muted)) => {
-                    device.behavior.volume["level"] = json!(level);
-                    device.behavior.volume["muted"] = json!(muted);
-                }
                 Ok(Command::SetApps(apps)) => device.apps = apps,
                 Ok(Command::Stall) => stalled = true,
                 Ok(Command::Pause(time)) => thread::sleep(time),
@@ -1216,7 +1201,7 @@ fn write(stream: &mut StreamOwned<ServerConnection, PeekedTcp>, message: &CastMe
 fn rsa_pkcs8() -> &'static [u8] {
     static KEY: OnceLock<Vec<u8>> = OnceLock::new();
     KEY.get_or_init(|| {
-        let key = rsa::RsaPrivateKey::new(&mut rand_core::OsRng, 2048).expect("RSA key");
+        let key = rsa::PrivateKey::new(&mut getrandom::SysRng, 2048).expect("RSA key");
         key.to_pkcs8_der().expect("PKCS#8").as_bytes().to_vec()
     })
 }

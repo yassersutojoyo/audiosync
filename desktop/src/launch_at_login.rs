@@ -156,6 +156,18 @@ pub fn status(
     }
 }
 
+/// The uninstaller's: removes the entry when it starts `exe`, turned off in
+/// Settings or not. Another copy's stays.
+#[cfg(any(windows, test))]
+pub fn remove_own(store: &mut dyn StartupStore, exe: Option<&Path>) {
+    let listed = store.run_value().and_then(|run| store.command_exe(&run));
+    if let (Some(listed), Some(exe)) = (listed, exe)
+        && store.same_exe(&listed, exe)
+    {
+        let _ = store.remove_run_value();
+    }
+}
+
 /// Whether the command line asks for a start in the background. The first
 /// argument is the exe.
 pub fn started_in_background<A: AsRef<OsStr>>(args: impl IntoIterator<Item = A>) -> bool {
@@ -721,6 +733,22 @@ mod tests {
         assert!(!login.is_on());
         // Off twice is still fine.
         assert_eq!(login.set(false, time), Outcome::default());
+    }
+
+    // covers: S388, S474
+    #[test]
+    fn an_uninstall_removes_its_own_entry_and_leaves_another_copys() {
+        let (mut store, _) = setup(|entry| {
+            entry.run = Some(run_command(&exe()).to_uppercase());
+            entry.approval = Some(vec![3]);
+        });
+        remove_own(&mut store, Some(&exe()));
+        assert_eq!(store.entry().run, None);
+
+        let other = run_command(Path::new(r"D:\Apps\audiosync.exe"));
+        store.entry().run = Some(other.clone());
+        remove_own(&mut store, Some(&exe()));
+        assert_eq!(store.entry().run, Some(other));
     }
 
     // covers: S388
