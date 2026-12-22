@@ -255,10 +255,9 @@ function Complete-Wizard($Driver) {
     Start-Sleep -Seconds 1
     try {
       $setups = @(Get-Process 'AudioSync-Setup*' -ErrorAction SilentlyContinue).Id
-      $window = $A::RootElement.FindAll($Scope::Children, $Any) |
-        Where-Object { $_.Current.ProcessId -in $setups -and -not $_.Current.IsOffscreen } | Select-Object -First 1
-      if (-not $window) { continue }
-      $parts = @($window.FindAll($Scope::Descendants, $Any) | Where-Object { $_.Current.Name -and -not $_.Current.IsOffscreen })
+      # A window that counts as off the screen can own the visible wizard, so none of Setup's is left out.
+      $parts = @($A::RootElement.FindAll($Scope::Children, $Any) | Where-Object { $_.Current.ProcessId -in $setups } |
+        ForEach-Object { $_.FindAll($Scope::Descendants, $Any) } | Where-Object { $_.Current.Name -and -not $_.Current.IsOffscreen })
       $button = $parts | Where-Object { $_.Current.IsEnabled -and $_.Current.Name -match '^(Next|Install|Finish|OK|Yes|For everyone on this PC)\b' -and
         $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
       if (-not $button) { continue }
@@ -267,6 +266,11 @@ function Complete-Wizard($Driver) {
       Add-Content $results "note | byhand: Setup's page $page, '$($button.Current.Name)' pressed: $((($parts.Current.Name | Select-Object -Unique) -join ' / ') -replace '\s+', ' ')"
       $button.GetCurrentPattern($Invoke).Invoke()
     } catch { "wizard: $($_.Exception.Message)" }
+  }
+  if (-not $page) {
+    $seen = Wait-For { $A::RootElement.FindAll($Scope::Children, $Any) | ForEach-Object {
+        "$($_.Current.ProcessId) $($_.Current.ClassName) '$($_.Current.Name)', off the screen: $($_.Current.IsOffscreen)" } } 5
+    Add-Content $results "note | byhand: no button of Setup was found; its processes: $($setups -join ', '); all windows: $($seen -join '; ')"
   }
 }
 
