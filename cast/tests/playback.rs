@@ -16,13 +16,15 @@ use audiosync_cast::device_keys::DeviceKeyBook;
 use audiosync_cast::error::{ConnectError, EndReason, ReconnectPacer};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::media::{IdleReason, MediaError, Metadata, VolumeError};
-use audiosync_cast::message::{NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM};
+use audiosync_cast::message::{
+    DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM,
+};
 use audiosync_cast::session::{
     CastSession, Diagnostics, LagRule, SessionConfig, SessionEnd, SessionError, SessionEvent,
     connect_retrying,
 };
 use common::{
-    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, http, json_message,
+    Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
     media_status,
 };
 use serde_json::{Value, json};
@@ -537,6 +539,40 @@ fn a_channel_that_dies_during_the_load_after_a_relaunch_reconnects_again() {
     assert_eq!(recoveries, 2, "{seen:?}");
     assert!(!session.is_ended(), "{seen:?}");
     assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 2);
+    session.stop();
+    device.join();
+}
+
+// A receiver just restarted can leave the first LAUNCH unanswered; C81's
+// sender never gives up on its own, so the speaker must come back.
+// covers: C81
+#[test]
+fn a_receiver_that_restarts_and_misses_the_first_launch_still_comes_back() {
+    let device = FakeDevice::start(Behavior {
+        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
+        on_launch: OnLaunch::IgnoreOnce,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    assert_eq!(
+        count(&device, NS_RECEIVER, "LAUNCH"),
+        0,
+        "the running app is reused"
+    );
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(45), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { relaunched: true })),
+        "{seen:?}"
+    );
+    assert!(!session.is_ended(), "{seen:?}");
     session.stop();
     device.join();
 }
