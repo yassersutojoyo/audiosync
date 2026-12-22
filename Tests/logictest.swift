@@ -8935,6 +8935,14 @@ do {
     check(ZoneEdit.adding(id: "z3", name: "Desk", members: ["lc:usb"], to: [namedRoom, kitchen]).map(\.memberNames)
             == [["ap:native:den": "Den"], nil, ["lc:usb": "Desk"]],
           "zones: a member that isn't found keeps its name in a new zone")
+    var iconRoom = living
+    iconRoom.memberIcons = ["lc:usb": "headphones", "ap:native:den": "tv"]
+    // covers: S286
+    check(ZoneEdit.moving("lc:usb", to: "z2", in: [iconRoom, kitchen]).map(\.memberIcons)
+            == [["ap:native:den": "tv"], ["lc:usb": "headphones"]]
+            && ZoneEdit.adding(id: "z3", name: "Desk", members: ["lc:usb"], to: [iconRoom, kitchen]).map(\.memberIcons)
+            == [["ap:native:den": "tv"], nil, ["lc:usb": "headphones"]],
+          "zones: a member that isn't found keeps its kind's glyph in another zone")
     // covers: S245
     check(NewZoneFromActive.run(onKeys: { ["lc:usb", "ap:native:den"] }) == .create(members: ["lc:usb", "ap:native:den"]),
           "zones: New Zone from Active Speakers takes the speakers that are on")

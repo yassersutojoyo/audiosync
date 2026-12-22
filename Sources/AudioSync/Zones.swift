@@ -252,14 +252,16 @@ enum ZoneEdit {
     }
 
     /// `zones` with a new zone of `members` after them, at volume 100, named
-    /// `name` cleaned as a speaker name is; each member leaves the zone that held it.
+    /// `name` cleaned as a speaker name is; each member leaves the zone that
+    /// held it, with its kept name.
     static func adding(id: String, name: String, members: [String], to zones: [SpeakerZone]) -> [SpeakerZone] {
+        let names = members.reduce(into: [String: String]()) { $0[$1] = SpeakerZone.storedName(of: $1, in: zones) }
         var out = zones
         for key in members { out = removing(key, from: out) }
         var seen = Set<String>()
         out.append(SpeakerZone(id: id, name: SpeakerNames.clean(name), members: members.filter { seen.insert($0).inserted },
                                volume: SpeakerZone.defaultVolume))
-        return out
+        return SpeakerZone.remembering(names, in: out)
     }
 
     /// Use <target> Instead (S247): in zone `id`, `target` takes the place of
