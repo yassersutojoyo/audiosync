@@ -12804,6 +12804,73 @@ mod tests {
         assert_eq!(state_of(&adapter, &ap(&kitchen)), SpeakerState::Playing);
     }
 
+    /// Kitchen on in zone "Lounge", streaming, then taken by another sender.
+    fn taken_in_a_zone() -> (AudioAdapter<MockBackend>, FakeAirPlay, Device) {
+        let (mut adapter, fake, kitchen, _) = airplay_adapter();
+        adapter.set_speaker_enabled(&ap(&kitchen), true);
+        fake.state(&kitchen, AirPlayState::Playing);
+        adapter.poll();
+        adapter.add_zone("Lounge", &[ap(&kitchen)]);
+        fake.push(SenderEvent::Speaker {
+            key: kitchen.key.clone(),
+            event: audiosync_airplay::sender::SpeakerEvent::Takeover(
+                audiosync_airplay::takeover::TakeoverReport::Taken { group: None },
+            ),
+        });
+        adapter.poll();
+        adapter.poll();
+        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken);
+        (adapter, fake, kitchen)
+    }
+
+    // covers: S482
+    #[test]
+    fn a_zone_click_picks_its_taken_airplay_member_again() {
+        let (mut adapter, fake, kitchen) = taken_in_a_zone();
+        adapter.set_running(false);
+        fake.take_calls();
+        adapter.toggle_zone("zone:1");
+        adapter.poll();
+        adapter.poll();
+        assert!(adapter.snapshot().running);
+        let added = fake
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, Call::Add { id, .. } if *id == id_of(&kitchen)));
+        assert!(added, "the click starts it again");
+        assert_ne!(
+            state_of(&adapter, &ap(&kitchen)),
+            SpeakerState::Waiting(ui_model::Waiting::Taken)
+        );
+    }
+
+    // Only the user's click picks it again (S482): not auto-connect when it
+    // appears again, nor a wake.
+    // covers: S482
+    #[test]
+    fn neither_auto_connect_nor_a_wake_picks_a_taken_airplay_speaker_again() {
+        let taken = SpeakerState::Waiting(ui_model::Waiting::Taken);
+        let (mut adapter, fake, kitchen) = taken_in_a_zone();
+        adapter.set_auto_connect(&ap(&kitchen), true);
+        fake.gone(&kitchen);
+        adapter.poll();
+        fake.appear(&kitchen);
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "auto-connect");
+        adapter
+            .audio_mut()
+            .notify_power(crate::audio::controller::PowerNotice::Suspend);
+        adapter.poll();
+        adapter
+            .audio_mut()
+            .notify_power(crate::audio::controller::PowerNotice::Resume);
+        adapter.poll();
+        adapter.poll();
+        assert_eq!(state_of(&adapter, &ap(&kitchen)), taken, "a wake");
+    }
+
     // Mac sitting 29 Oct: a receiver killed mid-stream sat plain on, with no
     // notice, for over a minute.
     // covers: S222

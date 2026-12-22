@@ -404,12 +404,6 @@ impl<D: Driver> Controller<D> {
         if self.leaves_system_outputs {
             return;
         }
-        // The default output's volume is the master: what it reads is the user's (S494).
-        if let Some((default, _)) = self.heard_output()
-            && self.driver.endpoint_volume(&default).is_ok()
-        {
-            self.local_volumes.master_takes(&default);
-        }
         let left: Vec<String> = self.local_volumes.stored.found.keys().cloned().collect();
         let mut current = BTreeMap::new();
         for id in left {
@@ -453,11 +447,6 @@ impl<D: Driver> Controller<D> {
             let _ = self.driver.set_endpoint_mute(id, false);
         }
         let result = self.driver.set_endpoint_level(id, level as f32);
-        if result.is_ok() {
-            let reads = self.driver.endpoint_volume(id).ok();
-            let reads = reads.map(|volume| f64::from(volume.level));
-            self.local_volumes.chosen(id, level, reads);
-        }
         if let Err(error) = &result {
             self.log.log(|| {
                 format!(
@@ -659,68 +648,6 @@ mod tests {
         backend.stop();
         backend.poll();
         assert!(record.writes().is_empty(), "{:?}", record.writes());
-    }
-
-    /// A System slider move while the output doesn't play is the user's
-    /// choice, and a level changed in Windows since wins (S472).
-    // covers: S472
-    #[test]
-    fn a_level_changed_in_windows_after_an_idle_slider_move_wins() {
-        let mut backend = backend();
-        backend.set_output_level(HEADPHONES, 0.18);
-        backend.poll();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        backend.set_output_level(HEADPHONES, 0.6);
-        backend.poll();
-        backend.stop();
-        backend.poll();
-        // At 30 % on the System slider while nothing plays, then back at
-        // 18 % in Windows, the level it was left at.
-        assert!(backend.set_device_volume(HEADPHONES, 0.3));
-        backend.poll();
-        backend.set_output_level(HEADPHONES, 0.18);
-        backend.poll();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        let percent = device_volume(&backend, HEADPHONES).and_then(DeviceVolume::percent);
-        assert_eq!(percent, Some(18), "the level set in Windows last stays");
-    }
-
-    /// After a crash, the found level owed to the output that is the
-    /// default at the next launch is dropped for good: its volume is the
-    /// master (S494).
-    // covers: S472
-    #[test]
-    fn a_found_level_owed_to_the_default_output_after_a_crash_is_dropped_for_good() {
-        let mut backend = MockBackend::empty();
-        backend.connect_output(SPEAKERS, "Speakers");
-        backend.connect_output(HEADPHONES, "Headphones");
-        backend.set_default_output(HEADPHONES);
-        backend.set_output_level(HEADPHONES, 0.6);
-        backend.set_output_enabled(HEADPHONES, true).unwrap();
-        backend.set_local_volumes(LocalVolumes {
-            remembered: [(HEADPHONES.to_owned(), 0.6)].into(),
-            found: [(HEADPHONES.to_owned(), 0.18)].into(),
-            left: Default::default(),
-        });
-        backend.list_outputs().unwrap();
-        backend.poll();
-        let percent = |backend: &MockBackend| {
-            device_volume(backend, HEADPHONES).and_then(DeviceVolume::percent)
-        };
-        assert_eq!(percent(&backend), Some(60), "nothing is written at launch");
-        let stored = backend.local_volumes();
-        assert_eq!(stored.found.get(HEADPHONES), None);
-        assert_eq!(stored.remembered.get(HEADPHONES), Some(&0.6));
-        // No longer the default, it still gets nothing put back.
-        backend.set_default_output(SPEAKERS);
-        backend.list_outputs().unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        backend.stop();
-        backend.poll();
-        assert_eq!(percent(&backend), Some(60), "nothing is written later");
     }
 
     // covers: S472
