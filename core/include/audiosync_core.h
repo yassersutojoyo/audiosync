@@ -489,11 +489,6 @@ double asc_zone_output_gain(double local_position, double zone_position, double 
  * it (S413). The own volume is stored unrounded and may pass 100 (S290). */
 double asc_airplay_device_level(double own_position, double zone_position);
 
-/* The own volume of a speaker heard at level `heard` once it is in a zone at
- * zone_position (100 for none): heard / k, at most 100 and never louder than
- * heard there; heard itself in a zone at 0 (S521). */
-double asc_zone_own_joining(double heard, double zone_position);
-
 /* The whole number an AirPlay row shows for device level D: D rounded down. */
 double asc_airplay_row_level(double device_level);
 
@@ -2187,15 +2182,6 @@ bool asc_airplay_set_silenced(AscAirPlay *airplay, const char *id, bool silenced
 bool asc_airplay_set_zone_volume(AscAirPlay *airplay, const char *id, double zone);
 
 /*
- * Sets the zone position of speaker `id`, as asc_airplay_set_zone_volume
- * does, and its own position in the same step: live, it gets one level, the
- * final one, and none when it has that level already. Returns false,
- * changing nothing, when the handle or id is NULL or a value isn't finite.
- */
-bool asc_airplay_set_zone_and_own_volume(AscAirPlay *airplay, const char *id, double zone,
-                                         double own_position);
-
-/*
  * Asks every speaker added for its own volume, which someone may have changed
  * on the speaker itself; a stereo pair or home theater group asks its leader.
  * Only playing sessions answer. A level that moves a slider comes as
@@ -2624,7 +2610,7 @@ typedef struct AscCastDevice {
  * it or its destroy.
  */
 typedef struct AscCastMember {
-    const char *id;   /* its device id, written as AscCastDevice.id, listed or not; "" when it has none that reads */
+    const char *id;   /* the listed device it is, as AscCastDevice.id; "" when none matches: show the name alone */
     const char *name; /* the name the group gives it, "" when none */
 } AscCastMember;
 

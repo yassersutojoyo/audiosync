@@ -33,8 +33,8 @@ use audiosync_core::policy::session::sync_outputs;
 use audiosync_core::reader::delay_ms_to_frames;
 use audiosync_core::ring::is_supported_rate;
 use audiosync_core::volume::{
-    DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, NO_ZONE_POSITION, device_level,
-    sanitize_position, zoned_output_gain,
+    DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, NO_ZONE_POSITION, sanitize_position,
+    zoned_output_gain,
 };
 
 use super::SESSION_RATE;
@@ -799,12 +799,6 @@ impl OutputPolicy {
     /// The zone volume of output `id`: 100 when it is in no zone.
     fn zone(&self, id: &str) -> f64 {
         self.zones.get(id).copied().unwrap_or(NO_ZONE_POSITION)
-    }
-
-    /// The volume at which output `id`, in no zone, plays as it does through
-    /// its zone now (S521).
-    pub fn level_heard(&self, id: &str) -> f64 {
-        device_level(self.settings(id).volume, self.zone(id))
     }
 
     /// Changes the AirPlay state. Returns true when the hold-backs may change

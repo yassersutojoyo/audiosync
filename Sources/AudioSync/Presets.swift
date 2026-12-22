@@ -112,64 +112,6 @@ struct SpeakerPreset: Codable, Equatable {
         }
         return out
     }
-
-    /// Speaker `key` left zone `from` for zone `to`, nil for none: at the zone
-    /// volumes stored here its own volume changes as the live one does, so a
-    /// recall plays it as loud as before or quieter (S521).
-    func changingZone(_ key: String, from: String?, to: String?) -> SpeakerPreset {
-        let left = zones.first { $0.id == from }?.volume
-        let joined = zones.first { $0.id == to }?.volume
-        guard left != nil || joined != nil else { return self }
-        var out = self
-        for index in out.members.indices where out.members[index].key == key {
-            out.members[index].volume = out.members[index].volume.map { own in
-                let heard = asc_airplay_device_level(own, left ?? SpeakerZone.noZoneVolume)
-                return SpeakerZone.own(key, heard: heard, joining: joined ?? SpeakerZone.noZoneVolume)
-            }
-        }
-        return out
-    }
-
-    /// `presets` after an edit of the zones `old` to `new`: each speaker that
-    /// left or joined one keeps its level, and a zone deleted leaves them (S521).
-    static func following(_ old: [SpeakerZone], to new: [SpeakerZone], in presets: [SpeakerPreset]) -> [SpeakerPreset] {
-        let moved = SpeakerZone.moved(old, new)
-        let deleted = Set(old.map(\.id)).subtracting(new.map(\.id))
-        return presets.map { preset in
-            var out = preset
-            for (key, from, to) in moved { out = out.changingZone(key, from: from?.id, to: to?.id) }
-            out.zones.removeAll { deleted.contains($0.id) }
-            return out
-        }
-    }
-
-    /// At load, the stored zones that aren't in `now`, the deleted ones, leave
-    /// the preset (S521). It doesn't say who was in them, so their lowest volume
-    /// goes into every member no other stored zone holds. An own volume above
-    /// 100 was set in a zone that played, maybe one that stays and was left
-    /// before S521: it is read at the lowest such zone, unless only it can be
-    /// from a deleted one.
-    func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
-        let marks: Set = [ASC_PRESET_FOLDED_ZONE, ASC_PRESET_SYSTEM_VOLUME_ZONE]   // no zones, so they stay (S516)
-        let ids = marks.union(now.map(\.id))
-        let stored = Set(zones.map(\.id))
-        let gone = zones.filter { !ids.contains($0.id) }.map(\.volume).min()
-        let volumes = zones.filter { !marks.contains($0.id) }.map(\.volume)
-        let lowest = volumes.filter { $0 > 0 }.min() ?? volumes.min()
-        let held = Set(now.filter { stored.contains($0.id) }.flatMap(\.members))
-        let alone = members.filter { !held.contains($0.key) }.count == 1
-        var out = self
-        for (index, member) in members.enumerated() where !held.contains(member.key) {
-            guard let own = member.volume else { continue }
-            // Half a point for rounding: no row went above 100 in its zone.
-            let fitsGone = gone.map { own * $0 / 100 < 100.5 } ?? false
-            guard let zone = own <= 100 || (alone && fitsGone) ? gone : lowest else { continue }
-            let heard = asc_airplay_device_level(own, zone)
-            out.members[index].volume = SpeakerZone.own(member.key, heard: heard, joining: SpeakerZone.noZoneVolume)
-        }
-        out.zones.removeAll { !ids.contains($0.id) }
-        return out
-    }
 }
 
 extension SpeakerPreset {

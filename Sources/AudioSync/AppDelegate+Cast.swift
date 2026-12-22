@@ -284,6 +284,14 @@ extension AppDelegate {
         pushModel()
     }
 
+    /// The device's own level, as a preset keeps it; the device gets it
+    /// times the zone (C104, S415).
+    func setCastOwnVolume(_ appID: String, _ position: Double) {
+        guard let id = CastID.device(appID) else { return }
+        if let level = castModel.setVolume(id, position: position) { sendCastVolume(level) }
+        pushModel()
+    }
+
     /// Sends the level the model handed out last and tells the model the
     /// sender's ask id for it, which a report that no status answers names (C70).
     func sendCastVolume(_ level: Double) {
@@ -374,7 +382,7 @@ extension AppDelegate {
         guard let address = castModel.removeManual(id) else { return }
         castSender?.clearDeviceKeys([id] + manualIDs)
         for manualID in manualIDs { castSender?.removeDevice(manualID) }
-        changeZones(ZoneEdit.removingCast(id, offList: unfound, from: zones))
+        zones = ZoneEdit.removingCast(id, offList: unfound, from: zones)
         DebugTrace.log("[AudioSync] Cast: \(address.text) removed")
         var list = store.castManualList
         list.remove(address)
@@ -431,7 +439,7 @@ extension AppDelegate {
                                     systemName: text.deviceName(device.name),
                                     cast: CastRow(status: castModel.status(of: id), muted: volume?.muted ?? false,
                                                   volumeFixed: volume?.fixed ?? false,
-                                                  group: castModel.groupMembers(of: id, name: castName),
+                                                  group: castModel.groupMembers(of: id, name: castMemberName),
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
@@ -446,6 +454,13 @@ extension AppDelegate {
 
     private func shownCastName(_ id: String, listedAs listed: String) -> String {
         speakerNames.shown(key: CastID.key(id), system: text.deviceName(listed))
+    }
+
+    /// A group member as its row shows it: the listed device's name, the
+    /// user's when renamed, else the name the group gives it (C95).
+    private func castMemberName(_ member: CastMember) -> String {
+        if !member.id.isEmpty, castModel.devices[member.id] != nil { return castName(member.id) }
+        return member.name
     }
 
     private func castLabel(_ id: String) -> String {

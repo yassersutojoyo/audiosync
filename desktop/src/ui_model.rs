@@ -1614,17 +1614,6 @@ impl AppState {
         (this_pc, connected)
     }
 
-    /// The IDs of the speakers that are on, in [`AppState::layout`]'s order.
-    pub fn on_in_order(&self) -> Vec<String> {
-        let (this_pc, connected) = self.layout();
-        this_pc
-            .into_iter()
-            .chain(connected)
-            .filter(|s| s.enabled)
-            .map(|s| s.id.clone())
-            .collect()
-    }
-
     /// A section's speakers split into its full rows and, after them, the
     /// compact rows of those in a zone, each with its zone, grouped by zone
     /// in the order of each zone's first row, as the Mac's; order kept.
@@ -3150,7 +3139,13 @@ impl Backend for MockBackend {
     }
 
     fn new_zone(&mut self, name: &str) -> Result<(), ZoneError> {
-        let members = self.state.on_in_order();
+        let members: Vec<String> = self
+            .state
+            .speakers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
         if members.is_empty() {
             return Err(ZoneError::NoActiveSpeakers);
         }

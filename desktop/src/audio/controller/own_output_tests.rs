@@ -21,7 +21,6 @@ use crate::audio::cast::tests::{FakeCast, KITCHEN, id as cast_id};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
 use crate::audio::mock::MockBackend;
 use crate::audio::test_cells::SyncRefCell;
-use crate::debug_log::{FILE_NAME, TEST_FLUSH, assert_in_order, read_messages, test_dir};
 
 const DESK: &str = "desk";
 const HEADSET: &str = "{0.0.0.00000000}.headset";
@@ -312,9 +311,6 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
             near(world.backend.policy.settings(SPEAKERS).volume, 60.0);
             let stored = world.backend.stored_master().unwrap();
             assert!(!stored.folded.contains(SPEAKERS));
-            // Nor do its rows in the presets give anything up (S516).
-            let folds = world.backend.take_row_folds();
-            assert!(folds.iter().all(|fold| fold.row(60.0) == 60.0));
         }
     }
 }
@@ -449,37 +445,6 @@ fn a_new_default_while_the_fold_waits_brings_no_speaker_back_up() {
     near(world.backend.policy.master(), lowered_to(0.5));
 }
 
-/// A headset's call has a level of its own, no move of the user's.
-// covers: S502, S505, S512
-#[test]
-fn a_call_while_the_fold_waits_moves_no_other_speaker() {
-    for call in [1.0, 0.1] {
-        for ends_first in [true, false] {
-            let mut world = World::new();
-            world.turn_den_on();
-            world.den_is(SpeakerState::Playing);
-            world.turns(SPEAKERS, 0.5);
-            for in_call in [true, false] {
-                if in_call {
-                    world.backend.enter_call_mode(SPEAKERS, call);
-                } else if ends_first {
-                    world.backend.leave_call_mode(SPEAKERS, 0.5);
-                }
-                world.backend.follow_volumes();
-                for _ in 0..2 {
-                    near(world.backend.policy.master(), lowered_to(0.5));
-                    world.backend.system_master.check_soon();
-                    world.backend.poll();
-                }
-                near(world.backend.policy.master(), lowered_to(0.5));
-            }
-            world.passes(L);
-            assert_eq!(world.console().as_deref(), Some(CABLE));
-            near(world.backend.policy.master(), lowered_to(0.5));
-        }
-    }
-}
-
 // covers: S502
 #[test]
 fn a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others() {
@@ -602,58 +567,6 @@ fn a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays
         world.has_given_way();
         world.call_is_left_out(&apps, &render_interface(SPEAKERS));
     }
-}
-
-// covers: S162, S485, S486
-#[test]
-fn a_call_that_begins_as_the_first_speaker_is_heard_is_left_out_before_the_default_moves() {
-    let mut world = World::new();
-    let apps = world.with_call_app();
-    let dir = test_dir("controller-call-before-the-first-speaker");
-    let log = DebugLog::new(Some(dir.join(FILE_NAME)));
-    world.backend.set_debug_log(log.clone());
-    world.backend.listen(CALL_PID, true);
-    world.backend.set_output_enabled(DESK, true).unwrap();
-    world.has_given_way();
-    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
-    assert!(log.flush(TEST_FLUSH), "the log is written");
-    assert_in_order(
-        &read_messages(&dir.join(FILE_NAME)),
-        &[
-            "call: call.exe listens to a microphone, left out",
-            "default output: moved to the silent endpoint",
-        ],
-    );
-}
-
-/// The per-app interface failed its check at launch.
-// covers: S162, S486
-#[test]
-fn a_call_before_the_first_speaker_is_heard_has_the_per_app_interface_checked_again() {
-    let mut world = World::new();
-    world.backend.add_app(CALL_PID, "call.exe");
-    let calls = app_fakes::Calls::default();
-    let known = [app_fakes::process(CALL_PID, "call.exe")];
-    let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-        &calls, &known,
-    ))));
-    let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-        calls,
-        record: None,
-        failing: false,
-    })));
-    let seam = apps.clone();
-    let probe =
-        move || -> Option<AppOutput> { Some((Box::new(seam.clone()), Box::new(store.clone()))) };
-    world.backend.set_app_output_retry(Box::new(probe));
-    world.backend.play_on(CALL_PID, SPEAKERS);
-    world.turn_den_on();
-    world.call_is(true);
-    world.call_is_left_out(&apps, "");
-    assert!(world.backend.app_output.is_some(), "before the move");
-    world.den_is(SpeakerState::Playing);
-    world.passes(L);
-    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
 }
 
 // covers: S162, S485, S486
