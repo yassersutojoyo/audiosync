@@ -9710,6 +9710,8 @@ mod tests {
         backend.play_on(CALL_PID, switch_fakes::CABLE);
         backend.listen(CALL_PID, true);
         backend.poll();
+        // Its stream follows the pin; one that stays is in the stream (S485).
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
         backend.listen(CALL_PID, false);
         backend.calls_clock -= Duration::from_secs_f64(HOLD);
         backend.listen_after_a_reading(CALL_PID);
