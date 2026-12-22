@@ -224,9 +224,9 @@ impl Preset {
 
     /// The stored zones that are deleted now leave the preset (S521). It
     /// doesn't say who was in them, so their lowest volume goes into every
-    /// member no other stored zone holds. With none deleted, an own volume
-    /// above 100 there tells that the speaker left one of the zones before
-    /// S521, and the lowest of them all counts.
+    /// member no other stored zone holds. An own volume above 100 there tells
+    /// that the speaker left one of the zones before S521, maybe one that
+    /// stays, so the lowest of them all counts.
     pub fn read_left_zones(&mut self, zones: &Zones) {
         let deleted = |zone: &&PresetZone| zones.get(&zone.id).is_none();
         let gone = self.zones.iter().filter(deleted);
@@ -240,7 +240,7 @@ impl Preset {
                 continue;
             }
             if let Some(own) = member.volume.as_mut()
-                && let Some(zone) = gone.or(lowest.filter(|_| *own > MAX_POSITION))
+                && let Some(zone) = lowest.filter(|_| *own > MAX_POSITION).or(gone)
             {
                 *own = own_after(&member.key, *own, zone, NO_ZONE_POSITION);
             }

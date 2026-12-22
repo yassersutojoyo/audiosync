@@ -899,6 +899,8 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | presets: stored presets keep one Cast key, one preset per ID, levels within range (an AirPlay or Cast own volume may pass 100) | S251, S415 |
 | presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good | S245, S521 |
 | presets: a preset plays a speaker that left or joined a zone as loud as before, or quieter | S521 |
+| presets: deleting a zone changes only its own speakers, one taken out before it no more | S245, S521 |
+| zones: every edit, Delete Zone too, gives the presets and the speakers that left or joined their levels, then sets the zones once | S245, S521 |
 | presets: a deleted zone goes into the own volumes of the speakers no other stored zone holds, whatever zone they join later | S251, S521 |
 | presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker | S251, S521 |
 | presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone | S251, S521 |
@@ -4478,6 +4480,8 @@ The checks for S251 to S254 in the Rust core (`core/tests/policy_presets.rs`, `c
 | an_output_a_recall_switches_on_starts_at_the_preset_master (`desktop/src/adapter.rs`) | S252 |
 | an_output_a_recall_switches_on_starts_at_its_preset_volume (`desktop/src/adapter.rs`) | S252 |
 | a_recall_plays_a_speaker_whose_zone_is_gone_as_loud_as_when_it_was_saved (`desktop/src/adapter.rs`) | S252, S253, S521 |
+| a_speaker_taken_out_before_its_zone_is_deleted_recalls_as_loud_as_it_was (`desktop/src/adapter.rs`) | S245, S252, S521 |
+| deleting_a_zone_leaves_the_presets_other_speakers_as_loud_as_they_were (`desktop/src/adapter.rs`) | S245, S252, S521 |
 | an_older_files_preset_plays_no_speaker_louder_once_its_zone_is_gone (`desktop/src/adapter.rs`) | S251, S252, S521 |
 | an_older_files_preset_plays_a_speaker_at_the_zone_it_left_when_another_is_gone (`desktop/src/adapter.rs`) | S251, S252, S521 |
 | a_zone_deleted_in_an_older_version_goes_into_its_presets_own_volumes_once (`desktop/src/adapter.rs`) | S251, S252, S521 |

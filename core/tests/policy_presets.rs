@@ -872,11 +872,21 @@ fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
                 assert!((moved.heard() - heard).abs() < SLACK, "moved: {case}");
             }
 
+            for (mut deleted, how) in [(saved.clone(), "deleted"), (out, "taken out, deleted")] {
+                deleted.edit(|zones| {
+                    zones.delete("z1");
+                });
+                deleted.preset.zones.retain(|zone| zone.id != "z1");
+                quieter(&deleted, how);
+                let left = deleted.recalled();
+                assert!((left - heard).abs() < SLACK, "{how}: {case}: {left}");
+            }
+
             let mut deleted = saved.clone();
             deleted.zones.delete("z1");
             deleted.own = heard;
             deleted.preset.read_left_zones(&deleted.zones);
-            quieter(&deleted, "its zone deleted");
+            quieter(&deleted, "its zone deleted before");
             let left = deleted.recalled();
             assert!((left - heard).abs() < SLACK, "deleted: {case}: {left}");
 

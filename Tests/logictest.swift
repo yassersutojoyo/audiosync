@@ -15913,6 +15913,36 @@ do {
             && evening(160, 40, nil).changingZone("ap:kitchen", from: "z9", to: nil) == evening(160, 40, nil),
           "presets: a preset plays a speaker that left or joined a zone as loud as before, or quieter")
 
+    // The porch was in no zone. Out of its zone first or not, the kitchen keeps its level.
+    let withoutDownstairs = rooms.filter { $0.id != "z1" }
+    let kitchenTakenOut = ZoneEdit.removing("ap:kitchen", from: rooms)
+    for stored in [50.0, 0] {
+        var party = evening(160, 40, 100)
+        party.members.append(.init(key: "lc:porch", volume: 60))
+        party.zones[0].volume = stored
+        var partyLeft = evening(160 * stored / 100, 40 * stored / 100, 100)
+        partyLeft.members.append(.init(key: "lc:porch", volume: 60))
+        partyLeft.zones.removeFirst()
+        let atOnce = SpeakerPreset.following(rooms, to: withoutDownstairs, in: [party])
+        let inTwoSteps = SpeakerPreset.following(kitchenTakenOut, to: withoutDownstairs,
+                                                 in: SpeakerPreset.following(rooms, to: kitchenTakenOut, in: [party]))
+        // covers: S245, S521
+        check(atOnce == [partyLeft] && inTwoSteps == [partyLeft],
+              "presets: deleting a zone changes only its own speakers, one taken out before it no more",
+              "the zone at \(stored): \(atOnce) \(inTwoSteps)")
+    }
+    let zoneEdits = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Zones.swift", encoding: .utf8)) ?? ""
+    func zoneEditBody(_ name: String) -> String {
+        zoneEdits.components(separatedBy: "func \(name)(").dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
+    }
+    let changeBody = zoneEditBody("changeZones"), deleteBody = zoneEditBody("deleteZone")
+    let changeSteps = ["in SpeakerZone.moved(zones, edited)", "presets = SpeakerPreset.following(zones, to: edited, in: presets)",
+                       "setZones(edited, own: own)"].compactMap { changeBody.range(of: $0)?.lowerBound }
+    // covers: S245, S521
+    check(changeSteps.count == 3 && changeSteps == changeSteps.sorted()
+            && deleteBody.contains("changeZones(zones.filter { $0.id != id })") && !zoneEdits.contains("readingLeftZones"),
+          "zones: every edit, Delete Zone too, gives the presets and the speakers that left or joined their levels, then sets the zones once")
+
     final class SavedValues { var values: [String: Any] = [Keys.zonesMigrated: true, Keys.presetsMigrated: true] }
     let kept = SavedValues()
     let settings = SettingsStore(read: { kept.values[$0] }, write: { value, key in kept.values[key] = value })

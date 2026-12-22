@@ -20517,6 +20517,43 @@ mod tests {
         }
     }
 
+    // covers: S245, S252, S521
+    #[test]
+    fn a_speaker_taken_out_before_its_zone_is_deleted_recalls_as_loud_as_it_was() {
+        let (mut adapter, fake, kitchen) = airplay_in_a_low_zone();
+        adapter.save_preset("Evening").expect("a speaker is on");
+        let preset = adapter.presets[0].id.clone();
+        adapter.remove_from_zone(&ap(&kitchen));
+        adapter.delete_zone("zone:1");
+        adapter.set_speaker_volume(&ap(&kitchen), 20.0);
+        fake.take_calls();
+        adapter.recall_preset(&preset);
+        assert_eq!(levels_sent(&fake, &kitchen), [50.0], "not a tenth of it");
+        assert!(adapter.presets[0].zones.is_empty());
+    }
+
+    // covers: S245, S252, S521
+    #[test]
+    fn deleting_a_zone_leaves_the_presets_other_speakers_as_loud_as_they_were() {
+        for volume in [10.0, 0.0] {
+            let mut adapter = preset_adapter(Vec::new());
+            for (id, own) in [(SPEAKERS, 50.0), (HEADPHONES, 60.0)] {
+                turn_on(&mut adapter, id);
+                adapter.set_speaker_volume(&key(id), own);
+            }
+            adapter.set_zone_volume("zone:1", volume);
+            Backend::save_preset(&mut adapter, "Evening").expect("saved");
+            adapter.delete_zone("zone:1");
+            for id in [SPEAKERS, HEADPHONES] {
+                adapter.set_speaker_volume(&key(id), 20.0);
+            }
+            adapter.recall_preset("preset:1");
+            let own = [SPEAKERS, HEADPHONES].map(|id| speaker_of(&adapter, &key(id)).volume);
+            let heard = [50.0 * volume / 100.0, 60.0];
+            assert_eq!(own, heard, "the zone at {volume}");
+        }
+    }
+
     // covers: S251, S252, S521
     #[test]
     fn an_older_files_preset_plays_no_speaker_louder_once_its_zone_is_gone() {

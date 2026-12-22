@@ -131,9 +131,9 @@ struct SpeakerPreset: Codable, Equatable {
 
     /// The stored zones that aren't in `now`, the deleted ones, leave the
     /// preset (S521). It doesn't say who was in them, so their lowest volume
-    /// goes into every member no other stored zone holds. With none deleted,
-    /// an own volume above 100 there tells that the speaker left one of the
-    /// zones before S521, and the lowest of them all counts.
+    /// goes into every member no other stored zone holds. An own volume above
+    /// 100 there tells that the speaker left one of the zones before S521,
+    /// maybe one that stays, so the lowest of them all counts.
     func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
         let ids = Set(now.map(\.id))
         let stored = Set(zones.map(\.id))
@@ -141,7 +141,7 @@ struct SpeakerPreset: Codable, Equatable {
         let lowest = zones.map(\.volume).min()
         var out = self
         for (index, member) in members.enumerated() {
-            guard let own = member.volume, let zone = gone ?? (own > 100 ? lowest : nil),
+            guard let own = member.volume, let zone = (own > 100 ? lowest : nil) ?? gone,
                   !now.contains(where: { stored.contains($0.id) && $0.members.contains(member.key) }) else { continue }
             let heard = asc_airplay_device_level(own, zone)
             out.members[index].volume = SpeakerZone.own(member.key, heard: heard, joining: SpeakerZone.noZoneVolume)
