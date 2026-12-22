@@ -31,13 +31,14 @@ Windows with REAL_APPS only, are counted by call_count.py: 12k what of each call
 music each speaker loses, with AudioSync and without it; 12j an app that starts in a call as AudioSync's capture
 thread stands still. 12k1 and 12j1 are one session of each. The rows 12-mic-first to 12-call-back-new-default, also
 counted there, are the ways a caller could still reach the receiver: an app that opens its microphone before any
-sound of its own, one that never plays, and an output or a speaker changed during the call; 12-each is one session
-of every one. Without --new-rules a row only
+sound of its own, one that never plays, and an output or a speaker changed during the call. Row 12-own-output, on
+both systems: the computer's own output switched on and off while the receiver plays, without a call and in one.
+12-each is one session of every one of the 12- rows. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
 anywhere but on a CI runner. Standard library only, plus the AT-SPI bindings
-on Linux.
+on Linux. --self-test, anywhere, checks how music that skips or plays twice is told from the rest.
 """
 
 import argparse
@@ -65,6 +66,7 @@ import urllib.parse
 import wave
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from call_count import whole  # noqa: E402
 from remote import Remote, pairing_code, wait  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
@@ -76,6 +78,9 @@ TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
 MUSIC_HZ, CALL_HZ = 1000, 1700
 # A second app's tone, for two apps read apart.
 SECOND_HZ = 1300
+# Two tones in the music, 34 dB under it, whose loudness goes round once a second a quarter turn apart: they tell which part
+# of the second a block is, as the music's own tone is the same every ms.
+MARKS_HZ, MARK = (1200, 1900), 0.02
 # The call's own sound comes at 0 to -20 dB; the click of a cut in the music reaches -25 in its band (run 50977560112).
 CALL_HEARD = -20.0
 # A call is on the other speakers until the first check that finds it, every 0.5 s.
@@ -129,14 +134,96 @@ def block_db(samples):
 WAVES = {}
 
 
-def tone_dbs(samples):
+def tone_dbs(samples, hertz=(MUSIC_HZ, CALL_HZ, SECOND_HZ)):
     """The level of the music and of the call in a 10 ms block of one channel, in dB against the tone."""
     size = len(samples)
-    if size not in WAVES:
-        WAVES[size] = [[[turn(2 * math.pi * hz / 100 * i / size) for i in range(size)] for turn in (math.sin, math.cos)]
-                       for hz in (MUSIC_HZ, CALL_HZ, SECOND_HZ)]
+    if (size, hertz) not in WAVES:
+        WAVES[size, hertz] = [[[turn(2 * math.pi * hz / 100 * i / size) for i in range(size)] for turn in (math.sin, math.cos)]
+                              for hz in hertz]
     return [max(SILENT, 10 * math.log10(2 * sum(sum(map(operator.mul, samples, wave)) ** 2 for wave in waves)
-                                        / size ** 2 + 1e-30) - TONE_DB) for waves in WAVES[size]]
+                                        / size ** 2 + 1e-30) - TONE_DB) for waves in WAVES[size, hertz]]
+
+
+def music_second(rate):
+    """The second of music that the players repeat."""
+    first, second = MARKS_HZ
+    return [TONE_PEAK * (math.sin(MUSIC_HZ * t) + MARK * ((1 + math.sin(t) / 2) * math.sin(first * t)
+                                                          + (1 + math.cos(t) / 2) * math.sin(second * t)))
+            for t in (2 * math.pi * i / rate for i in range(rate))]
+
+
+def music_order(blocks, before):
+    """The music in 10 ms blocks of the receiver as they came: the ms it skips, the ms it plays twice, and how much louder
+    than the first `before` blocks the loudest one is, in dB. A jump under 2 ms doesn't count."""
+    heard = []
+    for data in blocks:
+        left = [s / 32768 for s in array.array("h", data)[0::2]]
+        level, tones = block_db(left), tone_dbs(left, (MUSIC_HZ, *MARKS_HZ))
+        up, along = (2 * (10 ** ((mark - tones[0]) / 20) / MARK - 1) for mark in tones[1:])
+        # With a cut in it, a block holds more than the three tones.
+        other = 10 ** (level / 10) - sum(10 ** (tone / 10) for tone in tones)
+        clean = other < 1e-6 * 10 ** (tones[0] / 10) and 0.8 < math.hypot(up, along) < 1.2
+        heard.append((level, 1000 * math.atan2(up, along) / (2 * math.pi) if clean else None))
+    if sum(place is None for _, place in heard[:before]) > before / 2:
+        raise RuntimeError("the music does not tell which part of it is played")
+    steady = statistics.median(level for level, _ in heard[:before])
+    skipped, twice, quiet, last = 0.0, 0.0, 0.0, None
+    for n, (level, place) in enumerate(heard):
+        if place is None or abs(level - steady) > 0.5:
+            quiet += 10 * max(0, 1 - 10 ** ((level - steady) / 10))
+            continue
+        moved = (place - last[1] - 10 * (n - last[0]) + 500) % 1000 - 500 if last else 0
+        if moved > 2:
+            skipped += moved
+        elif moved + quiet < -2:
+            # Music that waited for a silence came later, not twice.
+            twice -= moved + quiet
+        last, quiet = (n, place), 0.0
+    return skipped, twice, max(level for level, _ in heard) - steady
+
+
+def self_test():
+    """`music_order` on a second of music with one fault each."""
+    second = array.array("h", [round(32767 * s) for s in music_second(44100) for _ in range(2)]).tobytes()
+    fade = [i / 220 for i in range(220)]
+
+    def order(change=lambda music: music):
+        music = change(second * 3)
+        return music_order([music[i:i + 1764] for i in range(0, len(music) - 1763, 1764)], 30)
+
+    def cut(at, frames, instead=b""):
+        return lambda music: music[:4 * at] + instead + music[4 * (at + frames):]
+
+    def again(at, frames):
+        return lambda music: music[:4 * (at + frames)] + music[4 * at:]
+
+    def by(at, gains):
+        def change(music):
+            samples = array.array("h", music)
+            for i, gain in enumerate(gains):
+                for channel in range(2):
+                    samples[2 * (at + i) + channel] = round(samples[2 * (at + i) + channel] * gain)
+            return samples.tobytes()
+        return change
+
+    ms = 44.1
+    # What is skipped, played twice and louder, each to within 1.
+    cases = {"whole": (order(), 0, 0, 0),
+             "30 ms skipped": (order(cut(50000, round(30 * ms))), 30, 0, 0),
+             "a packet skipped": (order(cut(50000, 352)), 8, 0, 0),
+             "10 ms twice": (order(again(50000, 441)), 0, 10, 0),
+             "a whole block twice": (order(again(441 * 110, 441)), 0, 10, 0),
+             "a packet twice": (order(again(50000, 352)), 0, 8, 0),
+             "a block in the place of the next": (order(lambda music: music[:1764 * 111] + music[1764 * 110:1764 * 111] + music[1764 * 112:]),
+                                                  10, 10, 0),
+             "a change of what is captured": (order(by(50000, [*fade[::-1], *[0] * 132, *fade])), 0, 0, 0),
+             "music that waits 25 ms": (order(cut(50000, 0, bytes(4 * round(25 * ms)))), 0, 0, 0),
+             "25 ms of silence in the music's place": (order(by(50000, [0] * round(25 * ms))), 0, 0, 0),
+             "10 ms of two copies": (order(by(50000, [2] * 441)), 0, 0, 5)}
+    wrong = [f"{name} ({', '.join(f'{value:.1f}' for value in found)})" for name, (found, *wanted) in cases.items()
+             if any(abs(value - want) > 1 for value, want in zip(found, wanted))]
+    print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
+    return 1 if wrong else 0
 
 
 class Recording:
@@ -706,14 +793,13 @@ class Linux(Host):
             self.record(self.recordings[name], sink)
         self.tone = tone = os.path.join(os.environ["TMPDIR"], "tone.wav")
         self.player = None
-        cycle = array.array("h", [round(32767 * TONE_PEAK * math.sin(2 * math.pi * (i // 2) / 48))
-                                  for i in range(96)])
+        second = array.array("h", [round(32767 * s) for s in music_second(48000) for _ in range(2)]).tobytes()
         with wave.open(tone, "wb") as out:
             out.setnchannels(2)
             out.setsampwidth(2)
             out.setframerate(48000)
             for _ in range(30 * 60):
-                out.writeframes(cycle.tobytes() * 1000)
+                out.writeframes(second)
         self.play_again()
 
     def play_again(self):
@@ -1228,7 +1314,8 @@ def make_windows():
         def play_again(self, wanted="play"):
             if REAL_APPS and (not self.player or self.player.poll() is not None):
                 # The tone made by FFmpeg inside mpv, which follows the default output as it does with a file.
-                tone = f"{TONE_PEAK}*sin(2*PI*{MUSIC_HZ}*t)"
+                tone = (f"{TONE_PEAK}*(sin(2*PI*{MUSIC_HZ}*t)+{MARK}*((1+sin(2*PI*t)/2)*sin(2*PI*{MARKS_HZ[0]}*t)"
+                        f"+(1+cos(2*PI*t)/2)*sin(2*PI*{MARKS_HZ[1]}*t)))")
                 with open(os.path.join(self.options.work, "mpv.log"), "a", encoding="utf-8") as log:
                     self.player = subprocess.Popen([os.environ["MPV"], "--no-config", "--no-video", "--no-input-terminal",
                                                     "--volume=100", f"av://lavfi:aevalsrc={tone}|{tone}:s=48000"],
@@ -2476,10 +2563,21 @@ class Proof:
                           f"{key}_lost_ms": recording.music_lost(began - 1, end, level),
                           f"{key}_dipped_ms": recording.music_lost(began - 1, end, level, 6),
                           f"{key}_gap_ms": recording.music_gap(began - 1, end, level)}
+                steps |= self.between_calls(name, closed, end, level)
             self.row(f"12k-{kind}-{side}-audiosync-{self.round}",
                      [("r_call_not_heard", not steps.get("r_call_ms")),
                       *((f"{name.lower()}_music_whole", steps[f"{name.lower()}_lost_ms"] == 0) for name in steady)], **steps)
         host.end_call_app()
+
+    def between_calls(self, name, closed, end, steady):
+        """The holes in a speaker's music from when a call was hung up, before the next one. AudioSync takes the app as out of
+        its call 3 s after."""
+        recording, key = self.host.recordings[name], f"{name.lower()}_between"
+        if not recording.music_played(closed - 1, closed):
+            return {}
+        holes = [ms for _, ms in recording.holes(closed, end, steady)]
+        return {f"{key}_holes": len(holes), f"{key}_longest_ms": max(holes, default=0.0),
+                f"{key}_lost_ms": recording.music_lost(closed, end, steady)}
 
     def calls_from_the_start(self):
         self.counted_calls(True, "first", "later", "later-playing")
@@ -2524,10 +2622,11 @@ class Proof:
         if what:
             self.changes.append([now(), clock(), what, output, math.inf])
 
-    def end_call(self, kind, steady, closed=math.inf, **steps):
+    def end_call(self, kind, steady, closed=math.inf, checks=(), **steps):
         """Hangs up: a line for each change up to the next one, the call's row, and what AudioSync's log says of it."""
         host, receiver, row = self.host, self.host.recordings["R"], f"12-{kind}-{self.round}"
         self.changed()
+        hung_up = now()
         host.tell_call("tone off")
         host.tell_call("mic off")
         time.sleep(3)
@@ -2550,7 +2649,9 @@ class Proof:
             "r_call_from_ms": 1000 * (heard[0] - began) if heard else math.nan,
             "start_lost_ms": receiver.music_lost(began, first, steady) if on else math.nan,
             "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
-        self.row(row, [("r_call_not_heard", not heard)], **steps)
+        time.sleep(3)
+        steps |= self.between_calls("R", hung_up, now() - 0.5, steady)
+        self.row(row, [("r_call_not_heard", not heard), *checks], **steps)
         self.tell_routes(said)
 
     def first_sound(self, kind, silent_for):
@@ -2569,11 +2670,13 @@ class Proof:
         host.tell_call("mic off")
         time.sleep(3)
         end = now() - 0.5
+        time.sleep(3)
         caller, heard = host.recordings["A"].call_heard(sounds, closed), receiver.call_heard(sounds, end, lone=True)
         self.row(f"12-{kind}-{self.round}", [("r_call_not_heard", not heard)], at=at, mic_ms=opened, a_call_ms=10 * len(caller),
                  a_call_from_ms=1000 * (caller[0] - sounds) if caller else math.nan, r_music=steady, r_call_ms=10 * len(heard),
                  r_call_from_ms=1000 * (heard[0] - sounds) if heard else math.nan, r_played_ms=receiver.music_played(sounds, closed),
-                 start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady))
+                 start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady),
+                 **self.between_calls("R", closed, now() - 0.5, steady))
         self.tell_routes(said)
 
     def microphone_first(self):
@@ -2620,7 +2723,7 @@ class Proof:
         time.sleep(2)
         self.begin_call()
         closed = math.inf
-        for _ in range(5):
+        for n in range(5):
             # With no speaker on, the computer plays by itself and its output is captured.
             host.stream(True)
             time.sleep(1)
@@ -2639,8 +2742,10 @@ class Proof:
                 self.changed("microphone-open-again")
             time.sleep(2)
             self.changed()
-            host.turn(RECEIVER, False)
-            time.sleep(0.5)
+            # The last one plays on, for its music after the call.
+            if n < 4:
+                host.turn(RECEIVER, False)
+                time.sleep(0.5)
         self.end_call("call-first-speaker", steady, closed)
 
     def call_as_the_computers_own_output_is_ticked(self):
@@ -2655,7 +2760,7 @@ class Proof:
         def plays():
             return sum(line.endswith(": playing") for line in self.routes_told())
 
-        for _ in range(5):
+        for n in range(5):
             host.stream(True)
             time.sleep(1)
             before = plays()
@@ -2667,9 +2772,43 @@ class Proof:
                 host.turn(host.ids["A"], on)
                 time.sleep(2)
             self.changed()
-            host.turn(RECEIVER, False)
-            time.sleep(0.5)
+            if n < 4:
+                host.turn(RECEIVER, False)
+                time.sleep(0.5)
         self.end_call("call-own-speakers", steady)
+
+    def own_output_beside_the_receiver(self):
+        """The computer's own output switched on and off again, the receiver having played for 5 s: without a call, then in
+        one. On Windows a copy starts there only while the default is off it, which a call on this runner undoes."""
+        host, receiver = self.host, self.host.recordings["R"]
+        if WINDOWS and not REAL_APPS:
+            raise RuntimeError("the stand-in's music doesn't tell which part of it is played: REAL_APPS=true")
+        steady = self.start_for_a_call((lambda: host.stop_recorders("C")) if WINDOWS else lambda: None, own=False)["R"]
+
+        def copies():
+            with open(host.log, encoding="utf-8", errors="replace") as log:
+                return sum(' output "' in line and " started: " in line for line in log)
+
+        held = []
+        for beside in ("no-call", "call"):
+            if beside == "call":
+                self.begin_call()
+            for _ in range(2):
+                time.sleep(5)
+                if receiver.music_played(now() - 5, now()) < 4500:
+                    raise RuntimeError("the receiver did not play for 5 s")
+                for what in ("on", "off"):
+                    at, when, started = now(), clock(), copies()
+                    host.turn(host.ids["A"], what == "on")
+                    time.sleep(3.5)
+                    blocks = list(receiver.raw)[-int(100 * (now() - at)) - 30:]
+                    skipped, twice, louder = music_order(blocks, 30)
+                    tick = {"at": when, "copies": copies() - started, "r_lost_ms": receiver.music_lost(at, at + 3, steady),
+                            "r_skipped_ms": round(skipped, 1), "r_twice_ms": round(twice, 1), "r_louder_db": round(louder, 2)}
+                    held.append(whole(tick))
+                    self.line(f"TICK row=12-own-output-{self.round} beside={beside} what={what} "
+                              + " ".join(f"{key}={value}" for key, value in tick.items()))
+        self.end_call("own-output", steady, checks=[("r_music_whole", all(held))])
 
     def call_through_new_defaults(self):
         """The default output changed ten times under a call that follows it, 2 s apart."""
@@ -3348,7 +3487,8 @@ class Proof:
                 "12-mic-only": (6, self.microphone_alone), "12-call-first-speaker": (10, self.call_as_the_first_speaker_comes_on),
                 "12-call-own-speakers": (10, self.call_as_the_computers_own_output_is_ticked),
                 "12-call-new-default": (15, self.call_through_new_defaults),
-                "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped)}
+                "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped),
+                "12-own-output": (6, self.own_output_beside_the_receiver)}
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
@@ -3415,6 +3555,8 @@ class Proof:
 
 
 def main():
+    if sys.argv[1:] == ["--self-test"]:
+        return self_test()
     if os.environ.get("GITHUB_ACTIONS") != "true":
         print("system_volume_proof.py changes volumes and the default output: CI runners only", file=sys.stderr)
         return 2

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""The verdict on rows 12k, 12j and 12-mic-first to 12-call-back-new-default of system_volume_proof.py, from the
-rows.txt files under the folders given.
+"""The verdict on rows 12k, 12j and 12-mic-first to 12-own-output of system_volume_proof.py, from the rows.txt files
+under the folders given.
 
   call_count.py [--rows ROW,...] DIR...
   call_count.py --self-test
@@ -16,13 +16,19 @@ It fails too when one call of the other rows was heard on R, one caller wasn't
 on the output it belongs on, too few were counted, or an app that only listens
 costs the music more than it should. A call or a change counts while R plays
 the music, or a caller there wouldn't show. Row 12-mic-first-late is a known
-rest: it is printed and never passes or fails.
+rest: it is printed and never passes or fails. So are the holes in the music
+between two calls, for every kind of call.
+
+It fails too when the computer's own output, switched on or off beside R as it
+plays, costs R more than 20 ms of music or has it play any twice or louder.
 
 With --rows it judges those rows alone, for a run that measured no others; a
 row that is one round of each is still judged as a whole count, which it fails.
 """
 
 import collections
+import contextlib
+import io
 import pathlib
 import re
 import sys
@@ -47,8 +53,12 @@ FOLLOWS = 1000
 # that never came is no hole but counts as lost; recorded music ran up to 16 ms off the clock in 226 s.
 MICROPHONES, HOLES, HOLE_MS, LOST_MS = 5, 2, 20, 100
 REST = "12-mic-first-late"
+# The own output switched on and off beside a receiver that plays: how often each, without a call and in one; the ms of
+# music that may go; and how much louder, in dB, a block may read.
+OWN, TICKS, TICK_MS, LOUDER = "12-own-output", 10, 20, 0.5
+TICK = re.compile(rf"^(ROW|TICK) row={OWN}-(\d+) ")
 # The rows that can be judged alone.
-ALONE = {"12k", "12-mic-only", REST, *(f"12-{way}" for way in WAYS)}
+ALONE = {"12k", "12-mic-only", REST, OWN, *(f"12-{way}" for way in WAYS)}
 
 
 def median(values):
@@ -66,7 +76,43 @@ def each(values):
 
 
 def numbers(rows, key):
-    return [value for _, values in rows if (value := float(values[key])) == value]
+    return [value for _, values in rows if (value := float(values.get(key, "nan"))) == value]
+
+
+def whole(tick):
+    """Whether the receiver's music went on past a switch of the computer's own output."""
+    return (float(tick["r_lost_ms"]) + float(tick["r_skipped_ms"]) <= TICK_MS and float(tick["r_twice_ms"]) == 0
+            and float(tick["r_louder_db"]) <= LOUDER)
+
+
+def between(rows, name):
+    """The holes in a speaker's music from when a call was hung up, before the next one."""
+    holes, longest, lost = (numbers(rows, f"{name}_between_{key}") for key in ("holes", "longest_ms", "lost_ms"))
+    if not holes:
+        return "  holes in the music between two calls, " + name.upper() + ": none measured"
+    return (f"  holes in the music between two calls, {name.upper()}: after {sum(n > 0 for n in holes)}/{len(holes)} calls, at most "
+            f"{max(holes):.0f}, longest {max(longest):.1f} ms; lost at most {max(lost):.0f} ms")
+
+
+def own_output(rows, ticks):
+    """Prints what the own output's switch did to R's music; whether all holds, and what doesn't."""
+    passed, bad = True, [f"  own-output, {where}: R plays {values['r_call_ms']} ms of the call" for where, values in rows
+                         if float(values["r_call_ms"]) > 0]
+    for beside, said in (("no-call", "without a call"), ("call", "in a call")):
+        on, off = ([values for _, values in ticks if (values["beside"], values["what"]) == (beside, what)] for what in ("on", "off"))
+        copies = sum(float(values["copies"]) > 0 for values in on)
+        # Without a call the switch starts a copy there; one that didn't changed nothing.
+        counted = min(copies if beside == "no-call" else len(on), len(off))
+        both = [("", values) for values in on + off]
+        print(f"WAY own-output, {said}: switched on {len(on)} times, a copy started at {copies}, and off {len(off)}; {TICKS} needed\n"
+              f"  music on R lost {share(numbers(both, 'r_lost_ms'))}; skipped {share(numbers(both, 'r_skipped_ms'))}; "
+              f"twice {share(numbers(both, 'r_twice_ms'))}; loudest {max(numbers(both, 'r_louder_db'), default=0):+.2f} dB")
+        passed &= counted >= TICKS
+    print(between(rows, "r"))
+    bad += [f"  own-output, {where}, {values['what']} beside {values['beside']}: R loses {values['r_lost_ms']} ms, skips "
+            f"{values['r_skipped_ms']}, plays {values['r_twice_ms']} twice, {values['r_louder_db']} dB louder"
+            for where, values in ticks if not whole(values)]
+    return passed and not bad, bad
 
 
 def ways(rows, changes, judged):
@@ -87,7 +133,7 @@ def ways(rows, changes, judged):
               f"  caller not on the output it belongs on {len(lost)}/{len(counts)}, the last one there after "
               f"{max(numbers(counts, after), default=float('nan')):.0f} ms\n"
               f"  music lost on R as the call began {share(numbers(calls, 'start_lost_ms'))}"
-              + ("" if first else f"; at a change {share(numbers(counts, 'r_lost_ms'))}"))
+              + ("" if first else f"; at a change {share(numbers(counts, 'r_lost_ms'))}") + "\n" + between(calls, "r"))
         passed &= counted >= needed and not heard and not lost
         bad += [f"  {way}, {where}: R plays {values['r_call_ms']} ms of the call from {values['r_call_from_ms']} ms"
                 for where, values in heard]
@@ -97,7 +143,7 @@ def ways(rows, changes, judged):
     late = rows["mic-first-late"]
     counted = sum(float(values["r_played_ms"]) >= BESIDE_A_CALL for _, values in late)
     print(f"KNOWN REST mic-first-late, neither a pass nor a fail: {counted} of {len(late)} calls counted\n"
-          f"  heard on R {share(numbers(late, 'r_call_ms'))}")
+          f"  heard on R {share(numbers(late, 'r_call_ms'))}\n" + between(late, "r"))
     for which, most in (("first", HOLES), ("second", 0)) if judged("12-mic-only") else ():
         opened = rows[f"mic-only-{which}"]
         counted = [(where, values) for where, values in opened
@@ -118,7 +164,7 @@ def ways(rows, changes, judged):
 
 def main(folders, only=()):
     calls, stalls, unmeasured = collections.defaultdict(list), collections.defaultdict(list), []
-    rows, changes = collections.defaultdict(list), collections.defaultdict(list)
+    rows, changes, own = collections.defaultdict(list), collections.defaultdict(list), {"ROW": [], "TICK": []}
     for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
         for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
             values = dict(part.split("=", 1) for part in line.split() if "=" in part)
@@ -129,6 +175,8 @@ def main(folders, only=()):
             elif found := WAY.match(line):
                 kept = rows if found[1] == "ROW" else changes
                 kept[found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
+            elif found := TICK.match(line):
+                own[found[1]].append((f"{path.parent.name} session {found[2]} at {values['at']}", values))
             elif found := ROW.match(line):
                 calls[found[1], found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
     only = set(only) if ALONE.issuperset(only) else set()
@@ -159,6 +207,7 @@ def main(folders, only=()):
             print(f"  music lost on {name.upper()} {'with' if side is ours else 'without'} AudioSync "
                   f"{share(ms(side, f'{name}_lost_ms'))}, {each(ms(side, f'{name}_lost_ms')):.1f} ms a call; "
                   f"dipped {share(ms(side, f'{name}_dipped_ms'))}")
+            print(between(side, name) + f" {'with' if side is ours else 'without'} AudioSync")
         passed &= (min(len(ours), len(alone)) >= CALLS and max(heard) == 0 and silent == 0
                    and all(each(values) <= usual for values in lost.values()))
         bad += [f"  {kind}, {where}: R plays {values['r_call_ms']} ms of the call from {values['r_call_from_ms']} ms, A "
@@ -169,6 +218,10 @@ def main(folders, only=()):
     held, broken = ways(rows, changes, judged)
     passed &= held
     bad += broken
+    if judged(OWN):
+        held, broken = own_output(own["ROW"], own["TICK"])
+        passed &= held
+        bad += broken
     if bad:
         print("\n".join(["Calls with AudioSync that broke a rule:", *bad]))
     for still, starts in sorted(stalls.items()):
@@ -184,7 +237,7 @@ def main(folders, only=()):
 
 def self_test():
     """One set of rows that passes and, per rule, one that breaks it alone."""
-    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=()):
+    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=(), told=None):
         """`change` gives what differs in a row, or None for a row that isn't there."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
@@ -196,24 +249,44 @@ def self_test():
                 for kind in KINDS:
                     for side in ("with", "without"):
                         for n in range(calls):
-                            values = {"a_call_ms": 5600, "a_lost_ms": 0, "a_dipped_ms": 0, "a_gap_ms": 0}
+                            values = {"a_call_ms": 5600, "a_lost_ms": 0, "a_dipped_ms": 0, "a_gap_ms": 0, **no_holes("a")}
                             if side == "with":
-                                values |= {"r_call_ms": 0, "r_call_from_ms": "nan", "r_lost_ms": 0, "r_dipped_ms": 0, "r_gap_ms": 0}
+                                values |= {"r_call_ms": 0, "r_call_from_ms": "nan", "r_lost_ms": 0, "r_dipped_ms": 0, "r_gap_ms": 0,
+                                           **no_holes("r")}
                             row(f"ROW row=12k-{kind}-{side}-audiosync-{n}", kind, side, n, **values)
                 for way, needed in WAYS.items():
                     for n in range(needed if way == "mic-first" else needed // 10):
                         played = {"a_call_ms": 3900, "a_call_from_ms": 90, "r_played_ms": 3900} if way == "mic-first" else {}
-                        row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, **played)
+                        row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, **no_holes("r"), **played)
                     for n in range(0 if way == "mic-first" else needed):
                         row(f"CHANGE row=12-{way}-{n // 10}", way, "change", n, what="default-to-C", caller_after_ms=200, r_call_ms=0,
                             caller_elsewhere_ms="A:30", r_played_ms=1900, r_lost_ms=30)
                 for n in range(MICROPHONES):
-                    row(f"ROW row=12-mic-first-late-{n}", "mic-first-late", "call", n, r_call_ms=60, r_played_ms=3900)
+                    row(f"ROW row=12-mic-first-late-{n}", "mic-first-late", "call", n, r_call_ms=60, r_played_ms=3900, **no_holes("r"))
                     for which, holes in (("first", HOLES), ("second", 0)):
                         row(f"ROW row=12-mic-only-{which}-{n}", "mic-only", which, n, measured_ms=1000, a_played_ms=1000, r_played_ms=1000,
                             a_holes=0, a_holes_later=0, a_longest_ms=0, a_lost_ms=0,
                             r_holes=holes, r_holes_later=0, r_longest_ms=10.2, r_lost_ms=20)
-            return main([folder], only) == 0
+                for n in range(TICKS // 2):
+                    row(f"ROW row={OWN}-{n}", "own-output", "call", n, r_call_ms=0, **no_holes("r"))
+                    for nth, beside in enumerate(("no-call", "no-call", "call", "call")):
+                        for what in ("on", "off"):
+                            row(f"TICK row={OWN}-{n}", "own-output", f"{beside}-{what}", 2 * n + nth % 2, beside=beside, what=what,
+                                copies=int((beside, what) == ("no-call", "on")), r_lost_ms=10, r_skipped_ms=0.0, r_twice_ms=0.0, r_louder_db=0.01)
+            with contextlib.redirect_stdout(told or sys.stdout):
+                return main([folder], only) == 0
+
+    def no_holes(name):
+        return {f"{name}_between_holes": 0, f"{name}_between_longest_ms": 0, f"{name}_between_lost_ms": 0}
+
+    def holes_told(kind, side, name):
+        """Whether the verdict has the one hole between two calls under this kind of call, and passes."""
+        told = io.StringIO()
+        planted = {f"{name}_between_holes": 1, f"{name}_between_longest_ms": 9.8, f"{name}_between_lost_ms": 10}
+        passed = verdict(once(kind, side, 1, **planted), told=told)
+        own = next(part for part in re.split(r"\n(?=CALLS|WAY|KNOWN)", told.getvalue()) if f" {kind}" in part.partition("\n")[0])
+        return passed and re.findall(r"calls, ([AR]): after (\d+)/\d+ calls, at most 1, longest 9.8 ms", told.getvalue()) == re.findall(
+            r"calls, ([AR]): after (1)/", own) == [(name.upper(), "1")]
 
     def once(kind, side, nth=7, **values):
         return lambda k, s, n: values if (k, s, n) == (kind, side, nth) else {}
@@ -259,7 +332,21 @@ def self_test():
               ("the calls of 12k alone", verdict(lambda k, s, n: {} if k in KINDS else None, only=["12k"]), True),
               ("the calls of 12k that were asked for and aren't there", verdict(other_than(*WAYS), only=["12k"]), False),
               ("the known rest alone", verdict(only=alone[1:]), False),
-              ("one round of each", verdict(other_than(*WAYS, "mic-only"), only=["12-each"]), False)]
+              ("one round of each", verdict(other_than(*WAYS, "mic-only", "own-output"), only=["12-each"]), False)]
+    cases += [(f"a hole between two calls of {kind}, {side}, {name.upper()}", holes_told(kind, side, name), True)
+              for kind, side, name in [*((kind, *of) for kind in KINDS for of in (("with", "a"), ("with", "r"), ("without", "a"))),
+                                       *((way, "call", "r") for way in (*WAYS, "mic-first-late"))]]
+    cases += [("the own output's switch alone", verdict(other_than("own-output"), only=[OWN]), True),
+              ("no switch of the own output", verdict(lambda k, s, n: None if k == "own-output" else {}), False),
+              ("switches in a call short", verdict(lambda k, s, n: None if (s, n) == ("call-on", 3) else {}), False),
+              ("no copy without a call", verdict(once("own-output", "no-call-on", 3, copies=0)), False),
+              ("the call beside the switch heard on R", verdict(once("own-output", "call", 2, r_call_ms=20)), False)]
+    for side in ("no-call-on", "no-call-off", "call-on", "call-off"):
+        cases += [(f"20 ms lost at {side}", verdict(once("own-output", side, 3, r_lost_ms=20)), True),
+                  (f"more lost at {side}", verdict(once("own-output", side, 3, r_lost_ms=30)), False),
+                  (f"a hole and a skip at {side}", verdict(once("own-output", side, 3, r_skipped_ms=12.0)), False),
+                  (f"a block twice at {side}", verdict(once("own-output", side, 3, r_twice_ms=8.0)), False),
+                  (f"a louder block at {side}", verdict(once("own-output", side, 3, r_louder_db=0.8)), False)]
     wrong = [name for name, got, wanted in cases if got != wanted]
     print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
     return 1 if wrong else 0
