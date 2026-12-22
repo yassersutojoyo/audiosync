@@ -412,7 +412,7 @@ final class CastSender {
                 queue.async { [weak self] in self?.sendListedOffsets() }
             }
         } catch {
-            DispatchQueue.main.async { DebugTrace.log("[AudioSync] Cast: the device memory couldn't be saved: \(error)") }
+            DispatchQueue.main.async { DebugTrace.log("[AudioSync] Cast: the device memory couldn't be saved: \(CastMemoryStore.whyUnsaved(error))") }
         }
     }
 

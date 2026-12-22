@@ -36,7 +36,7 @@ fn a_call_in_a_later_stream_is_pinned_to_that_streams_default_not_an_earlier_one
     // Discord quits, then the stream stops: its pin stays recorded until it
     // runs again.
     redirect.restore(&mut fake, &mut store, &[]);
-    assert!(redirect.pinned(DISCORD));
+    assert!(redirect.pinned_to(DISCORD, HEADSET));
 
     // Second stream, with the headset unplugged: the default before the
     // switch is now the speakers, and Teams joins a call.

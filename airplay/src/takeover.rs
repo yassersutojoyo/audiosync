@@ -26,7 +26,7 @@ pub enum TakeoverReport {
     /// session starts until the host adds the speaker again.
     Taken { group: Option<String> },
     /// The window ended with no evidence. No session starts until the host
-    /// adds the speaker again (S482).
+    /// adds the speaker again or calls `Sender::retry_closed` (S482).
     NoEvidence,
 }
 

@@ -33,8 +33,8 @@ use audiosync_core::policy::session::sync_outputs;
 use audiosync_core::reader::delay_ms_to_frames;
 use audiosync_core::ring::is_supported_rate;
 use audiosync_core::volume::{
-    DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, NO_ZONE_POSITION, sanitize_position,
-    zoned_output_gain,
+    DEFAULT_LOCAL_POSITION, DEFAULT_MASTER_POSITION, NO_ZONE_POSITION, device_level,
+    sanitize_position, zoned_output_gain,
 };
 
 use super::SESSION_RATE;
@@ -552,7 +552,7 @@ impl OutputPolicy {
     /// What local outputs wait for: L while an AirPlay speaker is chosen,
     /// the Cast speaker's offset while one is on, the longer of the two
     /// when both are; the shorter one is then held back to it too.
-    fn network_latency_ms(&self) -> Option<f64> {
+    pub fn network_latency_ms(&self) -> Option<f64> {
         match (self.airplay_latency_ms(), self.cast_offset_ms()) {
             (Some(airplay), Some(cast)) => Some(airplay.max(cast)),
             (airplay, cast) => airplay.or(cast),
@@ -799,6 +799,12 @@ impl OutputPolicy {
     /// The zone volume of output `id`: 100 when it is in no zone.
     fn zone(&self, id: &str) -> f64 {
         self.zones.get(id).copied().unwrap_or(NO_ZONE_POSITION)
+    }
+
+    /// The volume at which output `id`, in no zone, plays as it does through
+    /// its zone now (S518).
+    pub fn level_heard(&self, id: &str) -> f64 {
+        device_level(self.settings(id).volume, self.zone(id))
     }
 
     /// Changes the AirPlay state. Returns true when the hold-backs may change
@@ -1232,6 +1238,31 @@ mod tests {
             reference_output(&[endpoint_of("a", OutputKind::Headphones)]),
             None
         );
+    }
+
+    // covers: S174
+    #[test]
+    fn a_desktops_jack_and_display_dont_take_the_reference_from_its_speaker() {
+        for (speaker, jack) in [("b", "c"), ("c", "b")] {
+            let mut readings = vec![
+                reading(0, speaker, "Speakers", form_factor::SPEAKERS, "HDAUDIO"),
+                reading(1, jack, "Headphones", form_factor::HEADPHONES, "HDAUDIO"),
+                reading(2, "a", "TV", form_factor::DIGITAL_AUDIO_DISPLAY, "HDAUDIO"),
+            ];
+            let listing = list_endpoints(readings.clone(), None);
+            assert_eq!(reference_output(&listing.endpoints), Some(speaker));
+            for unread in &mut readings {
+                if let Ok(properties) = &mut unread.properties {
+                    properties.form_factor = None;
+                }
+            }
+            let listing = list_endpoints(readings, None);
+            assert_eq!(
+                reference_output(&listing.endpoints),
+                None,
+                "form factors unread: every output has a delay"
+            );
+        }
     }
 
     // covers: S174

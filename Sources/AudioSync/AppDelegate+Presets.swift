@@ -1,4 +1,5 @@
 import AppKit
+import CAudioSyncCore
 import SwiftUI
 
 // Speaker presets in the windows, the menus and the panel (S259 to S269).
@@ -21,7 +22,7 @@ extension AppDelegate {
         }
         return PresetScene(on: on, zones: zones, master: masterVolume,
                            gains: equalizerModel?.settings.gains ?? Equalizer.Settings().gains,
-                           masterModel: systemMaster.model)
+                           masterModel: systemMaster.model, masterForOlder: systemMaster.forOlderVersions)
     }
 
     /// The rows the windows show, worked out again on every push (S264).
@@ -38,7 +39,12 @@ extension AppDelegate {
     /// (a phone's recall: they ask for a code) count as not found and get the
     /// pair-first notice instead (S257).
     func recallPreset(_ id: String, from source: PresetRecallSource, keepingOff keepOff: [String] = []) {
-        guard let preset = presets.first(where: { $0.id == id }) else { return }
+        guard var preset = presets.first(where: { $0.id == id }) else { return }
+        let (savedAt, heldAt) = (preset.master ?? .nan, preset.heldAt ?? .nan)
+        preset.members.removeAll { member in
+            let hasRow = member.volume != nil && !(memberState(member.key).map(hasFixedVolume) ?? false)
+            return asc_preset_stays_off(systemMaster.model, savedAt, heldAt, hasRow)
+        }
         let states = preset.members.map { keepOff.contains($0.key) ? nil : memberState($0.key) }
         postPairFirst(preset.members.map(\.key).filter { keepOff.contains($0) })
         let facts = zip(preset.members, states).map { member, state -> PresetRecall.Member in
@@ -76,34 +82,32 @@ extension AppDelegate {
             return
         }
 
-        if let master = PresetCore.master(preset.master, model: systemMaster.model) {
+        var attempts: [String] = []
+        // Off first, so none of them plays the levels below, and the preset's Cast speaker isn't refused for another one.
+        for (other, off) in zip(others, plan.switchOff) where off {
+            switchZoneMember(other, on: false, attempts: &attempts)
+        }
+        // Saved as on, a Cast speaker the preset leaves out would turn on once listed (C112).
+        if let saved = castModel.savedOn, !stored.contains(CastID.key(saved)) { castModel.savedOn = nil }
+        if running { stopSwitchedOff() }
+
+        if let master = PresetCore.master(preset.heldAt, model: systemMaster.model) {
             setMasterVolume(master, by: .preset)
         }
         var zoned = zones
         for stored in preset.zones {
             if let index = zoned.firstIndex(where: { $0.id == stored.id }) { zoned[index].volume = stored.volume }
         }
-        if zoned != zones { zones = zoned }
-        for (index, member) in preset.members.enumerated() where plan.setVolume[index] {
-            guard let state = states[index], let volume = member.volume else { continue }
-            switch state.kind {
-            case .local: setLocalVolume(state.appID, volume)
-            case .airplay: setNativeAirPlayOwnVolume(state.appID, volume)
-            case .cast: continue   // once its session is live, below
-            }
+        var own: [String: Double] = [:]
+        for (index, member) in preset.members.enumerated() where plan.setVolume[index] && states[index] != nil {
+            own[member.key] = member.volume
         }
+        setZones(zoned, own: own)
         if var equalizer = equalizerModel?.settings, equalizer.gains != preset.gains {
             equalizer.gains = preset.gains   // the preamp and the switch stay (S252)
             equalizerModel?.set(equalizer)
         }
 
-        var attempts: [String] = []
-        // Off first, so the preset's Cast speaker isn't refused for another one.
-        for (other, off) in zip(others, plan.switchOff) where off {
-            switchZoneMember(other, on: false, attempts: &attempts)
-        }
-        // Saved as on, a Cast speaker the preset leaves out would turn on once listed (C112).
-        if let saved = castModel.savedOn, !stored.contains(CastID.key(saved)) { castModel.savedOn = nil }
         for (state, step) in zip(states, plan.steps) {
             guard let state, step == .on || step == .waiting else { continue }
             if !running || !state.facts.on { switchZoneMember(state, on: true, attempts: &attempts, origin: source.origin) }
@@ -116,16 +120,24 @@ extension AppDelegate {
             syncLocalOutputs(origin: source.origin)
         }
         syncCast()
-        for (index, member) in preset.members.enumerated() where plan.setVolume[index] {
-            guard let state = states[index], state.kind == .cast, let volume = member.volume else { continue }
-            setCastOwnVolume(state.appID, volume)
-        }
         stopIfIdle()
         retimeLocalOutputs()
         showPresetNotice(preset, leftOff: leftOff, nothingChanged: false)
         // Again: the master's push above ran before its speakers were on, which lets it go.
         chosenPreset = id
         pushModel()
+    }
+
+    /// Stops the speakers just switched off, ahead of the sync that starts
+    /// the others and re-times the outputs once.
+    private func stopSwitchedOff() {
+        if let native = nativeAirPlay {
+            removeNativeSpeakers(native.model.states.keys.filter { !enabledAirPlay.contains(NativeAirPlayID.app($0)) }.sorted())
+        }
+        let off = engine.activeOutputUIDs.filter { !enabledLocal.contains($0) }
+        engine.detachOutputs(uids: off)
+        off.forEach { freshLinks.cancel(uid: $0) }
+        syncCast()
     }
 
     /// The speakers switched on now, as zone members.
@@ -151,7 +163,7 @@ extension AppDelegate {
         }
         postNotice(message, subject: Notice.presets,
                    title: PresetNotice.title(nothingChanged: nothingChanged, text: text),
-                   shortName: text.presetLeftOffNoticeName)
+                   shortName: PresetNotice.shortName(nothingChanged: nothingChanged, text: text))
         presetNotice = PresetNotice.Cause(presetID: preset.id, leftOff: leftOff, nothingChanged: nothingChanged)
     }
 
@@ -212,7 +224,7 @@ extension AppDelegate {
                                               nothingChanged: cause.nothingChanged, text: text) {
             postNotice(message, subject: Notice.presets,
                        title: PresetNotice.title(nothingChanged: cause.nothingChanged, text: text),
-                       shortName: text.presetLeftOffNoticeName)
+                       shortName: PresetNotice.shortName(nothingChanged: cause.nothingChanged, text: text))
         }
         pushModel()
     }

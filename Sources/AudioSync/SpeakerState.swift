@@ -124,6 +124,36 @@ enum StreamingPolicy {
     }
 }
 
+/// Whether the Mac's own output is silent while streaming: only while a
+/// speaker that is on can be heard (S162). Playing on its own, it goes silent
+/// once one is heard; silent, it comes back as soon as none can be. Times
+/// are the host's uptime in seconds.
+struct OwnOutput {
+    private(set) var silent = true
+    /// When it goes silent, unless the speaker it goes silent for stops first.
+    private(set) var dueAt: Double?
+
+    /// A new session, not a rebuild or a source switch of the running one.
+    mutating func started(hasSpeaker: Bool) {
+        silent = hasSpeaker
+        dueAt = nil
+    }
+
+    /// `present`: a speaker that is on can be heard. `heardAfterS`: how long
+    /// after it starts the first of the playing speakers is heard; nil while
+    /// none plays.
+    mutating func update(present: Bool, heardAfterS: Double?, now: Double) {
+        guard !silent else {
+            silent = present || heardAfterS != nil
+            return
+        }
+        dueAt = heardAfterS.map { min(dueAt ?? .infinity, now + $0) }
+        guard let due = dueAt, now >= due else { return }
+        silent = true
+        dueAt = nil
+    }
+}
+
 /// Which local speakers the running engine attaches and detaches so its
 /// renderers match the speakers that are on. A speaker that is on but whose
 /// device is missing (unplugged, Bluetooth out of range) stays on and is

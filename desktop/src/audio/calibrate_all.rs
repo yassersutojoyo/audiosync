@@ -21,7 +21,7 @@ use audiosync_core::calibrate_all::{
     Class, EndReason, PlanError, RowState, Run, Sheet, Speaker, Step as RunStep, Take, ZoneSpeaker,
     airplay_wait_ms, cast_wait_ms, zone_plan,
 };
-use audiosync_core::policy::delay::{MAX_HOLD_BACK_MS, native_airplay_latency_ms};
+use audiosync_core::policy::delay::native_airplay_latency_ms;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::speakers::{SpeakerKey, compare_names};
 
@@ -128,6 +128,8 @@ pub struct Lineup {
     pub reference_off: bool,
     /// Every speaker whose switch is off, by class and ID, for the same text.
     pub switched_off: Vec<(Class, String)>,
+    /// Every listed speaker whose switch is on, whether it plays yet or not.
+    pub switched_on: Vec<(Class, String)>,
 }
 
 /// A playing local output's device, as the plan reads it.
@@ -373,25 +375,30 @@ pub fn lineup<A: AudioBackend + ?Sized>(audio: &A) -> Lineup {
     let reference_off = outputs
         .iter()
         .any(|output| output.is_reference && !output.enabled);
-    let switched_off = outputs
+    let switches = outputs
         .iter()
-        .filter(|output| !output.enabled)
-        .map(|output| (Class::Local, output.id.clone()))
+        .map(|output| (output.enabled, (Class::Local, output.id.clone())))
         .chain(
             audio
                 .airplay_speakers()
                 .into_iter()
-                .filter(|speaker| !speaker.enabled)
-                .map(|speaker| (Class::AirPlay, speaker.id)),
+                .map(|speaker| (speaker.enabled, (Class::AirPlay, speaker.id))),
         )
         .chain(
             audio
                 .cast_speakers()
                 .into_iter()
-                .filter(|cast| !cast.enabled)
-                .map(|cast| (Class::Cast, cast.id)),
-        )
-        .collect();
+                .map(|cast| (cast.enabled, (Class::Cast, cast.id))),
+        );
+    let (mut switched_on, mut switched_off) = (Vec::new(), Vec::new());
+    for (enabled, speaker) in switches {
+        let list = if enabled {
+            &mut switched_on
+        } else {
+            &mut switched_off
+        };
+        list.push(speaker);
+    }
     Lineup {
         session: engine.session,
         switching: engine.session.is_none() && audio.running_source().is_some(),
@@ -407,6 +414,7 @@ pub fn lineup<A: AudioBackend + ?Sized>(audio: &A) -> Lineup {
         devices,
         reference_off,
         switched_off,
+        switched_on,
     }
 }
 
@@ -493,9 +501,7 @@ enum Stage {
     },
     /// Ended; a cut-off sweep plays out on the speaker heard before the
     /// others are heard again.
-    Settling {
-        until_ns: u64,
-    },
+    Settling,
     Over,
 }
 
@@ -527,6 +533,8 @@ pub struct AllRun {
     /// The speakers that play and aren't measured, kept quiet in the mix
     /// send by the solo until the run gives the outputs back (S255).
     silenced: Vec<Member>,
+    /// The listed speakers whose switch was off at some time in the run.
+    switched_off: Vec<(Class, String)>,
     /// The row a Measure Again measures.
     again: Option<usize>,
     rate: u32,
@@ -541,9 +549,9 @@ pub struct AllRun {
     /// The input of the first recording, or the sheet's for a Measure
     /// Again: every later recording needs it (S232).
     first_microphone: Option<MicrophoneId>,
-    /// Every speaker on the last sweep's path has played it by then, so
-    /// none of them may be heard again before.
-    clear_ns: u64,
+    /// The last sweep's row and when it entered that speaker's path, at
+    /// the latest.
+    last_sweep: Option<(usize, u64)>,
     progress: Progress,
     /// A change seen while the estimate ran, applied once it is back.
     pending_end: Option<EndReason>,
@@ -816,8 +824,7 @@ impl AllRun {
             .members
             .iter()
             .map(|m| m.latency_ms)
-            .fold(LATENCY_ALLOWANCE_S * 1000.0, f64::max)
-            .min(MAX_HOLD_BACK_MS);
+            .fold(LATENCY_ALLOWANCE_S * 1000.0, f64::max);
         tap.set_route(Route::Ring);
         tap.engage();
         AllRun {
@@ -826,6 +833,7 @@ impl AllRun {
             taking_part,
             started_ms,
             silenced,
+            switched_off: lineup.switched_off.clone(),
             again,
             rate,
             reference,
@@ -837,7 +845,7 @@ impl AllRun {
             source: lineup.source.clone(),
             hold_backs_ms,
             first_microphone,
-            clear_ns: 0,
+            last_sweep: None,
             progress: Progress::Preparing,
             pending_end: None,
             finished: None,
@@ -914,15 +922,23 @@ impl AllRun {
     fn advance(&mut self, rig: &mut dyn AllRig, now_ns: u64) {
         match &self.stage {
             Stage::Over => return,
-            Stage::Settling { until_ns } => {
-                if rig.lineup().session != Some(self.session) || now_ns >= *until_ns {
+            Stage::Settling => {
+                let lineup = rig.lineup();
+                if lineup.session != Some(self.session) || now_ns >= self.clear_ns(&lineup) {
                     self.give_back(rig);
                 }
                 return;
             }
             _ => {}
         }
-        if let Some(reason) = self.change(&rig.lineup()) {
+        let lineup = rig.lineup();
+        let change = self.change(&lineup);
+        for speaker in lineup.switched_off {
+            if !self.switched_off.contains(&speaker) {
+                self.switched_off.push(speaker);
+            }
+        }
+        if let Some(reason) = change {
             if !matches!(self.stage, Stage::Estimating { .. }) {
                 self.log
                     .log(|| format!("Calibrate All stopped by a change: {reason:?}"));
@@ -948,7 +964,7 @@ impl AllRun {
                 if mic.first_frame_ns().is_some() && now_ns >= since_ns + ns(WARM_UP_S) {
                     self.tap.play();
                     // Until it starts, the latest it may start counts.
-                    self.clear_ns = now_ns + ns(SIGNAL_WAIT_S) + self.played_out_ns(step.row);
+                    self.last_sweep = Some((step.row, now_ns + ns(SIGNAL_WAIT_S)));
                     self.stage = Stage::Playing {
                         step,
                         mic,
@@ -980,7 +996,7 @@ impl AllRun {
                         };
                         return self.fail(rig, Failure::NoMicrophone, now_ns);
                     };
-                    self.clear_ns = played + self.played_out_ns(step.row);
+                    self.last_sweep = Some((step.row, played));
                     let seconds = step.window_frames as f64 / f64::from(self.rate);
                     self.stage = Stage::Recording {
                         step,
@@ -1081,7 +1097,8 @@ impl AllRun {
                 Some(_) => {}
             }
         }
-        // A silenced speaker turned off, or any other turned on, changes the list.
+        // A silenced speaker turned off, or any other turned on, changes the
+        // list, one switched on during the run before it connected too.
         let known = |now: &Member| {
             self.taking_part
                 .iter()
@@ -1090,7 +1107,11 @@ impl AllRun {
                 .any(|m| m.same(now))
         };
         let listed = |m: &Member| lineup.members.iter().any(|now| now.same(m));
-        if !lineup.members.iter().all(known) || !self.silenced.iter().all(listed) {
+        let mut on = lineup.switched_on.iter();
+        if on.any(|speaker| self.switched_off.contains(speaker))
+            || !lineup.members.iter().all(known)
+            || !self.silenced.iter().all(listed)
+        {
             return Some(EndReason::SpeakersChanged);
         }
         let moved = self
@@ -1102,13 +1123,12 @@ impl AllRun {
     }
 
     fn next_step(&mut self, rig: &mut dyn AllRig, now_ns: u64) {
+        let clear_ns = self.clear_ns(&rig.lineup());
         match self.run.as_ref().and_then(Run::step) {
             // A speaker on the last sweep's path that plays it later than
             // the one measured would play it into this recording.
-            Some(_) if now_ns < self.clear_ns => {
-                self.stage = Stage::Quiet {
-                    until_ns: self.clear_ns,
-                };
+            Some(_) if now_ns < clear_ns => {
+                self.stage = Stage::Quiet { until_ns: clear_ns };
             }
             Some(step) => self.begin(rig, step, now_ns),
             None => self.end(rig, None, None, now_ns),
@@ -1229,33 +1249,36 @@ impl AllRun {
             });
         }
         self.finished = Some(Finished { sheet, failure });
-        let same_session = rig.lineup().session == Some(self.session);
+        let lineup = rig.lineup();
+        let same_session = lineup.session == Some(self.session);
         if sweeping.is_some() {
             self.tap.fade_out_signal();
         }
-        if same_session && now_ns < self.clear_ns {
-            self.stage = Stage::Settling {
-                until_ns: self.clear_ns,
-            };
+        if same_session && now_ns < self.clear_ns(&lineup) {
+            self.stage = Stage::Settling;
         } else {
             self.give_back(rig);
         }
     }
 
-    /// How long after a sweep enters row `row`'s path every speaker on that
-    /// path has played it: the AirPlay speakers share one feed, each after
-    /// its own delay, and the local outputs share the ring.
-    fn played_out_ns(&self, row: usize) -> u64 {
+    /// When every speaker on the last sweep's path has played it, one
+    /// switched on since included, so any of them may be heard again: the
+    /// AirPlay speakers share one feed, each after its own delay, and the
+    /// local outputs share the ring.
+    fn clear_ns(&self, lineup: &Lineup) -> u64 {
+        let Some((row, sent_ns)) = self.last_sweep else {
+            return 0;
+        };
         let route = self.members[row].route();
         let latency_ms = self
             .members
             .iter()
             .chain(&self.silenced)
+            .chain(&lineup.members)
             .filter(|member| member.route() == route)
             .map(|member| member.latency_ms)
-            .fold(0.0, f64::max)
-            .min(MAX_HOLD_BACK_MS);
-        ns(latency_ms / 1000.0 + SIGNAL_SECONDS)
+            .fold(0.0, f64::max);
+        sent_ns + ns(latency_ms / 1000.0 + SIGNAL_SECONDS)
     }
 
     /// Every speaker heard again, the music fading back in and the signal
@@ -1519,6 +1542,7 @@ pub(crate) mod tests {
                     devices: BTreeMap::new(),
                     reference_off: false,
                     switched_off: Vec::new(),
+                    switched_on: Vec::new(),
                 },
                 tap: Arc::new(CalibrationTap::new()),
                 solo: None,
@@ -2091,6 +2115,86 @@ pub(crate) mod tests {
         given_back(&rig);
     }
 
+    // covers: S241
+    #[test]
+    fn the_first_sweep_waits_until_a_cast_speaker_at_its_longest_delay_played_the_music_out() {
+        let mut rig = FakeRig::new();
+        let wait_ms = cast_wait_ms(Some(20_000.0), 0.0, None);
+        let den = rig.lineup.members.iter_mut().find(|m| m.id == "den");
+        let den = den.expect("the Cast speaker");
+        den.offset_ms = Some(20_000.0);
+        den.latency_ms = wait_ms;
+        let started = rig.now.get();
+        let mut run = start(&mut rig);
+        let mut first_sweep = None;
+        run_to_end(&mut rig, &mut run, |rig, run| {
+            if first_sweep.is_none() && rig.tap.played_at_ns().is_some() {
+                first_sweep = rig.tap.played_at_ns();
+                let now = rig.now.get();
+                run.cancel(rig, now);
+            }
+        });
+        let waited = first_sweep.expect("a sweep played") - started;
+        assert!(
+            waited >= ns(wait_ms / 1000.0),
+            "the first sweep played after {} ms, the music plays out in {wait_ms} ms",
+            waited / 1_000_000
+        );
+    }
+
+    // covers: S240
+    #[test]
+    fn a_speaker_switched_on_ends_the_run_while_it_still_connects() {
+        let porch = (Class::AirPlay, "porch".to_owned());
+        let mut rig = FakeRig::new();
+        rig.lineup.switched_off = vec![porch.clone()];
+        let mut run = start(&mut rig);
+        let finished = run_to_end(&mut rig, &mut run, |rig, run| {
+            if let Progress::Measuring { row: 1, .. } = run.progress() {
+                rig.lineup.switched_off.clear();
+                rig.lineup.switched_on = vec![porch.clone()];
+            }
+        });
+        let sheet = finished.sheet.expect("a sheet");
+        assert_eq!(sheet.ended(), Some(EndReason::SpeakersChanged));
+        given_back(&rig);
+    }
+
+    // covers: S240
+    #[test]
+    fn a_speaker_first_seen_off_during_the_run_ends_it_once_switched_on() {
+        let porch = (Class::AirPlay, "porch".to_owned());
+        // Listed for the first time in the middle of the run, then one whose
+        // switch was on at the start while it connected.
+        for connecting in [false, true] {
+            let mut rig = FakeRig::new();
+            if connecting {
+                rig.lineup.switched_on = vec![porch.clone()];
+            }
+            let mut run = start(&mut rig);
+            let mut seen = false;
+            let finished = run_to_end(&mut rig, &mut run, |rig, run| {
+                if let Progress::Measuring { row: 1, .. } = run.progress() {
+                    if seen {
+                        rig.lineup.switched_off.clear();
+                        rig.lineup.switched_on = vec![porch.clone()];
+                    } else {
+                        rig.lineup.switched_on.clear();
+                        rig.lineup.switched_off = vec![porch.clone()];
+                    }
+                    seen = true;
+                }
+            });
+            let sheet = finished.sheet.expect("a sheet");
+            assert_eq!(
+                sheet.ended(),
+                Some(EndReason::SpeakersChanged),
+                "{connecting}"
+            );
+            given_back(&rig);
+        }
+    }
+
     /// Two AirPlay speakers on the one AirPlay feed, the patio's 2 s later
     /// than the kitchen's.
     fn two_airplay_rig() -> FakeRig {
@@ -2113,6 +2217,31 @@ pub(crate) mod tests {
             .rev()
             .find(|(since, _)| *since <= at_ns)
             .is_none_or(|(_, solo)| solo.as_deref().is_none_or(|solo| solo == key))
+    }
+
+    // covers: S235, S240
+    #[test]
+    fn a_speaker_switched_on_during_a_sweep_is_silent_until_it_played_the_sweep_out() {
+        let mut rig = FakeRig::new();
+        let mut run = start(&mut rig);
+        let mut played = None;
+        run_to_end(&mut rig, &mut run, |rig, _| {
+            if played.is_none() && rig.tap.played_at_ns().is_some() {
+                played = rig.tap.played_at_ns();
+                let attic = member(Class::Local, "attic", Some(3000.0), 5500.0);
+                rig.lineup.members.push(attic);
+                rig.lineup.hold_backs_ms.insert("attic".to_owned(), 5000.0);
+            }
+        });
+        let from = played.expect("a sweep played") + ns(5.0);
+        for at in [from, from + ns(calibrate::SIGNAL_SECONDS)] {
+            assert!(
+                !audible(&rig, "local:attic", at),
+                "the attic plays the cut sweep 5 s later: {:?}",
+                rig.solo_times
+            );
+        }
+        given_back(&rig);
     }
 
     /// The AirPlay sweeps that entered the feed, by speaker. A new sweep's
@@ -2594,6 +2723,11 @@ pub(crate) mod tests {
         backend.set_cast_offset(ATTIC, 2400.0);
         backend.set_cast_enabled(ATTIC, true).unwrap();
         assert_eq!(casts(&backend), [], "Attic still connects");
+        let on = lineup(&backend).switched_on;
+        assert!(
+            on.contains(&(Class::Cast, ATTIC.to_owned())),
+            "its switch is on already"
+        );
         cast.report(HostEvent::Session {
             attempt: AttemptId(1),
             device: DeviceId::parse(ATTIC).unwrap(),

@@ -96,6 +96,7 @@ struct UIStrings {
     /// An AirPlay or Google Cast speaker that is off.
     func cantPlayNoticeName(_ speaker: String) -> String { "\(speaker) can't play" }
     let airPlayStoppedNoticeName = "AirPlay stopped"
+    let castStoppedNoticeName = "Google Cast stopped"
     let ptpPortsNoticeName = "PTP ports in use"
     let pairingsNotSavedNoticeName = "pairings not saved"
     let pairingsIgnoredNoticeName = "pairings reset"
@@ -103,6 +104,7 @@ struct UIStrings {
     let groupsBecameZonesNoticeName = "groups became zones"
     let masterIsSystemVolumeNoticeName = "Master is your computer's volume"
     let presetLeftOffNoticeName = "some speakers stayed off"
+    let presetNothingChangedNoticeName = "nothing changed"
     func launchAtLoginNoticeName(turningOn on: Bool) -> String {
         on ? "launch at login failed" : "launch at login still on"
     }
@@ -117,7 +119,7 @@ struct UIStrings {
         case .appNotRunning(let bundleID): return "\(SourceApps.name(for: bundleID)) \(sourceNotRunningNote)"
         case .appsNotRunning(let bundleIDs): return "\(listed(bundleIDs.map(SourceApps.name(for:)))) \(sourceNotRunningNote)"
         case .inputNotFound, .inputDisconnected: return "\(input) not connected"
-        case .inputHandsFree: return nil
+        case .inputHandsFree: return handsFreeNoticeName
         default: return captureFailedNoticeName
         }
     }
@@ -125,12 +127,13 @@ struct UIStrings {
     func sourceStoppedNoticeName(_ error: SourceCapture.CaptureError, input: String) -> String? {
         switch error {
         case .inputDisconnected, .inputNotFound: return "\(input) was disconnected, streaming stopped"
-        case .inputHandsFree: return nil
+        case .inputHandsFree: return handsFreeNoticeName
         case .appNotRunning(let bundleID): return sourceQuitNoticeName(SourceApps.name(for: bundleID))
         default: return "capture stopped"
         }
     }
     private let captureFailedNoticeName = "capture didn't start"
+    private let handsFreeNoticeName = "hands-free microphone"
     let dismissAllNotices = "Dismiss All"
     let previousTrack = "Previous Track"
     let nextTrack = "Next Track"
@@ -792,7 +795,7 @@ struct UIStrings {
         case .needsPin:
             return "\(name) needs pairing with a code, so it's off. Turn it on again\(place) to pair."
         case .needsPassword:
-            return "\(name) asks for a password, so it's off. Turn it on again\(place) to enter it."
+            return "\(name) asks for a password, so it's off.\nTurn it on again\(place) to enter it."
         case .stillNeedsCode:
             return "\(name) still asks for a code after pairing, so it's off.\nIn the Home app, set its access to “Anyone on the Same Network”."
         }
@@ -1140,7 +1143,8 @@ struct UIStrings {
         let first = "\(deviceName) couldn't start, so " + (one ? "it's off. " : "they're off. ")
         let again = one ? "turn the speaker on again." : "turn the speakers on again."
         guard let rate = refusedCaptureRate else {
-            return first + "Close any app using " + (one ? "it" : "them") + ", then " + again
+            return one ? "\(deviceName) couldn't start, so it's off.\nClose any app using it, then turn it on again."
+                : first + "Close any app using them, then " + again
         }
         let highest = kiloHertz(Double(EngineParts.highestCaptureRate))
         return first + "AudioSync captures the audio at \(kiloHertz(rate)), but plays it on local speakers "

@@ -24,7 +24,7 @@ use audiosync_cast::session::{
     CastSession, Fingerprints, START_UP_BUFFERING, SessionConfig, SessionEnd, SessionError,
     SessionEvent,
 };
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, json_message};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, json_message};
 use serde_json::{Value, json};
 
 const A: DeviceId = DeviceId([0xA1; 16]);
@@ -499,6 +499,7 @@ fn the_format_that_worked_is_tried_first_next_time() {
     // FLAC refused now: the attempt ends, and the next one starts with WAV.
     let refuses_flac = FakeDevice::start(Behavior {
         on_load_of: Some(("audio/flac", OnLoad::Error("LOAD_FAILED", json!({})))),
+        on_media_status: OnMediaStatus::IdleUntilLoaded,
         ..Behavior::default()
     });
     let (_feed, reader) = ring();
@@ -655,6 +656,26 @@ fn ends(events: &[HostEvent]) -> Vec<AttemptId> {
             _ => None,
         })
         .collect()
+}
+
+// covers: C43
+#[test]
+fn a_start_that_another_senders_load_ends_was_taken_over() {
+    let device = FakeDevice::start(Behavior {
+        on_load: OnLoad::LoadedOver("INTERRUPTED", Some("http://192.0.2.9/elsewhere")),
+        ..Behavior::default()
+    });
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    host.start(target(A, &device), 48_000, Metadata::default(), reader)
+        .expect("starts");
+    let events = wait_for(&host, Duration::from_secs(15), ended(A));
+    let Some(HostEvent::Ended { end, .. }) = events.last() else {
+        panic!("{events:?}");
+    };
+    assert!(matches!(end, SessionEnd::TakenOver), "{end:?}");
+    assert!(host.shutdown());
+    device.join();
 }
 
 #[test]
@@ -924,6 +945,132 @@ fn reconnects_are_spaced_and_an_announcement_cuts_the_wait_short() {
     }
     assert_eq!(device.connection_count(), 4, "{:?}", dropped.elapsed());
     wait_for(&host, Duration::from_secs(10), recovered);
+    host.stop();
+    wait_for(&host, Duration::from_secs(3), ended(A));
+    assert!(host.shutdown());
+}
+
+// covers: C81, C105
+#[test]
+fn a_level_set_while_the_device_is_away_is_the_only_one_its_relaunch_gets() {
+    let device = FakeDevice::start(Behavior::default());
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    host.start(target(A, &device), 48_000, Metadata::default(), reader)
+        .expect("starts");
+    wait_for(&host, Duration::from_secs(10), started(A));
+    let recovered = |event: &HostEvent| {
+        matches!(
+            event,
+            HostEvent::Session {
+                event: SessionEvent::Recovered { .. },
+                ..
+            }
+        )
+    };
+    // The reconnect after a recent one waits 1 s, in which the user moves the level.
+    device.send(Command::DropConnection);
+    wait_for(&host, Duration::from_secs(10), recovered);
+    device.send(Command::SetVolume(0.9, false));
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    wait_for(&host, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            HostEvent::Session {
+                event: SessionEvent::Recovering(_),
+                ..
+            }
+        )
+    });
+    host.set_volume(0.3);
+    host.set_volume(0.2);
+    wait_for(&host, Duration::from_secs(10), recovered);
+    thread::sleep(Duration::from_millis(500));
+    let levels: Vec<Value> = device
+        .payloads(NS_RECEIVER, "SET_VOLUME")
+        .iter()
+        .map(|payload| payload["volume"]["level"].clone())
+        .collect();
+    assert!(
+        !levels.is_empty() && levels.iter().all(|level| *level == json!(0.2)),
+        "{levels:?}"
+    );
+    host.stop();
+    wait_for(&host, Duration::from_secs(3), ended(A));
+    assert!(host.shutdown());
+}
+
+/// A session a moment after its recovery, whose relaunch waited for its app
+/// while `user` moved the volume.
+fn during_a_relaunch(user: impl FnOnce(&CastHost)) -> (FakeDevice, CastHost, Feed) {
+    let device = FakeDevice::start(Behavior {
+        on_launch: OnLaunch::StartAfter(Duration::from_millis(700)),
+        ..Behavior::default()
+    });
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (feed, reader) = ring();
+    host.start(target(A, &device), 48_000, Metadata::default(), reader)
+        .expect("starts");
+    wait_for(&host, Duration::from_secs(10), started(A));
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    assert!(device.wait_for_count("LAUNCH", 2, Duration::from_secs(10)));
+    user(&host);
+    wait_for(&host, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            HostEvent::Session {
+                event: SessionEvent::Recovered { .. },
+                ..
+            }
+        )
+    });
+    thread::sleep(Duration::from_millis(500));
+    (device, host, feed)
+}
+
+// covers: C69, C81
+#[test]
+fn a_level_set_during_a_relaunch_replaces_the_steps_before_it_only() {
+    let (device, mut host, _feed) = during_a_relaunch(|host| {
+        for _ in 0..3 {
+            host.step_volume(true);
+        }
+        host.set_muted(true);
+        host.set_volume(0.1);
+        host.step_volume(true);
+    });
+    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME");
+    let levels: Vec<f64> = sent
+        .iter()
+        .filter_map(|payload| payload["volume"]["level"].as_f64())
+        .collect();
+    assert_eq!(levels.len(), 2, "{sent:?}");
+    assert!((levels[0] - 0.1).abs() < 1e-9, "{sent:?}");
+    assert!((levels[1] - 0.15).abs() < 1e-9, "{sent:?}");
+    let mutes = sent
+        .iter()
+        .filter(|payload| payload["volume"]["muted"] == json!(true));
+    assert_eq!(mutes.count(), 1, "{sent:?}");
+    host.stop();
+    wait_for(&host, Duration::from_secs(3), ended(A));
+    assert!(host.shutdown());
+}
+
+// covers: C81, C105
+#[test]
+fn a_level_set_during_a_relaunch_goes_out_once_and_before_its_load() {
+    let (device, mut host, _feed) = during_a_relaunch(|host| {
+        host.set_volume(0.2);
+    });
+    let types = device.types();
+    let sent: Vec<&str> = types
+        .iter()
+        .map(String::as_str)
+        .filter(|kind| ["LAUNCH", "LOAD", "SET_VOLUME"].contains(kind))
+        .collect();
+    assert_eq!(sent, ["LAUNCH", "LOAD", "LAUNCH", "SET_VOLUME", "LOAD"]);
     host.stop();
     wait_for(&host, Duration::from_secs(3), ended(A));
     assert!(host.shutdown());

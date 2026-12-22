@@ -177,7 +177,10 @@ extension AppDelegate {
             castSender = nil
             // Its speakers left the list, so what was said about them no longer holds.
             clearNotices(Notice.castSubjects(in: appModel.notices))
-            if let name { postNotice(text.castSenderStopped(speaker: name), subject: Notice.castSender) }
+            if let name {
+                let notice = Notice.castStopped(speaker: name, text)
+                postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
+            }
         case .waiting(let id):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
                            + "started again after a sleep, else waiting for sound")
@@ -215,6 +218,7 @@ extension AppDelegate {
     /// Makes the sender's one session match the model: it runs while the
     /// device that is on is listed and streaming is on.
     func syncCast() {
+        clearNotices(Notice.castWarningsDone(in: appModel.notices, on: castModel.enabled))
         guard let sender = castSender else { return }
         nameCastSelection(to: sender)
         switch castModel.plan(streaming: engine.isRunning) {
@@ -277,14 +281,6 @@ extension AppDelegate {
     func setCastVolume(_ appID: String, _ position: Double) {
         guard let id = CastID.device(appID) else { return }
         if let level = castModel.moveRow(id, row: position) { sendCastVolume(level) }
-        pushModel()
-    }
-
-    /// The device's own level, as a preset keeps it; the device gets it
-    /// times the zone (C104, S415).
-    func setCastOwnVolume(_ appID: String, _ position: Double) {
-        guard let id = CastID.device(appID) else { return }
-        if let level = castModel.setVolume(id, position: position) { sendCastVolume(level) }
         pushModel()
     }
 
@@ -378,7 +374,7 @@ extension AppDelegate {
         guard let address = castModel.removeManual(id) else { return }
         castSender?.clearDeviceKeys([id] + manualIDs)
         for manualID in manualIDs { castSender?.removeDevice(manualID) }
-        zones = ZoneEdit.removingCast(id, offList: unfound, from: zones)
+        changeZones(ZoneEdit.removingCast(id, offList: unfound, from: zones))
         DebugTrace.log("[AudioSync] Cast: \(address.text) removed")
         var list = store.castManualList
         list.remove(address)
@@ -435,7 +431,7 @@ extension AppDelegate {
                                     systemName: text.deviceName(device.name),
                                     cast: CastRow(status: castModel.status(of: id), muted: volume?.muted ?? false,
                                                   volumeFixed: volume?.fixed ?? false,
-                                                  group: castModel.groupMembers(of: id, name: castMemberName),
+                                                  group: castModel.groupMembers(of: id, name: castName),
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
@@ -450,13 +446,6 @@ extension AppDelegate {
 
     private func shownCastName(_ id: String, listedAs listed: String) -> String {
         speakerNames.shown(key: CastID.key(id), system: text.deviceName(listed))
-    }
-
-    /// A group member as its row shows it: the listed device's name, the
-    /// user's when renamed, else the name the group gives it (C95).
-    private func castMemberName(_ member: CastMember) -> String {
-        if !member.id.isEmpty, castModel.devices[member.id] != nil { return castName(member.id) }
-        return member.name
     }
 
     private func castLabel(_ id: String) -> String {

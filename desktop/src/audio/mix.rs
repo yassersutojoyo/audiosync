@@ -18,7 +18,9 @@ use audiosync_core::ring::is_supported_rate;
 
 use super::SESSION_RATE;
 use super::backend::BackendError;
-use super::capture::{CONVERT_CHUNK, GapFill, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode};
+use super::capture::{
+    CONVERT_CHUNK, GapFill, HNS_PER_SECOND, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode,
+};
 
 /// How far a lane may run ahead of the slowest one, 60 ms: more than a
 /// quiet loopback waits before its silence is filled (25 ms, then 10 ms
@@ -28,8 +30,24 @@ pub const MAX_LAG_FRAMES: usize = SESSION_RATE as usize * 60 / 1000;
 /// What a lead past [`MAX_LAG_FRAMES`] is cut back to.
 const TARGET_LAG_FRAMES: usize = MAX_LAG_FRAMES / 2;
 
+/// How much further a lane may lead while the streams are being read, 200 ms:
+/// after a stall one hands on its whole backlog before the next is read.
+const BACKLOG_FRAMES: usize = SESSION_RATE as usize / 5;
+
+/// How much data a lane drops before it is let back in, 100 ms: the whole
+/// buffer of a loopback, all that one wake can bring late (S386).
+const LET_BACK_FRAMES: usize = SESSION_RATE as usize / 10;
+
+/// How many frames a lane plays to make up for one it dropped: at the lag
+/// bound it plays whole packets between one late packet and the next (S386).
+const KEPT_PER_MISSED: usize = 50;
+
+/// How long before the last read a stream that joins may start, 50 ms in 100 ns
+/// units: the lag bound less the packet that follows its first fill whole (S386).
+const JOIN_LAG_HNS: u64 = 500_000;
+
 /// Room in a lane: the lag it may reach plus one piece of input.
-const LANE_FRAMES: usize = MAX_LAG_FRAMES + CONVERT_CHUNK;
+const LANE_FRAMES: usize = MAX_LAG_FRAMES + BACKLOG_FRAMES + CONVERT_CHUNK;
 
 /// How long a lane fades in or out when [`MixLanes::select`] moves the mix
 /// from one stream to another, 5 ms (S480).
@@ -60,6 +78,9 @@ struct Lane {
     /// was behind: as many of its next frames are dropped, so a late stream
     /// keeps its place in time instead of adding delay.
     owed: usize,
+    /// Frames of data dropped for what it owed, times [`KEPT_PER_MISSED`],
+    /// less those kept since.
+    missed: usize,
     /// Whether its stream is in the mix. A closed lane still hands on what
     /// it holds, but no longer sets the pace.
     open: bool,
@@ -82,6 +103,7 @@ impl Lane {
             start: 0,
             len: 0,
             owed: 0,
+            missed: 0,
             open: true,
             gain: 1.0,
             target: 1.0,
@@ -114,6 +136,10 @@ impl Lane {
     fn append(&mut self, stereo: &[f32], filled: bool) {
         let frames = stereo.as_chunks::<2>().0;
         let paid = self.pay(frames.len());
+        if !filled {
+            self.missed =
+                (self.missed + paid * KEPT_PER_MISSED).saturating_sub(frames.len() - paid);
+        }
         for frame in &frames[paid..] {
             let at = (self.start + self.len) % LANE_FRAMES;
             self.samples[at * 2..at * 2 + 2].copy_from_slice(frame);
@@ -161,6 +187,8 @@ pub struct StreamMixer {
     /// Per frame of `out`, whether no lane gave it a frame of data: every
     /// lane's share was flagged or filled silence, or none had a frame.
     filled: Box<[bool]>,
+    /// Whether some streams are still to be read at this wake.
+    reading: bool,
 }
 
 impl StreamMixer {
@@ -170,6 +198,7 @@ impl StreamMixer {
             lanes: (0..streams).map(|_| Lane::new()).collect(),
             out: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             filled: vec![false; CONVERT_CHUNK].into_boxed_slice(),
+            reading: false,
         }
     }
 
@@ -225,6 +254,7 @@ impl StreamMixer {
         joining.start = 0;
         joining.len = 0;
         joining.owed = 0;
+        joining.missed = 0;
         joining.open = true;
         joining.comp = [1.0, 1.0];
         joining.comp_target = [1.0, 1.0];
@@ -274,8 +304,16 @@ impl StreamMixer {
             .map(|lane| lane.len)
             .max()
             .unwrap_or(0);
-        if lead > MAX_LAG_FRAMES {
+        let backlog = if self.reading { BACKLOG_FRAMES } else { 0 };
+        if lead > MAX_LAG_FRAMES + backlog {
             self.emit(lead - TARGET_LAG_FRAMES, sink);
+            // A lane this keeps silent gives up its place in time to be heard again.
+            for lane in self.lanes.iter_mut() {
+                if lane.missed >= LET_BACK_FRAMES * KEPT_PER_MISSED {
+                    lane.owed = 0;
+                    lane.missed = 0;
+                }
+            }
         }
     }
 
@@ -398,6 +436,22 @@ struct Slot<S> {
     since: u64,
 }
 
+/// When the mix leaves the streams it plays for the ones selected.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only the WASAPI loopback leaves a call out")
+)]
+pub enum Leave {
+    /// Once one of the new ones sounds (S508), then in silence or by a fade.
+    #[default]
+    InTime,
+    /// Not yet: not every stream selected is open (S485).
+    Hold,
+    /// At once, for silence if need be: a call is in those it plays (S485).
+    Now,
+}
+
 /// The streams of a running mix, one lane each, and a pace lane of silence
 /// that keeps the mix in real time while no stream is open. Nothing here
 /// allocates, frees, locks or blocks: streams come in and leave as boxes.
@@ -406,6 +460,8 @@ pub struct MixLanes<S> {
     /// Lane 0 is the pace lane; slot `i` is lane `i + 1`.
     mixer: StreamMixer,
     pace: GapFill,
+    /// When the streams were last read, in 100 ns units.
+    read_at: u64,
     /// The stream heard alone, or the one left out, as [`MixLanes::select`]
     /// set; every stream is heard without one.
     selected: Option<(u32, bool)>,
@@ -420,6 +476,9 @@ pub struct MixLanes<S> {
     switch_since: Option<u64>,
     /// Whether the streams heard are fading out for a switch.
     fading: bool,
+    leave: Leave,
+    /// Whether a stream that joined while a switch was due waits for it.
+    withheld: bool,
     /// The frames of the mix below [`QUIET_LEVEL`] in a row, up to
     /// [`QUIET_FRAMES`].
     quiet: usize,
@@ -436,12 +495,15 @@ impl<S: LaneStream> MixLanes<S> {
             slots: (0..MAX_MIX_APPS).map(|_| None).collect(),
             mixer,
             pace: GapFill::started(SESSION_RATE, now),
+            read_at: now,
             selected: None,
             needs: 0,
             unheard: 0,
             heard: None,
             switch_since: None,
             fading: false,
+            leave: Leave::InTime,
+            withheld: false,
             quiet: QUIET_FRAMES,
         }
     }
@@ -480,8 +542,32 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// Whether the mix plays the selection, past any wait or fade out.
+    #[cfg(test)]
     pub fn settled(&self) -> bool {
         self.heard == self.effective()
+    }
+
+    /// Whether the mix plays the stream the selection names, alone or, before
+    /// the first selection, among all.
+    #[cfg(windows)]
+    pub fn hears_alone(&self) -> bool {
+        self.heard.is_none_or(|(_, alone, _)| alone)
+    }
+
+    /// The app with a bit of `bits` whose stream the mix plays, or fades out.
+    #[cfg(windows)]
+    pub fn heard(&self, bits: u32) -> Option<u32> {
+        let lanes = self.slots.iter().zip(&self.mixer.lanes[1..]);
+        lanes
+            .filter(|(_, lane)| lane.target > 0.0 || lane.gain > 0.0)
+            .filter_map(|(slot, _)| Some(slot.as_ref()?.opened.pid))
+            .find(|pid| pid & bits != 0)
+    }
+
+    /// Has the next switch happen when `leave` says.
+    #[cfg(windows)]
+    pub fn leave(&mut self, leave: Leave) {
+        self.leave = leave;
     }
 
     /// Has the next switch fade at once instead of waiting for silence.
@@ -509,16 +595,22 @@ impl<S: LaneStream> MixLanes<S> {
 
     /// Moves the mix toward the selection, as [`MixLanes::select`] says.
     fn switch(&mut self, now: u64) {
+        if self.leave == Leave::Hold && !self.fading {
+            return;
+        }
         let wanted = self.effective();
         if wanted == self.heard {
-            if self.fading {
-                // The switch was called off midway: what was fading out comes back.
+            if self.fading || self.withheld {
+                // The switch was called off midway: what was fading out comes
+                // back, and what joined meanwhile comes in.
                 self.aim_heard(1.0);
             }
             self.switch_since = None;
             self.fading = false;
+            self.withheld = false;
             return;
         }
+        let at_once = self.leave == Leave::Now;
         // A process loopback gives zeros until its first sound, so the mix plays
         // on what it plays until a stream it moves to has sounded (S508); an app
         // with a silent session among them never does.
@@ -529,7 +621,7 @@ impl<S: LaneStream> MixLanes<S> {
                 waiting |= now.saturating_sub(slot.since) < FIRST_SOUND_WAIT_HNS;
             }
         }
-        if !self.fading && waiting && !sounding {
+        if !self.fading && !at_once && waiting && !sounding {
             return;
         }
         let since = *self.switch_since.get_or_insert(now);
@@ -542,7 +634,7 @@ impl<S: LaneStream> MixLanes<S> {
         } else if self.quiet < QUIET_FRAMES {
             // Its own stream alone shuts out sound that may come twice: no wait.
             let alone = wanted.is_some_and(|(_, alone, _)| alone);
-            if alone || now.saturating_sub(since) >= SILENCE_WAIT_HNS {
+            if alone || at_once || now.saturating_sub(since) >= SILENCE_WAIT_HNS {
                 self.fading = true;
                 self.aim_heard(0.0);
             }
@@ -562,20 +654,31 @@ impl<S: LaneStream> MixLanes<S> {
         self.heard = wanted;
         self.switch_since = None;
         self.fading = false;
+        self.withheld = false;
+    }
+
+    /// When the first frame of a stream that joins at `now` is due: where the lane
+    /// furthest behind, which it starts level with, has reached, to stay in step, but at most
+    /// [`JOIN_LAG_HNS`] before the last read, or its first fill would silence that lane (S386).
+    fn joins_at(&self, now: u64) -> u64 {
+        self.slots
+            .iter()
+            .zip(&self.mixer.lanes[1..])
+            .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
+            .min_by_key(|(lane, _)| lane.len)
+            .map_or(now, |(lane, end)| {
+                let hns = |frames: usize| frames as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE);
+                (end + hns(lane.owed)).max(self.read_at.saturating_sub(JOIN_LAG_HNS))
+            })
     }
 
     /// Takes `opened` into the mix from `now` on, in a free lane that has
     /// handed on everything of the app that last held it; gives it back
-    /// when no lane is free, or its app is in the mix already. The stream
-    /// [`MixLanes::select`] names, or with none selected any app's, opened
-    /// again, takes the place of the one in the mix, which is given back
-    /// instead.
+    /// when no lane is free. A stream opened again takes the place of its
+    /// app's in the mix, which is given back instead.
     pub fn adopt(&mut self, opened: Box<Opened<S>>, now: u64) -> Result<(), Box<Opened<S>>> {
         let again = |slot: &&mut Slot<S>| slot.opened.pid == opened.pid;
         if let Some(slot) = self.slots.iter_mut().flatten().find(again) {
-            if self.selected.is_some_and(|(pid, _)| pid != opened.pid) {
-                return Err(opened);
-            }
             slot.gaps = slot.gaps.taken_over(opened.rate, now);
             return Err(std::mem::replace(&mut slot.opened, opened));
         }
@@ -588,7 +691,7 @@ impl<S: LaneStream> MixLanes<S> {
             // Streams set the pace from now on.
             self.mixer.close_lane(0);
         }
-        let gaps = GapFill::started(opened.rate, now);
+        let gaps = GapFill::started(opened.rate, self.joins_at(now));
         self.slots[index] = Some(Slot {
             opened,
             gaps,
@@ -596,13 +699,20 @@ impl<S: LaneStream> MixLanes<S> {
             since: now,
         });
         self.mixer.open_lane(index + 1);
+        let due = self.leave == Leave::Hold || self.heard != self.effective();
         if self.selected.is_some() {
+            // It may bring what the streams heard until the switch play already.
+            self.withheld |= due;
             let heard = self.slots[index]
                 .as_ref()
                 .is_some_and(|slot| Self::heard_by(self.heard, slot));
             let lane = &mut self.mixer.lanes[index + 1];
             lane.gain = 0.0;
-            lane.target = if heard && !self.fading { 1.0 } else { 0.0 };
+            lane.target = if heard && !self.fading && !due {
+                1.0
+            } else {
+                0.0
+            };
         }
         Ok(())
     }
@@ -705,6 +815,7 @@ impl<S: LaneStream> MixLanes<S> {
         retired: &mut impl FnMut(Box<Opened<S>>),
     ) -> Result<(), i32> {
         self.switch(now);
+        self.read_at = now;
         let mut quiet = self.quiet;
         let sink = &mut |out: &[f32], frames: usize, filled: &[bool]| {
             for frame in out[..frames * 2].as_chunks::<2>().0 {
@@ -724,6 +835,7 @@ impl<S: LaneStream> MixLanes<S> {
             self.mixer.push_silence(0, fill, sink);
         }
         let mut failure = None;
+        self.mixer.reading = true;
         for index in 0..self.slots.len() {
             let Some(slot) = self.slots[index].as_mut() else {
                 continue;
@@ -755,6 +867,8 @@ impl<S: LaneStream> MixLanes<S> {
                 }
             }
         }
+        self.mixer.reading = false;
+        self.mixer.mix(sink);
         self.quiet = quiet;
         match failure {
             Some(code) if !self.any_open() => Err(code),
@@ -784,7 +898,16 @@ pub struct LaneInput {
     /// The speaker mask of a lane folded here instead of read by its first
     /// two channels (S492).
     fold: Option<u32>,
+    /// The frames left of [`LaneInput::ease_in`].
+    easing: u32,
 }
+
+/// How quiet Windows gives a stream opened for a stereo output that has more
+/// channels since: 13.5 dB down (S492).
+const STALE_GAIN: f32 = 0.211;
+
+/// How long a stream that takes that one's place late comes up from there.
+const EASE_IN_S: u32 = 3;
 
 impl LaneInput {
     /// A converter for packets in `format`.
@@ -810,7 +933,18 @@ impl LaneInput {
             stereo: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             resampled: vec![0.0; resampled_frames * 2].into_boxed_slice(),
             fold: None,
+            easing: 0,
         })
+    }
+
+    /// Has the stream start as quiet as the one it takes over from, opened
+    /// for fewer channels, and come up to its own level over [`EASE_IN_S`].
+    #[cfg_attr(
+        not(windows),
+        allow(dead_code, reason = "only the WASAPI loopback opens one again")
+    )]
+    pub fn ease_in(&mut self) {
+        self.easing = EASE_IN_S * self.format.rate;
     }
 
     /// The converter folding every channel, placed by speaker mask `mask`,
@@ -858,6 +992,14 @@ impl LaneInput {
                     }
                     None => input_to_stereo(decoded, channels, &mut self.stereo[..n * 2]),
                 };
+            }
+            if self.easing > 0 {
+                let whole = (EASE_IN_S * self.format.rate) as f32;
+                for frame in self.stereo[..n * 2].as_chunks_mut::<2>().0 {
+                    let gain = 1.0 - (1.0 - STALE_GAIN) * self.easing as f32 / whole;
+                    *frame = frame.map(|sample| sample * gain);
+                    self.easing = self.easing.saturating_sub(1);
+                }
             }
             match self.resampler.as_mut() {
                 None => out(&self.stereo[..n * 2], silent),
@@ -1425,20 +1567,20 @@ mod tests {
     // covers: S480
     #[test]
     fn a_process_loopback_opened_again_takes_over_with_no_gap_and_nothing_twice() {
-        // The whole system's own stream, selected, and an app of a mix of apps.
-        for selected in [true, false] {
+        // The whole system's own stream, selected, an app's beside it, and an app of a mix of apps.
+        for selected in [Some((1, true)), Some((9, false)), None] {
             opened_again_takes_over(selected);
         }
     }
 
-    fn opened_again_takes_over(selected: bool) {
+    fn opened_again_takes_over(selected: Option<(u32, bool)>) {
         let scripts: Vec<Rc<RefCell<Script>>> = (0..2)
             .map(|_| Rc::new(RefCell::new(Script::default())))
             .collect();
         let mut lanes = MixLanes::new(0);
         assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
-        if selected {
-            lanes.select(1, true, 0, 0);
+        if let Some((pid, alone)) = selected {
+            lanes.select(pid, alone, 0, 0);
         }
         let mut mixed: Vec<f32> = Vec::new();
         for tick in 1..=100 {
@@ -1782,6 +1924,226 @@ mod tests {
         assert!(settled);
     }
 
+    // covers: S386, S480
+    #[test]
+    fn streams_that_join_while_the_others_come_late_play_on_without_holes() {
+        const PLAYER: u32 = 1 << 30;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint, paused, player) = (script(), script(), script(), script());
+        let mut lanes = MixLanes::new(0);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        for tick in 1..=200_u64 {
+            let now = tick * 100_000;
+            match tick {
+                10 => assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), now).is_ok()),
+                42 => assert!(lanes.adopt(opened(PLAYER | 3, &paused), now).is_ok()),
+                44 => {
+                    assert!(lanes.adopt(opened(PLAYER | 4, &player), now).is_ok());
+                    lanes.switch_at_once();
+                }
+                _ => {}
+            }
+            if tick < 44 {
+                lanes.select(1, false, ENDPOINT, PLAYER);
+            } else {
+                lanes.select(1, false, 0, ENDPOINT);
+            }
+            // A call opens its stream on the output: what the open loopbacks
+            // heard from wake 40 on comes at wake 44, whole.
+            if !(40..44).contains(&tick) {
+                let first = if tick == 44 { 40 } else { tick };
+                for heard in first..=tick {
+                    let start = (heard - 1) * 100_000;
+                    own.borrow_mut().packets.push((start, 480, 0.5));
+                    if heard > 10 {
+                        endpoint.borrow_mut().packets.push((start, 480, 0.25));
+                    }
+                }
+            }
+            if tick > 44 {
+                player
+                    .borrow_mut()
+                    .packets
+                    .push((now - 100_000, 480, 0.125));
+            }
+            lanes
+                .read(
+                    now,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        let last_second = &mixed[mixed.len() - 48_000..];
+        let missing = last_second
+            .iter()
+            .filter(|&&v| (v - 0.125).abs() > 1e-6)
+            .count();
+        assert_eq!(missing, 0, "frames of the player's last second");
+    }
+
+    // covers: S386
+    #[test]
+    fn a_quiet_stream_that_joins_never_silences_one_that_always_comes_late() {
+        for late in [5, 8, 12, 20] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, quiet) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &music), 0).is_ok());
+            let mut mixed: Vec<f32> = Vec::new();
+            for tick in 1..=300_u64 {
+                if tick == 100 {
+                    assert!(lanes.adopt(opened(2, &quiet), tick * 100_000).is_ok());
+                }
+                if tick > late {
+                    let start = (tick - late - 1) * 100_000;
+                    music.borrow_mut().packets.push((start, 480, 0.5));
+                }
+                lanes
+                    .read(
+                        tick * 100_000,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.5).count();
+            assert_eq!(missing, 0, "frames of the music, {late}0 ms late");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn a_stream_that_joins_at_the_wake_after_a_stall_is_heard() {
+        for stall in [0_u64, 6, 12, 20, 30] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, player) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &music), 0).is_ok());
+            let mut mixed: Vec<f32> = Vec::new();
+            let joins = 100 + stall;
+            for tick in (1..100).chain(joins..joins + 200) {
+                let mut first = tick;
+                if tick == joins {
+                    // The loopback's buffer holds the last 100 ms.
+                    first = (tick - 9).max(100);
+                    assert!(lanes.adopt(opened(2, &player), tick * 100_000).is_ok());
+                } else if tick > joins {
+                    let start = (tick - 1) * 100_000;
+                    player.borrow_mut().packets.push((start, 480, 0.25));
+                }
+                for heard in first..=tick {
+                    let start = (heard - 1) * 100_000;
+                    music.borrow_mut().packets.push((start, 480, 0.5));
+                }
+                lanes
+                    .read(
+                        tick * 100_000,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.75).count();
+            assert_eq!(missing, 0, "frames of either stream, {stall}0 ms stall");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn music_put_behind_by_a_players_first_sound_is_heard_again() {
+        for (joins, held) in [(90_u64, 6_u64), (90, 9), (90, 12), (1, 8), (1, 9), (1, 12)] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, player) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            let mut mixed: Vec<f32> = Vec::new();
+            let comes = 100 + held;
+            for tick in 1..=comes + 130 {
+                let now = tick * 100_000;
+                if tick == joins {
+                    assert!(lanes.adopt(opened(2, &player), now).is_ok());
+                }
+                if tick == 1 {
+                    assert!(lanes.adopt(opened(1, &music), now).is_ok());
+                }
+                // A call opens its stream as the paused player starts: what
+                // the loopbacks heard since wake 100 comes at once, late.
+                if !(101..comes).contains(&tick) {
+                    let first = if tick == comes { 101 } else { tick };
+                    for heard in first..=tick {
+                        let start = (heard - 1) * 100_000;
+                        music.borrow_mut().packets.push((start, 480, 0.5));
+                        if tick >= comes {
+                            player.borrow_mut().packets.push((start, 480, 0.25));
+                        }
+                    }
+                }
+                lanes
+                    .read(
+                        now,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.75).count();
+            assert_eq!(missing, 0, "joined at {joins}, held {held}0 ms");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn a_lane_cut_to_pieces_or_silent_is_let_back_in() {
+        for lead in [2_520, 2_640, 2_760, 2_880, 3_360] {
+            let mut mixer = StreamMixer::new(2);
+            run(&mut mixer, &[(0, 0.25, lead)]);
+            let mut mixed = Vec::new();
+            for round in 0..100 {
+                let more = run(&mut mixer, &[(0, 0.25, 480), (1, 0.5, 480)]);
+                if round >= 50 {
+                    mixed.extend(more);
+                }
+            }
+            let whole = mixed.iter().filter(|&&v| v == 0.75).count();
+            assert_eq!(whole, mixed.len(), "led by {lead} frames");
+        }
+    }
+
+    // covers: S386
+    #[test]
+    fn a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet() {
+        // Each cut leaves the lane where the next late packet is cut again.
+        for late_every in [10, 20, 25, 50] {
+            let mut mixer = StreamMixer::new(2);
+            run(&mut mixer, &[(0, 0.25, 1_920)]);
+            let mut mixed = Vec::new();
+            let mut held = 0;
+            for round in 1..=600 {
+                held += 480;
+                let comes = if round % late_every == 0 { 0 } else { held };
+                held -= comes;
+                let more = run(&mut mixer, &[(0, 0.25, 480), (1, 0.5, comes)]);
+                if round > 400 {
+                    mixed.extend(more);
+                }
+            }
+            let whole = mixed.iter().filter(|&&v| v == 0.75).count();
+            assert_eq!(whole, mixed.len(), "a late packet every {late_every}0 ms");
+        }
+    }
+
     // covers: S480
     #[test]
     fn a_new_endpoint_stream_that_opens_during_the_fade_out_is_heard() {
@@ -1890,6 +2252,47 @@ mod tests {
                 bench.mixed
             );
         }
+    }
+
+    // After a stall the first stream's whole backlog is read before the next
+    // stream's, which only looks late then.
+    // covers: S386
+    #[test]
+    fn stalls_of_the_capture_thread_cut_no_stream_and_add_no_delay() {
+        let scripts = [(1, 0.25), (2, 0.5)].map(|(pid, value)| {
+            let script: Rc<RefCell<Script>> = Rc::default();
+            (pid, script, value)
+        });
+        let mut lanes = MixLanes::new(0);
+        for (pid, script, _) in &scripts {
+            assert!(lanes.adopt(opened(*pid, script), 0).is_ok());
+        }
+        let mut mixed: Vec<f32> = Vec::new();
+        let mut tick = 0_u64;
+        for wake in 0..6_000_u64 {
+            // Once a second, 30 to 100 ms, all that a loopback's buffer holds.
+            let ticks = match wake % 100 {
+                0 => 3 + wake / 100 % 8,
+                _ => 1,
+            };
+            for (_, script, value) in &scripts {
+                let packets = (tick..tick + ticks).map(|at| (at * 100_000, 480, *value));
+                script.borrow_mut().packets.extend(packets);
+            }
+            tick += ticks;
+            let sink = &mut |out: &[f32], n: usize, _: &[bool]| {
+                mixed.extend(out[..n * 2].iter().step_by(2));
+            };
+            lanes.read(tick * 100_000, sink, &mut |_| {}).unwrap();
+        }
+        let cut = mixed.iter().filter(|&&v| v != 0.75).count();
+        assert_eq!(cut, 0, "of {} frames", mixed.len());
+        let due = tick as usize * 480;
+        assert!(
+            mixed.len() <= due && due - mixed.len() <= 960,
+            "{} of {due}",
+            mixed.len()
+        );
     }
 
     // covers: S386

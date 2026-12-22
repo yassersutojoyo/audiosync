@@ -62,7 +62,8 @@ pub enum Status {
 pub enum Action<K> {
     /// Start a new session, as when the user switches it on.
     Start(K),
-    /// Start this member of a pair or group again.
+    /// Start this member of a pair or group again and leave the others
+    /// alone (AirPlay spec P181).
     Retry(K),
     /// End its session as a deselect does, keeping it switched on (P250,
     /// C142).
@@ -94,6 +95,8 @@ pub struct OnDemand<K> {
     unproven: BTreeMap<K, BTreeSet<K>>,
     /// When each Closed speaker's receiver closed it.
     closed_at: BTreeMap<K, Seconds>,
+    /// The receivers of each speaker whose evidence windows still run.
+    windows_open: BTreeMap<K, BTreeSet<K>>,
     last_window: Seconds,
 }
 
@@ -112,6 +115,7 @@ impl<K: Ord + Clone> OnDemand<K> {
             asleep_since: None,
             unproven: BTreeMap::new(),
             closed_at: BTreeMap::new(),
+            windows_open: BTreeMap::new(),
             last_window: now,
         }
     }
@@ -134,6 +138,7 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// it itself (S482, S483).
     pub fn switched_on(&mut self, key: K) {
         self.unproven.remove(&key);
+        self.windows_open.remove(&key);
         // It gets its own idle time after a release (S483).
         if self.released {
             self.released = false;
@@ -150,6 +155,7 @@ impl<K: Ord + Clone> OnDemand<K> {
     pub fn switched_off(&mut self, key: &K) {
         self.unproven.remove(key);
         self.closed_at.remove(key);
+        self.windows_open.remove(key);
         self.speakers.remove(key);
     }
 
@@ -202,6 +208,8 @@ impl<K: Ord + Clone> OnDemand<K> {
         self.closed_at.insert(key.clone(), self.last_window);
         if let Some(status) = self.speakers.get_mut(key) {
             *status = Status::Closed { playing };
+            let open = self.windows_open.entry(key.clone()).or_default();
+            open.insert(member.clone());
         }
     }
 
@@ -225,21 +233,36 @@ impl<K: Ord + Clone> OnDemand<K> {
         Some(Action::Start(key.clone()))
     }
 
-    /// The evidence window ended with no evidence: closed while Quiet it
-    /// waits, while Playing the host lets the sender retry (S482). A report
-    /// for a speaker no longer Closed, such as a pair's second member,
+    /// The evidence window of the receiver `member` of `key`, `key` itself
+    /// for a single speaker, ended with no evidence: closed while Quiet the
+    /// speaker waits, while Playing that receiver starts again, and so does a
+    /// pair's member once anything sounded since the close while its partner
+    /// still plays (`partner_plays`, S482). A report with no close before it
     /// changes nothing.
-    pub fn no_evidence(&mut self, key: &K, _member: &K, now: Seconds) -> Option<Action<K>> {
+    pub fn no_evidence(
+        &mut self,
+        key: &K,
+        member: &K,
+        partner_plays: bool,
+        now: Seconds,
+    ) -> Option<Action<K>> {
+        let open = self.windows_open.get_mut(key)?.remove(member);
         let status = self.speakers.get_mut(key)?;
+        let heard = partner_plays && self.last_audible > self.closed_at.get(key).copied();
         match *status {
-            Status::Closed { playing: false } => {
+            Status::Closed { playing: false } if !heard => {
                 let since = self.closed_at.remove(key).unwrap_or(now);
                 *status = Status::Waiting { since };
                 Some(Action::Release(key.clone()))
             }
-            Status::Closed { playing: true } => {
+            // Active when another member's window ended first.
+            Status::Closed { .. } | Status::Active if open => {
                 *status = Status::Active;
-                Some(Action::Start(key.clone()))
+                Some(if member == key {
+                    Action::Start(key.clone())
+                } else {
+                    Action::Retry(member.clone())
+                })
             }
             _ => None,
         }
@@ -486,7 +509,7 @@ mod tests {
         policy.closed_by_receiver(&"tv", &"tv");
         feed(&mut policy, &mut now, 10.0, 0.0);
         assert_eq!(
-            policy.no_evidence(&"tv", &"tv", now),
+            policy.no_evidence(&"tv", &"tv", false, now),
             Some(Action::Release("tv"))
         );
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
@@ -497,7 +520,7 @@ mod tests {
         assert_eq!(policy.status(&"tv"), Some(Status::Closed { playing: true }));
         feed(&mut policy, &mut now, 10.0, LOUD);
         assert_eq!(
-            policy.no_evidence(&"tv", &"tv", now),
+            policy.no_evidence(&"tv", &"tv", false, now),
             Some(Action::Start("tv"))
         );
         policy.taken(&"tv", now);
@@ -518,7 +541,7 @@ mod tests {
         feed(&mut policy, &mut now, 5.0, LOUD);
         policy.closed_by_receiver(&"pair", &"right");
         feed(&mut policy, &mut now, 5.0, LOUD);
-        let mut ends = |member, now| policy.no_evidence(&"pair", &member, now);
+        let mut ends = |member, now| policy.no_evidence(&"pair", &member, false, now);
         assert_eq!(ends("left", now), Some(Action::Retry("left")));
         assert_eq!(ends("left", now), None);
         assert_eq!(ends("right", now), Some(Action::Retry("right")));
@@ -526,11 +549,48 @@ mod tests {
 
         policy.closed_by_receiver(&"pair", &"left");
         policy.taken(&"pair", now);
-        assert_eq!(policy.no_evidence(&"pair", &"left", now), None);
+        assert_eq!(policy.no_evidence(&"pair", &"left", true, now), None);
         assert!(matches!(
             policy.status(&"pair"),
             Some(Status::Waiting { .. })
         ));
+    }
+
+    // Left closes while nothing plays and music starts inside its window: Right
+    // plays the song, so only Left is started again when the window ends,
+    // however soon after the close it began. Sound from before the close alone,
+    // or sound no other member plays, lets the pair go.
+    // covers: S482
+    #[test]
+    fn a_pair_member_closed_while_quiet_is_started_alone_once_anything_sounds() {
+        for (quiet, sound) in [(0.0, 10.0), (1.0, 9.0), (3.0, 7.0), (9.9, 0.1)] {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("pair");
+            feed(&mut policy, &mut now, 20.0, 0.0);
+            policy.closed_by_receiver(&"pair", &"left");
+            feed(&mut policy, &mut now, quiet, 0.0);
+            assert_eq!(feed(&mut policy, &mut now, sound, LOUD), []);
+            assert_eq!(
+                policy.no_evidence(&"pair", &"left", true, now),
+                Some(Action::Retry("left")),
+                "music {quiet} s after the close"
+            );
+            assert_eq!(policy.status(&"pair"), Some(Status::Active));
+        }
+        for (sound, partner_plays) in [(0.0, true), (0.3, false)] {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("pair");
+            feed(&mut policy, &mut now, 2.0, LOUD);
+            policy.closed_by_receiver(&"pair", &"left");
+            feed(&mut policy, &mut now, sound, LOUD);
+            feed(&mut policy, &mut now, 9.0, 0.0);
+            assert_eq!(
+                policy.no_evidence(&"pair", &"left", partner_plays, now),
+                Some(Action::Release("pair"))
+            );
+        }
     }
 
     // After a noticed wake each member of a pair is proven by its own answer
@@ -550,7 +610,7 @@ mod tests {
             Some(Status::Closed { playing: true })
         );
         assert_eq!(
-            policy.no_evidence(&"pair", &"right", 3.0),
+            policy.no_evidence(&"pair", &"right", true, 3.0),
             Some(Action::Retry("right"))
         );
 
@@ -563,7 +623,7 @@ mod tests {
             Some(Status::Closed { playing: false })
         );
         assert_eq!(
-            policy.no_evidence(&"pair", &"left", 6.0),
+            policy.no_evidence(&"pair", &"left", true, 6.0),
             Some(Action::Release("pair"))
         );
         assert!(matches!(

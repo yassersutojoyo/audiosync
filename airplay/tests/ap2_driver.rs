@@ -284,9 +284,10 @@ fn airplay1_refusal_moves_to_airplay2() {
 #[test]
 fn an_airplay1_attempt_the_receiver_cannot_take_reports_a_retry_and_plays_over_airplay2() {
     let _serial = serial();
-    let mut behavior = Behavior::default();
-    behavior.public = Some("OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET".to_owned());
-    let airplay1 = NetReceiver::start(behavior);
+    let airplay1 = NetReceiver::start(Behavior {
+        public: Some("OPTIONS, GET_PARAMETER, SET_PARAMETER, POST, GET".to_owned()),
+        ..Behavior::default()
+    });
     let server = Ap2Server::start(FakeAp2::new());
     let (sender, _host) = start();
     let mut events = Events::default();

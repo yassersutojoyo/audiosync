@@ -227,8 +227,7 @@ pub fn stays_in_sender(streaming: bool, on: bool, let_go: bool) -> bool {
 /// that try can end in playing without the user (S222). Off otherwise, with
 /// the error's reason.
 pub fn stays_on_after(kind: ErrorKind, retry_given: bool) -> bool {
-    // The sender retries a cancelled PIN pairing, but the retry asks for
-    // the code again.
+    // Only a PIN pairing is cancelled, and pairing again asks for the code.
     retry_given && kind != ErrorKind::PairingCancelled
 }
 
@@ -273,6 +272,65 @@ mod tests {
         ];
         for kind in not_retried {
             assert!(!stays_on_after(kind, false), "{kind:?}");
+        }
+    }
+
+    /// The error of a speaker's session whose receiver answers `/info` and
+    /// pair-setup's M2, then closes while the sender computes M3.
+    fn closed_while_the_pairing_computes(password: bool) -> ErrorKind {
+        use audiosync_airplay::ap2::{Ap2Config, Ap2Event, Ap2Output, Ap2Session};
+        use audiosync_airplay::homekit::tlv8::{PUBLIC_KEY, SALT, STATE, Tlv8};
+        use audiosync_airplay::ids::{OsEntropy, SessionIds};
+        use audiosync_airplay::secret::Secret;
+        use audiosync_airplay::session::Connection;
+        use audiosync_airplay::volume::Volume;
+
+        let now = std::time::Instant::now();
+        let mut config = Ap2Config::new(vec![([127, 0, 0, 1], 7000).into()], Volume::Db(-15.0));
+        config.offload_srp = true;
+        if password {
+            config.txt_flags = Some(0x80);
+            config.password = Some(Secret::new("3939".to_owned()));
+        }
+        let ids = SessionIds::generate(&mut OsEntropy).expect("random");
+        let mut session = Ap2Session::new(config, ids, Box::new(OsEntropy), now);
+        let connection = Connection {
+            local: [127, 0, 0, 1].into(),
+            control_port: 0,
+            timing_port: 0,
+        };
+        session.handle_connected(connection, now);
+        let m2 = Tlv8::new()
+            .with(STATE, &[2])
+            .with(SALT, &[7; 16])
+            .with(PUBLIC_KEY, &[5; 384])
+            .encode();
+        for (cseq, body) in [Vec::new(), m2].into_iter().enumerate() {
+            let head = format!(
+                "RTSP/1.0 200 OK\r\nCSeq: {cseq}\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            session.handle_input(&[head.as_bytes(), &body].concat(), now);
+        }
+        assert!(session.take_work().is_some(), "M3 is being computed");
+        session.handle_connection_closed(now);
+        std::iter::from_fn(|| session.poll_output())
+            .find_map(|output| match output {
+                Ap2Output::Event(Ap2Event::Failed(error)) => Some(error.kind),
+                _ => None,
+            })
+            .expect("the close ends the session")
+    }
+
+    // No code is on the receiver's screen: a speaker's session never pairs
+    // with a PIN.
+    // covers: S222
+    #[test]
+    fn a_speaker_dropped_while_its_pairing_computes_stays_on() {
+        for password in [false, true] {
+            let kind = closed_while_the_pairing_computes(password);
+            assert_eq!(kind, ErrorKind::Lost, "password: {password}");
+            assert!(stays_on_after(kind, true), "password: {password}");
         }
     }
 

@@ -41,6 +41,8 @@ final class OutputRenderer: FadingOutput {
         case deviceDidNotStart(OSStatus)
         /// A step failed with this status while another process held the device in hog mode.
         case deviceHogged(OSStatus)
+        /// An earlier start on the device hasn't returned (S331).
+        case deviceNotAnswering
         /// The core could not make this output's renderer.
         case coreUnavailable
         /// The ring holds 24 s only up to `EngineParts.highestCaptureRate`,
@@ -59,6 +61,7 @@ final class OutputRenderer: FadingOutput {
             case .unitNotInitialized(let status): return "the output unit could not be initialized (\(Self.text(status)))"
             case .deviceDidNotStart(let status): return "the output unit did not start on the device (\(Self.text(status)))"
             case .deviceHogged(let status): return "another process holds the device in hog mode (\(Self.text(status)))"
+            case .deviceNotAnswering: return "an earlier start on the device hasn't returned"
             case .coreUnavailable: return "the audio core could not make this output's renderer"
             case .captureRateTooHigh(let rate):
                 return "the audio core refused the \(Int(rate.rounded())) Hz capture rate: "
@@ -67,16 +70,17 @@ final class OutputRenderer: FadingOutput {
         }
 
         /// Whether the device refused the start while Core Audio still lists
-        /// it: gone or being rebuilt (a wake, a slow Bluetooth reconnect), or
-        /// held in hog mode by another process. A passing state, so the
-        /// output stays on (S331); any other failure is a hard one (S69).
+        /// it: gone or being rebuilt (a wake, a slow Bluetooth reconnect),
+        /// held in hog mode by another process, or not back from an earlier
+        /// start. A passing state, so the output stays on (S331); any other
+        /// failure is a hard one (S69).
         var isRefusal: Bool {
             switch self {
             case .unitNotCreated(let status), .outputNotEnabled(let status), .deviceNotBound(let status),
                  .formatRefused(let status), .callbackNotInstalled(let status), .unitNotInitialized(let status),
                  .deviceDidNotStart(let status):
                 return Self.refusals.contains(status)
-            case .deviceHogged:
+            case .deviceHogged, .deviceNotAnswering:
                 return true
             case .halUnitMissing, .coreUnavailable, .captureRateTooHigh:
                 return false
@@ -93,7 +97,7 @@ final class OutputRenderer: FadingOutput {
                 return status == OSStatus(kAudioDevicePermissionsError)
             case .deviceHogged:
                 return true
-            case .halUnitMissing, .coreUnavailable, .captureRateTooHigh:
+            case .halUnitMissing, .coreUnavailable, .captureRateTooHigh, .deviceNotAnswering:
                 return false
             }
         }
@@ -141,6 +145,8 @@ final class OutputRenderer: FadingOutput {
     /// Called on the main queue with the device's status when the unit's
     /// start, which runs off the main thread, failed. The output keeps its unit until `halt`.
     var onStartFailed: ((OSStatus) -> Void)?
+    /// Called on the main queue once the device has started.
+    var onStarted: (() -> Void)?
 
     /// The session's delay ring, which every start reads.
     private let delayRing: CoreDelayRing
@@ -171,7 +177,7 @@ final class OutputRenderer: FadingOutput {
     private var formatCheckQueued = false
     private var formatChanged = false
     /// `finishStart` ran for the latest start: its latency and format baseline are read.
-    private var startFinished = false
+    private(set) var startFinished = false
     /// A fade-out was asked for since the latest start; `fadeEndNs` stays nil
     /// until its last frame renders, so a format check mid-fade can't use it.
     private var fadeOutRequested = false
@@ -289,6 +295,8 @@ final class OutputRenderer: FadingOutput {
     /// through `onStartFailed` (S458).
     func start(on device: AudioObjectID, captureRate: Double, delayMs: Double) throws {
         halt()
+        // Another unit on it could hold the main thread as that start holds its own.
+        guard !Self.isStuck(on: device) else { throw StartFailure.deviceNotAnswering }
         // A hogged device holds the start on the main thread for seconds (measured 7.5 s) before refusing it.
         if let owner = Self.hogOwner(device), owner != getpid() {
             throw StartFailure.deviceDidNotStart(OSStatus(kAudioDevicePermissionsError))
@@ -314,7 +322,7 @@ final class OutputRenderer: FadingOutput {
         }
         // Queued behind every earlier unit's stop, so a quick off and on never plays two units of one output.
         let startGeneration = generation
-        Self.onUnitQueue {
+        Self.onUnitQueue(of: device) {
             let status = AudioOutputUnitStart(fresh)
             guard status == noErr else {
                 DispatchQueue.main.async {
@@ -393,6 +401,7 @@ final class OutputRenderer: FadingOutput {
                 + "\(started.rate) Hz from \(captureRate) Hz, delay \(delayMs) ms, "
                 + "output latency \(latencyNs / 1000) µs\(lead)"
                 + OutputObservation.rejectionText(rejectedNs: rejectedNs, usedNs: latencyNs))
+        onStarted?()
     }
 
     /// Stops the unit without a fade on a background queue, which keeps what
@@ -431,8 +440,10 @@ final class OutputRenderer: FadingOutput {
             Self.tearDown(live, started: true, initialized: true)
             return
         }
+        // Its device may still start, ahead of the stop queued here.
+        if !startFinished { target?.renderer.requestFadeOut() }
         let rendering = target
-        Self.onUnitQueue {
+        Self.onUnitQueue(of: startedDevice) {
             Self.tearDown(live, started: true, initialized: true)
             // The last reference may go here: deinit then runs on this queue and touches nothing main-only.
             withExtendedLifetime((self, rendering)) {}
@@ -441,17 +452,52 @@ final class OutputRenderer: FadingOutput {
 
     /// Starting, stopping and disposing of a unit each hold their thread for
     /// tens of milliseconds (seconds after a wake), a visible hitch on the main thread.
-    private static let unitQueue = DispatchQueue(label: "io.github.yassersutojoyo.audiosync.output-units",
-                                                 qos: .userInitiated)
+    /// One queue per device, since a start may never return (S331).
+    private final class UnitQueue: @unchecked Sendable {
+        /// How long a step may run before nothing waits for it any more.
+        static let stuckAfterNs: UInt64 = 1_000_000_000
 
-    /// Runs `step` on the queue that starts and stops every unit, after the steps queued before it.
-    static func onUnitQueue(_ step: @escaping () -> Void) {
-        unitQueue.async(execute: step)
+        private let queue = DispatchQueue(label: "io.github.yassersutojoyo.audiosync.output-units",
+                                          qos: .userInitiated)
+        /// When the step that runs now began; 0 between steps.
+        private let beganNs = Atomic<UInt64>(0)
+
+        func run(_ step: @escaping () -> Void) {
+            queue.async { [self] in
+                beganNs.store(DispatchTime.now().uptimeNanoseconds, ordering: .relaxed)
+                step()
+                beganNs.store(0, ordering: .relaxed)
+            }
+        }
+
+        var isStuck: Bool {
+            let began = beganNs.load(ordering: .relaxed)
+            return began != 0 && DispatchTime.now().uptimeNanoseconds - began > Self.stuckAfterNs
+        }
+
+        func finish() {
+            let finished = DispatchSemaphore(value: 0)
+            queue.async { finished.signal() }
+            while !isStuck, finished.wait(timeout: .now() + .milliseconds(20)) == .timedOut {}
+        }
     }
 
-    /// Waits until every unit start and stop queued so far has run.
+    /// By device; main thread only.
+    private static var unitQueues: [AudioObjectID: UnitQueue] = [:]
+
+    /// Runs `step` on the queue that starts and stops `device`'s units, after the steps queued there before it.
+    static func onUnitQueue(of device: AudioObjectID, _ step: @escaping () -> Void) {
+        let units = unitQueues[device] ?? UnitQueue()
+        unitQueues[device] = units
+        units.run(step)
+    }
+
+    /// Whether a start or stop on `device` has run for over a second without returning.
+    static func isStuck(on device: AudioObjectID) -> Bool { unitQueues[device]?.isStuck == true }
+
+    /// Waits until every unit start and stop queued so far has run, but not for a stuck one.
     static func finishTeardowns() {
-        unitQueue.sync {}
+        for units in unitQueues.values { units.finish() }
     }
 
     /// Takes `instance` down from the stage it reached: stopped if it
