@@ -1,0 +1,175 @@
+name: Network proof
+
+# What a listener hears when addresses change at home: the app installed from
+# its package plays to a Cast TV and an AirPlay speaker in network namespaces
+# of their own while they, or the computer, get other addresses
+# (scripts/stranger/network_proof.py). The branch's package is judged, twice;
+# the released 0.9.4 is measured beside it and only reported.
+#
+#   gh workflow run network-proof.yml --ref <branch> [-f package_run=<run id>] [-f rows="moves computer"]
+#
+# With package_run, the package an earlier run of this workflow built is
+# measured again (kept seven days).
+on:
+  push:
+    branches: [ci/network-proof-1223]
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Run of this workflow whose package is measured; empty builds one
+        default: ''
+      rows:
+        description: Rows to run; all of them when empty
+        default: ''
+
+concurrency:
+  group: network-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+
+jobs:
+  receivers:
+    name: The two receivers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Build heard_cast and heard_rx
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path cast/Cargo.toml --example heard_cast
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example heard_rx
+          mkdir receivers
+          cp cast/target/release/examples/heard_cast airplay/target/release/examples/heard_rx receivers/
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: network-proof-receivers
+          path: receivers
+          if-no-files-found: error
+          retention-days: 7
+
+  package:
+    name: The package
+    if: ${{ !inputs.package_run }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: System packages
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+
+      # As stranger.yml builds the one it installs.
+      - name: Release build and the .deb
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          cargo build --locked --release
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: network-proof-package
+          path: dist/AudioSync-*.deb
+          if-no-files-found: error
+          retention-days: 7
+
+  # In a job of its own, so it starts before the package is built.
+  released:
+    name: 0.9.4 (reported only)
+    needs: receivers
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ROWS: ${{ inputs.rows }}
+    steps: &measure
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: network-proof-receivers
+          path: receivers
+
+      - name: The package
+        env:
+          PACKAGE_RUN: ${{ inputs.package_run || github.run_id }}
+        run: |
+          if [ "$GITHUB_JOB" = released ]; then
+            gh release download v0.9.4 --repo "$GITHUB_REPOSITORY" --pattern 'AudioSync-0.9.4-amd64.deb' --dir pkg
+          else
+            gh run download "$PACKAGE_RUN" --repo "$GITHUB_REPOSITORY" --name network-proof-package --dir pkg
+          fi
+          ls pkg
+
+      # avahi-daemon runs only in the receivers' namespaces, not on this computer.
+      - name: Install it, and a desktop's sound and mDNS
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo systemctl mask avahi-daemon.service avahi-daemon.socket
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse pulseaudio-utils \
+            dbus dbus-user-session xvfb libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2 \
+            avahi-daemon avahi-utils iproute2 "./$(ls pkg/*.deb)"
+          chmod +x receivers/*
+
+      - name: Measure
+        timeout-minutes: 50
+        run: |
+          options=
+          [ "$GITHUB_JOB" != released ] || options=--report-only
+          # shellcheck disable=SC2086 # rows and options are lists of words.
+          scripts/stranger/linux_network.sh network-proof receivers/heard_cast receivers/heard_rx $options $ROWS
+
+      - name: Upload the logs (workflow artifact)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: network-proof-${{ github.job }}-${{ matrix.round || 1 }}
+          path: |
+            network-proof/results.json
+            network-proof/*.log
+            network-proof/*/*.log
+            network-proof/*/state/**/*debug.log
+          if-no-files-found: warn
+          retention-days: 14
+
+  branch:
+    name: This branch, round ${{ matrix.round }}
+    needs: [receivers, package]
+    if: ${{ !cancelled() && needs.receivers.result == 'success' && needs.package.result != 'failure' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        round: [1, 2]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ROWS: ${{ inputs.rows }}
+    steps: *measure
