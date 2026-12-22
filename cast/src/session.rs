@@ -1203,9 +1203,50 @@ impl CastSession {
         self.load_until_playing()
     }
 
+    /// Loads the stream and waits until it plays. When another sender's
+    /// `LOAD` came during ours, the app is theirs: it is left alone, and ours
+    /// ends as taken over (C43).
+    fn load_until_playing(&mut self) -> Result<(), MediaError> {
+        let Err(error) = self.load_and_wait() else {
+            return Ok(());
+        };
+        if matches!(error, MediaError::Ended(_)) || !self.loaded_over(&error) {
+            return Err(error);
+        }
+        self.client.disown_app();
+        Err(MediaError::Ended(EndReason::TakenOver))
+    }
+
+    /// Whether another sender's `LOAD` ended ours, which failed with `error`.
+    fn loaded_over(&mut self, error: &MediaError) -> bool {
+        // Only a second LOAD causes these, and the sender never has two out (C49).
+        if matches!(
+            error,
+            MediaError::LoadCancelled | MediaError::Idle(IdleReason::Interrupted)
+        ) {
+            return true;
+        }
+        let media = self.client.media_sessions().unwrap_or_default();
+        media.iter().any(|media| {
+            // Nothing plays there: it ended, or never named its content.
+            let empty = media.player_state == PlayerState::Idle
+                && (media.idle_reason.is_some() || media.content_id.is_none());
+            !empty && !self.is_own(media, self.media_session_id)
+        })
+    }
+
+    /// Whether a media session the app lists is the sender's; `known` is the
+    /// id it has when the app names no content (C81).
+    fn is_own(&self, media: &MediaStatus, known: Option<i64>) -> bool {
+        match &media.content_id {
+            Some(content) => content.contains(self.server.token()),
+            None => media.media_session_id.is_some() && media.media_session_id == known,
+        }
+    }
+
     /// Sends `LOAD` and waits for `PLAYING` (C49), for the device's fetch
     /// (C85) and for failures (C83); resets the drift counters (C79).
-    fn load_until_playing(&mut self) -> Result<(), MediaError> {
+    fn load_and_wait(&mut self) -> Result<(), MediaError> {
         self.playing = false;
         // Before the LOAD, so a relaunched device never plays at another level (C81).
         self.settle_volume();
@@ -1662,11 +1703,7 @@ impl CastSession {
         let until = Instant::now() + EMPTY_MEDIA_WAIT;
         loop {
             let media = self.client.media_sessions()?;
-            let own = |media: &MediaStatus| match &media.content_id {
-                Some(content) => content.contains(self.server.token()),
-                None => media.media_session_id.is_some() && media.media_session_id == known,
-            };
-            if !media.iter().all(own) {
+            if !media.iter().all(|media| self.is_own(media, known)) {
                 return Err(MediaError::Ended(EndReason::TakenOver).into());
             }
             if !media.is_empty() || Instant::now() >= until {

@@ -190,6 +190,11 @@ impl MediaStatus {
         }
     }
 
+    /// `IDLE` with `INTERRUPTED`: another `LOAD` ended this media session.
+    pub(crate) fn is_interrupted(&self) -> bool {
+        self.player_state == PlayerState::Idle && self.idle_reason == Some(IdleReason::Interrupted)
+    }
+
     fn parse(value: &Value) -> Option<MediaStatus> {
         let object = value.as_object()?;
         Some(MediaStatus {
@@ -225,8 +230,7 @@ pub enum MediaError {
     UrlTooLong,
     /// `LOAD_FAILED`, with any `detailedErrorCode` for the log (C83).
     LoadFailed { detailed_error_code: Option<i64> },
-    /// `LOAD_CANCELLED`: a second `LOAD` overlapped, a fault in the sender
-    /// (C49, C83).
+    /// `LOAD_CANCELLED`: another sender's `LOAD` overlapped (C49, C83).
     LoadCancelled,
     /// `INVALID_PLAYER_STATE` (C83).
     InvalidPlayerState,
