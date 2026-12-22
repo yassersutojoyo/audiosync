@@ -209,7 +209,7 @@ final class SourceCapture {
     private var callWatch: CallListenerWatch?
     /// Polls `callWatch` while it is set.
     private var callPoll: DispatchSourceTimer?
-    /// Wakes `pollCalls` when a process starts or stops reading an input (S509).
+    /// Wakes `pollCalls` when a process starts or stops reading an input (S514).
     private var callInputListeners = Listeners()
 
     init() {}
@@ -562,7 +562,7 @@ final class SourceCapture {
     }
 
     /// Listens to every audio process's running-input flag, so a microphone
-    /// that opens leaves its call out at once, not at the next poll (S509).
+    /// that opens leaves its call out at once, not at the next poll (S514).
     private func watchCallInputs(_ mark: UInt64) {
         guard let own = AudioProcesses.processObject(for: getpid()) else { return }
         callInputListeners.removeAll()

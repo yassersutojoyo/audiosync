@@ -138,7 +138,7 @@ struct Shared {
     graph: Mutex<Graph>,
     synced: AtomicBool,
     outputs_changed: AtomicBool,
-    /// A capture stream started recording a source (S509).
+    /// A capture stream started recording a source (S514).
     new_recording: AtomicBool,
     failed: AtomicBool,
     watched: Mutex<BTreeSet<String>>,
@@ -165,7 +165,7 @@ static WAKE: OnceLock<fn()> = OnceLock::new();
 static RECORDING_WAKE: OnceLock<fn()> = OnceLock::new();
 
 /// Has `wake` called on the graph thread when a capture stream starts
-/// recording a source and none was waiting to be taken (S509). The first
+/// recording a source and none was waiting to be taken (S514). The first
 /// call wins.
 #[cfg_attr(test, allow(dead_code))]
 pub fn on_new_recording(wake: fn()) {
@@ -173,7 +173,7 @@ pub fn on_new_recording(wake: fn()) {
 }
 
 /// Marks a capture stream that started recording a source in `graph`,
-/// and wakes the controller for it (S509).
+/// and wakes the controller for it (S514).
 fn note_recording(shared: &Shared, graph: &mut Graph) {
     if graph.take_new_recording()
         && !shared.new_recording.swap(true, Ordering::AcqRel)

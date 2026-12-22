@@ -424,7 +424,7 @@ impl Graph {
     }
 
     /// Whether a capture stream started recording a source since the last
-    /// call, so a call is left out at once rather than at the next poll (S509).
+    /// call, so a call is left out at once rather than at the next poll (S514).
     pub fn take_new_recording(&mut self) -> bool {
         let sources: BTreeSet<u32> = self
             .nodes
@@ -1714,7 +1714,7 @@ mod tests {
         }
     }
 
-    // covers: S509
+    // covers: S514
     #[test]
     fn a_capture_stream_that_starts_recording_a_source_wakes_the_check_once() {
         let (mut graph, _) = recording("call");

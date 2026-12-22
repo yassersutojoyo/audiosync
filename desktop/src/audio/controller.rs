@@ -6553,7 +6553,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
-        // A microphone that just opened leaves its call out now (S486, S509).
+        // A microphone that just opened leaves its call out now (S486, S514).
         self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
@@ -8753,7 +8753,7 @@ mod tests {
         backend.stop();
     }
 
-    // covers: S486, S509
+    // covers: S486, S514
     #[test]
     fn a_call_is_left_out_at_the_notice_of_a_new_session_not_at_the_next_poll() {
         let mut backend = backend();

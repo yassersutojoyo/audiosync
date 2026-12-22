@@ -164,7 +164,7 @@ mod driver {
         }
 
         // A capture stream that starts recording a source wakes the check
-        // for calls, as Windows' session notice does (S509).
+        // for calls, as Windows' session notice does (S514).
         fn new_audio_sessions(&mut self) -> bool {
             self.registry.take_new_recording()
         }

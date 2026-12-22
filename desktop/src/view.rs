@@ -1002,7 +1002,7 @@ fn deliver_volume_change() {
 
 /// Runs on Windows' audio session thread or PipeWire's graph thread: hands
 /// the new session to the UI thread, which holds out the outputs the app
-/// plays on (S470) and leaves a call out (S486, S509).
+/// plays on (S470) and leaves a call out (S486, S514).
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_new_session() {
     let _ = slint::invoke_from_event_loop(|| {
