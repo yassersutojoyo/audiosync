@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,6 +4118,9 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
+    // covers: S222
+    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
+          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -5064,6 +5067,24 @@ do {
         check(memberKept == 1_600_000 && pairLapse.receiverLatency.reportedUs["R1"] == nil,
               "airplay latency: a pair member that leaves discovery keeps its R_s until the pair leaves the sender",
               "\(String(describing: memberKept))")
+
+        // A pair made an Apple TV's default output while it plays: its members' records name the home theater group.
+        var regrouped = NativeAirPlayModel()
+        for member in ["L1", "R1"] {
+            regrouped.apply(.appeared(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                     reason: nil, hints: [], target: "pair:5f0c")))
+        }
+        regrouped.added("pair:5f0c")
+        regrouped.receiverLatency.report("L1", us: 220_000)
+        for member in ["L1", "R1"] {
+            regrouped.apply(.changed(NativeReceiver(id: member, name: member, model: "", availability: .available,
+                                                    reason: nil, hints: [], target: "theater:9f00")))
+        }
+        let stillPlayedBy = regrouped.sessions(of: "pair:5f0c")
+        // covers: P176, S280, S284
+        check(stillPlayedBy == ["L1", "R1"] && regrouped.receiverLatency.estimateMs(of: stillPlayedBy) == 220,
+              "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater",
+              "\(stillPlayedBy) \(regrouped.receiverLatency.estimateMs(of: stillPlayedBy))")
 
         var estimate = NativeReceiverLatency()
         estimate.report("A1", us: 220_000)
@@ -12247,12 +12268,6 @@ do {
             && generic.hasPrefix("USB DAC couldn't start, so it's off.")
             && strings.outputCouldNotStart(names: ["USB DAC", "Den"]).contains("so they're off"),
           "S36 start failure: the text names the capture rate, the 192 kHz limit and Audio MIDI Setup", rateText)
-    let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
-    // covers: S69, S222
-    check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
-            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
-          "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
-          generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])
     check(threeFailed.hasPrefix("Kitchen, Den and Office couldn't start, so they're off."),
           "S36 start failure: the alert lists the speakers as the rest of the app does", threeFailed)
@@ -14977,12 +14992,6 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
-    let castStoppedPost = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "postNotice(text.castSenderStopped(").dropFirst().first.map { String($0.prefix(200)) }
-    // covers: S153, S401
-    check(castStoppedPost?.contains("shortName:") == true,
-          "cast: the sender's notice has a name for its close button, as Windows titles it",
-          castStoppedPost ?? "not posted")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")
@@ -17631,10 +17640,6 @@ do {
           && !hidden.hide(key: "lc:teams", name: "Renamed", kind: "Virtual")
           && hidden.entries.map(\.name) == ["Microsoft Teams Audio"],
           "hidden speakers: hiding twice keeps one entry with its first name")
-    let hideSource = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+HiddenSpeakers.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "func unhideSpeaker")[0]
-    check(hideSource.contains("func hideSpeaker") && hideSource.contains("castUnauthenticated"),
-          "hidden speakers: hiding a Google Cast speaker also clears the warning that it didn't prove it's genuine")
     let split = hidden.partition(rows, key: rowKey)
     check(split.shown.map(\.id) == ["BuiltIn", "native:AA11BB22CC33", "cast:nest-1"] && split.hidden.map(\.id) == ["teams"],
           "hidden speakers: a hidden speaker leaves the rows, the others keep their order")

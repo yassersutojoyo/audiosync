@@ -1249,7 +1249,9 @@ impl<D: Driver> Controller<D> {
                     self.on_demand.taken(&id, now);
                     self.let_go(&id, true);
                 }
-                TakeoverReport::NoEvidence => actions.extend(self.on_demand.no_evidence(&id, now)),
+                TakeoverReport::NoEvidence => {
+                    actions.extend(self.on_demand.no_evidence(&id, &member, now));
+                }
             }
         }
         let fed = *self.on_demand_fed.get_or_insert(at);
@@ -1294,6 +1296,11 @@ impl<D: Driver> Controller<D> {
                 Action::Start(id) => {
                     self.let_go(&id, true);
                     self.let_go(&id, false);
+                }
+                Action::Retry(member) => {
+                    if let Some(airplay) = self.airplay.as_mut() {
+                        airplay.retry_member(&member);
+                    }
                 }
             }
         }

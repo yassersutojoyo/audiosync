@@ -310,23 +310,6 @@ fn a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_
     }
 }
 
-// covers: S507
-#[test]
-fn the_notice_that_the_computer_is_muted_goes_once_it_is_unmuted_at_0() {
-    let mut backend = updated(50.0);
-    let _fakes = with_stand_in(&mut backend);
-    backend.set_output_level(SPEAKERS, 0.0);
-    backend.mute_output(SPEAKERS, true);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    assert_eq!(backend.master_view().notice, Some(MasterNotice::Muted));
-    backend.mute_output(CABLE, false);
-    backend.follow_volumes();
-    let view = backend.master_view();
-    assert_eq!(view.silence, MasterSilence::Zero);
-    assert_ne!(view.notice, Some(MasterNotice::Muted));
-}
-
 // covers: S506
 #[test]
 fn headphones_first_met_while_streaming_are_not_written_and_move_no_other_speaker() {

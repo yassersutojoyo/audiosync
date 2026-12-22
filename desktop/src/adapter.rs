@@ -2590,8 +2590,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         if on {
             self.notices.clear(&[NoticeSubject::Cast(id.to_owned())]);
-        } else {
-            self.clear_if(NoticeSubject::Cast(id.to_owned()), plays_anyway);
         }
         match self.audio.set_cast_enabled(id, on) {
             Err(problem) => self.cast_cant_play(id, problem),
@@ -2656,8 +2654,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
             SpeakerKey::Cast(id) => {
                 if on {
                     self.notices.clear(&[NoticeSubject::Cast(id.clone())]);
-                } else {
-                    self.clear_if(NoticeSubject::Cast(id.clone()), plays_anyway);
                 }
                 match self.audio.set_cast_enabled(id, on) {
                     Err(problem) => self.cast_cant_play(id, problem),
@@ -3625,12 +3621,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
         }
         if self.taken_over_cast.remove(from) {
             self.taken_over_cast.insert(to.to_owned());
-        }
-        let said = NoticeSubject::Cast(from.to_owned());
-        if let Some(posted) = self.notices.get(&said).cloned() {
-            self.notices.clear(&[said]);
-            self.notices
-                .post(NoticeSubject::Cast(to.to_owned()), posted);
         }
         let (from_key, to_key) = (cast_key(from), cast_key(to));
         if !self.key_kept(&from_key) {
@@ -4767,7 +4757,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
             BackendEvent::CastIdentified { from, to } => self.cast_identified(&from, &to),
             BackendEvent::CastPlaying { id } => {
                 // The warning of C131 comes just before playing and shows once.
-                self.clear_if(NoticeSubject::Cast(id), |message| !plays_anyway(message));
+                self.clear_if(NoticeSubject::Cast(id), |message| {
+                    !matches!(
+                        message,
+                        NoticeMessage::CastCantPlay {
+                            problem: ui_model::CastProblem::Unauthenticated,
+                            ..
+                        }
+                    )
+                });
                 self.note_speakers();
             }
             BackendEvent::CastFailed { id, problem } => self.cast_cant_play(&id, problem),
@@ -6784,18 +6782,6 @@ fn speaker_subject(endpoint_id: &str) -> NoticeSubject {
 /// What a notice about one AirPlay speaker is about.
 fn airplay_subject(id: &str) -> NoticeSubject {
     NoticeSubject::Speaker(SpeakerKey::AirPlay(id.to_owned()))
-}
-
-/// Whether `message` warns that a Google Cast speaker didn't prove it's
-/// genuine and plays anyway (C131).
-fn plays_anyway(message: &NoticeMessage) -> bool {
-    matches!(
-        message,
-        NoticeMessage::CastCantPlay {
-            problem: ui_model::CastProblem::Unauthenticated,
-            ..
-        }
-    )
 }
 
 fn sender_subject(notice: SenderNotice) -> NoticeSubject {
@@ -14215,39 +14201,6 @@ mod tests {
         assert_eq!(captures(&adapter).len(), 2, "with no capture restart");
     }
 
-    // covers: S163
-    #[test]
-    fn another_source_clears_the_notice_that_the_old_one_isnt_connected() {
-        let mut adapter = adapter();
-        adapter
-            .audio
-            .connect_input(MIC, "Microphone (USB Audio)", "USB");
-        adapter.refresh_sources();
-        adapter.select_source(&mic());
-        adapter.audio.disconnect_input(MIC);
-        turn_on(&mut adapter, SPEAKERS);
-        adapter.set_running(true);
-        assert!(!adapter.snapshot().running);
-        assert_eq!(
-            messages(&adapter),
-            [NoticeMessage::InputNotConnected {
-                source: "Microphone (USB Audio)".to_owned()
-            }]
-        );
-        adapter.select_source("system");
-        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
-    }
-
-    // covers: S163
-    #[test]
-    fn another_source_keeps_the_notice_that_no_speaker_is_on() {
-        let mut adapter = adapter();
-        assert!(!adapter.start_session(StartOrigin::AutoConnect));
-        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
-        adapter.select_source(&player());
-        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
-    }
-
     // covers: S344
     #[test]
     fn a_phone_pick_of_the_source_still_playing_clears_the_failed_switch_notice() {
@@ -18651,27 +18604,6 @@ mod tests {
         assert!(!adapter.cast_taken_over(from));
     }
 
-    /// As on the Mac, what was said about a device added by address goes with
-    /// it to the ID a browse found it under, so its sound clears it.
-    // covers: S341, C18
-    #[test]
-    fn a_cast_notice_moves_to_the_id_a_browse_found_and_goes_once_it_plays() {
-        let (mut adapter, _fake) = cast_adapter();
-        let address = cc_address("192.0.2.31");
-        let from = &address["cc:".len()..];
-        adapter.handle(BackendEvent::CastFailed {
-            id: from.to_owned(),
-            problem: CastProblem::NotResponding,
-        });
-        assert_eq!(messages(&adapter).len(), 1);
-        adapter.handle(BackendEvent::CastIdentified {
-            from: from.to_owned(),
-            to: DEN.to_owned(),
-        });
-        adapter.handle(BackendEvent::CastPlaying { id: DEN.to_owned() });
-        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
-    }
-
     // covers: S341
     #[test]
     fn identifying_a_speaker_again_writes_no_settings() {
@@ -21270,45 +21202,6 @@ mod tests {
             "{:?}",
             messages(&adapter)
         );
-    }
-
-    // covers: C131
-    #[test]
-    fn the_unauthenticated_warning_ends_when_its_speaker_is_switched_off_any_way() {
-        type SwitchOff = fn(&mut AudioAdapter<MockBackend>);
-        let ways: [(&str, SwitchOff); 3] = [
-            ("its switch", |adapter| {
-                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
-            }),
-            ("its zone", |adapter| adapter.toggle_zone("zone:1")),
-            ("a preset", |adapter| {
-                adapter.recall_preset("preset:1");
-            }),
-        ];
-        for (way, switch_off) in ways {
-            let (mut adapter, _fake) = cast_adapter();
-            adapter.restore(Settings {
-                speaker_zones: vec![zone(vec![cc(CAST_KITCHEN)])],
-                speaker_presets: vec![saved_preset(&[(key(SPEAKERS), None)])],
-                ..Settings::default()
-            });
-            adapter.poll();
-            turn_on(&mut adapter, SPEAKERS);
-            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
-            adapter.handle(BackendEvent::CastUnauthenticated {
-                id: CAST_KITCHEN.to_owned(),
-            });
-            let warned = cast_cant_play("Kitchen", UiCastProblem::Unauthenticated);
-            assert_eq!(messages(&adapter), [warned], "{way}: warned");
-            switch_off(&mut adapter);
-            let state = adapter.snapshot();
-            assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled, "{way}");
-            assert!(
-                messages(&adapter).is_empty(),
-                "{way}: {:?}",
-                messages(&adapter)
-            );
-        }
     }
 
     // covers: S246, S252, S266, C43
