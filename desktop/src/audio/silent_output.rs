@@ -728,6 +728,8 @@ pub(crate) mod tests {
         ends_at: Option<Duration>,
         /// Fix It's install keeps its own record then.
         fix_it_at: Option<Duration>,
+        /// Windows takes no change of a default.
+        refuses: bool,
     }
 
     pub(crate) struct Fake {
@@ -806,6 +808,9 @@ pub(crate) mod tests {
         }
         fn set_default(&self, slot: Slot, id: &str) -> Result<(), String> {
             let mut world = self.world();
+            if world.refuses {
+                return Err("refused".to_owned());
+            }
             let index = SLOTS.iter().position(|each| *each == slot).unwrap();
             world.defaults[index] = Some(id.to_owned());
             world.sets.push((slot, id.to_owned()));
@@ -901,9 +906,9 @@ pub(crate) mod tests {
         assert_eq!(fake.world().kept, None);
     }
 
-    // covers: VC42, S474
-    #[test]
-    fn a_restore_that_doesnt_wait_sets_the_defaults_back_once() {
+    /// An install whose process ended as Windows moved the defaults to the
+    /// cable, and the defaults before it.
+    fn cut_short() -> (Fake, Vec<Option<String>>) {
         let fake = fake();
         let before = fake.defaults();
         {
@@ -914,11 +919,34 @@ pub(crate) mod tests {
         let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fake.install()));
         assert!(ended.is_err());
         fake.world().ends_at = None;
+        (fake, before)
+    }
+
+    // covers: VC42, S474
+    #[test]
+    fn an_uninstall_sets_the_defaults_back_once_and_deletes_the_record() {
+        let (fake, before) = cut_short();
         let started = fake.now();
         restore_kept(&fake, false, &mut |_| {});
         assert_eq!(fake.now(), started);
         assert_eq!(fake.defaults(), before);
-        assert!(fake.world().kept.is_some(), "the setup may still run");
+        // The user picks the cable, then installs AudioSync again.
+        fake.set_default(SLOTS[0], CABLE_IN).unwrap();
+        restore_kept(&fake, true, &mut |_| {});
+        assert_eq!(fake.defaults()[0].as_deref(), Some(CABLE_IN));
+        assert_eq!(fake.world().kept, None);
+    }
+
+    // covers: VC42, S474
+    #[test]
+    fn an_uninstall_that_cant_set_a_default_back_leaves_the_record() {
+        let (fake, before) = cut_short();
+        fake.world().refuses = true;
+        restore_kept(&fake, false, &mut |_| {});
+        assert_eq!(fake.defaults()[0].as_deref(), Some(CABLE_IN));
+        fake.world().refuses = false;
+        restore_kept(&fake, true, &mut |_| {});
+        assert_eq!(fake.defaults(), before);
     }
 
     // covers: VC42

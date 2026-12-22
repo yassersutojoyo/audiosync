@@ -5013,17 +5013,30 @@ impl App {
     }
 
     /// At quit, before the settings are saved: after a swap whose exe
-    /// Windows security removed, the old one comes back (spec S315).
-    pub fn updater_at_exit(&self) {
+    /// Windows security removed, the old one comes back (spec S315). When it
+    /// can't, as without admin rights under Program Files, answers the
+    /// updater's notice, which no window shows any more.
+    pub fn updater_at_exit(&self) -> Option<String> {
         #[cfg(any(windows, all(target_os = "linux", not(test))))]
         {
-            let changed = match self.updater.borrow_mut().as_mut() {
-                Some(updater) => updater.at_quit(),
-                None => return,
+            let (shown, changed, notice) = {
+                let mut updater = self.updater.borrow_mut();
+                let updater = updater.as_mut()?;
+                let shown = updater.notice().cloned();
+                let changed = updater.at_quit();
+                (shown, changed, updater.notice().cloned())
             };
             if changed {
                 self.keep_update_record();
             }
+            notice
+                .filter(|notice| matches!(notice, ui_model::UpdaterNotice::RestoreFailed { .. }))
+                .filter(|notice| shown.as_ref() != Some(notice))
+                .map(|notice| update_notice_text(&self.strings(), &notice).to_string())
+        }
+        #[cfg(not(any(windows, all(target_os = "linux", not(test)))))]
+        {
+            None
         }
     }
 
@@ -5033,11 +5046,11 @@ impl App {
         // The updater's step can wait 2 s, long enough for a phone to pair
         // and get commands accepted that would never apply.
         self.stop_remote_at_exit();
-        self.updater_at_exit();
+        let by_hand = self.updater_at_exit();
         // Changes since the last poll, and where the main window is.
         self.save_settings();
         self.backend.borrow_mut().shut_down();
-        None
+        by_hand
     }
 
     /// When Windows ends the session or Linux sends an exit signal, which
