@@ -54,7 +54,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// What `systemMaster` starts with; a fresh install says so until it has streamed.
     let masterMemoryAtLaunch: MasterMemory
     var metSpeakers: MetSpeakers {
-        didSet { if metSpeakers != oldValue { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) } }
+        didSet {
+            if metSpeakers != oldValue, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
+        }
     }
     /// The outputs saved as on, so they were heard through AudioSync before this launch.
     let localOnAtLaunch: Set<String>
@@ -154,9 +156,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var masterVolume: Double {
         didSet {
             guard masterVolume != oldValue else { return }
-            store.save(master: masterVolume)
+            saveMasterForOlderVersions()
         }
     }
+    /// The master as last saved (`saveMasterForOlderVersions`).
+    var savedMaster: Double?
     var masterTrail = MasterVolumeTrail()
     /// Slider positions (0…100) of local speakers, by device UID.
     var localVolume: [String: Double] {
@@ -202,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var presets: [SpeakerPreset] {
         didSet { if presets != oldValue { store.save(presets: presets) } }
     }
+    var presetFolds = PresetFolds()
     /// What the preset notice says, so it follows its preset and members (S262, S265).
     var presetNotice: PresetNotice.Cause?
     /// The preset last recalled or saved, until `PresetInUse` lets it go.
@@ -337,6 +342,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var userStopped = false
     /// A speaker was on at some point in this session (`StreamingPolicy.isIdle`).
     var sessionHadSpeaker = false
+    /// Whether the Mac's own output is silent while streaming (`followOwnOutput`).
+    var ownOutput = OwnOutput()
     /// Counts the user's starts, failed ones included, so a switch waiting to
     /// start the whole system sees one happened meanwhile (S227 g).
     var userStarts = 0
@@ -388,7 +395,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let readStore = store.read
         permissions = PermissionAsks.load(store)
         freshInstall = !LaunchAutoConnect.skipped && !PermissionAsks.usedBefore { readStore($0) != nil }
-        let saved = store.load().atLaunch(holdingSpeakersOff: LaunchAutoConnect.skipped)
+        let stored = store.load()
+        let saved = stored.afterOlderVersion.atLaunch(holdingSpeakersOff: LaunchAutoConnect.skipped)
         audioSource = saved.source
         lastMix = saved.lastMix
         // A hidden speaker is never switched on, not even by the saved on-state.
@@ -399,10 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let masterMemory = saved.masterMemory ?? MasterMemory(fresh: freshInstall)
         masterMemoryAtLaunch = masterMemory
         let metBefore = store.metSpeakers
-        var known = saved.autoConnect.union(saved.speakerNames.custom.keys)
-        for id in saved.enabledAirPlay { known.insert(SpeakerKey.make(id: id, airplay: true)) }
-        for uid in saved.enabledLocal.union(store.seenLocalOutputs ?? []) { known.insert(SpeakerKey.make(id: uid, airplay: false)) }
-        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall, known: known)
+        metSpeakers = MetSpeakers(stored: metBefore, fresh: freshInstall)
         masterVolume = saved.master
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
@@ -413,7 +418,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         groups = saved.groups
         zones = saved.zones
         zonesNoticeDue = saved.zonesNoticeDue
-        presets = saved.presets
+        presets = saved.foldedPresets
         presetsListOpen = saved.presetsListOpen
         autoConnect = saved.autoConnect
         speakerNames = saved.speakerNames.castKeysMoved()
@@ -428,10 +433,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         releaseWhenQuiet = saved.releaseWhenQuiet
         releaseMinutes = saved.releaseMinutes
         super.init()
-        // didSet doesn't run in init, so the moved Cast names are saved here, once.
+        // didSet doesn't run in init, so the moved Cast names and the folded presets are saved here, once.
         if speakerNames != saved.speakerNames { store.save(speakerNames: speakerNames) }
-        if freshInstall, saved.masterMemory == nil { store.save(masterMemory: masterMemory) }
-        if metBefore == nil { store.save(ids: metSpeakers.keys, forKey: Keys.metSpeakers) }
+        if presets != saved.presets { store.save(presets: presets) }
+        if saved.masterMemory == nil, freshInstall || stored.masterMemory != nil {
+            store.save(masterMemory: masterMemory)
+        }
+        if masterVolume != stored.master { store.save(master: masterVolume) }
+        if masterVolume != stored.masterLeft { store.save(masterLeft: masterVolume) }
+        if metBefore == nil, let keys = metSpeakers.keys { store.save(ids: keys, forKey: Keys.metSpeakers) }
         _ = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast))
         castModel.savedOn = saved.castOnAtLaunch
     }
@@ -553,6 +563,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             self.checkBriefLosses()   // its start lead counts for 10 s at most (S328)
         }
+        engine.onOutputStarted = { [weak self] in self?.followOwnOutput() }
+        engine.onSourceSilenced = { [weak self] in self?.systemMaster.silences(true) }
         engine.onOutputRunaway = { [weak self] uid, percent in
             self?.outputRanAway(uid, percent: percent)
         }

@@ -311,3 +311,41 @@ fn summed_frames_over_full_scale_are_limited_and_the_rest_pass_bit_identical() {
     summed.set_summed(true);
     assert_eq!(run(&mut plain, 1000.0, 0.9), run(&mut summed, 1000.0, 0.9));
 }
+
+// covers: S492, S490, S26, S29
+#[test]
+fn a_sample_that_is_not_finite_plays_as_silence_and_the_music_around_it_keeps_its_level() {
+    let span = (0.002 * RATE).round() as usize;
+    for path in ["summed, eq off", "made up, eq off", "eq on"] {
+        let played = |bad: f32| {
+            let (mut control, mut processor) = equalizer();
+            match path {
+                "summed, eq off" => processor.set_summed(true),
+                "made up, eq off" => control.set_makeup_gain(4.0),
+                _ => control.set_settings(EqSettings {
+                    enabled: true,
+                    preamp_db: 0.0,
+                    gains_db: [0.0; BAND_COUNT],
+                }),
+            }
+            let mut out = Vec::new();
+            for start in (0..4 * BLOCK).step_by(BLOCK) {
+                let mut block = sine(start, BLOCK, 1000.0, 0.1);
+                if start == 2 * BLOCK {
+                    block[200] = bad;
+                }
+                processor.process(&mut block);
+                out.extend_from_slice(&block);
+            }
+            out
+        };
+        let silent = played(0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let out = played(bad);
+            let at = 2 * (2 * BLOCK + span) + 200;
+            assert_eq!(out[at], 0.0, "{bad} on the path {path}");
+            let moved = out.iter().zip(&silent).position(|(x, y)| x != y);
+            assert_eq!(moved, None, "the music around {bad} on the path {path}");
+        }
+    }
+}

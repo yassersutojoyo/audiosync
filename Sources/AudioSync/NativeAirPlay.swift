@@ -168,22 +168,13 @@ final class NativeAirPlay {
         sendOffsets(moved: hadOffset)
     }
 
-    /// The slider position (0 to 100) of the speaker `id`, live.
-    func setVolume(_ id: String, volume: Double) {
-        volumeEvents.sending(id)
-        queue.async { [weak self] in
-            if let handle = self?.handle { _ = asc_airplay_set_volume(handle, id, volume) }
-            // Behind every report polled before the set, so those reach the main queue first.
-            DispatchQueue.main.async { self?.volumeEvents.reached(id) }
-        }
-    }
-
     /// A row move (S290): the speaker `id` stores own volume `own` and
     /// gets device level `level`, live.
     func setDeviceLevel(_ id: String, own: Double, level: Double) {
         volumeEvents.sending(id)
         queue.async { [weak self] in
             if let handle = self?.handle { _ = asc_airplay_set_device_level(handle, id, own, level) }
+            // Behind every report polled before the set, so those reach the main queue first.
             DispatchQueue.main.async { self?.volumeEvents.reached(id) }
         }
     }
@@ -290,17 +281,29 @@ final class NativeAirPlay {
     }
 
     /// The zone position (0 to 100) of every receiver in a zone, live; the
-    /// rest are in no zone (S249). Main queue.
-    func setZones(_ zones: [String: Double]) {
+    /// rest are in no zone (S249). A receiver in `own` gets that own volume
+    /// in the same step: one level, the final one (S252, S521). Main queue.
+    func setZones(_ zones: [String: Double], own: [String: Double] = [:]) {
         let moved = volumeEvents.sendingZones(zones)
+        own.keys.forEach { volumeEvents.sending($0) }
         queue.async { [weak self] in
             guard let self else { return }
             self.zoneVolumes = zones
             if let handle = self.handle {
-                for id in moved { _ = asc_airplay_set_zone_volume(handle, id, zones[id] ?? SpeakerZone.noZoneVolume) }
+                for id in moved.union(own.keys) {
+                    let zone = zones[id] ?? SpeakerZone.noZoneVolume
+                    if let volume = own[id] {
+                        _ = asc_airplay_set_zone_and_own_volume(handle, id, zone, volume)
+                    } else {
+                        _ = asc_airplay_set_zone_volume(handle, id, zone)
+                    }
+                }
             }
-            // Behind every report polled before the move, as in setVolume.
-            DispatchQueue.main.async { [weak self] in self?.volumeEvents.reachedZones(moved) }
+            // Behind every report polled before the move, so those reach the main queue first.
+            DispatchQueue.main.async { [weak self] in
+                self?.volumeEvents.reachedZones(moved)
+                own.keys.forEach { self?.volumeEvents.reached($0) }
+            }
         }
     }
 

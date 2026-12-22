@@ -622,6 +622,11 @@ enum AudioProcesses {
         return apps
     }
 
+    /// Every process object Core Audio lists now.
+    static func processObjects() -> [AudioObjectID] {
+        listed().map(\.object)
+    }
+
     /// Core Audio's process list with each object's PID. Objects whose PID
     /// can't be read (the process just exited) are left out.
     private static func listed() -> [Listed] {

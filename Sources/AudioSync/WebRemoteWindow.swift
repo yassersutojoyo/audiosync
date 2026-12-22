@@ -312,6 +312,7 @@ struct WebRemoteView: View {
     private func portSection(_ t: UIStrings) -> some View {
         let typed = RemotePort.parse(port.text)
         let failedOnPort: Bool = { if case .failed = settings.status { return true } else { return false } }()
+        let usable = RemotePort.toUse(port.text, current: settings.port, failed: failedOnPort)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Text(t.webRemotePort).accessibilityHidden(true)
@@ -321,11 +322,11 @@ struct WebRemoteView: View {
                     .frame(width: 80)
                     .accessibilityLabel(t.webRemotePort)
                     .layarKey(t.webRemotePort)
-                    .onSubmit { if let typed { settings.actions.usePort(typed) } }
-                Button(t.webRemoteUsePort) { if let typed { settings.actions.usePort(typed) } }
+                    .onSubmit { if let usable { settings.actions.usePort(usable) } }
+                Button(t.webRemoteUsePort) { if let usable { settings.actions.usePort(usable) } }
                     .buttonStyle(HouseButtonStyle())
                     .layarKey(t.webRemoteUsePort)
-                    .disabled(typed == nil || (typed == settings.port && !failedOnPort))
+                    .disabled(usable == nil)
             }
             if typed == nil {
                 Text(t.webRemotePortRange)
