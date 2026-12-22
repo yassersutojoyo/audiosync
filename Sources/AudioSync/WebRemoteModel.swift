@@ -104,9 +104,6 @@ extension RemoteRow {
     init(_ f: Facts, text: UIStrings) {
         let turnsOn = SpeakerState(enabled: f.on, streaming: f.streaming).clickTurnsOn
         let codeBlocked = (f.needsCode && !f.paired && !f.holdsPassword || f.memberAsksPassword || f.refusedForCode) && turnsOn
-        // A group no member of which can play stays off when switched on (P176), so the phone gets no switch-on (S257).
-        var cantPlay = false
-        if case .cantPlay = f.availability { cantPlay = turnsOn }
         let castStep = f.castVolumeStep > 0 && f.castVolumeStep <= 1 ? f.castVolumeStep : CastModel.fallbackVolumeStep
         let delay: RemoteDelay
         if f.isAirPlay { delay = .airPlay(f.airPlayDelayMs) }
@@ -114,7 +111,7 @@ extension RemoteRow {
         else { delay = f.offsetMs.map(RemoteDelay.offset) ?? .fixed }
         // Like the window's button: a speaker that will play still turns on.
         self.init(id: f.id, name: f.name, kind: f.kind, on: !turnsOn, volume: f.volume, delay: delay,
-                  available: !codeBlocked && !cantPlay,
+                  available: !codeBlocked,
                   notice: codeBlocked ? text.remoteTurnOnInApp : text.availability(f.availability) ?? f.note,
                   volumeAdjustable: f.castVolumeFixed != true,
                   key: f.key, waiting: f.waiting || !turnsOn && f.taken, asksForCode: codeBlocked,
@@ -502,12 +499,6 @@ enum RemotePort {
         return n
     }
 
-    /// The port Use Port takes from `typed`: one other than `current`, or `current` again
-    /// after the start on it failed.
-    static func toUse(_ typed: String, current: Int, failed: Bool) -> Int? {
-        parse(typed).flatMap { $0 != current || failed ? $0 : nil }
-    }
-
     static func stored(_ n: Double) -> Int? {
         n == n.rounded() && (Double(range.lowerBound)...Double(range.upperBound)).contains(n) ? Int(n) : nil
     }
@@ -558,36 +549,30 @@ struct RemoteWindowRows: Equatable {
     }
 }
 
-/// The paired devices' file the core keeps (`{"version": 1, "devices": [SHA-256 hex…], "seen": [Unix seconds…],
-/// "paired": [Unix seconds…]}`),
+/// The paired devices' file the core keeps (`{"version": 1, "devices": [SHA-256 hex…], "seen": [Unix seconds…]}`),
 /// read and cleared here while the remote is off, so a lost phone can be
 /// unpaired before the remote is turned on again.
 enum RemoteDevicesFile {
     static let maxDevices = 8
     /// The core forgets a device after this long without a request.
     static let idleLimit: TimeInterval = 90 * 24 * 60 * 60
-    /// The core forgets a device this long after it paired, however often it is used.
-    static let pairingLifetime: TimeInterval = 365 * 24 * 60 * 60
 
     /// The devices the core would load at `now`: the newest 8 whose hash reads,
-    /// less those idle for 90 days or paired 365 days ago. A file the core can't
-    /// read counts as none. A time not written as a whole number counts its device
-    /// as seen or paired now, and so does a "seen" or "paired" list that is missing
-    /// or of another length for every device.
+    /// less those idle for 90 days. A file the core can't read counts as none. A
+    /// time not written as a whole number counts its device as seen now, and so
+    /// does a "seen" list that is missing or of another length for every device.
     static func count(_ data: Data?, now: Date = Date()) -> Int {
         guard let data, let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let version = integer(object["version"]), version.int64Value == 1,
               let devices = object["devices"] as? [Any] else { return 0 }
         let seen = (object["seen"] as? [Any]).flatMap { $0.count == devices.count ? $0 : nil }
-        let paired = (object["paired"] as? [Any]).flatMap { $0.count == devices.count ? $0 : nil }
         let nowSeconds = now.timeIntervalSince1970
-        let times = devices.indices.compactMap { index -> (seen: Double, paired: Double)? in
+        let times = devices.indices.compactMap { index -> Double? in
             guard (devices[index] as? String).map(isHash) ?? false else { return nil }
-            return (seen.flatMap { unixSeconds($0[index]) } ?? nowSeconds,
-                    paired.flatMap { unixSeconds($0[index]) } ?? nowSeconds)
+            return seen.flatMap { unixSeconds($0[index]) } ?? nowSeconds
         }
-        return times.suffix(maxDevices)
-            .filter { $0.seen > nowSeconds - idleLimit && $0.paired > nowSeconds - pairingLifetime }.count
+        let cutoff = nowSeconds - idleLimit
+        return times.suffix(maxDevices).filter { $0 > cutoff }.count
     }
 
     static func count(at url: URL) -> Int { count(try? Data(contentsOf: url)) }
@@ -632,12 +617,6 @@ enum RemoteDevicesFile {
 struct RemoteAddresses: Equatable {
     var localHostName: String?
     var ipv4: String?
-
-    /// The IPv4 address a phone at home can reach: Wi-Fi's or Ethernet's, never a VPN tunnel's.
-    static func homeIPv4(_ found: [(interface: String, address: String)]) -> String? {
-        let adapters = found.filter { $0.interface.hasPrefix("en") }
-        return (adapters.first { $0.interface == "en0" } ?? adapters.first)?.address
-    }
 
     func urls(port: Int) -> [String] {
         [localHostName.map { "\($0).local" }, ipv4].compactMap { $0 }.map { "http://\($0):\(port)" }

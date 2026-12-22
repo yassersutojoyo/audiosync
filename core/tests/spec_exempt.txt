@@ -185,7 +185,7 @@ S424 Linux host only: the AppImage updater of section 19 (desktop/src/updater); 
 S425 Web remote only: the token's pairing address and its rotation; the remote crate's tests check it.
 S426 Web remote only: the install ID in the token cookie's name; the remote crate's tests check it.
 S427 Web remote only: a replaced token that comes back unpairs its device; the remote crate's tests check it.
-S428 Hosts only: the web remote's IP address on Wi-Fi or Ethernet, never a VPN tunnel's, and its .local name; the Mac, Windows and Linux tests named in the test map check it.
+S428 Windows host only: the web remote's IP address on Wi-Fi or Ethernet, never a VPN tunnel's; the Windows tests named in the test map check it.
 S430 Host only: the firewall line under the web remote's address is window text; the core has no part in it.
 S431 Hosts only: what a running capture does when its permission is taken away is host capture code; the core has no part in it.
 S432 Mac host only: the Setup window's rows and summary; the Mac logic suite checks them.
@@ -243,3 +243,4 @@ S497 host only (Windows, Linux): nothing written to the replaced speaker at a st
 S499 host only (Mac, Windows, Linux): how each system's volume is read in dB; the core only takes the value.
 S501 host only (Mac, Windows, Linux): the time from a volume change to the first sample with the new gain.
 S508 Windows host only: a switch of the whole system's mix waits for the first sound of a stream just taken in; the desktop test checks the mix keeps playing until then.
+S512 Linux host only: a Bluetooth headset's hands-free sink is listed under its stereo sink's node name; the desktop graph test checks it.

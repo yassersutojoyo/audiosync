@@ -217,6 +217,9 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// The node name `default.audio.source` holds.
     pub default_source: Option<String>,
+    /// The node name of each Bluetooth device's stereo sink seen in this
+    /// run, by `device.id`: its hands-free sink stands in for it (S512).
+    pub stereo_sinks: BTreeMap<String, String>,
 }
 
 fn number(props: &BTreeMap<String, String>, key: &str) -> Option<u32> {
@@ -300,12 +303,36 @@ impl Graph {
             .map(|(&id, node)| (id, node))
     }
 
-    /// The node named `name`, of any class.
+    /// The node named `name`, of any class, else the hands-free sink
+    /// standing in for the stereo sink of that name (S512).
     pub fn named(&self, name: &str) -> Option<(u32, &Node)> {
         self.nodes
             .iter()
             .find(|(_, node)| node.name() == name)
             .map(|(&id, node)| (id, node))
+            .or_else(|| {
+                self.sinks()
+                    .find(|(_, node)| self.stand_in_for(node) == Some(name))
+            })
+    }
+
+    /// Output `name`'s own volume.
+    pub fn volume(&self, name: &str) -> Result<EndpointVolume, BackendError> {
+        let (_, node) = self.named(name).ok_or(BackendError::DeviceGone)?;
+        node.volume.ok_or(BackendError::NotResponding)
+    }
+
+    /// The stereo sink's node name that hands-free sink `node` is listed
+    /// under while no stereo sink of that name is present (S512).
+    fn stand_in_for(&self, node: &Node) -> Option<&str> {
+        if !node.hands_free() {
+            return None;
+        }
+        let name = self.stereo_sinks.get(node.prop("device.id")?)?;
+        let present = self
+            .sinks()
+            .any(|(_, sink)| sink.name() == name && !sink.hands_free());
+        (!present).then_some(name.as_str())
     }
 
     /// The input node named `name`, to capture as the source.
@@ -349,21 +376,28 @@ impl Graph {
     pub fn listing(&self) -> Listing {
         let mut listing = Listing::default();
         for (_, node) in self.sinks() {
-            let id = node.name().to_owned();
+            let mut id = node.name().to_owned();
             if id.is_empty() || id == OWN_SINK {
                 continue;
             }
             let name = Some(node.display_name().to_owned()).filter(|name| !name.is_empty());
             if node.hands_free() {
-                listing.notes.push(ListingNote::HandsFree { id, name });
-                continue;
+                let Some(stereo) = self.stand_in_for(node) else {
+                    listing.notes.push(ListingNote::HandsFree { id, name });
+                    continue;
+                };
+                id = stereo.to_owned();
             }
             if node.raop() {
                 listing.notes.push(ListingNote::NetworkSpeaker { id, name });
                 continue;
             }
             listing.endpoints.push(Endpoint {
-                is_default: self.default_sink.as_deref() == Some(id.as_str()),
+                // A stand-in is the default under its own name too (S512).
+                is_default: self
+                    .default_sink
+                    .as_deref()
+                    .is_some_and(|default| default == id || default == node.name()),
                 name_read: name.is_some(),
                 name: name.unwrap_or_else(|| id.clone()),
                 kind: sink_kind(node),
@@ -586,12 +620,25 @@ impl Graph {
         self.wanted_links(capture, takes)
     }
 
-    /// Takes info `props` for node `id`: all its properties.
-    pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) {
-        if let Some(node) = self.nodes.get_mut(&id) {
-            node.props = props;
-            node.described = true;
+    /// Takes info `props` for node `id`: all its properties. Whether they
+    /// changed.
+    pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) -> bool {
+        let Some(node) = self.nodes.get_mut(&id) else {
+            return false;
+        };
+        let changed = node.props != props;
+        node.props = props;
+        node.described = true;
+        // Here and not in `add`: the registry's copy has no `device.api`.
+        if node.class() == SINK_CLASS
+            && node.bluetooth()
+            && !node.hands_free()
+            && let Some(device) = node.prop("device.id")
+        {
+            self.stereo_sinks
+                .insert(device.to_owned(), node.name().to_owned());
         }
+        changed
     }
 
     /// Takes the links of the streams owned by `pids` out of a capture's
@@ -731,6 +778,7 @@ pub fn endpoint_volume(muted: bool, channel_volumes: &[f32]) -> EndpointVolume {
     EndpointVolume {
         muted,
         level: loudest(channel_volumes).cbrt().min(1.0),
+        hands_free: false,
     }
 }
 
@@ -914,6 +962,79 @@ mod tests {
             listing.notes[1],
             ListingNote::NetworkSpeaker { .. }
         ));
+    }
+
+    // covers: S512
+    #[test]
+    fn a_headsets_hands_free_profile_keeps_its_output_and_gives_it_back() {
+        const STEREO: &str = "bluez_output.00_11_22_33_44_55.1";
+        // The registry announces a node without its factory and API, which
+        // come in its info a moment later.
+        let headset = |graph: &mut Graph, id: u32, name: &str, factory: &str| {
+            let serial = (id + 100).to_string();
+            sink(
+                graph,
+                id,
+                &[
+                    ("node.name", name),
+                    ("node.description", "Headset"),
+                    ("device.id", "40"),
+                    ("object.serial", serial.as_str()),
+                ],
+            );
+            info(
+                graph,
+                id,
+                &[("factory.name", factory), ("device.api", "bluez5")],
+            );
+        };
+        let ids = |graph: &Graph| -> Vec<String> {
+            let listing = graph.listing();
+            assert!(listing.notes.is_empty(), "{:?}", listing.notes);
+            listing
+                .endpoints
+                .into_iter()
+                .map(|output| output.id)
+                .collect()
+        };
+        let processes = ProcessTable::new([process(60, 1, "call")]);
+        let mut graph = Graph::default();
+        sink(&mut graph, 1, &[("node.name", "alsa_output.speakers")]);
+        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+
+        // A call starts: the stereo sink goes and the hands-free one comes.
+        graph.remove(2);
+        headset(
+            &mut graph,
+            3,
+            "bluez_output.00_11_22_33_44_55.0",
+            "api.bluez5.sco.sink",
+        );
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+        assert_eq!(graph.listing().endpoints[1].kind, OutputKind::Bluetooth);
+        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(3));
+        // The default sink is the hands-free one, by its own node name.
+        graph.default_sink = Some("bluez_output.00_11_22_33_44_55.0".to_owned());
+        assert!(graph.listing().endpoints[1].is_default);
+        graph.nodes.get_mut(&3).unwrap().volume = Some(endpoint_volume(false, &[1.0]));
+        assert!(graph.volume(STEREO).unwrap().hands_free);
+        // The call plays in the headset, under the headset's row.
+        graph.add(170, Kind::Client, props(&[("pipewire.sec.pid", "60")]));
+        played_into(&mut graph, 16, 3, &[("client.id", "170")]);
+        graph.nodes.get_mut(&16).unwrap().running = true;
+        let audio = graph.endpoint_audio(&processes);
+        assert_eq!(audio[1].id, STEREO);
+        assert_eq!(audio[1].active_pids, [60]);
+
+        // The call ends: the stereo sink is the output again.
+        graph.remove(16);
+        graph.remove(3);
+        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(2));
+        graph.nodes.get_mut(&2).unwrap().volume = Some(endpoint_volume(false, &[1.0]));
+        assert!(!graph.volume(STEREO).unwrap().hands_free);
     }
 
     #[test]

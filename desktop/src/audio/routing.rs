@@ -66,6 +66,9 @@ pub struct EndpointVolume {
     pub muted: bool,
     /// The master volume, 0 to 1 (`GetMasterVolumeLevelScalar`).
     pub level: f32,
+    /// Whether it is a Bluetooth headset's in call mode, whose level is
+    /// not the stereo sink's (Linux, S512).
+    pub hands_free: bool,
 }
 
 /// One active render endpoint, as the double-audio check reads it.
@@ -269,6 +272,7 @@ mod tests {
             volume: Some(EndpointVolume {
                 muted: false,
                 level: 0.5,
+                hands_free: false,
             }),
             active_pids: active_pids.to_vec(),
             silent_pids: Vec::new(),
@@ -382,11 +386,13 @@ mod tests {
         muted.volume = Some(EndpointVolume {
             muted: true,
             level: 1.0,
+            hands_free: false,
         });
         let mut silent = endpoint("headphones", &[PLAYER]);
         silent.volume = Some(EndpointVolume {
             muted: false,
             level: 0.0,
+            hands_free: false,
         });
         let endpoints = [muted, silent, endpoint("tv", &[OWN])];
         let answer = check(&player(), &endpoints, &ids(&["tv"]), &[]);
@@ -556,6 +562,7 @@ mod tests {
         tv_muted[0].volume = Some(EndpointVolume {
             muted: true,
             level: 1.0,
+            hands_free: false,
         });
         let answer = check(&whole_system(), &tv_muted, &ids(&["speakers", "tv"]), &[]);
         assert_eq!(heard(&answer), [("headphones", DirectReason::Session)]);

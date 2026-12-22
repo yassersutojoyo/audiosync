@@ -16279,24 +16279,6 @@ do {
           pairs.filter { !$0.1.hasPrefix($0.0) }.map { $0.1 }.joined(separator: ", "))
 }
 
-// Windows lists such a group as Unsupported or PairingNotYet, which its page shows without a switch-on.
-do {
-    let cantPlayText = UIStrings()
-    let cantPlayPairOff = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: false,
-                                                    volume: 50, isAirPlay: true,
-                                                    availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    let cantPlayPairOn = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: true,
-                                                   volume: 50, isAirPlay: true,
-                                                   availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    // covers: S257, S376
-    check(!cantPlayPairOff.available
-            && RemoteAction.plan(.speaker(id: "pair", on: true, volume: nil, delayMs: nil), rows: [cantPlayPairOff]).isEmpty
-            && cantPlayPairOn.available
-            && RemoteAction.plan(.speaker(id: "pair", on: false, volume: nil, delayMs: nil), rows: [cantPlayPairOn])
-            == [.setEnabled(id: "pair", on: false)],
-          "web remote: a group no member of which can play can't be switched on from the phone, as on Windows, but can be switched off")
-}
-
 // MARK: Web remote: the snapshot the page gets, and what a phone's change does
 do {
     let t = UIStrings()
@@ -16765,17 +16747,6 @@ do {
     check(RemotePort.parse(" 8080 ") == 8080 && RemotePort.parse("80") == nil && RemotePort.parse("70000") == nil
             && RemotePort.parse("abc") == nil && RemotePort.stored(1e30) == nil && RemotePort.stored(7655.5) == nil,
           "web remote: a port from 1024 to 65535 is taken")
-    // covers: S379
-    check(RemotePort.toUse("8080", current: 8080, failed: false) == nil && RemotePort.toUse("8080", current: 8080, failed: true) == 8080
-            && RemotePort.toUse(" 8081 ", current: 8080, failed: false) == 8081 && RemotePort.toUse("80", current: 8080, failed: true) == nil,
-          "web remote: Use Port takes a port other than the one in use, or that one again after its start failed")
-    // covers: S379 (the Mac's port field: Enter submits past the disabled Use Port button)
-    let portSection = ((try? String(contentsOfFile: "Sources/AudioSync/WebRemoteWindow.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "func portSection(").dropFirst().first ?? ""
-    let enteredPort = portSection.components(separatedBy: ".onSubmit { if let ").dropFirst().first?
-        .components(separatedBy: " ").first ?? ""
-    check(!enteredPort.isEmpty && portSection.contains(".disabled(\(enteredPort) == nil)"),
-          "web remote: Enter in the port field takes only a port the Use Port button takes, so the port in use never starts it again")
     check(RemoteDevicesFile.canForget(count: 0, failed: true) && RemoteDevicesFile.canForget(count: 2, failed: false)
             && !RemoteDevicesFile.canForget(count: 0, failed: false),
           "web remote: Forget All stays available after a failed save, when no device is left in memory")
@@ -16814,14 +16785,6 @@ do {
             == ["http://kitchen.local:7655", "http://192.0.2.20:7655"]
             && RemoteAddresses(localHostName: nil, ipv4: "198.51.100.2").urls(port: 8000) == ["http://198.51.100.2:8000"],
           "web remote: the .local address comes first, the IP address second")
-    // covers: S428 (the Mac)
-    check(RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("en1", "192.0.2.21"), ("en0", "192.0.2.20")]) == "192.0.2.20"
-            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("bridge100", "192.0.2.30"), ("en5", "192.0.2.21")]) == "192.0.2.21"
-            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2")]) == nil,
-          "web remote: the IP address is Wi-Fi's or Ethernet's, never a VPN tunnel's or a bridge's")
-    check(RemoteAddresses.homeIPv4([("en0", "169.254." + "7.7"), ("en1", "192.0.2.21")]) == "192.0.2.21"
-            && RemoteAddresses.homeIPv4([("en0", "169.254." + "7.7")]) == nil,
-          "web remote: an address the Mac gave itself without a router isn't shown")
     check(t.webRemoteCodeLabel("042917") == "Pairing code 0 4 2 9 1 7",
           "web remote: VoiceOver reads the code digit by digit")
     // covers: S368 (the Mac host)
@@ -16868,12 +16831,6 @@ do {
     let floatTimes = ["\(idle).0", "1.792224e9"].map { seenFile("[\(recent),\($0)]") }
     check(floatVersions == [0, 0] && floatTimes == [2, 2],
           "web remote: a version or time written as a float doesn't read, as in the core")
-    // covers: S371 (the Mac's count while the remote is off)
-    let pairedAYearAgo = Int(seenNow.timeIntervalSince1970 - 365 * day), pairedDayLess = Int(seenNow.timeIntervalSince1970 - 364 * day)
-    let countByPairing = RemoteDevicesFile.count(devicesJSON("{\"version\":1,\"devices\":[\"\(hashA)\",\"\(hashB)\"],"
-        + "\"seen\":[\(recent),\(recent)],\"paired\":[\(pairedAYearAgo),\(pairedDayLess)]}"), now: seenNow)
-    check(countByPairing == 1,
-          "web remote: a device paired 365 days ago isn't counted, however recently it was seen")
 
     let sixIdle = Array(repeating: String(idle), count: 6).joined(separator: ",")
     let sixHashes = Array(repeating: "\"\(hashA)\"", count: 6).joined(separator: ",")

@@ -627,6 +627,72 @@ mod tests {
         );
     }
 
+    /// Started in a call, stopped after it: the call's level never reaches
+    /// the headset's stereo sink.
+    // covers: S512
+    #[test]
+    fn a_headset_started_in_a_call_keeps_its_stereo_level_after_it() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.enter_call_mode(HEADPHONES, 1.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.leave_call_mode(HEADPHONES, 0.18);
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        let remembered = backend.local_volumes().remembered;
+        assert_eq!(remembered.get(HEADPHONES), Some(&f64::from(0.18_f32)));
+    }
+
+    /// Started before a call, stopped in it: the level the stereo sink was
+    /// found at waits for that sink, and the call's isn't remembered.
+    // covers: S512
+    #[test]
+    fn a_headset_stopped_in_a_call_gets_its_found_level_back_after_it() {
+        let mut backend = backend();
+        let record = backend.volume_record();
+        backend.set_output_level(HEADPHONES, 0.18);
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_output_level(HEADPHONES, 0.6);
+        backend.poll();
+        backend.enter_call_mode(HEADPHONES, 0.4);
+        backend.poll();
+        backend.stop();
+        backend.poll();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        backend.leave_call_mode(HEADPHONES, 0.6);
+        backend.poll();
+        let back = VolumeWrite::Level {
+            id: HEADPHONES.to_owned(),
+            level: 0.18,
+        };
+        assert_eq!(record.writes(), [back]);
+        let remembered = backend.local_volumes().remembered;
+        assert_eq!(remembered.get(HEADPHONES), Some(&f64::from(0.6_f32)));
+    }
+
+    /// The found level a crash left isn't written to a headset in a call.
+    // covers: S512
+    #[test]
+    fn a_found_level_a_crash_left_is_not_written_in_a_call() {
+        let mut backend = MockBackend::empty();
+        backend.connect_output(HEADPHONES, "Headphones");
+        backend.enter_call_mode(HEADPHONES, 1.0);
+        backend.set_local_volumes(LocalVolumes {
+            remembered: [(HEADPHONES.to_owned(), 1.0)].into(),
+            found: [(HEADPHONES.to_owned(), 0.18)].into(),
+            left: Default::default(),
+        });
+        let record = backend.volume_record();
+        backend.list_outputs().unwrap();
+        backend.poll();
+        assert!(record.writes().is_empty(), "{:?}", record.writes());
+        assert_eq!(backend.local_volumes().found.get(HEADPHONES), Some(&0.18));
+    }
+
     // covers: S475
     #[test]
     fn a_test_copy_writes_no_remembered_level() {

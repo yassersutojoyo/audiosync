@@ -304,9 +304,7 @@ impl Registry {
     }
 
     pub fn volume(&self, id: &str) -> Result<EndpointVolume, BackendError> {
-        let graph = self.graph()?;
-        let (_, node) = graph.named(id).ok_or(BackendError::DeviceGone)?;
-        node.volume.ok_or(BackendError::NotResponding)
+        self.graph()?.volume(id)
     }
 
     pub fn loudest(&self, id: &str) -> Result<f32, BackendError> {
@@ -910,12 +908,9 @@ fn bind_node(
                     if output
                         && info.change_mask().contains(NodeChangeMask::PROPS)
                         && let Some(props) = info.props()
+                        && graph.described(id, owned(props))
                     {
-                        let props = owned(props);
-                        if node.props != props {
-                            node.props = props;
-                            shared.note_outputs();
-                        }
+                        shared.note_outputs();
                     }
                 }
             }
@@ -956,6 +951,7 @@ fn bind_node(
                             _ => EndpointVolume {
                                 muted,
                                 level: previous.map_or(1.0, |volume| volume.level),
+                                hands_free: false,
                             },
                         };
                         node.volume = Some(volume);
