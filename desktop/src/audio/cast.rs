@@ -2059,6 +2059,7 @@ impl CastSpeakers {
                 self.held = None;
                 self.unanswered.clear();
                 self.feed.hand(None);
+                let listed = self.list.get(key).is_some();
                 self.list.set_in_session(key, false);
                 self.log
                     .log(|| format!("Cast: {} ended: {}", self.name(device), describe_end(&end)));
@@ -2066,6 +2067,12 @@ impl CastSpeakers {
                     end,
                     SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet))
                 ) {
+                    if listed && self.list.get(key).is_none() {
+                        self.off_when_gone(device);
+                    }
+                    if self.enabled.is_none() {
+                        return;
+                    }
                     self.let_go = true;
                     self.waiting = true;
                     self.pending.push(BackendEvent::CastChanged);
@@ -2239,18 +2246,18 @@ fn offset_ms(memory: &DeviceMemory, id: &DeviceId) -> f64 {
         .map_or(0.0, |offset| offset.as_millis() as f64)
 }
 
-/// One `CastChanged` is enough per poll.
-fn dedup_changed(events: Vec<BackendEvent>) -> Vec<BackendEvent> {
-    let mut seen_changed = false;
+/// One `CastChanged` is enough per poll: the last, as the host forgets a gone
+/// speaker's name with it and a notice before it still needs the name (S286).
+fn dedup_changed(mut events: Vec<BackendEvent>) -> Vec<BackendEvent> {
+    let changed = |event: &BackendEvent| *event == BackendEvent::CastChanged;
+    if let Some(last) = events.iter().rposition(changed) {
+        let mut index = 0;
+        events.retain(|event| {
+            index += 1;
+            index > last || !changed(event)
+        });
+    }
     events
-        .into_iter()
-        .filter(|event| {
-            if *event != BackendEvent::CastChanged {
-                return true;
-            }
-            !std::mem::replace(&mut seen_changed, true)
-        })
-        .collect()
 }
 
 /// What the user is told about a session that ended on its own; `None` for
@@ -3055,6 +3062,65 @@ pub mod tests {
         );
         assert!(!cast.is_on());
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+    }
+
+    // covers: C2, C17, S339
+    #[test]
+    fn a_group_whose_row_went_offline_goes_off_when_its_session_ends_while_quiet() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(ATTIC, true).unwrap();
+        cast.set_quiet(true);
+        fake.withdraw(ATTIC, "Attic");
+        cast.poll();
+        assert!(cast.speakers().iter().any(|speaker| speaker.id == ATTIC));
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(ATTIC),
+            end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+        });
+        let events = cast.poll();
+        assert!(
+            events.contains(&BackendEvent::CastFailed {
+                id: ATTIC.to_owned(),
+                problem: CastProblem::NotResponding,
+            }),
+            "{events:?}"
+        );
+        assert!(!cast.is_on());
+        assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+    }
+
+    // covers: C141, S339
+    #[test]
+    fn a_found_speaker_added_by_address_waits_for_sound_when_its_session_ends_while_quiet() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.add_address(address("192.0.2.30"));
+        fake.announce_at(
+            KITCHEN,
+            "Kitchen",
+            DEVICE_PORT,
+            Ipv4Addr::new(192, 0, 2, 30),
+        );
+        cast.poll();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        fake.withdraw(KITCHEN, "Kitchen");
+        cast.poll();
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(KITCHEN),
+            end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+        });
+        let events = cast.poll();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
+            "{events:?}"
+        );
+        assert_eq!(cast.take_waiting().as_deref(), Some(KITCHEN));
     }
 
     fn members(device: &str, members: Vec<GroupMember>) -> HostEvent {

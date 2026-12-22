@@ -3294,6 +3294,41 @@ mod tests {
         destroy(handle);
     }
 
+    // CAST_SPEC: C95
+    #[test]
+    fn a_member_first_listed_after_the_member_list_came_reaches_the_host() {
+        let handle = create();
+        let group = "fedcba9876543210fedcba9876543210";
+        let downstairs = record(group, "Downstairs", 32_000, Ipv4Addr::new(192, 0, 2, 6));
+        browse(handle, vec![BrowseEvent::Resolved(downstairs)], false);
+        devices(handle);
+        let (attempt, _) = start(handle, group);
+        assert!(attempt > 0);
+        let reported = inside(handle).take_in(HostEvent::Session {
+            attempt: AttemptId(attempt - 1),
+            device: DeviceId::parse(group).unwrap(),
+            event: SessionEvent::Members(vec![GroupMember {
+                device_id: KITCHEN.to_owned(),
+                id: DeviceId::parse(KITCHEN),
+                name: Some("Kitchen speaker".to_owned()),
+            }]),
+        });
+        inside(handle).events.push_back(reported);
+        let of_members = |event: &Pending| event.kind == CAST_EVENT_MEMBERS;
+        assert!(waiting(handle).iter().any(of_members));
+        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
+        devices(handle);
+        let events = waiting(handle);
+        assert!(
+            events.iter().any(of_members),
+            "the host reads the members only at a members event: {events:?}"
+        );
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
+        destroy(handle);
+    }
+
     // CAST_SPEC: C111
     #[test]
     fn a_single_devices_session_follows_its_latest_address() {

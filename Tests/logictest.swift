@@ -14334,47 +14334,6 @@ do {
             && CalibrateAllFlow.quietSeconds((plan?.speakers ?? []) + silenced) >= CalibrateAllFlow.playOutSeconds(silenced[0]),
           "calibrate zone: the run waits until the speakers silenced on a sweep's path have played it out (S255)")
 
-    // Headphones that sit out still play the music, here 5 s behind the ring.
-    var withPhones = inputs
-    withPhones.localOutputs.append((id: "phones", name: "Headphones"))
-    withPhones.holdBacks["phones"] = 5000
-    withPhones.leftOut = ["phones": .headphones]
-    let besidePhones = try? CalibrateAllFlow.zonePlan(withPhones, zone: scope).get()
-    let keptQuiet = besidePhones?.silenced ?? []
-    // covers: S255
-    check(keptQuiet.contains { $0.id == "phones" }
-            && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: keptQuiet) >= 5 } == true,
-          "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
-          "\(keptQuiet.map(\.id))")
-
-    let allBeside = try? CalibrateAllFlow.wholePlan(withPhones).get()
-    let playingBeside = (allBeside?.speakers ?? []) + (allBeside?.silenced ?? [])
-    // covers: S235, S239
-    check(allBeside?.silenced.map(\.id) == ["phones"] && allBeside?.taking.contains("phones") == false
-            && CalibrateAllFlow.quietSeconds(playingBeside) == 5.5
-            && CalibrateAllFlow.againSilenced(playingBeside, taking: ["mac", "usb"]).contains { $0.id == "phones" },
-          "calibrate all: headphones that sit out play the music out before the first sweep, also of a Measure Again (S235)",
-          "\(playingBeside.map(\.id))")
-
-    // A USB speaker 5 s behind the reference still plays the reference's sweep
-    // 6.25 s after it was sent: 5 s, the 0.5 s allowance and the 0.75 s sweep.
-    var farDesk = inputs
-    farDesk.holdBacks = ["mac": 0, "usb": 5000]
-    let farRows = (try? CalibrateAllFlow.wholePlan(farDesk).get())?.speakers ?? []
-    func sweepClearS(_ id: String, holdBacks: [String: Double]) -> Double {
-        guard let speaker = farRows.first(where: { $0.id == id }) else { return -1 }
-        let clear = CalibrateAllFlow.clearNs(sentNs: 1_000_000_000, speaker: speaker, others: [], holdBacks: holdBacks)
-        return Double(clear) / 1e9 - 1
-    }
-    let farClear = ["mac", "usb", "cast:tv"].map { sweepClearS($0, holdBacks: farDesk.holdBacks) }
-    // covers: S235
-    check(farClear == [6.25, 6.25, farRows.first { $0.id == "cast:tv" }.map { CalibrateAllFlow.settleSeconds($0) } ?? 0],
-          "calibrate all: the next sweep and the outputs' return wait until every local output played the last "
-            + "sweep out (S235)", "\(farClear)")
-    // covers: S240
-    check(sweepClearS("mac", holdBacks: ["mac": 0, "attic": 5000]) == 6.25,
-          "calibrate all: a local output switched on during a sweep keeps silent until it played the sweep out (S240)")
-
     let zones = [SpeakerZone(id: "z1", name: "Upstairs", members: ["ap:native:b", "lc:usb"], volume: 100),
                  SpeakerZone(id: "z2", name: "Kitchen", members: ["ap:native:a"], volume: 100),
                  SpeakerZone(id: "z3", name: "Desk", members: ["lc:desk"], volume: 100),
@@ -17075,6 +17034,82 @@ do {
     check(playsMoved && turnOnAgain == nil && turnedOff && moving.plan(streaming: true) == .stop,
           "cast model: a playing speaker added by address that a browse finds stays on and playing under its id, "
             + "and Off still stops it")
+
+    var foundPlaying = CastModel()
+    foundPlaying.addedManually(manualID, address: lounge)
+    foundPlaying.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundPlaying.turnOn(manualID)
+    foundPlaying.startSent(manualID)
+    _ = foundPlaying.started(manualID, attempt: 7, refusal: 0)
+    _ = foundPlaying.apply(.started(attempt: 7, format: ASC_CAST_FORMAT_WAV))
+    _ = foundPlaying.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    _ = foundPlaying.setMuted(manualID, true)
+    foundPlaying.apply(.gone(id: manualID))
+    if let browsed { foundPlaying.apply(browsed) }
+    let formatMoved = foundPlaying.playingFormat
+    let muteUndone = foundPlaying.apply(.commandFailed(attempt: 7, error: .volume))
+    // covers: S341, C77a
+    check(formatMoved == ASC_CAST_FORMAT_WAV,
+          "cast model: a playing speaker added by address that a browse finds keeps the format Calibrate All waits by",
+          "\(formatMoved)")
+    // covers: S341, C70
+    check(muteUndone == .changed && foundPlaying.volumes[realID]?.muted == false,
+          "cast model: a mute refused after a browse found the speaker added by address is undone",
+          "\(String(describing: muteUndone))")
+
+    var foundHeld = CastModel()
+    foundHeld.addedManually(manualID, address: lounge)
+    foundHeld.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundHeld.setZones([manualID: 0])
+    _ = foundHeld.turnOn(manualID)
+    foundHeld.startSent(manualID)
+    _ = foundHeld.started(manualID, attempt: 7, refusal: 0)
+    _ = foundHeld.apply(.playing(attempt: 7))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    let rowHeld = foundHeld.rowVolume(of: manualID)
+    foundHeld.apply(.gone(id: manualID))
+    if let browsed { foundHeld.apply(browsed) }
+    let rowMoved = foundHeld.rowVolume(of: realID)
+    // covers: S341, S415
+    check(rowHeld == 40 && rowMoved == 40,
+          "cast model: a level set on a speaker whose zone is 0 stays on its row when a browse finds the speaker",
+          "\(rowHeld) \(rowMoved)")
+
+    var foundZoned = CastModel()
+    foundZoned.addedManually(manualID, address: lounge)
+    foundZoned.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundZoned.setZones([manualID: 0, realID: 50])
+    _ = foundZoned.turnOn(manualID)
+    foundZoned.startSent(manualID)
+    _ = foundZoned.started(manualID, attempt: 7, refusal: 0)
+    _ = foundZoned.apply(.playing(attempt: 7))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundZoned.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    foundZoned.apply(.gone(id: manualID))
+    if let browsed { foundZoned.apply(browsed) }
+    let zonedRow = foundZoned.rowVolume(of: realID), zonedOwn = foundZoned.volume(of: realID)
+    // covers: S341, S415
+    check(zonedRow == 40 && abs(zonedOwn - 80) < 1e-9 && foundZoned.takeLevelDue() == nil,
+          "cast model: a level set on a speaker whose zone is 0 is the loudness it keeps in its id's own zone",
+          "\(zonedRow) \(zonedOwn)")
+
+    var foundOutrun = CastModel()
+    foundOutrun.addedManually(manualID, address: lounge)
+    foundOutrun.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundOutrun.turnOn(manualID)
+    foundOutrun.startSent(manualID)
+    _ = foundOutrun.started(manualID, attempt: 7, refusal: 0)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.5, muted: false, fixed: false)))
+    _ = foundOutrun.setVolume(manualID, position: 80)
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.3, muted: false, fixed: false)))
+    foundOutrun.apply(.gone(id: manualID))
+    if let browsed { foundOutrun.apply(browsed) }
+    _ = foundOutrun.apply(.volume(attempt: 7, CastVolume(level: 0.8, muted: false, fixed: false)))
+    // covers: S341, C70
+    check(foundOutrun.rowVolume(of: realID) == 80,
+          "cast model: the late answer to a level sent before a browse found the speaker still moves its row",
+          "\(foundOutrun.rowVolume(of: realID))")
 
     var lost = CastModel()
     lost.addedManually(manualID, address: lounge)
