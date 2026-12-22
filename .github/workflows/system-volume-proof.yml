@@ -8,13 +8,15 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml -f package_run=<Stranger run id> -f new_rules=true
 #
-# With hole_count, row 12n on four Windows runners counts the calls where the
-# music breaks off, with AudioSync and without it, on that ref's build (v0.9.4:
-# the released installer, whose Skia archive the cache no longer holds).
-# A fifth runner measures AudioSync's CPU and memory with three players (row 12c).
-# Leave new_rules off: the count job is the verdict.
+# With hole_count, row 12k on 16 Windows runners measures 96 calls of each kind
+# with AudioSync and 96 without it, on that ref's build (v0.9.4: the released
+# installer, whose Skia archive the cache no longer holds): what of a call the
+# AirPlay receiver plays, and all the music each speaker loses. One more runner
+# starts apps as the capture thread stands still (row 12j). Row 12k needs
+# real_apps. Leave new_rules off: the count job is the verdict (call_count.py).
+# With rows too, one runner measures those instead; 12k1,12j1 is one round of each.
 #
-#   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
 #
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
@@ -39,7 +41,7 @@ on:
         description: Rows to run, on one machine; all of them when empty
         default: ''
       hole_count:
-        description: Ref whose build row 12n counts holes on (main, v0.9.4); empty for the rows above
+        description: Ref whose build the calls are counted on (main, v0.9.4); empty for the rows above
         default: ''
       real_apps:
         description: The music in mpv and the call in Chrome, in place of the stand-ins
@@ -201,7 +203,7 @@ jobs:
     if: ${{ !cancelled() && needs.hole-build.result != 'failure' }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
-    timeout-minutes: 34
+    timeout-minutes: 55
     # A machine per row: a run on 16 Dec 2026 lost the whole runner, log included.
     strategy:
       fail-fast: false
@@ -210,8 +212,14 @@ jobs:
         # The AirPlay receiver is the second speaker. C, an output AudioSync doesn't play on, is
         # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
+        # A count has a runner to spare: 15 of its 16 give 90 calls of each kind.
         include: >-
-          ${{ fromJSON(inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1},{"rows":"12c","take":5,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1}}]', inputs.rows) || inputs.hole_count && '[
+          {"rows":"12k","take":1,"cards":1},{"rows":"12k","take":2,"cards":1},{"rows":"12k","take":3,"cards":1},{"rows":"12k","take":4,"cards":1},
+          {"rows":"12k","take":5,"cards":1},{"rows":"12k","take":6,"cards":1},{"rows":"12k","take":7,"cards":1},{"rows":"12k","take":8,"cards":1},
+          {"rows":"12k","take":9,"cards":1},{"rows":"12k","take":10,"cards":1},{"rows":"12k","take":11,"cards":1},{"rows":"12k","take":12,"cards":1},
+          {"rows":"12k","take":13,"cards":1},{"rows":"12k","take":14,"cards":1},{"rows":"12k","take":15,"cards":1},{"rows":"12k","take":16,"cards":1},
+          {"rows":"12j","take":1,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
@@ -280,8 +288,9 @@ jobs:
           gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D released
           echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
 
+      # Row 12k's six rounds of sessions take 34 min.
       - name: Measure
-        timeout-minutes: 28
+        timeout-minutes: 48
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -290,7 +299,7 @@ jobs:
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
           $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
-          ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+          ./scripts/stranger/with_deadline.ps1 -Minutes 45 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
             -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
 
       - name: Rows in the summary
@@ -306,7 +315,7 @@ jobs:
           retention-days: 14
 
   hole-count:
-    name: Holes in calls, ${{ inputs.hole_count }}
+    name: Calls counted, ${{ inputs.hole_count }}
     needs: [windows]
     if: ${{ always() && inputs.hole_count }}
     runs-on: ubuntu-latest
@@ -318,14 +327,15 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          pattern: system-volume-windows-12[nc]-*
+          pattern: system-volume-windows-12*
           path: takes
 
       # The counter's verdict is the job's: red on FAIL, green on PASS.
       - name: Count
         run: |
           set -o pipefail
-          python3 -I scripts/stranger/hole_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/stranger/call_count.py --self-test > /dev/null
+          python3 -I scripts/stranger/call_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,
