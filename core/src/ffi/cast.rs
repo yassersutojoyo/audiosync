@@ -327,6 +327,8 @@ pub struct AscCastEvent {
 trait Browse {
     fn poll_event(&mut self) -> Option<BrowseEvent>;
     fn is_dead(&self) -> bool;
+    /// Whether a removal still waits to be reported (C134).
+    fn holds_removal(&self) -> bool;
 }
 
 impl Browse for MdnsBrowser {
@@ -336,6 +338,10 @@ impl Browse for MdnsBrowser {
 
     fn is_dead(&self) -> bool {
         MdnsBrowser::is_dead(self)
+    }
+
+    fn holds_removal(&self) -> bool {
+        MdnsBrowser::holds_removal(self)
     }
 }
 
@@ -562,6 +568,9 @@ pub struct AscCast {
     list: DeviceList,
     announcements: Announcements,
     browser: Option<Box<dyn Browse>>,
+    /// Browsers a fresh one replaced, each until the removals it holds back
+    /// are reported or cancelled (S352, C134).
+    replaced: Vec<Box<dyn Browse>>,
     open_browser: OpenBrowser,
     changes: VecDeque<Change>,
     /// The strings of the last device change handed out: ID, name, model.
@@ -892,6 +901,12 @@ impl AscCast {
             return;
         };
         let mut found = Vec::new();
+        for old in &mut self.replaced {
+            while let Some(event) = old.poll_event() {
+                found.push(event);
+            }
+        }
+        self.replaced.retain(|old| old.holds_removal());
         while let Some(event) = browser.poll_event() {
             found.push(event);
         }
@@ -912,6 +927,7 @@ impl AscCast {
     /// one in a session, which stays as offline (C17).
     fn end_discovery(&mut self) {
         self.browser = None;
+        self.replaced.clear();
         let found: Vec<String> = self
             .list
             .entries()
@@ -1427,6 +1443,7 @@ fn create_with(
             list: DeviceList::new(),
             announcements: Announcements::default(),
             browser: None,
+            replaced: Vec::new(),
             open_browser,
             changes: VecDeque::new(),
             change_strings: Default::default(),
@@ -1504,8 +1521,11 @@ pub unsafe extern "C" fn asc_cast_start_discovery(cast: *mut AscCast) -> bool {
         live(cast, false, |cast| {
             // What the old browser still holds, a device that left included, counts first.
             cast.pump_discovery();
-            if let Some(fresh) = (cast.open_browser)() {
-                cast.browser = Some(fresh);
+            if let Some(fresh) = (cast.open_browser)()
+                && let Some(old) = cast.browser.replace(fresh)
+                && old.holds_removal()
+            {
+                cast.replaced.push(old);
             }
             cast.browser.is_some()
         })
@@ -2556,6 +2576,10 @@ mod tests {
 
         fn is_dead(&self) -> bool {
             self.1 && self.0.is_empty()
+        }
+
+        fn holds_removal(&self) -> bool {
+            false
         }
     }
 
@@ -4204,6 +4228,51 @@ mod tests {
                 (CAST_APPEARED, DEN.to_owned())
             ]
         );
+        destroy(handle);
+    }
+
+    /// A browser that holds a removal back for as many more looks, as the
+    /// live one does for ten seconds (C134).
+    struct HoldsBack(Option<BrowseEvent>, u32);
+
+    impl Browse for HoldsBack {
+        fn poll_event(&mut self) -> Option<BrowseEvent> {
+            if self.1 == 0 {
+                return self.0.take();
+            }
+            self.1 -= 1;
+            None
+        }
+
+        fn is_dead(&self) -> bool {
+            false
+        }
+
+        fn holds_removal(&self) -> bool {
+            self.0.is_some()
+        }
+    }
+
+    // A device that said goodbye goes, also when discovery starts again
+    // while its removal is held back.
+    // covers: S352, C134
+    #[test]
+    fn starting_discovery_again_keeps_a_removal_the_old_browser_held_back() {
+        let handle = create_with("", None, den_only);
+        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        let fullname = kitchen.fullname.clone();
+        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
+        assert_eq!(devices(handle).len(), 1);
+        let left = BrowseEvent::Removed { fullname };
+        inside(handle).browser = Some(Box::new(HoldsBack(Some(left), 3)));
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_start_discovery(handle) });
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            seen.extend(devices(handle).into_iter().map(|c| (c.event, c.id)));
+        }
+        assert!(seen.contains(&(CAST_APPEARED, DEN.to_owned())), "{seen:?}");
+        assert!(seen.contains(&(CAST_GONE, KITCHEN.to_owned())), "{seen:?}");
         destroy(handle);
     }
 

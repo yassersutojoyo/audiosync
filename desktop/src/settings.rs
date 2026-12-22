@@ -4567,10 +4567,8 @@ mod tests {
         assert_eq!(read.master_volume, 45.0, "where the others play now");
         let preset = &read.speaker_presets[0];
         assert_eq!(preset.master_volume, Some(25.0), "for an older version");
-        let member = |member: &SavedPresetMember| member.volume.unwrap_or(-1.0);
-        let rows = preset.members.iter().map(member);
-        let rounded: Vec<_> = rows.map(|row| (row * 1e9).round() / 1e9).collect();
-        assert_eq!(rounded, [50.0, 40.0]);
+        let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
+        assert_eq!(rows, [Some(50.0), Some(40.0)]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
 
         // Lowered to 0, no offset carries the old master.

@@ -447,6 +447,51 @@ fn instances_sharing_one_id_leave_room_to_hold_a_real_speakers_goodbye() {
     );
 }
 
+// A speaker that took another instance name, as after a name conflict, says
+// goodbye under the old one only once both were announced.
+// covers: C16, C116, C134
+#[test]
+fn a_device_under_a_new_instance_name_stays_when_the_old_name_goes() {
+    for in_session in [false, true] {
+        let (send, receive) = mpsc::channel();
+        let mut browser = MdnsBrowser::from_events(receive).with_local_nets(test_net());
+        let mut list = DeviceList::new();
+        let key = DeviceKey::Id(DeviceId::parse(ID).expect("id"));
+        let mut follow = |list: &mut DeviceList, at: Instant| {
+            while let Some(event) = browser.poll_event_at(at) {
+                list.apply(event);
+            }
+        };
+        let start = Instant::now();
+        let new_name = "Chromecast-3f2a (2)";
+        for name in ["Chromecast-3f2a", new_name] {
+            send.send(resolved(name, 8009, &[v4(10)], &[("id", ID)]))
+                .expect("send");
+        }
+        follow(&mut list, start);
+        list.set_in_session(key, in_session);
+        let goodbye = |name: &str| {
+            ServiceEvent::ServiceRemoved(SERVICE_TYPE.to_owned(), format!("{name}.{SERVICE_TYPE}"))
+        };
+        send.send(goodbye("Chromecast-3f2a")).expect("send");
+        follow(&mut list, start);
+        let due = start + CONFIRM_WAIT;
+        follow(&mut list, due);
+        let entry = list.get(key).expect("still listed");
+        assert!(entry.online);
+        assert_eq!(
+            entry.device.as_ref().map(|device| device.instance.clone()),
+            Some(format!("{new_name}.{SERVICE_TYPE}"))
+        );
+
+        list.set_in_session(key, false);
+        send.send(goodbye(new_name)).expect("send");
+        follow(&mut list, due);
+        follow(&mut list, due + CONFIRM_WAIT);
+        assert!(list.entries().is_empty(), "gone under its new name too");
+    }
+}
+
 // covers: C134
 #[test]
 fn a_held_goodbye_is_reported_after_thirty_seconds_even_while_a_flood_holds_the_query() {
@@ -1094,6 +1139,58 @@ fn a_record_naming_a_manual_address_adds_none_of_its_other_addresses() {
     list.apply(BrowseEvent::Resolved(moved));
     assert_eq!(list.entries().len(), 1);
     assert_eq!(list.entries()[0].addresses, [typed], "nor a later record");
+}
+
+// The user takes back the address of a speaker that has moved to another
+// one since: from then on its own records say where it is.
+// covers: C15, C18, C116
+#[test]
+fn a_device_whose_typed_address_was_taken_back_follows_its_records() {
+    let mut list = DeviceList::new();
+    let typed = SocketAddr::new(v4(10), 8009);
+    list.add_manual(typed);
+    let found = record(
+        "A._googlecast._tcp.local.",
+        8009,
+        &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+    );
+    list.apply(BrowseEvent::Resolved(found.clone()));
+    let moved = ServiceRecord {
+        addresses: vec![v4(11)],
+        ..found
+    };
+    list.apply(BrowseEvent::Resolved(moved.clone()));
+
+    list.remove_manual(typed);
+    list.apply(BrowseEvent::Resolved(moved));
+    assert_eq!(list.entries().len(), 1);
+    assert_eq!(list.entries()[0].addresses, [SocketAddr::new(v4(11), 8009)]);
+}
+
+// A listed speaker got a new address and the user adds that one before its
+// records say so: once they do, it is one row again.
+// covers: C16, C18, C116
+#[test]
+fn a_listed_device_added_again_at_its_new_address_stays_one_row() {
+    let mut list = DeviceList::new();
+    let found = record(
+        "A._googlecast._tcp.local.",
+        8009,
+        &[b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"],
+    );
+    list.apply(BrowseEvent::Resolved(found.clone()));
+    let new_address = SocketAddr::new(v4(11), 8009);
+    list.add_manual(new_address);
+
+    let moved = ServiceRecord {
+        addresses: vec![v4(11)],
+        ..found
+    };
+    list.apply(BrowseEvent::Resolved(moved));
+    let keys: Vec<DeviceKey> = list.entries().iter().map(|entry| entry.key).collect();
+    let id = DeviceId::parse(ID).expect("id");
+    assert_eq!(keys, [DeviceKey::Id(id)]);
+    assert_eq!(list.entries()[0].addresses, [new_address]);
 }
 
 // covers: C136

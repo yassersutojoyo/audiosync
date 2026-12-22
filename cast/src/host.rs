@@ -42,7 +42,6 @@ use crate::channel::new_volume_ask;
 use crate::client::{DeviceAuth, FingerprintBook, QUIT_BUDGET};
 use crate::device_keys::DeviceKeyBook;
 use crate::discovery::DeviceId;
-use crate::error::EndReason;
 use crate::group::GroupRecords;
 use crate::media::{IdleReason, MediaError, Metadata};
 use crate::session::{
@@ -1074,9 +1073,6 @@ impl Worker {
             }
             Err(_) if !selected.load(Ordering::SeqCst) => {
                 self.ended(attempt, device, SessionEnd::Deselected);
-            }
-            Err(SessionError::Media(MediaError::Ended(EndReason::TakenOver))) => {
-                self.ended(attempt, device, SessionEnd::TakenOver);
             }
             Err(error) => {
                 // A remembered FLAC the device now refuses is forgotten, so

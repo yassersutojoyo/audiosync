@@ -9,7 +9,6 @@
 
 mod crash_dump;
 pub mod http;
-pub mod waking_tv;
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -74,10 +73,9 @@ pub enum OnLoad {
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
-    /// Another sender's `LOAD` in the same app ends this one, by an error
-    /// reply of type `.0` or, for `INTERRUPTED`, by the reply and `IDLE` with
-    /// that reason; the app then lists the content `.1`, or no media yet.
-    LoadedOver(&'static str, Option<&'static str>),
+    /// The reply, then another sender's `LOAD` in the same app: `IDLE` with
+    /// `INTERRUPTED` before any `PLAYING`, and the app holds this content.
+    LoadedOver(&'static str),
 }
 
 /// How the fake device answers a media `GET_STATUS`.
@@ -87,9 +85,6 @@ pub enum OnMediaStatus {
     Playing,
     /// One `PAUSED` entry for the current media session.
     Paused,
-    /// As `Playing`, but until a `LOAD` starts one `IDLE` entry that names
-    /// neither content nor a reason.
-    IdleUntilLoaded,
     /// A `MEDIA_STATUS` with an empty `status` list.
     Empty,
     /// The connection drops at the first question; later ones are answered
@@ -274,9 +269,6 @@ pub enum Command {
     /// started on the device while the sender is cut off. Asked for another
     /// media session by its id, it finds none.
     AppMedia(Option<String>),
-    /// The device gave up on its fetch of the stream: until the next `LOAD`
-    /// a media `GET_STATUS` finds its media session `IDLE` with `ERROR`.
-    FetchDied,
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -425,7 +417,6 @@ impl FakeDevice {
             media_session: 0,
             content: None,
             app_media: None,
-            fetch_died: false,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
@@ -659,7 +650,6 @@ struct Device {
     content: Option<Value>,
     /// Set by [`Command::AppMedia`].
     app_media: Option<Option<String>>,
-    fetch_died: bool,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
@@ -822,15 +812,7 @@ impl Device {
                     Some("CANCELLED"),
                 )]
             }
-            // Before the first LOAD that starts, the app lists no media.
-            (NS_MEDIA, "GET_STATUS")
-                if self.app_media.is_some()
-                    || (self.content.is_none()
-                        && matches!(
-                            self.behavior.on_media_status,
-                            OnMediaStatus::Playing | OnMediaStatus::IdleUntilLoaded
-                        )) =>
-            {
+            (NS_MEDIA, "GET_STATUS") if self.app_media.is_some() => {
                 let session = json!(self.media_session + 100);
                 let asked = payload.get("mediaSessionId");
                 let entries = match self.app_media.clone().flatten() {
@@ -839,11 +821,6 @@ impl Device {
                         "playerState": "PLAYING",
                         "media": {"contentId": content},
                     }]),
-                    None if self.app_media.is_none()
-                        && self.behavior.on_media_status == OnMediaStatus::IdleUntilLoaded =>
-                    {
-                        json!([{"mediaSessionId": session, "playerState": "IDLE"}])
-                    }
                     _ => json!([]),
                 };
                 vec![json_message(
@@ -854,7 +831,7 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused | OnMediaStatus::IdleUntilLoaded => {
+                OnMediaStatus::Playing | OnMediaStatus::Paused => {
                     self.media_polls
                         .lock()
                         .expect("media polls")
@@ -870,10 +847,7 @@ impl Device {
                         NS_MEDIA,
                         json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
                             "mediaSessionId": self.media_session,
-                            "idleReason": self.fetch_died.then_some("ERROR"),
-                            "playerState": if self.fetch_died {
-                                "IDLE"
-                            } else if self.behavior.on_media_status == OnMediaStatus::Paused {
+                            "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
                                 "PAUSED"
                             } else if self.buffering {
                                 "BUFFERING"
@@ -914,7 +888,6 @@ impl Device {
 
     fn load(&mut self, message: &CastMessage, payload: &Value, id: u64) -> Vec<CastMessage> {
         self.app_media = None;
-        self.fetch_died = false;
         let transport = message.destination_id.clone();
         let content_type = payload["media"]["contentType"].as_str().unwrap_or("");
         let on_load = match &self.behavior.on_load_of {
@@ -948,13 +921,6 @@ impl Device {
             }
             return vec![json_message(&transport, "*", NS_MEDIA, reply)];
         }
-        if let OnLoad::LoadedOver(ended_by, content) = on_load {
-            self.app_media = Some(content.map(str::to_owned));
-            if ended_by != "INTERRUPTED" {
-                let reply = json!({"type": ended_by, "requestId": id});
-                return vec![json_message(&transport, "*", NS_MEDIA, reply)];
-            }
-        }
         self.media_session += 1;
         self.content = Some(payload["media"]["contentId"].clone());
         let session = self.media_session;
@@ -963,8 +929,10 @@ impl Device {
             OnLoad::IdleBeforePlaying(reason) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
             }
-            OnLoad::LoadedOver(reason, _) => {
-                replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
+            OnLoad::LoadedOver(content) => {
+                let over = media_status(&transport, 0, session, "IDLE", Some("INTERRUPTED"));
+                replies.push(over);
+                self.app_media = Some(Some(content.to_owned()));
             }
             OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
                 if on_load == OnLoad::IdleThenPlay {
@@ -1205,7 +1173,6 @@ fn serve(
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
                 Ok(Command::AppMedia(media)) => device.app_media = Some(media),
-                Ok(Command::FetchDied) => device.fetch_died = true,
                 Ok(Command::SetVolume(level, muted)) => {
                     device.behavior.volume["level"] = json!(level);
                     device.behavior.volume["muted"] = json!(muted);

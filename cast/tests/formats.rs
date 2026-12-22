@@ -18,7 +18,7 @@ use audiosync_cast::session::{
     CastSession, SessionConfig, SessionError, SessionEvent, falls_back_to_flac,
 };
 use audiosync_cast::stream::{QUEUE_LIMIT, StreamConfig, StreamServer};
-use common::{Behavior, FakeDevice, OnLoad, OnMediaStatus, http};
+use common::{Behavior, FakeDevice, OnLoad, http};
 use serde_json::json;
 
 const LOCAL: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
@@ -235,20 +235,12 @@ fn content_types(device: &FakeDevice) -> Vec<String> {
 fn a_device_that_refuses_wav_before_playing_gets_flac_once() {
     let wav = StreamFormat::wav(48_000).expect("rate");
     let refusals = [
-        (
-            OnLoad::Error("LOAD_FAILED", json!({})),
-            OnMediaStatus::Playing,
-        ),
-        (
-            OnLoad::Error("LOAD_FAILED", json!({})),
-            OnMediaStatus::IdleUntilLoaded,
-        ),
-        (OnLoad::IdleBeforePlaying("ERROR"), OnMediaStatus::Playing),
+        OnLoad::Error("LOAD_FAILED", json!({})),
+        OnLoad::IdleBeforePlaying("ERROR"),
     ];
     for refusal in refusals {
         let device = FakeDevice::start(Behavior {
-            on_load_of: Some(("audio/wav", refusal.0.clone())),
-            on_media_status: refusal.1.clone(),
+            on_load_of: Some(("audio/wav", refusal.clone())),
             ..Behavior::default()
         });
         let (session, _feed) = try_start(&device, wav);

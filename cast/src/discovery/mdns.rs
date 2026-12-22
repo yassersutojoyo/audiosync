@@ -241,6 +241,11 @@ impl MdnsBrowser {
         self.query_due = true;
     }
 
+    /// Whether a removal still waits for its query to go unanswered (C134).
+    pub fn holds_removal(&self) -> bool {
+        !self.leaving.is_empty()
+    }
+
     /// The event source is gone; nothing will ever arrive again.
     pub fn is_dead(&self) -> bool {
         self.dead
