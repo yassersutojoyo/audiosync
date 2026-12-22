@@ -2996,6 +2996,64 @@ mod tests {
         assert_eq!(mix.mixes(10).1, 0, "the player's own");
     }
 
+    /// The call sounds 20 ms after its app is left out, and a stream opens
+    /// in 50 ms.
+    // covers: S480, S485
+    #[test]
+    fn a_call_that_sounds_as_soon_as_its_app_is_left_out_stays_out() {
+        fn route(players: Option<Vec<u32>>) -> SystemRoute {
+            SystemRoute {
+                endpoint: "the default output".to_owned(),
+                apps: Vec::new(),
+                players,
+            }
+        }
+        fn plan(capture: &LoopbackCapture) -> Vec<u32> {
+            let mut keys = capture.mix_pids.clone();
+            for key in keys.iter_mut().filter(|key| **key & ENDPOINT_KEY != 0) {
+                *key = CallMix::OLD;
+            }
+            keys
+        }
+        let player = CallMix::PLAYER & !PLAYER_KEY;
+        opened_while(
+            CallMix::OWN,
+            &[CallMix::OWN],
+            0,
+            |_| 0,
+            |capture, _| {
+                let mut mix = CallMix::new(false);
+                mix.share.app_left_out.store(false, Ordering::Relaxed);
+                let endpoint = mix.lanes.find(|key| key == CallMix::OLD).unwrap().1;
+                let endpoint = Rc::clone(&endpoint.level);
+                capture.make_ready(&[player]);
+                capture.route(Some(&route(None)));
+                mix.plans(&plan(capture), false);
+                let ready = plan(capture).contains(&CallMix::PLAYER);
+                if ready {
+                    mix.opens(CallMix::PLAYER, 0.5);
+                }
+                let (loudest, below) = mix.mixes(40);
+                assert!(no_call(&loudest) && below == 0, "the music once");
+
+                mix.share.app_left_out.store(true, Ordering::Relaxed);
+                capture.route(Some(&route(Some(vec![player]))));
+                mix.plans(&plan(capture), true);
+                let (mut loudest, mut below) = mix.mixes(2);
+                endpoint.set(0.75);
+                loudest.extend(mix.mixes(3).0);
+                if !ready {
+                    mix.opens(CallMix::PLAYER, 0.5);
+                }
+                let (later, dip) = mix.mixes(40);
+                loudest.extend(later);
+                below += dip;
+                assert!(no_call(&loudest), "{loudest:?}");
+                assert!(below <= 3 * WAKE_FRAMES / 2, "{below}");
+            },
+        );
+    }
+
     // covers: S480, S485
     #[test]
     fn an_output_that_fails_before_the_new_one_is_open_leaves_silence_and_no_call() {

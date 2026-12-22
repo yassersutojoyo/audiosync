@@ -740,11 +740,12 @@ impl Graph {
     }
 
     /// The processes of `left_out` whose call may sound any moment, given
-    /// when each app was first left out, by executable (S487).
+    /// when each app was first left out, by executable, `None` once it
+    /// played (S487).
     pub fn awaited_calls(
         &self,
         left_out: &[u32],
-        listened_since: &mut BTreeMap<String, Instant>,
+        listened_since: &mut BTreeMap<String, Option<Instant>>,
         now: Instant,
         processes: &ProcessTable,
     ) -> Vec<u32> {
@@ -752,7 +753,13 @@ impl Graph {
         awaited.retain(|&pid| {
             processes.get(pid).is_some_and(|app| {
                 let since = listened_since.entry(app.executable.clone());
-                now.duration_since(*since.or_insert(now)).as_secs_f64() < LISTENS_ONLY_AFTER
+                let since = since.or_insert(Some(now));
+                if !self.plays_nowhere(pid, processes) {
+                    *since = None;
+                }
+                since.is_none_or(|since| {
+                    now.duration_since(since).as_secs_f64() < LISTENS_ONLY_AFTER
+                })
             })
         });
         awaited

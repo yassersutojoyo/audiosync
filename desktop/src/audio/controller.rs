@@ -314,6 +314,11 @@ pub trait CaptureHandle {
     /// loopback that an app is left out (S480). Does nothing for any other.
     fn leave_out(&mut self, _pids: &[u32]) {}
 
+    /// Has a whole-system capture by endpoint loopback open the own streams
+    /// of `players` at the next [`Self::route`], unheard (S480). Does nothing
+    /// for any other.
+    fn make_ready(&mut self, _players: &[u32]) {}
+
     /// Windows says an output's format changed: a whole-system capture
     /// converted for the old one is opened again (S480). Does nothing for
     /// any other.
@@ -9524,6 +9529,30 @@ mod tests {
         backend.pause_on(CALL_PID, SPEAKERS);
         backend.poll();
         assert!(on_their_own(&mut backend));
+    }
+
+    /// The call can sound before a stream opened for it would be open.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn the_music_has_its_own_stream_open_before_an_app_that_called_calls_again() {
+        let mut backend = beside_a_silent_call_app();
+        backend.play_on(CALL_PID, SPEAKERS);
+        backend.check_routing_now();
+        assert!(backend.driver().capture_ready().is_empty(), "never called");
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.listen(CALL_PID, false);
+        backend.poll();
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+        assert_eq!(backend.driver().capture_ready(), [PLAYER_PID]);
+        backend.pause_on(CALL_PID, SPEAKERS);
+        backend.check_routing_now();
+        assert!(backend.driver().capture_ready().is_empty(), "plays nothing");
     }
 
     /// The capture hears the old default output until the new one's loopback

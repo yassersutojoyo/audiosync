@@ -193,6 +193,8 @@ struct CaptureLink {
     routes: Vec<Option<String>>,
     /// The apps on its endpoint the last route has heard on their own.
     players: Option<Vec<u32>>,
+    /// The apps there it was last told to have their own streams open of.
+    ready: Vec<u32>,
     /// The processes it was last told to leave out.
     left_out: Vec<u32>,
     /// How often it was told that an output's format changed.
@@ -276,6 +278,10 @@ impl CaptureHandle for MockCapture {
 
     fn leave_out(&mut self, pids: &[u32]) {
         lock(&self.link).left_out = pids.to_vec();
+    }
+
+    fn make_ready(&mut self, players: &[u32]) {
+        lock(&self.link).ready = players.to_vec();
     }
 
     fn format_changed(&mut self) {
@@ -624,6 +630,14 @@ impl MockDriver {
         self.capture
             .as_ref()
             .and_then(|link| lock(link).players.clone())
+    }
+
+    /// The apps whose own streams the running capture has open, unheard.
+    #[cfg(windows)]
+    pub fn capture_ready(&self) -> Vec<u32> {
+        self.capture
+            .as_ref()
+            .map_or_else(Vec::new, |link| lock(link).ready.clone())
     }
 
     /// Keeps the running capture on its endpoint loopback after it is
@@ -1138,6 +1152,7 @@ impl Driver for MockDriver {
             retargets: 0,
             routes: Vec::new(),
             players: None,
+            ready: Vec::new(),
             left_out: Vec::new(),
             format_changes: 0,
             unmoved: false,

@@ -818,8 +818,9 @@ struct Linker {
     filter: Filter,
     /// The processes a call leaves out of the whole system (S487).
     left_out: Vec<u32>,
-    /// When each of their executables was first left out.
-    listened_since: BTreeMap<String, Instant>,
+    /// When each of their executables was first left out; `None` once it
+    /// played.
+    listened_since: BTreeMap<String, Option<Instant>>,
     graph: Graph,
     /// The links made, each kept by its proxy.
     links: BTreeMap<graph::Link, MadeLink>,
