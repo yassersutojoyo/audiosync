@@ -121,6 +121,8 @@ pub(crate) enum IoEvent {
         cause: Option<UnreachableCause>,
         /// The error was our own network's (P142).
         own_network: bool,
+        /// What the trace says of the error (P267).
+        why: String,
     },
     /// Bytes the receiver wrote on the RTSP connection of connect attempt
     /// `attempt`.
@@ -225,6 +227,7 @@ pub(crate) fn connect(
                     attempt,
                     cause: UnreachableCause::of(&error),
                     own_network: own_network(&error),
+                    why: connect_failure(&error),
                 },
             };
             notify(event);
@@ -235,10 +238,26 @@ pub(crate) fn connect(
                 attempt,
                 cause: None,
                 own_network: false,
+                why: "the connect thread panicked".to_owned(),
             });
         },
     )
     .map(drop)
+}
+
+/// What the trace says of a failed connect (P267): neither the address nor
+/// the system's own text, which comes in the user's language.
+fn connect_failure(error: &io::Error) -> String {
+    let what = match UnreachableCause::of(error) {
+        Some(UnreachableCause::Refused) => "refused".to_owned(),
+        Some(_) if error.kind() == io::ErrorKind::TimedOut => "timed out".to_owned(),
+        Some(UnreachableCause::NoAnswer) => "unreachable".to_owned(),
+        None => format!("{:?}", error.kind()),
+    };
+    match error.raw_os_error() {
+        Some(code) => format!("{what} (os error {code})"),
+        None => what,
+    }
 }
 
 /// Sends `request`, a single `GET /info`, to `address` on a connection of

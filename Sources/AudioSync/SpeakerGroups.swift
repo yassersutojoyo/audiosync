@@ -30,6 +30,16 @@ enum SpeakerKey {
         return (id, kind == .airplay)
     }
 
+    /// The outputs the user chose, by UID, which stay listed when virtual
+    /// ones are hidden (S151).
+    static func chosenOutputs(on: Set<String>, autoConnect: Set<String>, zones: [SpeakerZone],
+                              presets: [SpeakerPreset]) -> Set<String> {
+        let keys = autoConnect.union(zones.flatMap(\.members)).union(presets.flatMap(\.members).map(\.key))
+        return on.union(keys.compactMap { key in
+            parse(key).flatMap { $0.airplay ? nil : $0.id }
+        })
+    }
+
     /// The key of a row by its app ID: a Cast row's "cast:<device ID>" becomes "cc:<device ID>".
     static func of(id: String, tag: SpeakerTag) -> String {
         switch tag {
@@ -204,16 +214,17 @@ enum SpeakerIDMigration {
     /// (the outputs listed earlier in this run), have nothing set, and be the
     /// only one of `appeared` with its name and transport; exactly one output
     /// of `seen` with that name and transport must be missing from `listed`,
-    /// and have something set.
+    /// and have something set or be in `met`, so its new UID isn't new (S515).
     static func movedOutputs(appeared: [AudioDevices.Device], seen: [String: AudioDevices.Device],
-                             listed: Set<String>, saved: Saved) -> [String: String] {
+                             listed: Set<String>, saved: Saved, met: Set<String> = []) -> [String: String] {
         var moves: [String: String] = [:]
         for device in appeared where seen[device.uid] == nil && !keepsAnything(local: device.uid, in: saved) {
             let twin = { (other: AudioDevices.Device) in
                 other.name == device.name && other.transport == device.transport
             }
             let gone = seen.values.filter { !listed.contains($0.uid) && twin($0) }
-            if appeared.filter(twin).count == 1, gone.count == 1, keepsAnything(local: gone[0].uid, in: saved) {
+            if appeared.filter(twin).count == 1, gone.count == 1,
+               keepsAnything(local: gone[0].uid, in: saved) || met.contains(SpeakerKey.make(id: gone[0].uid, kind: .local)) {
                 moves[device.uid] = gone[0].uid
             }
         }

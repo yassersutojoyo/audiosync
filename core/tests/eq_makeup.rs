@@ -314,9 +314,10 @@ fn summed_frames_over_full_scale_are_limited_and_the_rest_pass_bit_identical() {
 
 // covers: S492, S490, S26, S29
 #[test]
-fn a_sample_that_is_not_finite_reaches_the_speaker_finite_and_inside_full_scale() {
-    for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
-        for path in ["summed, eq off", "made up, eq off", "eq on"] {
+fn a_sample_that_is_not_finite_plays_as_silence_and_the_music_around_it_keeps_its_level() {
+    let span = (0.002 * RATE).round() as usize;
+    for path in ["summed, eq off", "made up, eq off", "eq on"] {
+        let played = |bad: f32| {
             let (mut control, mut processor) = equalizer();
             match path {
                 "summed, eq off" => processor.set_summed(true),
@@ -336,8 +337,15 @@ fn a_sample_that_is_not_finite_reaches_the_speaker_finite_and_inside_full_scale(
                 processor.process(&mut block);
                 out.extend_from_slice(&block);
             }
-            let wrong = out.iter().position(|x| !x.is_finite() || x.abs() > 1.0);
-            assert_eq!(wrong, None, "{bad} on the path {path}");
+            out
+        };
+        let silent = played(0.0);
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let out = played(bad);
+            let at = 2 * (2 * BLOCK + span) + 200;
+            assert_eq!(out[at], 0.0, "{bad} on the path {path}");
+            let moved = out.iter().zip(&silent).position(|(x, y)| x != y);
+            assert_eq!(moved, None, "the music around {bad} on the path {path}");
         }
     }
 }
