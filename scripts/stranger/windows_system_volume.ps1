@@ -163,5 +163,8 @@ foreach ($row in $Rows -split ',') {
   python -I -u (Join-Path $PSScriptRoot 'system_volume_proof.py') --a $ids[0] --app $exe --work $Work `
     --rows $row @with @more
   if ($LASTEXITCODE -ne 0) { $failed = 1 }
+  # The music player outlives its row, as does the Chrome of one that hung: both would play into the next one.
+  $null = Invoke-Bounded 30 'taskkill' '/F', '/IM', 'mpv.exe', '/IM', 'chrome.exe'
+  if (-not (Wait-For { -not (Get-Process mpv, chrome -ErrorAction SilentlyContinue) } 20)) { throw "a player of row $row still runs" }
 }
 exit $failed
