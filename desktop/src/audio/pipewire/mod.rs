@@ -173,6 +173,7 @@ mod driver {
             let (Ok(graph), Ok(processes)) = (self.registry.graph(), self.snapshot()) else {
                 return;
             };
+            let sink = sink.map(|name| graph.target_name(name));
             for node in graph.to_target(&mut self.targeted, pids, &processes, sink) {
                 self.registry.target(node, sink);
             }

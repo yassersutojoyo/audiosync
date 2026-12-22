@@ -219,6 +219,9 @@ pub struct Graph {
     pub default_source: Option<String>,
     /// The capture streams recording a source at the last [`Graph::take_new_recording`].
     recording: BTreeSet<u32>,
+    /// The node name of each Bluetooth device's stereo sink seen in this
+    /// run, by `device.id`: its hands-free sink stands in for it (S512).
+    pub stereo_sinks: BTreeMap<String, String>,
 }
 
 fn number(props: &BTreeMap<String, String>, key: &str) -> Option<u32> {
@@ -234,6 +237,14 @@ impl Graph {
                 let class = props.get("media.class").cloned().unwrap_or_default();
                 let node = self.nodes.entry(id).or_default();
                 node.props = props;
+                if class == SINK_CLASS
+                    && node.bluetooth()
+                    && !node.hands_free()
+                    && let Some(device) = node.prop("device.id")
+                {
+                    self.stereo_sinks
+                        .insert(device.to_owned(), node.name().to_owned());
+                }
                 class == SINK_CLASS || SOURCE_CLASSES.contains(&class.as_str())
             }
             Kind::Port => {
@@ -302,12 +313,36 @@ impl Graph {
             .map(|(&id, node)| (id, node))
     }
 
-    /// The node named `name`, of any class.
+    /// The node named `name`, of any class, else the hands-free sink
+    /// standing in for the stereo sink of that name (S512).
     pub fn named(&self, name: &str) -> Option<(u32, &Node)> {
         self.nodes
             .iter()
             .find(|(_, node)| node.name() == name)
             .map(|(&id, node)| (id, node))
+            .or_else(|| {
+                self.sinks()
+                    .find(|(_, node)| self.stand_in_for(node) == Some(name))
+            })
+    }
+
+    /// The node name a call's `target.object` takes for output `name`: the
+    /// hands-free sink's own while it stands in for `name` (S511, S512).
+    pub fn target_name<'a>(&'a self, name: &'a str) -> &'a str {
+        self.named(name).map_or(name, |(_, node)| node.name())
+    }
+
+    /// The stereo sink's node name that hands-free sink `node` is listed
+    /// under while no stereo sink of that name is present (S512).
+    fn stand_in_for(&self, node: &Node) -> Option<&str> {
+        if !node.hands_free() {
+            return None;
+        }
+        let name = self.stereo_sinks.get(node.prop("device.id")?)?;
+        let present = self
+            .sinks()
+            .any(|(_, sink)| sink.name() == name && !sink.hands_free());
+        (!present).then_some(name.as_str())
     }
 
     /// The input node named `name`, to capture as the source.
@@ -351,14 +386,17 @@ impl Graph {
     pub fn listing(&self) -> Listing {
         let mut listing = Listing::default();
         for (_, node) in self.sinks() {
-            let id = node.name().to_owned();
+            let mut id = node.name().to_owned();
             if id.is_empty() || id == OWN_SINK {
                 continue;
             }
             let name = Some(node.display_name().to_owned()).filter(|name| !name.is_empty());
             if node.hands_free() {
-                listing.notes.push(ListingNote::HandsFree { id, name });
-                continue;
+                let Some(stereo) = self.stand_in_for(node) else {
+                    listing.notes.push(ListingNote::HandsFree { id, name });
+                    continue;
+                };
+                id = stereo.to_owned();
             }
             if node.raop() {
                 listing.notes.push(ListingNote::NetworkSpeaker { id, name });
@@ -965,6 +1003,66 @@ mod tests {
             listing.notes[1],
             ListingNote::NetworkSpeaker { .. }
         ));
+    }
+
+    // covers: S512
+    #[test]
+    fn a_headsets_hands_free_profile_keeps_its_output_and_gives_it_back() {
+        const STEREO: &str = "bluez_output.00_11_22_33_44_55.1";
+        const HANDS_FREE: &str = "bluez_output.00_11_22_33_44_55.0";
+        let headset = |graph: &mut Graph, id: u32, name: &str, factory: &str| {
+            let serial = (id + 100).to_string();
+            sink(
+                graph,
+                id,
+                &[
+                    ("node.name", name),
+                    ("node.description", "Headset"),
+                    ("factory.name", factory),
+                    ("device.api", "bluez5"),
+                    ("device.id", "40"),
+                    ("object.serial", serial.as_str()),
+                ],
+            );
+        };
+        let ids = |graph: &Graph| -> Vec<String> {
+            let listing = graph.listing();
+            assert!(listing.notes.is_empty(), "{:?}", listing.notes);
+            listing
+                .endpoints
+                .into_iter()
+                .map(|output| output.id)
+                .collect()
+        };
+        let processes = ProcessTable::new([process(60, 1, "call")]);
+        let mut graph = Graph::default();
+        sink(&mut graph, 1, &[("node.name", "alsa_output.speakers")]);
+        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+
+        // A call starts: the stereo sink goes and the hands-free one comes.
+        graph.remove(2);
+        headset(&mut graph, 3, HANDS_FREE, "api.bluez5.sco.sink");
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+        assert_eq!(graph.listing().endpoints[1].kind, OutputKind::Bluetooth);
+        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(3));
+        // PipeWire has no node of the stereo name to send the call to.
+        assert_eq!(graph.target_name(STEREO), HANDS_FREE);
+        // The call plays in the headset, under the headset's row.
+        graph.add(170, Kind::Client, props(&[("pipewire.sec.pid", "60")]));
+        played_into(&mut graph, 16, 3, &[("client.id", "170")]);
+        graph.nodes.get_mut(&16).unwrap().running = true;
+        let audio = graph.endpoint_audio(&processes);
+        assert_eq!(audio[1].id, STEREO);
+        assert_eq!(audio[1].active_pids, [60]);
+
+        // The call ends: the stereo sink is the output again.
+        graph.remove(16);
+        graph.remove(3);
+        headset(&mut graph, 2, STEREO, "api.bluez5.a2dp.sink");
+        assert_eq!(ids(&graph), ["alsa_output.speakers", STEREO]);
+        assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(2));
+        assert_eq!(graph.target_name(STEREO), STEREO);
     }
 
     #[test]
