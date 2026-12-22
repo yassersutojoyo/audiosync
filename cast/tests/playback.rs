@@ -577,6 +577,32 @@ fn a_receiver_that_restarts_and_misses_the_first_launch_still_comes_back() {
     device.join();
 }
 
+// covers: C81
+#[test]
+fn a_load_left_unanswered_after_a_relaunch_is_tried_again() {
+    let device = FakeDevice::start(Behavior {
+        load_script: vec![OnLoad::Play, OnLoad::Ignore],
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(45), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    assert!(!session.is_ended(), "{seen:?}");
+    session.stop();
+    device.join();
+}
+
 // covers: C43, C81
 #[test]
 fn a_takeover_during_a_reload_ends_as_taken_over() {
