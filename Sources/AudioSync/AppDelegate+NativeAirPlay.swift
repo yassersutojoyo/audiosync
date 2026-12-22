@@ -236,7 +236,7 @@ extension AppDelegate {
         case .paired(let id):
             everyTimeGuard.paired(id)
             clearNotices([SpeakerKey.make(id: id, airplay: true)])
-            joinAfterPrompt()   // with its new credentials
+            syncNativeSpeakers()   // it joins with its new credentials
             pushModel()
         case .waiting(let id, let reason):
             if let reason {
@@ -409,7 +409,7 @@ extension AppDelegate {
                 // A session it turned down starts again, now with the password.
                 let restarts = target ?? receiver
                 if native.model.states[restarts] != nil { native.remove(restarts) }
-                joinAfterPrompt()
+                syncNativeSpeakers()
             }
         case .askAgain:
             break   // queued again: the next prompt is this one
@@ -791,10 +791,4 @@ extension AppDelegate {
     private func nativeLabel(_ receiver: String) -> String {
         nativeAirPlay?.model.names[receiver].map { "\($0) (\(receiver))" } ?? receiver
     }
-}
-
-extension AppDelegate: PromptJoinHost {
-    var isStreaming: Bool { engine.isRunning }
-    func startStreaming() { startEngine(origin: .user) }
-    func syncSpeakers() { syncNativeSpeakers() }
 }

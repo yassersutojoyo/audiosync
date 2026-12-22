@@ -409,6 +409,18 @@ impl AirPlayProblem {
             AirPlayProblem::TooManyAirPlay2Speakers | AirPlayProblem::PtpOtherNetwork
         )
     }
+
+    /// Whether AudioSync keeps trying by itself; otherwise the speaker is
+    /// turned off.
+    pub fn retried(self) -> bool {
+        matches!(
+            self,
+            AirPlayProblem::NotResponding
+                | AirPlayProblem::ConnectionLost
+                | AirPlayProblem::Busy
+                | AirPlayProblem::Refused
+        )
+    }
 }
 
 impl AirPlayAvailability {
