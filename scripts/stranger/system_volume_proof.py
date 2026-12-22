@@ -1960,6 +1960,9 @@ class Proof:
     def default_never_picked(self):
         """Nobody picked a default output: after AudioSync the system still picks it, a sink added later included."""
         host = self.host
+        # An output with the session priority of a sound card. The rig's others have none, and among those the
+        # system picks AudioSync's own sink, at 0, before AudioSync has moved anything.
+        host.plug_in("proof-card", 1000)
         for how in ("stop", "quit", "crash"):
             self.set_up(0.7)
             # A reader that finds no key where there is one would pass every check below.
@@ -1969,7 +1972,7 @@ class Proof:
             time.sleep(2)
             steps = {"picked_found": host.picked_default(), "found": host.default()}
             host.launch()
-            steps["streaming"] = host.default()
+            steps["streaming"], steps["picked_streaming"] = host.default(), host.picked_default()
             if how == "stop":
                 host.stream(False)
             elif how == "quit":
@@ -1992,10 +1995,12 @@ class Proof:
             time.sleep(1)
             self.row(f"15-default-never-picked-{how}",
                      [("none_picked_before", steps["picked_found"] is None),
-                      ("moved_while_streaming", steps["streaming"] == "audiosync-silent"),
+                      ("card_in_use_before", steps["found"] == "proof-card"),
+                      ("moved_while_streaming", steps["streaming"] == steps["picked_streaming"] == "audiosync-silent"),
                       ("none_picked_after", steps["picked_after"] is None),
                       ("same_in_use_after", steps["after"] == steps["found"]),
                       ("later_sink_becomes_the_default", steps["later"] == "proof-later")], **steps)
+        host.remove("proof-card")
 
     def default_change_in_silence(self):
         """The default moved to C at 40% and back while the volume is muted or at 0: nothing comes in by itself."""
