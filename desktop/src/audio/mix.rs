@@ -18,7 +18,9 @@ use audiosync_core::ring::is_supported_rate;
 
 use super::SESSION_RATE;
 use super::backend::BackendError;
-use super::capture::{CONVERT_CHUNK, GapFill, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode};
+use super::capture::{
+    CONVERT_CHUNK, GapFill, HNS_PER_SECOND, IDLE_LAG_HNS, MAX_MIX_APPS, StreamFormat, decode,
+};
 
 /// How far a lane may run ahead of the slowest one, 60 ms: more than a
 /// quiet loopback waits before its silence is filled (25 ms, then 10 ms
@@ -564,6 +566,19 @@ impl<S: LaneStream> MixLanes<S> {
         self.fading = false;
     }
 
+    /// When the first frame of a stream that joins at `now` is due: where the lane
+    /// furthest behind, which it starts level with, has reached, to stay in step (S386).
+    fn joins_at(&self, now: u64) -> u64 {
+        self.slots
+            .iter()
+            .zip(&self.mixer.lanes[1..])
+            .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
+            .min_by_key(|(lane, _)| lane.len)
+            .map_or(now, |(lane, end)| {
+                end + lane.owed as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE)
+            })
+    }
+
     /// Takes `opened` into the mix from `now` on, in a free lane that has
     /// handed on everything of the app that last held it; gives it back
     /// when no lane is free, or its app is in the mix already. The stream
@@ -588,7 +603,7 @@ impl<S: LaneStream> MixLanes<S> {
             // Streams set the pace from now on.
             self.mixer.close_lane(0);
         }
-        let gaps = GapFill::started(opened.rate, now);
+        let gaps = GapFill::started(opened.rate, self.joins_at(now));
         self.slots[index] = Some(Slot {
             opened,
             gaps,
@@ -1425,20 +1440,20 @@ mod tests {
     // covers: S480
     #[test]
     fn a_process_loopback_opened_again_takes_over_with_no_gap_and_nothing_twice() {
-        // The whole system's own stream, selected, and an app of a mix of apps.
-        for selected in [true, false] {
+        // The whole system's own stream, selected, an app's beside it, and an app of a mix of apps.
+        for selected in [Some((1, true)), Some((9, false)), None] {
             opened_again_takes_over(selected);
         }
     }
 
-    fn opened_again_takes_over(selected: bool) {
+    fn opened_again_takes_over(selected: Option<(u32, bool)>) {
         let scripts: Vec<Rc<RefCell<Script>>> = (0..2)
             .map(|_| Rc::new(RefCell::new(Script::default())))
             .collect();
         let mut lanes = MixLanes::new(0);
         assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
-        if selected {
-            lanes.select(1, true, 0, 0);
+        if let Some((pid, alone)) = selected {
+            lanes.select(pid, alone, 0, 0);
         }
         let mut mixed: Vec<f32> = Vec::new();
         for tick in 1..=100 {
@@ -1780,6 +1795,67 @@ mod tests {
             "moved before the 100 ms cap"
         );
         assert!(settled);
+    }
+
+    // covers: S386, S480
+    #[test]
+    fn streams_that_join_while_the_others_come_late_play_on_without_holes() {
+        const PLAYER: u32 = 1 << 30;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint, paused, player) = (script(), script(), script(), script());
+        let mut lanes = MixLanes::new(0);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        for tick in 1..=200_u64 {
+            let now = tick * 100_000;
+            match tick {
+                10 => assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), now).is_ok()),
+                42 => assert!(lanes.adopt(opened(PLAYER | 3, &paused), now).is_ok()),
+                44 => {
+                    assert!(lanes.adopt(opened(PLAYER | 4, &player), now).is_ok());
+                    lanes.switch_at_once();
+                }
+                _ => {}
+            }
+            if tick < 44 {
+                lanes.select(1, false, ENDPOINT, PLAYER);
+            } else {
+                lanes.select(1, false, 0, ENDPOINT);
+            }
+            // A call opens its stream on the output: what the open loopbacks
+            // heard from wake 40 on comes at wake 44, whole.
+            if !(40..44).contains(&tick) {
+                let first = if tick == 44 { 40 } else { tick };
+                for heard in first..=tick {
+                    let start = (heard - 1) * 100_000;
+                    own.borrow_mut().packets.push((start, 480, 0.5));
+                    if heard > 10 {
+                        endpoint.borrow_mut().packets.push((start, 480, 0.25));
+                    }
+                }
+            }
+            if tick > 44 {
+                player
+                    .borrow_mut()
+                    .packets
+                    .push((now - 100_000, 480, 0.125));
+            }
+            lanes
+                .read(
+                    now,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        let last_second = &mixed[mixed.len() - 48_000..];
+        let missing = last_second
+            .iter()
+            .filter(|&&v| (v - 0.125).abs() > 1e-6)
+            .count();
+        assert_eq!(missing, 0, "frames of the player's last second");
     }
 
     // covers: S480

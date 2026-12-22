@@ -2526,6 +2526,121 @@ mod tests {
         );
     }
 
+    /// The whole system is heard from the endpoint loopback of the default
+    /// output beside process 21's own, which plays on another output.
+    // covers: S480, S492
+    #[test]
+    fn an_app_on_another_output_is_opened_again_when_the_default_outputs_channels_change() {
+        const OWN: u32 = 7;
+        opened_while(
+            OWN,
+            &[OWN, 21],
+            0x63f,
+            |_| 0,
+            |capture, opened| {
+                assert!(opened().is_empty());
+                capture.format_changed();
+                let mut opened = opened();
+                opened.sort_unstable();
+                assert_eq!(opened, [OWN, 21]);
+            },
+        );
+    }
+
+    /// Apps 11 and 12 were opened on a stereo default output; app 13 joins
+    /// once it is a 7.1 one, before the opener sees the format notice.
+    // covers: S480, S492
+    #[test]
+    fn an_app_that_joins_after_the_channels_changed_leaves_no_other_app_on_the_old_ones() {
+        let share = MixShare::new(0).expect("a share");
+        share.held.set(&[11, 12]);
+        share.plan.set(&[11, 12, 13]);
+        share.reopen_own.store(true, Ordering::Release);
+        let opens = Mutex::new(Vec::new());
+        let mut opened = thread::scope(|scope| {
+            let _quit = QuitOpener(&share);
+            scope.spawn(|| {
+                opener(
+                    &share,
+                    |pid| {
+                        opens.lock().unwrap().push(pid);
+                        // As `LoopbackLane::open_in` notes it in a mix of apps.
+                        share.note_fold(share.own, Some(0x63f));
+                        Err(BackendError::NotResponding)
+                    },
+                    || 0x63f,
+                );
+            });
+            // Longer than the opener waits between two looks at the share.
+            thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+            opens.lock().unwrap().clone()
+        });
+        opened.sort_unstable();
+        opened.dedup();
+        assert_eq!(opened, [11, 12, 13]);
+    }
+
+    /// App 13 was opened on the stereo output just before the notice of the
+    /// change, and the mix has not taken it in yet.
+    // covers: S480, S492
+    #[test]
+    fn an_app_opened_just_before_the_channels_changed_is_opened_again_too() {
+        let share = MixShare::new(0).expect("a share");
+        share.held.set(&[11, 12]);
+        share.plan.set(&[11, 12, 13]);
+        let opens = Mutex::new(Vec::new());
+        let opened = thread::scope(|scope| {
+            let _quit = QuitOpener(&share);
+            scope.spawn(|| {
+                opener(
+                    &share,
+                    |pid| {
+                        let mut opens = opens.lock().unwrap();
+                        if opens.is_empty() {
+                            share.reopen_own.store(true, Ordering::Release);
+                        }
+                        opens.push(pid);
+                        Err(BackendError::NotResponding)
+                    },
+                    || 0x63f,
+                );
+            });
+            // Longer than the opener waits between two looks at the share.
+            thread::sleep(Duration::from_millis(4 * u64::from(OPENER_WAIT_MS)));
+            opens.lock().unwrap().clone()
+        });
+        assert_eq!(opened, [13, 11, 12, 13]);
+    }
+
+    /// Any way the host checks a running mix again counts as the next check.
+    // covers: S480, S492
+    #[test]
+    fn an_app_of_a_mix_that_failed_to_open_again_is_tried_at_the_next_check() {
+        opened_while(
+            0,
+            &[11, 12],
+            0x63f,
+            |_| 0,
+            |capture, opened| {
+                capture.format_changed();
+                assert_eq!(opened(), [11, 12]);
+                let apps = [11, 12].map(|target_pid| Activation {
+                    mode: LoopbackMode::IncludeTree,
+                    target_pid,
+                });
+                if !capture.holds_all() {
+                    capture.retarget(&CaptureTarget::Mix(apps.to_vec()));
+                }
+                capture.route(None);
+                let opened = opened();
+                for pid in [11, 12] {
+                    let tries = opened.iter().filter(|&&open| open == pid).count();
+                    assert!(tries >= 2, "app {pid} opened again {tries} times");
+                }
+            },
+        );
+    }
+
     // covers: S480, S492
     #[test]
     fn a_stereo_output_counts_as_no_fold_and_a_surround_one_as_its_mask() {

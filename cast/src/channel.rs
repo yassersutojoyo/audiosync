@@ -69,8 +69,6 @@ pub enum Event {
     LoadFailed(MediaError),
     /// A `MEDIA_STATUS` entry of the sender's media (C51, C78).
     MediaStatus(MediaStatus),
-    /// The answer to [`Channel::probe_media`]; `None` when none came (C81).
-    MediaProbed(Option<Vec<MediaStatus>>),
     /// `BUFFERING` after `PLAYING`: the receiver ran dry (C51, C79).
     Rebuffering,
     /// `PLAYING` again after [`Event::Rebuffering`].
@@ -152,8 +150,6 @@ enum Request {
     MediaStop,
     /// Media `GET_STATUS` after a reconnect (C81).
     MediaStatus,
-    /// Media `GET_STATUS` of an app adopted after a cut-off launch (C81).
-    MediaProbe,
 }
 
 impl Request {
@@ -162,10 +158,7 @@ impl Request {
             Request::Launch => "LAUNCH",
             Request::Load | Request::Playing => "LOAD",
             Request::Stop | Request::MediaStop => "STOP",
-            Request::FirstStatus
-            | Request::AppCheck
-            | Request::MediaStatus
-            | Request::MediaProbe => "GET_STATUS",
+            Request::FirstStatus | Request::AppCheck | Request::MediaStatus => "GET_STATUS",
         }
     }
 
@@ -173,11 +166,7 @@ impl Request {
     fn is_media(self) -> bool {
         matches!(
             self,
-            Request::Load
-                | Request::Playing
-                | Request::MediaStop
-                | Request::MediaStatus
-                | Request::MediaProbe
+            Request::Load | Request::Playing | Request::MediaStop | Request::MediaStatus
         )
     }
 }
@@ -426,32 +415,6 @@ impl Channel {
             );
         }
         true
-    }
-
-    /// Forgets the app, found to be another sender's (C43), so the teardown
-    /// sends it no `STOP`.
-    pub fn disown_app(&mut self) {
-        self.app = None;
-        if self.phase == Phase::Running {
-            self.phase = Phase::Ready;
-        }
-    }
-
-    /// Asks the running app for all its media sessions (C81).
-    pub fn probe_media(&mut self, now: Instant) -> Result<(), MediaError> {
-        let app = match (&self.app, self.phase) {
-            (Some(app), Phase::Running) => app.clone(),
-            _ => return Err(MediaError::NotRunning),
-        };
-        self.request(
-            now,
-            Request::MediaProbe,
-            STATUS_TIMEOUT,
-            &app.transport_id,
-            Namespace::Media,
-            json!({"type": "GET_STATUS"}),
-        );
-        Ok(())
     }
 
     /// Sends `LOAD` to the app (C45 to C49). One at a time: a `LOAD` waiting
@@ -813,7 +776,6 @@ impl Channel {
                     self.playback_ended(PlaybackEnd::Gone)
                 }
                 Request::MediaStatus => {}
-                Request::MediaProbe => self.events.push_back(Event::MediaProbed(None)),
             }
         }
     }
@@ -845,7 +807,7 @@ impl Channel {
             Some(pending)
                 if matches!(
                     pending.request,
-                    Request::Load | Request::MediaStop | Request::MediaStatus | Request::MediaProbe
+                    Request::Load | Request::MediaStop | Request::MediaStatus
                 ) =>
             {
                 self.take_pending(id)
@@ -856,10 +818,6 @@ impl Channel {
             if answered == Some(Request::MediaStop) {
                 self.stop_app(now);
             }
-            return;
-        }
-        if answered == Some(Request::MediaProbe) {
-            self.events.push_back(Event::MediaProbed(Some(statuses)));
             return;
         }
         if self.phase != Phase::Running {
@@ -1027,7 +985,6 @@ impl Channel {
                 self.events.push_back(Event::LoadFailed(error));
             }
             Request::MediaStop => self.stop_app(now),
-            Request::MediaProbe => self.events.push_back(Event::MediaProbed(None)),
             _ => {}
         }
     }

@@ -26,7 +26,7 @@ use crate::error::{ConnectError, EndReason, LaunchError};
 use crate::framing::{FrameReader, encode_frame};
 use crate::group::MultizoneMessage;
 use crate::ids::RequestIds;
-use crate::media::{LoadRequest, MediaError, MediaStatus, VolumeError};
+use crate::media::{LoadRequest, MediaError, VolumeError};
 use crate::status::{AppSession, DeviceVolume, ReceiverStatus};
 
 /// TCP connect and TLS handshake limit per address.
@@ -802,8 +802,7 @@ impl CastClient {
     /// (C46, C49, C50). `PLAYING` is reported later as [`Event::Playing`].
     pub fn load(&mut self, request: &LoadRequest) -> Result<i64, MediaError> {
         let since = self.next_event;
-        let sent = self.channel.load(Instant::now(), request);
-        sent.map_err(|error| self.end_or(error))?;
+        self.channel.load(Instant::now(), request)?;
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Loaded { .. } | Event::LoadFailed(_))
@@ -813,44 +812,6 @@ impl CastClient {
                     Some((_, Event::Loaded { media_session_id })) => Ok(media_session_id),
                     Some((_, Event::LoadFailed(error))) => Err(error),
                     _ => unreachable!("position matched a load result"),
-                };
-            }
-            if let Some(reason) = self.end_reason() {
-                return Err(MediaError::Ended(reason));
-            }
-            if self.deselected() {
-                return Err(MediaError::Ended(EndReason::Stopped));
-            }
-            self.step(READ_SLICE);
-        }
-    }
-
-    /// The end of the channel, which one that ended since the launch reports
-    /// as [`MediaError::NotRunning`], so the recovery goes on (C81).
-    fn end_or(&self, error: MediaError) -> MediaError {
-        self.end_reason().map_or(error, MediaError::Ended)
-    }
-
-    /// See [`Channel::disown_app`].
-    pub fn disown_app(&mut self) {
-        self.channel.disown_app();
-    }
-
-    /// The running app's media sessions (C81); [`MediaError::Timeout`] when
-    /// it does not answer.
-    pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
-        let since = self.next_event;
-        let sent = self.channel.probe_media(Instant::now());
-        sent.map_err(|error| self.end_or(error))?;
-        loop {
-            let found = self
-                .events
-                .iter()
-                .position(|(seq, event)| *seq >= since && matches!(event, Event::MediaProbed(_)));
-            if let Some(index) = found {
-                return match self.events.remove(index) {
-                    Some((_, Event::MediaProbed(Some(sessions)))) => Ok(sessions),
-                    _ => Err(MediaError::Timeout),
                 };
             }
             if let Some(reason) = self.end_reason() {
@@ -933,8 +894,6 @@ impl CastClient {
             }
             self.step((until - now).min(READ_SLICE));
         }
-        // A write that failed between two runs ended the channel unreported.
-        self.collect_events();
     }
 
     /// The end of the channel, once it ended.
@@ -1001,10 +960,6 @@ impl CastClient {
         }
         self.channel.tick(Instant::now());
         self.flush();
-        self.collect_events();
-    }
-
-    fn collect_events(&mut self) {
         while let Some(event) = self.channel.poll_event() {
             if let Event::Ended(reason) = &event {
                 self.ended.get_or_insert_with(|| reason.clone());
