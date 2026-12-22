@@ -250,6 +250,9 @@ pub enum Command {
     ForgetLevel,
     /// Report a fixed volume control in every later status.
     FixVolume,
+    /// Set the level and mute without telling anyone, as a device that
+    /// restarts at a volume of its own.
+    SetVolume(f64, bool),
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -1107,6 +1110,10 @@ fn serve(
                 }
                 Ok(Command::FixVolume) => {
                     device.behavior.volume["controlType"] = json!("fixed");
+                }
+                Ok(Command::SetVolume(level, muted)) => {
+                    device.behavior.volume["level"] = json!(level);
+                    device.behavior.volume["muted"] = json!(muted);
                 }
                 Ok(Command::SetApps(apps)) => device.apps = apps,
                 Ok(Command::Stall) => stalled = true,

@@ -635,6 +635,91 @@ fn a_load_left_unanswered_after_a_relaunch_is_tried_again() {
     device.join();
 }
 
+/// Restarts the device at `level` and `muted` with its app gone, and runs
+/// the session to the relaunch; returns the events and the `SET_VOLUME`
+/// payloads sent after the restart.
+fn relaunch_at(
+    device: &FakeDevice,
+    session: &mut CastSession,
+    level: f64,
+    muted: bool,
+) -> (Vec<SessionEvent>, Vec<Value>) {
+    let sent_before = device.payloads(NS_RECEIVER, "SET_VOLUME").len();
+    device.send(Command::SetVolume(level, muted));
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let mut seen = run_until(session, Duration::from_secs(15), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    let until = Instant::now() + Duration::from_secs(1);
+    while Instant::now() < until {
+        session.run_for(Duration::from_millis(50));
+        while let Some(event) = session.poll_event() {
+            seen.push(event);
+        }
+    }
+    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME")[sent_before..].to_vec();
+    (seen, sent)
+}
+
+// covers: C81, C104
+#[test]
+fn a_relaunch_louder_than_before_the_outage_is_set_back_and_our_mute_sent_again() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_muted(true).expect("mute");
+    run_until(
+        &mut session,
+        Duration::from_secs(3),
+        |event| matches!(event, SessionEvent::Volume(volume, _) if volume.muted),
+    );
+    let (seen, sent) = relaunch_at(&device, &mut session, 0.9, false);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { relaunched: true })),
+        "{seen:?}"
+    );
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.5)),
+        "the louder level is no change of the own level: {seen:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|payload| payload["volume"]["level"] == json!(0.4)),
+        "{sent:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|payload| payload["volume"]["muted"] == json!(true)),
+        "{sent:?}"
+    );
+    session.stop();
+    device.join();
+}
+
+// covers: C81, C104
+#[test]
+fn a_relaunch_quieter_than_before_the_outage_is_followed() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    let (seen, sent) = relaunch_at(&device, &mut session, 0.0, true);
+    assert!(
+        seen.iter().any(|event| matches!(
+            event,
+            SessionEvent::Volume(volume, _) if volume.level == 0.0 && volume.muted
+        )),
+        "{seen:?}"
+    );
+    assert!(sent.is_empty(), "{sent:?}");
+    session.stop();
+    device.join();
+}
+
 // covers: C43, C81
 #[test]
 fn a_takeover_during_a_reload_ends_as_taken_over() {
