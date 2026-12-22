@@ -38,7 +38,12 @@ extension AppDelegate {
     /// (a phone's recall: they ask for a code) count as not found and get the
     /// pair-first notice instead (S257).
     func recallPreset(_ id: String, from source: PresetRecallSource, keepingOff keepOff: [String] = []) {
-        guard let preset = presets.first(where: { $0.id == id }) else { return }
+        guard var preset = presets.first(where: { $0.id == id }) else { return }
+        let (savedAt, heldAt) = (preset.master ?? .nan, preset.heldAt ?? .nan)
+        preset.members.removeAll { member in
+            let hasRow = member.volume != nil && !(memberState(member.key).map(hasFixedVolume) ?? false)
+            return asc_preset_stays_off(systemMaster.model, savedAt, heldAt, hasRow)
+        }
         let states = preset.members.map { keepOff.contains($0.key) ? nil : memberState($0.key) }
         postPairFirst(preset.members.map(\.key).filter { keepOff.contains($0) })
         let facts = zip(preset.members, states).map { member, state -> PresetRecall.Member in
@@ -76,7 +81,7 @@ extension AppDelegate {
             return
         }
 
-        if let master = PresetCore.master(preset.master, model: systemMaster.model) {
+        if let master = PresetCore.master(preset.heldAt, model: systemMaster.model) {
             setMasterVolume(master, by: .preset)
         }
         var zoned = zones

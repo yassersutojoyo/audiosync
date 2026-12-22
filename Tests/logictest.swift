@@ -8947,6 +8947,20 @@ do {
     let withoutMaster = onSystemVolume.capture(id: "p8", name: "Evening")
     check(withoutMaster != nil && withoutMaster?.master == nil && evening.capture(id: "p8", name: "Evening")?.master == 80,
           "presets: a save keeps the master only where it is AudioSync's own", "\(String(describing: withoutMaster))")
+    // covers: S516 (the master such a preset has for older versions)
+    var lowOnSystemVolume = onSystemVolume
+    lowOnSystemVolume.masterForOlder = 15
+    let forOlderToo = lowOnSystemVolume.capture(id: "p8", name: "Evening")
+    check(forOlderToo?.master == 15 && forOlderToo?.heldAt == nil && forOlderToo?.isFolded == true,
+          "presets: one saved on the system volume tells an older version where the others were",
+          "\(String(describing: forOlderToo))")
+    check(forOlderToo.map { PresetCore.matches($0, evening) && PresetCore.rows([$0], evening)[0].master == nil } == true
+            && forOlderToo?.foldingMaster(at: 100, zones: [livingZone]) == forOlderToo,
+          "presets: that master is neither compared, shown nor folded in here")
+    var inAppOnly = evening
+    inAppOnly.masterForOlder = 15
+    check(inAppOnly.capture(id: "p8", name: "Evening") == evening.capture(id: "p8", name: "Evening"),
+          "presets: AudioSync's own master is saved as it is")
     check(PresetCore.master(80, model: systemModel) == nil && PresetCore.master(80, model: inAppModel) == 80
             && PresetCore.master(nil, model: inAppModel) == nil,
           "presets: a recall sets a stored master only where it is AudioSync's own, and none for a preset without one")
@@ -21343,6 +21357,8 @@ do {
         var zones: [SpeakerZone] = []
         private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
+        /// AudioSync's own master as the settings have it.
+        var forOlder: Double?
         var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
@@ -21369,7 +21385,11 @@ do {
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
-            host.save = { [unowned self] in self.kept = $0 }
+            host.save = { [unowned self] in
+                self.kept = $0
+                self.forOlder = self.master.forOlderVersions
+            }
+            host.changed = { [unowned self] in self.forOlder = self.master.forOlderVersions }
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
@@ -21482,9 +21502,10 @@ do {
         mac.deliver()
         app.master.stop()
         app.master.start(speakers)
-        let foldedRows: [[Double]] = [[80, 40, 160, 30], [40, 20, 40, 0], [0, 0, 0, 0], [80, 40, 160, 30]]
+        // The Mac's volume went down by row 80, so the presets' rows of that output go up by it.
+        let foldedRows: [[Double]] = [[100, 40, 160, 30], [50, 20, 40, 0], [0, 0, 0, 0], [100, 40, 160, 30]]
         check(presetRowsOf(app.presets) == foldedRows && app.rows["built-in"] == 100,
-              "old presets: each gives up once what its master was below the last one, and none gets louder "
+              "old presets: each gives up once what its master was below the last one, and plays as loud as it was saved "
                 + "(shown late: \(late), killed: \(killed))", "\(presetRowsOf(app.presets)) \(app.rows)")
         old.masterMemory = app.kept
         old.presets[0].master = 10
@@ -21493,8 +21514,9 @@ do {
               "old presets: after an old master of 0 each gives up the whole of its own")
 
         // No master is on the default output, so it gives up the whole 25.
+        let rowsBefore = presetRowsOf(old.presets)
         old.presets.append(contentsOf: oldPresets(50, [25]).presets)
-        check(presetRowsOf(old.foldedPresets) == presetRowsOf(app.presets) + [[20, 20, 40, 0]],
+        check(presetRowsOf(old.foldedPresets) == rowsBefore + [[20, 20, 40, 0]],
               "old presets: one saved in an older version after the update is folded too",
               "\(presetRowsOf(old.foldedPresets))")
 
@@ -21511,6 +21533,40 @@ do {
             check(near(back.others, again), "older version: a master it changed from 50 to \(left) makes no speaker louder",
                   "\(back.others)")
         }
+    }
+
+    // covers: S516 (the master the settings keep for an older version, on the Mac)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 80], inApp: 50)
+        app.master.start(speakers)
+        check(app.forOlder.map { near($0, 50) } == true,
+              "older version: right after the update it finds the master it left", "\(String(describing: app.forOlder))")
+        for place in [0.5, 0.2, 0.6] {
+            mac.change(41) { $0.position = place }
+            check(app.forOlder.map { near($0, app.others) } == true,
+                  "older version: it plays the other speakers as they are heard with the Mac at \(Int(place * 100))",
+                  "\(String(describing: app.forOlder)) \(app.others)")
+        }
+        let playing = app.others
+        mac.change(41) { $0.muted = true }
+        check(app.forOlder == 0, "older version: a muted Mac keeps the others silent there", "\(String(describing: app.forOlder))")
+        mac.change(41) { $0.muted = false }
+        check(app.forOlder.map { near($0, playing) } == true, "older version: and unmuted they are back",
+              "\(String(describing: app.forOlder))")
+
+        app.master.stop()
+        mac.change(41) { $0.position = 0.3 }
+        let resting = app.forOlder ?? -1
+        check(resting < playing, "older version: a volume lowered while nothing plays counts too", "\(resting) \(playing)")
+        app.master.start(speakers)
+        check(near(app.others, resting), "older version: as the next start plays", "\(app.others) \(resting)")
+        app.master.follow(hdmi)
+        check(app.forOlder.map { near($0, resting) } == true, "older version: an output without a volume leaves it",
+              "\(String(describing: app.forOlder))")
+        app.master.follow(speakers)
+        mac.change(41) { $0.position = 0 }
+        check(app.forOlder == 0, "older version: a Mac at 0 keeps the others silent there", "\(String(describing: app.forOlder))")
     }
 
     // covers: S516

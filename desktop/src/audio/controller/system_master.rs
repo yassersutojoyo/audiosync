@@ -6,7 +6,8 @@ use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::master_mute::{system_unmute_keeps, system_unmute_to};
 use audiosync_core::policy::system_volume::{
     Arrival, Before, LATE_WRITE, Level, Lower, Master, MasterModel, Mirror, Notice, Offset,
-    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, model, position_db,
+    SavedMaster, Settled, first_local_row, first_network_row, master_for_gain, master_for_older,
+    model, position_db,
 };
 
 use super::device_volume::{device_volume, outcome};
@@ -209,7 +210,6 @@ impl SystemMaster {
     pub(super) fn stored(&self) -> Option<StoredMaster> {
         self.stored.clone().map(|stored| StoredMaster {
             unmute: self.unmute.clone(),
-            in_app: Some(self.in_app),
             ..stored
         })
     }
@@ -616,6 +616,22 @@ impl<D: Driver> Controller<D> {
         }
     }
 
+    /// AudioSync's own master for the settings file (S516): where an older
+    /// version may play the other speakers, once a system volume is the
+    /// master.
+    pub(super) fn master_for_older(&self) -> f64 {
+        let state = &self.system_master;
+        let follows = |stored: &&StoredMaster| stored.system_volume && stored.output.is_some();
+        let Some(stored) = state.stored.as_ref().filter(follows) else {
+            return state.in_app;
+        };
+        let Some(live) = &state.live else {
+            return master_for_older(stored.saved(), in_app_master(state.in_app), false);
+        };
+        let here = matches!(self.came_from(&live.heard.output), Before::Same(_));
+        master_for_older(stored.saved(), live.master, here)
+    }
+
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
         // One that was off at row 60 at launch has no settings, but its level is remembered.
@@ -745,6 +761,14 @@ impl<D: Driver> Controller<D> {
             row = settled.row.unwrap_or(row);
         }
         stored.silent |= held;
+        let now = Master {
+            model: MasterModel::SystemVolume,
+            level: through.unwrap_or(lowered),
+            offset: Offset::default(),
+            muted: arrival.muted,
+            held: false,
+        };
+        stored.in_app = Some(master_for_older(stored.saved(), now, false));
         let Some(saver) = &mut self.system_master.fold_saver else {
             return;
         };

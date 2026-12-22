@@ -1766,6 +1766,10 @@ mod tests {
                 "ASC_PRESET_FOLDED_ZONE",
                 format!("{:?}", crate::policy::presets::FOLDED_ZONE),
             ),
+            (
+                "ASC_PRESET_SYSTEM_VOLUME_ZONE",
+                format!("{:?}", crate::policy::presets::SYSTEM_VOLUME_ZONE),
+            ),
             ("ASC_METER_POLL_MS", crate::meter::METER_POLL_MS.to_string()),
             ("ASC_CAST_RATE", CAST_RATE.to_string()),
             ("ASC_CAST_APPEARED", CAST_APPEARED.to_string()),

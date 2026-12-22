@@ -373,20 +373,24 @@ impl Arrival {
         })
     }
 
-    /// The row a preset keeps for this output, `row` before: what
-    /// [`settle`](Arrival::settle) makes of it, never above `row`; a silent
-    /// one stays silent and a fresh install has none to change (S516).
+    /// The row a preset keeps for this output, `row` before (S516): above it
+    /// by what the fold took out of the output's volume, as read back, and as
+    /// it was at volume 0 or one with no level.
     pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
-        if row <= 0.0 || matches!(self.before, Before::FreshInstall) {
-            return row;
-        }
+        let level = read_back.unwrap_or(self.found);
         let arrival = Arrival {
             row: Some(row),
             ..*self
         };
-        let settled = arrival.settle(read_back);
-        let settled = settled.and_then(|settled| settled.row);
-        settled.map_or(row, |settled| settled.min(row))
+        match arrival.target_db() {
+            Some(target) if target.is_finite() && level.db.is_finite() && !level.is_zero() => {
+                // The output's own row goes on matching it (S253).
+                let own = (self.row == Some(row)).then(|| self.settle(read_back));
+                let own = own.flatten().and_then(|settled| settled.row);
+                own.unwrap_or_else(|| master_for_gain(target - level.db))
+            }
+            _ => row,
+        }
     }
 
     /// Whether the output at 0 leaves no offset to carry the old master in
@@ -403,6 +407,25 @@ pub fn others_position(last: SavedMaster) -> f64 {
         MAX_POSITION
     } else {
         master_for_gain(last.gain_db)
+    }
+}
+
+/// AudioSync's own master as the settings keep it for older versions (S516):
+/// where the other speakers are heard under the master `now`, 0 while they
+/// are silent. `here` says `last` is of the same output; on another one they
+/// keep the gain they had, and with no volume to read never more than
+/// AudioSync's own master there.
+pub fn master_for_older(last: SavedMaster, now: Master, here: bool) -> f64 {
+    let gain_db = match now.model {
+        MasterModel::SystemVolume if here => last.offset.gain_db(now.level.db),
+        MasterModel::SystemVolume => last.gain_db,
+        MasterModel::StandInGain | MasterModel::InAppMaster => last.gain_db.min(now.gain_db()),
+    };
+    let held = if here { now.held } else { last.silent };
+    if held || now.muted || now.level.is_zero() {
+        0.0
+    } else {
+        master_for_gain(gain_db)
     }
 }
 
