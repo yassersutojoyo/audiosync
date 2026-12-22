@@ -8821,7 +8821,7 @@ mod tests {
         }
     }
 
-    // covers: S485, S486
+    // covers: S485, S510
     #[test]
     fn a_call_whose_first_pin_is_refused_is_pinned_at_the_next_poll() {
         let mut backend = backend();
@@ -8832,6 +8832,11 @@ mod tests {
         backend.listen(CALL_PID, true);
         backend.poll();
         assert_eq!(call_output(&apps), "");
+        assert_eq!(
+            backend.driver().capture_left_out(),
+            Vec::<u32>::new(),
+            "a refused pin keeps the call in the stream"
+        );
         apps.0.borrow_mut().sessionless.clear();
         backend.calls_clock -= Duration::from_millis(500);
         backend.poll();
@@ -8844,7 +8849,7 @@ mod tests {
         backend.stop();
     }
 
-    // covers: S469, S486
+    // covers: S486, S509
     #[test]
     fn a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active() {
         let mut backend = backend();
@@ -8861,23 +8866,47 @@ mod tests {
             record: None,
             failing: false,
         })));
-        backend.set_app_output(Box::new(apps.clone()), Box::new(store));
+        backend.set_app_output(Box::new(apps.clone()), Box::new(store.clone()));
         backend.start(&SourceId::WholeSystem).unwrap();
-        // The recorded original (a Bluetooth headset's stereo endpoint, say)
-        // goes inactive as the headset enters its hands-free profile.
-        switch
-            .0
-            .borrow_mut()
-            .endpoints
-            .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
         backend.play_on(CALL_PID, switch_fakes::CABLE);
         backend.listen(CALL_PID, true);
         backend.poll();
-        assert_ne!(
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+        // The original (a Bluetooth headset's stereo endpoint, say) leaves as
+        // the headset enters its hands-free profile, whose endpoint holds the
+        // communications role; Windows sends the call to the default.
+        {
+            let mut fake = switch.0.borrow_mut();
+            fake.endpoints
+                .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
+            for endpoint in &mut fake.endpoints {
+                endpoint.communications = endpoint.id == switch_fakes::HEADSET;
+            }
+        }
+        backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
+        backend.poll();
+        let hands_free = render_interface(switch_fakes::HEADSET);
+        assert_eq!(
             call_output(&apps),
-            render_interface(switch_fakes::SPEAKERS),
+            hands_free,
             "the call is pinned to an output that is gone"
         );
+        assert_eq!(
+            store
+                .0
+                .borrow()
+                .record
+                .as_ref()
+                .map(|record| record.calls[0].target.clone()),
+            Some(hands_free.clone())
+        );
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::HEADSET);
+        backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
+        backend.poll();
+        assert!(backend.calls_stayed.is_empty());
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         backend.stop();
     }
 

@@ -612,7 +612,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     pub(crate) const SPEAKERS: &str = "{0.0.0.00000000}.speakers";
-    const HEADSET: &str = "{0.0.0.00000000}.headset";
+    pub(crate) const HEADSET: &str = "{0.0.0.00000000}.headset";
     pub(crate) const CABLE: &str = "{0.0.0.00000000}.cable";
     const MIXER: &str = "{0.0.0.00000000}.mixer";
     const PHONE: &str = "{0.0.0.00000000}.phone";
