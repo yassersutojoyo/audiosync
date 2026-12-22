@@ -267,6 +267,7 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         .settle(Some(at(found)))
         .unwrap();
     for settled in [met, refused] {
+        assert_eq!(settled.row, Some(100.0));
         let held = Master {
             held: settled.held,
             ..system(found, settled.offset)
@@ -276,6 +277,19 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
             let others = others_db(system(level, settled.offset));
             assert!(near(others, level, 1e-9), "{others} at {level}");
         }
+    }
+}
+
+// covers: S502
+#[test]
+fn an_old_master_at_0_whose_write_to_0_is_refused_leaves_the_output_at_row_100() {
+    let found = position_db(50.0);
+    let refused = update(0.0, found, Some(60.0));
+    assert_eq!(refused.lower(), Some(Lower::Zero));
+    // Row 1 would leave the computer's own speaker all but silent at any volume.
+    for read_back in [None, Some(at(found))] {
+        let settled = refused.settle(read_back).unwrap();
+        assert_eq!(settled.row, Some(100.0), "read back {read_back:?}");
     }
 }
 
