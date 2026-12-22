@@ -4,16 +4,16 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::media::Metadata;
-use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_MEDIA, NS_RECEIVER};
+use audiosync_cast::message::{DEFAULT_MEDIA_RECEIVER, NS_MEDIA, NS_RECEIVER, PLATFORM};
 use audiosync_cast::session::{CastSession, SessionConfig, SessionEnd, SessionEvent};
-use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, app};
+use common::{Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, media_status};
 
 struct Feed {
     stop: Arc<AtomicBool>,
@@ -213,7 +213,7 @@ fn an_adopted_app_without_media_gets_our_load() {
 // covers: C43, C81
 #[test]
 fn an_adopted_app_playing_other_content_was_taken_over() {
-    let (device, session, _feed, seen) = cut_off_relaunch(Some("http://192.0.2.9/elsewhere"));
+    let (device, session, _feed, seen) = cut_off_relaunch(Some(ELSEWHERE));
     assert!(
         seen.iter()
             .any(|event| matches!(event, SessionEvent::Ended(SessionEnd::TakenOver))),
@@ -237,6 +237,239 @@ fn an_adopted_app_playing_other_content_was_taken_over() {
         "no receiver STOP of another's app"
     );
     assert!(session.is_ended());
+    device.join();
+}
+
+const ELSEWHERE: &str = "http://192.0.2.9/elsewhere";
+
+/// As [`cut_off_relaunch`], with the adopted app leaving the sender's
+/// question for its media open; `then` runs once that question arrived.
+fn probe_left_open(
+    then: impl FnOnce(&mpsc::Sender<Command>) + Send + 'static,
+) -> (FakeDevice, CastSession, Feed) {
+    probed(OnMediaStatus::Ignore, then)
+}
+
+/// [`probe_left_open`] with the adopted app answering as `on_media_status`.
+fn probed(
+    on_media_status: OnMediaStatus,
+    then: impl FnOnce(&mpsc::Sender<Command>) + Send + 'static,
+) -> (FakeDevice, CastSession, Feed) {
+    let device = FakeDevice::start(Behavior {
+        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
+        on_launch: OnLaunch::IgnoreOnce,
+        on_media_status,
+        ..Behavior::default()
+    });
+    let (session, feed) = start(&device);
+    let log = Arc::clone(&device.log);
+    let commands = device.commands();
+    let received = move |destination: &str, kind: &str| {
+        let until = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < until {
+            if log.lock().expect("log").iter().any(|message| {
+                message.destination_id == destination
+                    && message
+                        .payload_utf8
+                        .as_deref()
+                        .is_some_and(|text| text.contains(kind))
+            }) {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        false
+    };
+    thread::spawn(move || {
+        if !received(PLATFORM, "\"LAUNCH\"") {
+            return;
+        }
+        let started = app(DEFAULT_MEDIA_RECEIVER, "adopted", "adopted-transport");
+        let _ = commands.send(Command::SetApps(vec![started]));
+        let _ = commands.send(Command::DropConnection);
+        if received("adopted-transport", "\"GET_STATUS\"") {
+            then(&commands);
+        }
+    });
+    (device, session, feed)
+}
+
+fn assert_adopted_app_left_alone(device: &FakeDevice, seen: &[SessionEvent]) {
+    assert!(device.wait_for_hangup(Duration::from_secs(10)));
+    assert_eq!(sent_to_adopted(device, "LOAD"), 0, "no LOAD: {seen:?}");
+    assert_eq!(sent_to_adopted(device, "STOP"), 0, "no STOP: {seen:?}");
+    assert!(
+        !device
+            .payloads(NS_RECEIVER, "STOP")
+            .iter()
+            .any(|payload| payload["sessionId"] == "adopted"),
+        "no receiver STOP: {seen:?}"
+    );
+}
+
+// covers: C43, C81
+#[test]
+fn an_adopted_app_is_not_stopped_when_the_user_deselects_before_its_media_is_known() {
+    let (deselect, selected) = mpsc::channel::<Arc<AtomicBool>>();
+    let (device, mut session, _feed) = probe_left_open(move |_| {
+        if let Ok(selected) = selected.recv() {
+            selected.store(false, Ordering::SeqCst);
+        }
+    });
+    deselect.send(session.selected()).expect("probe thread");
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), |event| {
+        matches!(event, SessionEvent::Ended(_))
+    });
+    assert!(
+        matches!(
+            seen.last(),
+            Some(SessionEvent::Ended(SessionEnd::Deselected))
+        ),
+        "{seen:?}"
+    );
+    assert_adopted_app_left_alone(&device, &seen);
+    device.join();
+}
+
+// covers: C43, C81
+#[test]
+fn an_adopted_app_is_asked_again_for_its_media_after_a_drop_before_the_answer() {
+    let (device, mut session, _feed) = probe_left_open(|commands| {
+        let _ = commands.send(Command::AppMedia(Some(ELSEWHERE.to_owned())));
+        let _ = commands.send(Command::DropConnection);
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), |event| {
+        matches!(event, SessionEvent::Ended(_) | SessionEvent::Reloaded)
+    });
+    assert!(
+        matches!(
+            seen.last(),
+            Some(SessionEvent::Ended(SessionEnd::TakenOver))
+        ),
+        "{seen:?}"
+    );
+    assert_adopted_app_left_alone(&device, &seen);
+    device.join();
+}
+
+// covers: C43, C81, C86
+#[test]
+fn an_adopted_app_that_never_answered_gets_no_load_when_a_reload_is_due() {
+    let (device, mut session, _feed) = probe_left_open(|commands| {
+        let _ = commands.send(Command::AppMedia(Some(ELSEWHERE.to_owned())));
+    });
+    device.send(Command::ClearApps);
+    let failed = media_status("kept-transport", 0, 1, "IDLE", Some("ERROR"));
+    device.send(Command::Send(failed));
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    assert!(
+        matches!(
+            seen.last(),
+            Some(SessionEvent::Ended(SessionEnd::TakenOver))
+        ),
+        "{seen:?}"
+    );
+    assert_adopted_app_left_alone(&device, &seen);
+    device.join();
+}
+
+// covers: C81
+#[test]
+fn an_adopted_app_asked_again_after_a_drop_gets_our_load_when_it_holds_no_media() {
+    let (device, mut session, _feed) = probe_left_open(|commands| {
+        let _ = commands.send(Command::AppMedia(None));
+        let _ = commands.send(Command::DropConnection);
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    session.run_for(Duration::from_millis(500));
+    assert_eq!(sent_to_adopted(&device, "LOAD"), 1, "{seen:?}");
+    assert!(!session.is_ended());
+    session.stop();
+    device.join();
+}
+
+// covers: C43, C81
+#[test]
+fn an_adopted_app_another_sender_loads_on_moments_later_was_taken_over() {
+    // Its LAUNCH came first; its LOAD follows our question for the media.
+    let (device, mut session, _feed) = probed(OnMediaStatus::Empty, |commands| {
+        thread::sleep(Duration::from_secs(1));
+        let _ = commands.send(Command::AppMedia(Some(ELSEWHERE.to_owned())));
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    session.stop();
+    assert!(
+        matches!(
+            seen.last(),
+            Some(SessionEvent::Ended(SessionEnd::TakenOver))
+        ),
+        "{seen:?}"
+    );
+    assert_adopted_app_left_alone(&device, &seen);
+    device.join();
+}
+
+// covers: C81
+#[test]
+fn a_channel_that_drops_right_after_listing_the_adopted_app_is_replaced() {
+    let device = FakeDevice::start(Behavior {
+        apps: vec![app(DEFAULT_MEDIA_RECEIVER, "kept", "kept-transport")],
+        on_launch: OnLaunch::IgnoreOnce,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    let log = Arc::clone(&device.log);
+    let commands = device.commands();
+    thread::spawn(move || {
+        let until = Instant::now() + Duration::from_secs(20);
+        let received = |kind: &str, count: usize| {
+            while Instant::now() < until {
+                let log = log.lock().expect("log").clone();
+                let of_kind = log.iter().filter(|message| {
+                    message.namespace == NS_RECEIVER
+                        && message
+                            .payload_utf8
+                            .as_deref()
+                            .is_some_and(|text| text.contains(kind))
+                });
+                if of_kind.count() >= count {
+                    return;
+                }
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        received("\"LAUNCH\"", 1);
+        let started = app(DEFAULT_MEDIA_RECEIVER, "adopted", "adopted-transport");
+        let _ = commands.send(Command::SetApps(vec![started]));
+        let _ = commands.send(Command::AppMedia(None));
+        let _ = commands.send(Command::DropConnection);
+        // One status per connection: the start's, the relaunch's, this one's.
+        received("\"GET_STATUS\"", 3);
+        let _ = commands.send(Command::DropConnection);
+    });
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(30), ends_or_recovers);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    assert_eq!(device.connection_count(), 4, "{seen:?}");
+    session.stop();
     device.join();
 }
 

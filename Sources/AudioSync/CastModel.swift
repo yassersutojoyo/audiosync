@@ -90,7 +90,7 @@ enum CastDeviceChange: Equatable {
 
 /// One member of the playing group, as its session reports it (C94, C95).
 struct CastMember: Equatable {
-    /// The listed device it is, or "" when none matches.
+    /// Its device ID, whether or not a browse has listed it, or "".
     var id: String
     /// The name the group gives it, or "".
     var name: String
@@ -481,7 +481,7 @@ struct CastModel {
 
     struct Attempt: Equatable {
         let number: UInt64
-        let device: String
+        var device: String
         var status: CastStatus
         /// The `ASC_CAST_FORMAT_` code it plays in; 0 until the session reports it.
         var format: Int32 = 0
@@ -696,15 +696,14 @@ struct CastModel {
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
-        if let current = attempt, current.device == old {
-            attempt = Attempt(number: current.number, device: new, status: current.status,
-                              heardVolume: current.heardVolume, connectFailures: current.connectFailures)
-        }
+        if attempt?.device == old { attempt?.device = new }
         if let volume = volumes.removeValue(forKey: old), !reportedUnderNew { volumes[new] = volume }
         if let level = levels.removeValue(forKey: old) { levels[new] = level }
         let playedZone = zoneLevels.removeValue(forKey: old)
         if let playedZone, zoneLevels[new] == nil { zoneLevels[new] = playedZone }
         if let wanted = requested, wanted.id == old { requested = (new, wanted.level) }
+        if outrun == old { outrun = new }
+        if let level = held?.level, held?.id == old { held = (new, level) }
         // As the sender: it moves the offset over none or 0 ms (a cleared one), and keeps any other.
         if offsets[new] == nil, let offset = offsets.removeValue(forKey: old) { offsets[new] = offset }
         return keptLoudness(new, playedZone: playedZone ?? 1)
@@ -716,7 +715,8 @@ struct CastModel {
     private mutating func keptLoudness(_ id: String, playedZone: Double) -> Double? {
         let zone = self.zone(of: id)
         guard attempt?.device == id, zone != playedZone, let own = ownLevel(of: id) else { return nil }
-        let played = asc_cast_zone_level(playedZone, own)
+        let played = held?.level ?? asc_cast_zone_level(playedZone, own)
+        held = nil
         let kept = asc_cast_zone_own_level(played, zone, own)
         if requested?.id == id { requested = (id, kept) } else { levels[id] = kept }
         if asc_cast_level_answers(asc_cast_zone_level(zone, kept), played) { return nil }
@@ -828,7 +828,7 @@ struct CastModel {
     private func relisted(_ device: CastDevice) -> CastDevice {
         guard let id = listedUnder[device.id] else { return device }
         return CastDevice(id: id, name: device.name, model: device.model, group: device.group,
-                          offline: device.offline, manual: device.manual)
+                          offline: device.offline, manual: device.manual, product: device.product)
     }
 
     /// The ID the sender knows the listed device `id` by.
@@ -938,15 +938,19 @@ struct CastModel {
         members = nil
     }
 
-    /// What a group's row says about its members, each named by `name`; nil
+    /// What a group's row says about its members, a listed single device by
+    /// its row's `name`, any other by the group's name for it (C95); nil
     /// for a single device. A list arrives before the stream plays (C94), so
-    /// one that is still missing once it plays is unknown.
-    func groupMembers(of id: String, name: (CastMember) -> String) -> CastGroupMembers? {
+    /// one that is still missing once it connected is unknown.
+    func groupMembers(of id: String, name: (String) -> String) -> CastGroupMembers? {
         guard devices[id]?.group == true else { return nil }
         guard attempt?.device == id else { return .notReported }
-        let names = (members ?? []).map(name).filter { !$0.isEmpty }
+        let names = (members ?? []).map { member -> String in
+            guard let device = devices[member.id], !device.group, !device.manual else { return member.name }
+            return name(member.id)
+        }.filter { !$0.isEmpty }
         if !names.isEmpty { return .known(names) }
-        return attempt?.status == .playing ? .unknown : .notReported
+        return attempt?.status == .connecting ? .notReported : .unknown
     }
 
     /// The selection to name to the sender, nil while it already knows it:
@@ -1115,10 +1119,8 @@ struct CastModel {
     /// level isn't known yet or its volume is fixed.
     mutating func setZones(_ positions: [String: Double]) -> Double? {
         var new: [String: Double] = [:]
-        for (id, position) in positions where position.isFinite {
-            let level = min(1, max(0, position / 100))
-            if level != 1 { new[id] = level }
-        }
+        // A zone at 100 counts too, or its ID would take over the zone of an address found to be it (S341).
+        for (id, position) in positions where position.isFinite { new[id] = min(1, max(0, position / 100)) }
         let live = attempt?.device
         let before = live.map { zone(of: $0) }
         if let held, new[held.id] != zoneLevels[held.id] { self.held = nil }
@@ -1222,7 +1224,8 @@ struct CastModel {
     /// runs for it or its volume is fixed.
     mutating func stepVolume(_ id: String, up: Bool) -> CastVolumeStep? {
         guard isLive(id), volumes[id]?.fixed != true else { return nil }
-        let deviceStep = volumes[id]?.step ?? 0
+        let reported = volumes[id]?.step ?? 0
+        let deviceStep = reported > 0 && reported <= 1 ? reported : 0
         let size = deviceStep > 0 ? deviceStep : Self.fallbackVolumeStep
         // A step moves the row (S415); at zone 0 it sends nothing.
         var own = 0.0

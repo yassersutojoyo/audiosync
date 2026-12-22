@@ -47,7 +47,7 @@ use audiosync_cast::audio::{AudioReader, AudioWriter, Codec, MasterGain, audio_r
 use audiosync_cast::discovery::mdns::{DiscoveryError, MdnsBrowser};
 use audiosync_cast::discovery::reach::Reachability;
 use audiosync_cast::discovery::{
-    Announcements, BrowseEvent, DeviceId, DeviceKey, DeviceList, Entry, ListEvent,
+    Announcements, BrowseEvent, DEVICE_PORT, DeviceId, DeviceKey, DeviceList, Entry, ListEvent,
 };
 use audiosync_cast::error::{ConnectError, LaunchError};
 use audiosync_cast::group::{GroupMember, GroupRecords};
@@ -897,23 +897,22 @@ impl CastSpeakers {
     }
 
     /// Lists each speaker added by address whose address no entry has, so
-    /// it shows again after the device a browse found is gone.
+    /// it shows again after the device a browse found is gone. A group added
+    /// while a browse lists it stays that group when its leader changes.
     fn keep_manual_listed(&mut self) {
-        let missing: Vec<SocketAddr> = self
-            .manual
-            .iter()
-            .filter_map(|manual| manual.resolved)
-            .filter(|socket| {
-                !self
-                    .list
-                    .entries()
-                    .iter()
-                    .any(|entry| entry.addresses.contains(socket))
-            })
-            .collect();
-        for socket in missing {
-            if let ListEvent::Added(_) = self.list.add_manual(socket) {
-                self.pending.push(BackendEvent::CastChanged);
+        for manual in &mut self.manual {
+            let Some(socket) = manual.resolved else {
+                continue;
+            };
+            match self.list.add_manual(socket) {
+                ListEvent::Added(_) => self.pending.push(BackendEvent::CastChanged),
+                ListEvent::Updated(key @ DeviceKey::Id(id))
+                    if manual.found.is_none()
+                        && self.list.get(key).is_some_and(Entry::is_group) =>
+                {
+                    manual.found = Some(id);
+                }
+                _ => {}
             }
         }
     }
@@ -923,6 +922,11 @@ impl CastSpeakers {
     /// reported once: one that is on stays on as that device, and its offset
     /// goes with it.
     fn identified(&mut self, from: SocketAddr, id: DeviceId) {
+        if let Some(attempt) = self.attempt.as_mut()
+            && attempt.key == DeviceKey::Manual(from)
+        {
+            attempt.key = DeviceKey::Id(id);
+        }
         let found: Vec<(DeviceId, Option<DeviceId>)> = self
             .manual
             .iter_mut()
@@ -970,7 +974,6 @@ impl CastSpeakers {
                         self.levels.remove(&id);
                     }
                     self.stop_session();
-                    self.list.set_in_session(DeviceKey::Id(id), false);
                 }
                 self.enabled = Some(id);
                 self.log
@@ -1086,7 +1089,8 @@ impl CastSpeakers {
                 .filter(|manual| manual.resolved.is_none() && !self.found_listed(manual))
                 .map(|manual| {
                     let text = manual.address.text();
-                    self.row(manual.listed_id(), text.clone(), None, Some(text), &memory)
+                    let group = manual.address.port() != DEVICE_PORT;
+                    self.row(manual.listed_id(), text.clone(), group, Some(text), &memory)
                 }),
         );
         speakers.sort_by_key(|speaker| speaker.name.to_lowercase());
@@ -1094,17 +1098,14 @@ impl CastSpeakers {
     }
 
     fn info(&self, entry: &Entry, memory: &DeviceMemory) -> Option<CastInfo> {
-        let (id, name, group) = match entry.key {
+        let (id, name) = match entry.key {
             DeviceKey::Id(id) => {
                 let device = entry.device.as_ref()?;
                 let name = device
                     .name
                     .clone()
                     .unwrap_or_else(|| device_text(&device.instance));
-                let group = entry.is_group().then(|| CastGroup {
-                    members: self.group_members(id),
-                });
-                (id, name, group)
+                (id, name)
             }
             DeviceKey::Manual(socket) => {
                 let manual = self
@@ -1112,17 +1113,17 @@ impl CastSpeakers {
                     .iter()
                     .find(|manual| manual.resolved == Some(socket))
                     .filter(|manual| !self.found_listed(manual))?;
-                (manual.listed_id(), manual.address.text(), None)
+                (manual.listed_id(), manual.address.text())
             }
         };
-        Some(self.row(id, name, group, self.added_as(entry), memory))
+        Some(self.row(id, name, entry.is_group(), self.added_as(entry), memory))
     }
 
     fn row(
         &self,
         id: DeviceId,
         name: String,
-        group: Option<CastGroup>,
+        group: bool,
         address: Option<String>,
         memory: &DeviceMemory,
     ) -> CastInfo {
@@ -1139,7 +1140,9 @@ impl CastSpeakers {
         CastInfo {
             id: id.to_string(),
             name,
-            group,
+            group: group.then(|| CastGroup {
+                members: self.group_members(id),
+            }),
             address,
             offline: !self.entry(id).is_some_and(|entry| entry.online),
             enabled: self.enabled == Some(id),
@@ -1229,7 +1232,7 @@ impl CastSpeakers {
 
     /// What the row of the group `id` says about its members. A list
     /// arrives before the stream plays (C94), so one still missing once it
-    /// plays is unknown; members without a name are left out.
+    /// connected is unknown; members without a name are left out.
     fn group_members(&self, id: DeviceId) -> CastMembers<CastMember> {
         let Some(attempt) = self.attempt.filter(|attempt| attempt.device == id) else {
             return CastMembers::NotReported;
@@ -1241,10 +1244,10 @@ impl CastSpeakers {
             .unwrap_or_default();
         if !names.is_empty() {
             CastMembers::Known(names)
-        } else if attempt.status == CastStatus::Playing {
-            CastMembers::Unknown
-        } else {
+        } else if attempt.status == CastStatus::Connecting {
             CastMembers::NotReported
+        } else {
+            CastMembers::Unknown
         }
     }
 
@@ -1273,10 +1276,14 @@ impl CastSpeakers {
 
     /// Hands the device or group in a session its latest records, and a
     /// group its members' addresses (C90, C103, C111).
-    fn follow_group(&self) {
+    fn follow_group(&mut self) {
         let (Some(records), Some(attempt)) = (&self.records, self.attempt) else {
             return;
         };
+        if let Some(reached) = records.get().reached {
+            let key = self.key_of(attempt.device);
+            self.list.remember_address(key, reached);
+        }
         if let Some(entry) = self.entry(attempt.device) {
             records.set_group(entry.addresses.clone());
         }
@@ -2295,7 +2302,7 @@ pub mod tests {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 
     use audiosync_cast::client::Fingerprint;
-    use audiosync_cast::discovery::{DEVICE_PORT, MAX_DEVICES, ServiceRecord};
+    use audiosync_cast::discovery::{MAX_DEVICES, ServiceRecord};
     use audiosync_cast::media::VolumeError;
 
     use super::*;
@@ -3091,7 +3098,8 @@ pub mod tests {
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
     }
 
-    // covers: C141, S339
+    // Partly C141 (pending): the end while nothing plays.
+    // covers: S339
     #[test]
     fn a_found_speaker_added_by_address_waits_for_sound_when_its_session_ends_while_quiet() {
         let fake = FakeCast::default();
@@ -3287,6 +3295,39 @@ pub mod tests {
         assert_eq!(group_members(&cast), CastMembers::Unknown);
         cast.set_enabled(ATTIC, false).unwrap();
         assert_eq!(group_members(&cast), CastMembers::NotReported, "off");
+    }
+
+    // covers: C94, C95
+    #[test]
+    fn a_paused_or_reconnecting_group_without_a_member_list_has_its_members_unknown() {
+        let session = |event| HostEvent::Session {
+            attempt: AttemptId(1),
+            device: id(ATTIC),
+            event,
+        };
+        for (event, status) in [
+            (SessionEvent::Paused, CastStatus::Paused),
+            (
+                SessionEvent::Recovering(audiosync_cast::error::EndReason::Silent),
+                CastStatus::Reconnecting,
+            ),
+        ] {
+            let (fake, mut cast) = listed();
+            cast.set_streaming(true);
+            cast.set_enabled(ATTIC, true).unwrap();
+            fake.report(playing(ATTIC));
+            fake.report(session(event));
+            cast.poll();
+            assert_eq!(cast.speakers()[0].status, status);
+            assert_eq!(group_members(&cast), CastMembers::Unknown, "{status:?}");
+
+            fake.report(members(ATTIC, vec![member("garage", "Garage")]));
+            cast.poll();
+            assert!(
+                matches!(group_members(&cast), CastMembers::Known(_)),
+                "a list already known stays"
+            );
+        }
     }
 
     // covers: C94, C95
@@ -5110,6 +5151,120 @@ pub mod tests {
         cast.poll();
         assert_eq!(cast.set_enabled(KITCHEN, false), Ok(()));
         assert!(cast.list.get(typed).is_some_and(|entry| !entry.in_session));
+    }
+
+    // covers: C14, C18, C94
+    #[test]
+    fn a_speaker_added_by_address_on_another_port_is_a_group() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|_| true);
+        cast.set_resolver(|_, _| Err(io::Error::new(io::ErrorKind::NotFound, "unknown")));
+        cast.add_address(address("192.0.2.20:32123"));
+        cast.add_address(address("speaker.local:32123"));
+        for row in cast.speakers() {
+            assert_eq!(
+                row.group.expect("a group").members,
+                CastMembers::NotReported,
+                "{}",
+                row.name
+            );
+        }
+        let row_id = address("192.0.2.20:32123").device_id();
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(&row_id.to_string(), true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        assert!(fake.state().groups[0].is_some(), "a group's session");
+        fake.report(HostEvent::Session {
+            attempt: AttemptId(1),
+            device: row_id,
+            event: SessionEvent::Members(vec![member("garage", "Garage")]),
+        });
+        cast.poll();
+        let rows = cast.speakers();
+        let row = rows.iter().find(|row| row.id == row_id.to_string());
+        let group = row.and_then(|row| row.group.as_ref()).expect("a group");
+        assert_eq!(
+            group.members,
+            CastMembers::Known(vec![CastMember {
+                id: None,
+                name: "Garage".to_owned(),
+            }])
+        );
+    }
+
+    // covers: C18, C90
+    #[test]
+    fn a_group_added_by_address_keeps_its_one_row_when_its_leader_changes() {
+        let typed = Ipv4Addr::new(192, 0, 2, 20);
+        let leader = Ipv4Addr::new(192, 0, 2, 21);
+        for listed_first in [false, true] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            if listed_first {
+                fake.announce_at(ATTIC, "Attic", 32_123, typed);
+                cast.poll();
+            }
+            cast.add_address(address("192.0.2.20:32123"));
+            fake.announce_at(ATTIC, "Attic", 32_123, typed);
+            fake.announce_at(ATTIC, "Attic", 32_130, leader);
+            cast.poll();
+            let rows = cast.speakers();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].id, ATTIC);
+            assert_eq!(rows[0].address.as_deref(), Some("192.0.2.20:32123"));
+
+            cast.set_streaming(true);
+            assert_eq!(cast.set_enabled(ATTIC, true), Ok(()));
+            assert_eq!(
+                fake.state().targets,
+                [vec![SocketAddr::from((leader, 32_130))]]
+            );
+        }
+    }
+
+    // covers: C18, C90, S341
+    #[test]
+    fn a_session_at_a_typed_address_follows_the_records_that_come_back_and_frees_its_row() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|_| true);
+        cast.add_address(address("192.0.2.10:32123"));
+        fake.announce(ATTIC, "Attic", 32_123);
+        cast.poll();
+        fake.withdraw(ATTIC, "Attic");
+        cast.poll();
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(ATTIC, true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        let records = fake.state().groups[0].clone().expect("a group's records");
+
+        let leader = Ipv4Addr::new(192, 0, 2, 21);
+        fake.announce_at(ATTIC, "Attic", 32_130, leader);
+        cast.poll();
+        assert_eq!(fake.state().started.len(), 1, "the session goes on");
+        let leader = SocketAddr::from((leader, 32_130));
+        assert_eq!(records.get().group, [leader]);
+
+        records.set_reached(leader);
+        cast.poll();
+        fake.withdraw(ATTIC, "Attic");
+        cast.poll();
+        let typed = SocketAddr::from(([192, 0, 2, 10], 32_123));
+        assert_eq!(records.get().group, [leader, typed], "its records expired");
+        assert_eq!(cast.set_enabled(ATTIC, false), Ok(()));
+        for _ in 0..200 {
+            cast.poll();
+            if !cast.speakers()[0].offline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !cast.speakers()[0].offline,
+            "its address answers, so its row is online"
+        );
     }
 
     // covers: C2, C18

@@ -823,6 +823,35 @@ fn a_check_older_than_the_last_session_is_dropped_and_run_again() {
     assert!(!list.get(key).expect("listed").online);
 }
 
+// covers: C18, C90
+#[test]
+fn a_group_added_by_address_is_checked_where_it_last_worked_too() {
+    fn answers(address: SocketAddr) -> bool {
+        address.port() == 32_190
+    }
+    let mut list = DeviceList::new();
+    let typed = SocketAddr::new(v4(10), 32_187);
+    let txt: [&[u8]; 1] = [b"id=3f2a8c41d27e4b8f9a06c1d5e7f80b12"];
+    let id = DeviceId::parse(ID).expect("id");
+    list.add_manual(typed);
+    list.apply(BrowseEvent::Resolved(record(
+        "A._googlecast._tcp.local.",
+        32_187,
+        &txt,
+    )));
+    list.remember_address(DeviceKey::Id(id), SocketAddr::new(v4(11), 32_190));
+    list.apply(BrowseEvent::Removed {
+        fullname: "A._googlecast._tcp.local.".to_owned(),
+    });
+    list.add_manual(typed);
+    let mut reach = Reachability::new(answers);
+    assert_eq!(
+        poll_until_changed(&mut reach, &mut list),
+        [ListEvent::Updated(DeviceKey::Manual(typed))]
+    );
+    assert!(list.get(DeviceKey::Manual(typed)).expect("listed").online);
+}
+
 static PROBES: AtomicUsize = AtomicUsize::new(0);
 
 // covers: C18

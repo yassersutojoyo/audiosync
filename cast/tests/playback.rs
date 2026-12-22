@@ -11,17 +11,18 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
+use audiosync_cast::channel::new_volume_ask;
 use audiosync_cast::client::DeviceAuth;
 use audiosync_cast::device_keys::DeviceKeyBook;
 use audiosync_cast::error::{ConnectError, EndReason, ReconnectPacer};
 use audiosync_cast::group::GroupRecords;
 use audiosync_cast::media::{IdleReason, MediaError, Metadata, VolumeError};
 use audiosync_cast::message::{
-    DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM,
+    CastMessage, DEFAULT_MEDIA_RECEIVER, NS_CONNECTION, NS_MEDIA, NS_RECEIVER, PLATFORM,
 };
 use audiosync_cast::session::{
-    CastSession, Diagnostics, LagRule, SessionConfig, SessionEnd, SessionError, SessionEvent,
-    connect_retrying,
+    AskedVolume, CastSession, Diagnostics, LagRule, SessionConfig, SessionEnd, SessionError,
+    SessionEvent, connect_retrying,
 };
 use common::{
     Behavior, Command, FakeDevice, OnLaunch, OnLoad, OnMediaStatus, app, http, json_message,
@@ -544,6 +545,71 @@ fn a_dead_channel_reconnects_and_reuses_or_relaunches_the_app() {
     assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 2);
     assert_eq!(count(&device, NS_MEDIA, "LOAD"), 2);
     assert_eq!(session.app().transport_id, "transport-2");
+    session.stop();
+    device.join();
+}
+
+// covers: C36, C81
+#[test]
+fn a_volume_write_that_fails_starts_the_recovery() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_volume_interval(Duration::ZERO);
+    device.send(Command::DropConnection);
+    assert!(device.wait_for_hangup(HANG_GUARD));
+    // The first write into the closed connection may still succeed; a write
+    // that failed leaves a channel that takes no more levels.
+    let until = Instant::now() + HANG_GUARD;
+    let mut level = 0.5;
+    while session.set_volume(level).is_ok() {
+        assert!(Instant::now() < until, "no write failed");
+        level += 0.001;
+        thread::sleep(Duration::from_millis(5));
+    }
+    let seen = run_until(&mut session, Duration::from_secs(10), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    session.stop();
+    device.join();
+}
+
+// covers: C70, C81
+#[test]
+fn a_level_refused_after_a_failed_write_is_the_one_the_recovery_sends() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_volume_interval(Duration::ZERO);
+    let asked = AskedVolume::default();
+    session.set_asked_volume(Arc::clone(&asked));
+    device.send(Command::DropConnection);
+    assert!(device.wait_for_hangup(HANG_GUARD));
+    let mut level = 0.5;
+    for _ in 0..20 {
+        level += 0.01;
+        let ask = new_volume_ask();
+        *asked.lock().expect("asked") = Some((ask, level));
+        let _ = session.ask_volume(ask, level);
+        thread::sleep(Duration::from_millis(5));
+    }
+    run_until(&mut session, Duration::from_secs(10), |event| {
+        matches!(event, SessionEvent::Recovered { .. })
+    });
+    session.run_for(Duration::from_millis(500));
+    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME");
+    assert_eq!(
+        sent.last()
+            .map(|payload| payload["volume"]["level"].clone()),
+        Some(json!(level)),
+        "{sent:?}"
+    );
     session.stop();
     device.join();
 }
@@ -1805,30 +1871,211 @@ fn a_stop_during_the_reload_after_finished_ends_as_deselected() {
 #[test]
 fn a_resumed_app_without_its_media_reloads_once() {
     // The device's fetch died during the outage: the media GET_STATUS after
-    // the reconnect lists nothing, or gets no answer at all.
+    // the reconnect lists nothing, however often it is asked.
+    let device = FakeDevice::start(Behavior {
+        on_media_status: OnMediaStatus::Empty,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    device.send(Command::DropConnection);
+    let seen = run_until(&mut session, Duration::from_secs(15), ended_or_recovered);
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { relaunched: false })),
+        "{seen:?}"
+    );
+    assert!(count(&device, NS_MEDIA, "GET_STATUS") > 1, "asked again");
+    assert_eq!(count(&device, NS_MEDIA, "LOAD"), 2);
+    assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 1);
+    session.run_for(Duration::from_millis(500));
+    assert_eq!(count(&device, NS_MEDIA, "LOAD"), 2, "one reload only");
+    session.stop();
+    device.join();
+}
+
+const ELSEWHERE: &str = "http://192.0.2.9/elsewhere";
+
+/// Drops the channel of `session` with a level the device never got, its
+/// app then holding `media`; after `playback_error` a reload is due too.
+fn drop_with_media(
+    device: &FakeDevice,
+    session: &mut CastSession,
+    media: Option<&str>,
+    playback_error: bool,
+) {
+    device.send(Command::Stall);
+    session.run_for(Duration::from_millis(100));
+    session.set_volume(0.3).expect("sent");
+    device.send(Command::AppMedia(media.map(str::to_owned)));
+    if playback_error {
+        let failed = media_status("transport-1", 0, 1, "IDLE", Some("ERROR"));
+        device.send(Command::Send(failed));
+    }
+    device.send(Command::DropConnection);
+}
+
+fn ended_or_recovered(event: &SessionEvent) -> bool {
+    matches!(
+        event,
+        SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+    )
+}
+
+/// The app is another sender's now: nothing but questions reached it.
+fn assert_app_left_alone(device: &FakeDevice, seen: &[SessionEvent]) {
+    assert!(device.wait_for_hangup(HANG_GUARD));
+    assert_eq!(count(device, NS_MEDIA, "LOAD"), 1, "no LOAD: {seen:?}");
+    assert_eq!(count(device, NS_MEDIA, "STOP"), 0, "no STOP: {seen:?}");
+    assert_eq!(count(device, NS_RECEIVER, "STOP"), 0, "no STOP: {seen:?}");
+    assert_eq!(
+        count(device, NS_RECEIVER, "SET_VOLUME"),
+        0,
+        "no level: {seen:?}"
+    );
+}
+
+// covers: C43, C81
+#[test]
+fn another_senders_media_on_our_app_after_an_outage_is_a_takeover() {
+    for playback_error in [false, true] {
+        let device = FakeDevice::start(Behavior::default());
+        let (mut session, _feed) = start(&device);
+        drop_with_media(&device, &mut session, Some(ELSEWHERE), playback_error);
+        let seen = run_until(&mut session, Duration::from_secs(15), ended_or_recovered);
+        session.run_for(Duration::from_secs(1));
+        session.stop();
+        assert!(
+            matches!(
+                seen.last(),
+                Some(SessionEvent::Ended(SessionEnd::TakenOver))
+            ),
+            "after a playback error {playback_error}: {seen:?}"
+        );
+        assert_app_left_alone(&device, &seen);
+        device.join();
+    }
+}
+
+// covers: C43, C81
+#[test]
+fn another_sender_that_loads_moments_after_an_outage_is_not_loaded_over() {
+    for playback_error in [false, true] {
+        let device = FakeDevice::start(Behavior::default());
+        let (mut session, _feed) = start(&device);
+        let commands = device.commands();
+        let log = Arc::clone(&device.log);
+        drop_with_media(&device, &mut session, None, playback_error);
+        let sender = thread::spawn(move || {
+            wait_for_media_question(&log);
+            thread::sleep(Duration::from_secs(1));
+            let _ = commands.send(Command::AppMedia(Some(ELSEWHERE.to_owned())));
+        });
+        let seen = run_until(&mut session, Duration::from_secs(15), ended_or_recovered);
+        sender.join().expect("sender");
+        session.stop();
+        assert!(
+            matches!(
+                seen.last(),
+                Some(SessionEvent::Ended(SessionEnd::TakenOver))
+            ),
+            "after a playback error {playback_error}: {seen:?}"
+        );
+        assert_app_left_alone(&device, &seen);
+        device.join();
+    }
+}
+
+fn wait_for_media_question(log: &Mutex<Vec<CastMessage>>) {
+    let until = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < until {
+        let asked = log.lock().expect("log").iter().any(|message| {
+            message.namespace == NS_MEDIA
+                && message
+                    .payload_utf8
+                    .as_deref()
+                    .is_some_and(|text| text.contains("\"GET_STATUS\""))
+        });
+        if asked {
+            return;
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+// covers: C81, C87
+#[test]
+fn switching_off_before_the_apps_media_is_known_sends_no_stop() {
     for on_media_status in [OnMediaStatus::Empty, OnMediaStatus::Ignore] {
         let device = FakeDevice::start(Behavior {
             on_media_status: on_media_status.clone(),
             ..Behavior::default()
         });
         let (mut session, _feed) = start(&device);
-        device.send(Command::DropConnection);
-        let seen = run_until(&mut session, Duration::from_secs(15), |event| {
-            matches!(event, SessionEvent::Reloaded | SessionEvent::Ended(_))
+        let selected = session.selected();
+        let log = Arc::clone(&device.log);
+        let deselect = Arc::clone(&selected);
+        let user = thread::spawn(move || {
+            wait_for_media_question(&log);
+            deselect.store(false, Ordering::SeqCst);
         });
-        assert!(
-            seen.iter()
-                .any(|event| matches!(event, SessionEvent::Reloaded)),
-            "{on_media_status:?}: {seen:?}"
-        );
-        assert_eq!(count(&device, NS_MEDIA, "GET_STATUS"), 1);
-        assert_eq!(count(&device, NS_MEDIA, "LOAD"), 2, "{on_media_status:?}");
-        assert_eq!(count(&device, NS_RECEIVER, "LAUNCH"), 1);
-        session.run_for(Duration::from_millis(500));
-        assert_eq!(count(&device, NS_MEDIA, "LOAD"), 2, "one reload only");
+        device.send(Command::DropConnection);
+        let until = Instant::now() + Duration::from_secs(10);
+        while selected.load(Ordering::SeqCst) && Instant::now() < until {
+            session.run_for(Duration::from_millis(20));
+        }
+        user.join().expect("user");
         session.stop();
+        assert!(device.wait_for_hangup(HANG_GUARD));
+        assert_eq!(count(&device, NS_MEDIA, "LOAD"), 1, "{on_media_status:?}");
+        assert_eq!(count(&device, NS_MEDIA, "STOP"), 0, "{on_media_status:?}");
+        assert_eq!(
+            count(&device, NS_RECEIVER, "STOP"),
+            0,
+            "{on_media_status:?}"
+        );
         device.join();
     }
+}
+
+// covers: C81
+#[test]
+fn a_resumed_app_that_does_not_say_what_it_plays_is_asked_again_and_gets_no_load() {
+    let device = FakeDevice::start(Behavior {
+        on_media_status: OnMediaStatus::Ignore,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    device.send(Command::DropConnection);
+    let commands = device.commands();
+    let log = Arc::clone(&device.log);
+    let answers = thread::spawn(move || {
+        thread::sleep(Duration::from_secs(8));
+        let received = log.lock().expect("log").clone();
+        let _ = commands.send(Command::AppMedia(None));
+        let of_load = |message: &&CastMessage| {
+            let text = message.payload_utf8.as_deref().unwrap_or_default();
+            text.contains("\"LOAD\"")
+        };
+        received.iter().filter(of_load).count()
+    });
+    let seen = run_until(&mut session, Duration::from_secs(30), ended_or_recovered);
+    assert_eq!(
+        answers.join().expect("device"),
+        1,
+        "no LOAD before an answer"
+    );
+    assert!(
+        seen.iter()
+            .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+        "{seen:?}"
+    );
+    assert_eq!(
+        count(&device, NS_MEDIA, "LOAD"),
+        2,
+        "loaded once it answers"
+    );
+    session.stop();
+    device.join();
 }
 
 // covers: C55, C81
@@ -2074,6 +2321,40 @@ fn a_reconnect_whose_first_status_has_no_level_keeps_the_known_level() {
         "{seen:?}"
     );
     assert_eq!(session.volume().expect("volume").level, known);
+    session.stop();
+    device.join();
+}
+
+// covers: C70, C81, C104
+#[test]
+fn a_level_lost_in_an_outage_is_not_sent_over_one_set_on_the_device_meanwhile() {
+    // The drag to 0.3 never reached the device; during the outage the user set
+    // 0.8 in another controller. The reconnect's status reports 0.8, which the
+    // host takes as the user's level (C104); sending 0.3 then drops the speaker
+    // to a level its user left.
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.run_for(Duration::from_millis(200));
+    while session.poll_event().is_some() {}
+    device.send(Command::Stall);
+    session.run_for(Duration::from_millis(100));
+    session.set_volume(0.3).expect("sent");
+    session.run_for(Duration::from_millis(100));
+    device.send(Command::SetVolume(0.8, false));
+    device.send(Command::DropConnection);
+    run_until(&mut session, Duration::from_secs(10), |event| {
+        matches!(event, SessionEvent::Recovered { .. })
+    });
+    session.run_for(Duration::from_millis(500));
+    while session.poll_event().is_some() {}
+    assert_eq!(device.connection_count(), 2);
+    let levels: Vec<Value> = device
+        .payloads(NS_RECEIVER, "SET_VOLUME")
+        .iter()
+        .map(|payload| payload["volume"].clone())
+        .collect();
+    assert!(levels.is_empty(), "sent over the device's 0.8: {levels:?}");
+    assert_eq!(session.volume().expect("volume").level, 0.8);
     session.stop();
     device.join();
 }

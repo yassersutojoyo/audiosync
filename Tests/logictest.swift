@@ -15104,7 +15104,7 @@ do {
     m.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: 120))
     m.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     m.apply(.appeared(CastDevice(id: home, name: "Home", group: true), offsetMs: 400))
-    let name: (CastMember) -> String = { $0.id == kitchen ? "Kitchen speaker" : $0.name }
+    let name: (String) -> String = { $0 == kitchen ? "Kitchen speaker" : $0 }
     // covers: C89, C101
     check(m.rows == [den, home, kitchen] && m.groupMembers(of: home, name: name) == .notReported
             && m.groupMembers(of: kitchen, name: name) == nil && m.offset(of: home) == 400,
@@ -15127,6 +15127,12 @@ do {
     _ = silent.apply(.members(attempt: 5, []))
     // covers: C94
     check(silent.groupMembers(of: home, name: name) == .unknown, "cast group: an empty member list stays unknown")
+    _ = silent.apply(.paused(attempt: 5))
+    let pausedMembers = silent.groupMembers(of: home, name: name)
+    _ = silent.apply(.recovering(attempt: 5))
+    // covers: C94, C95
+    check(pausedMembers == .unknown && silent.groupMembers(of: home, name: name) == .unknown,
+          "cast group: paused or reconnecting without a member list says the members are unknown")
 
     let list = [CastMember(id: kitchen, name: "Kitchen"), CastMember(id: "", name: "Garage")]
     // covers: C94
@@ -15138,6 +15144,14 @@ do {
     // covers: C95
     check(m.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
           "cast group: members by their row's name, an unlisted one by the group's name for it")
+    var late = m
+    late.apply(.gone(id: kitchen))
+    let unlistedMembers = late.groupMembers(of: home, name: name)
+    late.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: nil))
+    // covers: C95
+    check(unlistedMembers == .known(["Kitchen", "Garage"])
+            && late.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
+          "cast group: a member a browse lists after the member list came takes its row's name")
     // covers: C96
     check(m.apply(.groupLog("Cast group message PLAYBACK_SESSION_UPDATED")) == nil,
           "cast group: a group log line changes nothing shown")
@@ -15693,6 +15707,20 @@ do {
     _ = top.apply(.volume(attempt: 1, CastVolume(level: 0.98, muted: false, fixed: false)))
     // covers: C67, C69
     check(top.stepVolume(tv, up: true) == .level(1), "cast step: the fallback step stops at full volume")
+
+    // From 0.4, a step of 1.5 would be full volume for one key press.
+    for oddStep in [1.5, -0.05, Double.nan] {
+        var odd = CastModel()
+        odd.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
+        _ = odd.turnOn(tv)
+        odd.startSent(tv)
+        _ = odd.started(tv, attempt: 1, refusal: ASC_CAST_REFUSED_NONE)
+        _ = odd.apply(.volume(attempt: 1, CastVolume(level: 0.4, muted: false, fixed: false, step: oddStep)))
+        // covers: C69
+        check(odd.stepVolume(tv, up: true) == .level(0.4 + CastModel.fallbackVolumeStep)
+                && approx(odd.volume(of: tv), 45, 1e-9),
+              "cast step: a device whose step is not between 0 and 1 moves by the fallback step")
+    }
 
     var dropped = CastModel()
     dropped.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
@@ -17356,7 +17384,7 @@ do {
     if let browsed { zonedPlaying.apply(browsed) }
     check(zonedPlaying.zoneLevels == [realID: 0.5],
           "cast model: a speaker added by address that a browse finds keeps its zone volume under its id")
-    func rekeyedModel(zones: [String: Double], playing: Bool = true) -> CastModel {
+    func rekeyedModel(zones: [String: Double], playing: Bool = true, reports: [Double] = [0.4]) -> CastModel {
         var m = CastModel()
         m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
         _ = m.setZones(zones)
@@ -17365,7 +17393,9 @@ do {
             m.startSent(manualID)
             _ = m.started(manualID, attempt: 7, refusal: 0)
             _ = m.apply(.playing(attempt: 7))
-            _ = m.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+            for level in reports {
+                _ = m.apply(.volume(attempt: 7, CastVolume(level: level, muted: false, fixed: false)))
+            }
         }
         m.apply(.gone(id: manualID))
         if let browsed { m.apply(browsed) }
@@ -17389,9 +17419,31 @@ do {
     // covers: S341
     check(silent == 0 && silentZone.takeLevelDue() == nil,
           "cast model: a playing speaker added by address whose id's zone is at 0 gets level 0 sent once")
+    // Played at 0.4: own 0.8 in the 50 zone, then own 1 in the 0 zone, where its own buttons set the 0.4.
+    var fullZone = rekeyedModel(zones: [manualID: 50, realID: 100])
+    var heldInFull = rekeyedModel(zones: [manualID: 0, realID: 100], reports: [1, 0, 0.4])
+    // covers: S341
+    check(fullZone.takeLevelDue() == nil && fullZone.setZones([realID: 100]) == nil
+            && abs(fullZone.volume(of: realID) - 40) < 1e-9
+            && heldInFull.takeLevelDue() == nil && heldInFull.setZones([realID: 100]) == nil
+            && abs(heldInFull.volume(of: realID) - 40) < 1e-9,
+          "cast model: a playing speaker added by address that a browse finds in a zone at 100 plays as loud as before")
     var idle = rekeyedModel(zones: [manualID: 50, realID: 80], playing: false)
     check(idle.takeLevelDue() == nil && idle.zoneLevels == [realID: 0.8],
           "cast model: a speaker added by address that a browse finds with no session gets no level sent")
+    var idleOwn = CastModel()
+    idleOwn.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = idleOwn.setVolume(manualID, position: 80)
+    var idleBoth = idleOwn
+    _ = idleBoth.setVolume(realID, position: 30)
+    if let browsed {
+        idleOwn.apply(browsed)
+        idleBoth.apply(browsed)
+    }
+    // covers: S341
+    check(abs(idleOwn.volume(of: realID) - 80) < 1e-9 && abs(idleBoth.volume(of: realID) - 30) < 1e-9,
+          "cast model: a speaker added by address that a browse finds with no session brings its own level only to an "
+            + "id without one")
     // covers: S341
     var ownReport = CastModel()
     ownReport.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
