@@ -14347,6 +14347,15 @@ do {
           "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
           "\(keptQuiet.map(\.id))")
 
+    let allBeside = try? CalibrateAllFlow.wholePlan(withPhones).get()
+    let playingBeside = (allBeside?.speakers ?? []) + (allBeside?.silenced ?? [])
+    // covers: S235, S239
+    check(allBeside?.silenced.map(\.id) == ["phones"] && allBeside?.taking.contains("phones") == false
+            && CalibrateAllFlow.quietSeconds(playingBeside) == 5.5
+            && CalibrateAllFlow.againSilenced(playingBeside, taking: ["mac", "usb"]).contains { $0.id == "phones" },
+          "calibrate all: headphones that sit out play the music out before the first sweep, also of a Measure Again (S235)",
+          "\(playingBeside.map(\.id))")
+
     // A USB speaker 5 s behind the reference still plays the reference's sweep
     // 6.25 s after it was sent: 5 s, the 0.5 s allowance and the 0.75 s sweep.
     var farDesk = inputs

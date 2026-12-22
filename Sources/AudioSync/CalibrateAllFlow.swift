@@ -192,7 +192,7 @@ struct CalibrateAllStatus: Equatable {
     var againRow: Int?
     var sheet: CalibrateAllSheet?
     var line: CalibrateAllLine?
-    /// A run holds the outputs, running or letting a cut-off sweep play out.
+    /// A run holds the outputs, running or letting its last sweep play out.
     var holdsOutputs = false
     /// Outputs that play but sit out, in the window's order.
     var leftOut: [CalibrateAllLeftOut] = []
@@ -443,10 +443,14 @@ enum CalibrateAllFlow {
         ([speaker] + silenced.filter { $0.kind == speaker.kind }).map { settleSeconds($0) }.max() ?? 0
     }
 
-    /// When a sweep that entered `speaker`'s path at `sentNs` has played out.
+    /// When a sweep that entered `speaker`'s path at `sentNs` has played out,
+    /// also on the `others` on that path and, since the local outputs share
+    /// one ring, on every local output switched on now.
     static func clearNs(sentNs: UInt64, speaker: CalibrateAllSpeaker, others: [CalibrateAllSpeaker],
                         holdBacks: [String: Double]) -> UInt64 {
-        sentNs + limitNs(settleSeconds(speaker, silenced: others))
+        let longestMs = speaker.kind == .local ? holdBacks.values.filter(\.isFinite).max() ?? 0 : 0
+        return sentNs + limitNs(max(settleSeconds(speaker, silenced: others),
+                                    (longestMs + latencyAllowanceMs) / 1000 + sweepSeconds))
     }
 
     /// The zone the sheet's own button runs: the one the open sheet
