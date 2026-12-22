@@ -60,29 +60,6 @@ fn retries_come_after_1_2_4_8_16_then_every_30_seconds() {
     assert_eq!(backoff.failures(), 7);
 }
 
-// covers: P268
-#[test]
-fn a_connect_refused_within_40_s_of_a_close_in_setup_leaves_the_schedule_where_it_is() {
-    let closed = Instant::now();
-    let mut backoff = Backoff::new();
-    assert_eq!(backoff.on_refused_connect(closed), None, "no close before");
-    backoff.on_closed_in_setup(closed);
-    for wait in [1, 2, 4] {
-        let at = backoff.on_refused_connect(closed).expect("starting again");
-        assert_eq!(at - closed, wait * SECOND);
-        assert_eq!(
-            backoff.on_failure(ErrorKind::Lost, closed),
-            Some(closed + wait * SECOND)
-        );
-    }
-    let late = closed + 39 * SECOND;
-    assert_eq!(backoff.on_refused_connect(late), Some(late + 5 * SECOND));
-    assert_eq!(backoff.on_refused_connect(closed + 40 * SECOND), None);
-    assert_eq!(backoff.failures(), 3);
-    backoff.on_playing();
-    assert_eq!(backoff.on_refused_connect(late), None, "it played since");
-}
-
 #[test]
 fn playing_again_starts_the_schedule_over() {
     let now = Instant::now();

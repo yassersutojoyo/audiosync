@@ -79,7 +79,6 @@ use audiosync_airplay::discovery::mdns::{MdnsAdvertiser, MdnsBrowser};
 use audiosync_airplay::discovery::{
     Browser, Device, DeviceKey, ProductKind, ProtocolPath, ServiceKind, shown_text,
 };
-use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, UnsupportedReason, UserReason, Warning};
 use audiosync_airplay::homekit::HomeKitCredentials;
 use audiosync_airplay::input::InputWriter;
@@ -2792,7 +2791,6 @@ fn sender_config(switch: Option<&str>, auto: Option<&str>) -> SenderConfig {
     SenderConfig {
         on_driver_thread: Some(raise_driver_thread),
         host_answers_latency: true,
-        receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()
     }
     .with_airplay2_switch(airplay2_auto(auto), airplay2_switch(switch))
@@ -5298,14 +5296,6 @@ mod tests {
     fn airplay2_stays_off_without_the_environment_variable() {
         assert!(!sender_config(None, Some("0")).airplay2);
         assert!(!sender_config(Some("0"), Some("0")).airplay2);
-    }
-
-    #[test]
-    fn the_app_hands_the_sender_the_key_of_the_encrypted_airplay_1_form() {
-        assert_eq!(
-            sender_config(None, None).receiver_key,
-            Some(ReceiverKey::SHARED)
-        );
     }
 
     #[test]
