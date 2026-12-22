@@ -8821,6 +8821,66 @@ mod tests {
         }
     }
 
+    // covers: S485, S486
+    #[test]
+    fn a_call_whose_first_pin_is_refused_is_pinned_at_the_next_poll() {
+        let mut backend = backend();
+        let (apps, _) = with_a_call_app(&mut backend);
+        // Windows refuses the first pin once, as for a session just opened.
+        apps.0.borrow_mut().sessionless.push(CALL_PID);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(call_output(&apps), "");
+        apps.0.borrow_mut().sessionless.clear();
+        backend.calls_clock -= Duration::from_millis(500);
+        backend.poll();
+        assert_eq!(
+            call_output(&apps),
+            render_interface(switch_fakes::SPEAKERS),
+            "one refused pin keeps the call on the network speakers for the whole call"
+        );
+        assert!(backend.calls_stayed.is_empty());
+        backend.stop();
+    }
+
+    // covers: S469, S486
+    #[test]
+    fn a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(CALL_PID, "call.exe")];
+        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+            &calls, &known,
+        ))));
+        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        })));
+        backend.set_app_output(Box::new(apps.clone()), Box::new(store));
+        backend.start(&SourceId::WholeSystem).unwrap();
+        // The recorded original (a Bluetooth headset's stereo endpoint, say)
+        // goes inactive as the headset enters its hands-free profile.
+        switch
+            .0
+            .borrow_mut()
+            .endpoints
+            .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_ne!(
+            call_output(&apps),
+            render_interface(switch_fakes::SPEAKERS),
+            "the call is pinned to an output that is gone"
+        );
+        backend.stop();
+    }
+
     // covers: S475
     #[test]
     fn a_test_copy_moves_neither_the_default_nor_an_app() {
