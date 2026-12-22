@@ -3720,6 +3720,11 @@ export component MenuRow inherits Rectangle {
     accessible-action-default => {
         root.run();
     }
+    accessible-action-expand => {
+        if root.submenu && !root.expanded {
+            root.run();
+        }
+    }
 
     TouchArea {
         changed has-hover => {

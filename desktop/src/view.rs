@@ -26671,6 +26671,37 @@ pub(crate) mod tests {
         );
     }
 
+    /// A preset's name field tells a screen reader what Enter and Escape do,
+    /// as the Mac's does (MainWindow.swift, `PresetNameField`).
+    // covers: S519
+    #[test]
+    fn a_presets_name_field_says_what_enter_and_escape_do() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = main_window_over(MockBackend::new());
+        let strings = app.strings();
+        let window = app.main.window();
+        let hinted = || {
+            ElementHandle::find_by_accessible_label(&app.main, &strings.get_preset_field_label())
+                .any(|field| {
+                    field.accessible_description() == Some(strings.get_zone_name_field_hint())
+                })
+        };
+        app.main.set_focus_presets(true);
+        draw_frames();
+        press(window, " ");
+        tab(window, 1);
+        press(window, Key::Return);
+        assert!(app.main.get_preset_saving(), "the new preset's field shows");
+        assert!(hinted(), "the new preset's field gives the hint");
+        type_text(window, "Evening");
+        press(window, Key::Return);
+        assert_eq!(preset_ids(&app).len(), 1, "it was saved");
+
+        app.ask_rename_preset(&preset_ids(&app)[0]);
+        draw_frames();
+        assert!(hinted(), "the renamed preset's field gives the hint");
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a
