@@ -736,6 +736,9 @@ struct PowerState {
     /// pass over the outputs, ended: starts that don't answer hold those for
     /// seconds, which mustn't look like a sleep.
     awake: Option<(SystemTime, Duration)>,
+    /// `Instant` and the awake clock at launch or the last wake: what the
+    /// first ran beyond the second since was sleep, and no clock correction.
+    ran_from: Option<(Instant, Duration)>,
     /// Polls left in the resume window; 0 outside one.
     window: u32,
 }
@@ -1332,6 +1335,10 @@ impl<D: Driver> Controller<D> {
     /// A stopped backend over `driver`, with no output set, the equalizer
     /// off and the debug log off.
     pub fn with_driver(driver: D) -> Controller<D> {
+        let power = PowerState {
+            ran_from: Some((Instant::now(), driver.awake_clock())),
+            ..PowerState::default()
+        };
         Controller {
             driver,
             policy: OutputPolicy::new(AirPlay::Unavailable),
@@ -1412,7 +1419,7 @@ impl<D: Driver> Controller<D> {
             appeared: BTreeMap::new(),
             relinked: BTreeMap::new(),
             fresh_restarts: BTreeMap::new(),
-            power: PowerState::default(),
+            power,
             resume_after_sleep: false,
             wake_resume: None,
             on_demand: OnDemand::new(0.0),
@@ -4416,13 +4423,14 @@ impl<D: Driver> Controller<D> {
         }
         // A sleep whose suspend notice went missing cancels them here.
         self.cancel_fresh_restarts_for_sleep();
+        let (at, awake) = (Instant::now(), self.driver.awake_clock());
+        let from = self.power.ran_from.replace((at, awake));
+        let slept = from.map(|(since, awake_then)| {
+            let ran = at.saturating_duration_since(since);
+            ran.saturating_sub(awake.saturating_sub(awake_then))
+        });
         if let Some(airplay) = self.airplay.as_mut() {
-            // Windows' Instant counts the sleep; Linux's stands still.
-            airplay.woke(if cfg!(windows) {
-                asleep
-            } else {
-                Duration::ZERO
-            });
+            airplay.woke(slept.unwrap_or_default());
         }
         if let Some(cast) = self.cast.as_mut() {
             cast.set_asleep(false);
@@ -13022,6 +13030,33 @@ mod tests {
         fake.state(&kitchen, SpeakerState::Playing);
         wake_with_spotify_paused(&mut backend, &reader);
         assert_eq!(reader.take_sent(), [Transport::Play]);
+    }
+
+    // The jump reads as a wake (S332), but `Instant` ran no hour.
+    // covers: P262
+    #[test]
+    fn a_clock_set_an_hour_forward_takes_no_time_from_the_standby_run() {
+        use crate::audio::airplay::tests::{denon_receiver, unanswered};
+
+        let mut backend = backend();
+        let fake = FakeAirPlay::new();
+        backend.set_airplay(fake.link(), None);
+        let den = denon_receiver();
+        fake.appear(&den);
+        backend.poll();
+        backend.set_airplay_enabled(&id_of(&den), true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        fake.state(&den, SpeakerState::Playing);
+        backend.poll();
+        unanswered(&fake, &den);
+        backend.poll();
+        backend.pass_wall_time(Duration::from_secs(3600));
+        backend.poll();
+        let airplay = backend.airplay.as_mut().unwrap();
+        assert!(
+            airplay.update_standby(Instant::now() + Duration::from_secs(40)),
+            "the hint shows 40 s into the run"
+        );
     }
 
     // covers: S465

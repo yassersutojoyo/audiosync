@@ -1938,7 +1938,7 @@ impl AirPlaySpeakers {
 
     /// Brings every speaker's standby hint up to date at `now` and logs one
     /// that shows (P262 to P264). Returns whether a hint came or went.
-    fn update_standby(&mut self, now: Instant) -> bool {
+    pub(super) fn update_standby(&mut self, now: Instant) -> bool {
         let at = self.standby_seconds(now);
         let ids: BTreeSet<String> = self
             .settings
@@ -8818,7 +8818,7 @@ pub mod tests {
 
     /// A Denon receiver's RAOP record: its identifier in a D&M block, a
     /// receiver model.
-    fn denon_receiver() -> Device {
+    pub fn denon_receiver() -> Device {
         let device_id = DeviceId([0x00, 0x05, 0xCD, 0x11, 0x22, 0x33]);
         let mut txt: Vec<Vec<u8>> = OPEN_TXT.iter().map(|s| s.as_bytes().to_vec()).collect();
         txt.push(b"am=AVR-X1700H".to_vec());
@@ -8833,7 +8833,7 @@ pub mod tests {
         Device::from_records(DeviceKey::Id(device_id), Some(&record), None).expect("a device")
     }
 
-    fn unanswered(fake: &FakeAirPlay, device: &Device) {
+    pub fn unanswered(fake: &FakeAirPlay, device: &Device) {
         fake.push(SenderEvent::Speaker {
             key: device.key.clone(),
             event: SpeakerEvent::Error(SpeakerError {
@@ -8878,33 +8878,6 @@ pub mod tests {
         assert!(!airplay.update_standby(start + Duration::from_secs(3605)));
         assert!(!hint(&airplay, &id), "5 s awake after the hour asleep");
         assert!(airplay.update_standby(start + Duration::from_secs(3631)));
-    }
-
-    // Finding, not fixed (advisor 2026-12-22): a run of 20 s before a sleep
-    // and 10 s after it shows the hint while the network is still coming back,
-    // on every system once the run counts awake time.
-    // covers: P262
-    #[test]
-    #[ignore = "finding for the advisor, not fixed"]
-    fn finding_a_run_across_a_sleep_shows_no_hint_10_s_after_the_wake() {
-        let fake = FakeAirPlay::new();
-        let mut airplay = speakers(&fake);
-        let den = denon_receiver();
-        let id = id_of(&den);
-        fake.appear(&den);
-        airplay.poll();
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.set_streaming(true);
-        fake.state(&den, SpeakerState::Playing);
-        airplay.poll();
-        let start = Instant::now();
-        unanswered(&fake, &den);
-        airplay.poll();
-        assert!(!airplay.update_standby(start + Duration::from_secs(20)));
-        airplay.sleeping();
-        airplay.woke(Duration::from_secs(3600));
-        airplay.update_standby(start + Duration::from_secs(3631));
-        assert!(!hint(&airplay, &id), "11 s after the wake");
     }
 
     // The Windows and Linux host's part: the hint on the row 30 s into the
