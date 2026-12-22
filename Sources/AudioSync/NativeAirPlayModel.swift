@@ -932,6 +932,9 @@ struct NativeAirPlayModel {
     /// The target each member's password prompt is for (P176): the prompt
     /// names the member, and its answer restarts the target.
     private(set) var promptTargets: [String: String] = [:]
+    /// The receivers whose pairing asked for a password: the answer goes to
+    /// a new pairing, also when discovery lists the receiver no more.
+    private var pairingAsks: Set<String> = []
     /// Prompts waiting to be shown, oldest first (receiver IDs).
     private(set) var queuedPrompts: [String] = []
     /// The prompt that is open, until it is answered or taken back; the
@@ -1006,9 +1009,12 @@ struct NativeAirPlayModel {
         stages[id] = nil
         attempts.remove(id)
         pairedInAttempt.remove(id)
+        for member in members(of: id) { pairedInAttempt.remove(member) }
+        pairingAsks.remove(id)
         queuedPrompts.removeAll { $0 == id }
         for (member, target) in promptTargets where target == id {
             promptTargets[member] = nil
+            pairingAsks.remove(member)
             stages[member] = nil
             queuedPrompts.removeAll { $0 == member }
         }
@@ -1071,11 +1077,12 @@ struct NativeAirPlayModel {
         guard let code, !code.isEmpty else { return .turnOff(.cancelled) }
         if prompt.password {
             passwords.insert(id)
+            let pairingAsked = pairingAsks.remove(id) != nil
             if promptTargets.removeValue(forKey: id) != nil {
                 stages[id] = nil
                 return .sendPassword(pair: false)
             }
-            if receivers[id]?.availability == .needsPin {
+            if receivers[id]?.availability == .needsPin || pairingAsked && receivers[id] == nil {
                 stages[id] = .pairing(afterWrongPin: false)
                 return .sendPassword(pair: true)
             }
@@ -1147,10 +1154,12 @@ struct NativeAirPlayModel {
             stages[id] = .pairing(afterWrongPin: false)
             return .startPairing(id)
         }
-        let typed = passwords.remove(id) != nil
         guard attempts.contains(target) else {
+            // Its stored pairing turned down, the password it holds stays (S223).
+            if problem != .pairingRequired || !keepsCredentials(id) { passwords.remove(id) }
             return .turnOff(NativeAirPlayID.app(target), .memberNeedsPassword(id))
         }
+        let typed = passwords.remove(id) != nil
         promptTargets[id] = target
         return ask(id, .askingPassword(wrong: typed || problem == .wrongPassword))
     }
@@ -1173,6 +1182,7 @@ struct NativeAirPlayModel {
         case .passwordNeeded(let id, let wrong):
             guard stages[id]?.pairingRuns == true else { return nil }
             passwords.remove(id)
+            pairingAsks.insert(id)
             return ask(id, .askingPassword(wrong: wrong))
         case .pairingFailed(let id, let wrongPin, let problem, _):
             guard stages[id]?.pairingRuns == true else { return nil }

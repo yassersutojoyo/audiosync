@@ -8,11 +8,6 @@ AudioSync is meant to behave the same on macOS, Windows and Linux. This page lis
 - **Windows:** Windows can't mute an app without also silencing the capture. So while AudioSync streams the whole system, it makes a virtual output (a virtual cable, for example) Windows' default and puts your default back when it stops. With one app as the source, it moves only that app. Windows remembers that move and only takes it back while the app is open, so if you close the app before AudioSync, a small AudioSync process with no window or tray icon stays after you quit, also after a restart, until the app is open again and back on its own output. The Mac and Linux need nothing like it, since they never move the source app's output. With no virtual output on the PC, your default output simply gets no copy from AudioSync, since it already plays the original. Windows has no way for an app to create an output without installing a driver, so the x64 installer adds VB-CABLE by VB-Audio as that output, and Fix It on the double-audio notice adds it on a PC the installer didn't reach. The Mac and Linux need no driver for this. If the PC loses power mid-stream, Windows keeps the virtual output as the default, so while AudioSync has moved something it also adds a startup entry that puts your output back at your next sign-in and then removes itself.
 - **Linux:** AudioSync adds its own silent output to PipeWire while it runs and makes it the default while the whole system streams, so no virtual output is needed. That output goes away with AudioSync, so after a power cut PipeWire plays on a real output again without any startup entry.
 
-With every speaker off, all three let the computer play on by itself while AudioSync streams. When its own output goes silent and comes back differs:
-
-- **Mac:** it plays on until the first speaker you turn on is heard, which for an AirPlay speaker is when its delayed sound arrives. If that speaker never starts, the Mac keeps playing. When the only speaker that's on is a local one and you unplug it, the Mac's own output comes back after 10 seconds, so a short dropout doesn't switch it.
-- **Windows and Linux:** it goes silent the moment you turn the first speaker on, so you hear nothing until that speaker plays, or for as long as another app holds it. When you unplug the only speaker that's on, the computer's own output comes back right away.
-
 ## Switching the output while music plays
 
 - **Linux with PipeWire 1.0.5** (Ubuntu 24.04 ships it): if you pick another output while the whole system streams, a player that talks to PipeWire directly can go silent until you start it again. In our tests that was `pw-play`, in about 3 of 100 switches; mpv and GStreamer kept playing. With PipeWire 1.4.2 (Debian 13) it didn't happen once in 895 switches.
@@ -30,14 +25,6 @@ An app that's using a microphone, like a call, is left out of a whole-system str
 
 - **Windows:** an app that records one output and plays it on another, like an equalizer on a virtual cable, is left out of a whole-system stream, since what it records is captured already. AudioSync also doesn't pick VB-CABLE as its silent output while another app uses that cable, so the equalizer doesn't pass on the sound AudioSync already captures. Windows doesn't say which app records and which plays, so AudioSync goes by the levels Windows reports for each app on each output, and an app counts as a relay only while something else plays on the output it reads, or while it is silent everywhere. An equalizer that records the cable's recording device counts as a call instead (see above).
 - **Mac:** not measured yet.
-
-## Another app takes an output for itself
-
-An app can take an output for itself alone. AudioSync keeps that speaker switched on and plays to it again once it's free. What it tells you meanwhile differs.
-
-- **Windows:** a notice says the output is in use by another app, also when it's taken while AudioSync already plays to it.
-- **Mac:** the notice shows only when the output is taken before AudioSync starts playing to it. Taken in the middle of a stream, it counts as a speaker that stopped playing: it stays on and is tried again every 10 seconds, with no notice.
-- **Linux:** PipeWire shares an output between apps and never tells AudioSync that one holds it, so this notice doesn't come up. An output PipeWire can't open is tried again and gets the disconnected notice after 30 seconds.
 
 ## Now Playing
 
