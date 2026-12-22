@@ -202,3 +202,18 @@ fn without_the_reload_a_start_up_buffering_leaves_the_device_behind() {
     assert_eq!(seen.reloads, 0);
     assert!(seen.last() >= Duration::from_secs(3), "{:?}", seen.last());
 }
+
+// Not a C143 marker: C143 leaves out a stand-still before the position first
+// moved, and the field's start-up buffering is one; this test says it is heard.
+#[test]
+fn a_start_up_buffering_before_the_position_moves_is_loaded_again() {
+    let rule = rule();
+    let seen = buffers_at_start(rule);
+    assert!(seen.reloads >= 1, "{} reloads", seen.reloads);
+    // The fake's usual lag is its 1 s start-up buffer.
+    assert!(
+        seen.last() <= Duration::from_secs(1) + rule.margin,
+        "the device ends within the margin of its usual lag: {:?}",
+        seen.last()
+    );
+}
