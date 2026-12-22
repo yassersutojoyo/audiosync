@@ -9248,6 +9248,22 @@ mod tests {
         backend.stop();
     }
 
+    // covers: S485
+    #[test]
+    fn a_call_that_begins_while_the_last_one_is_let_back_in_stays_left_out() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.listen_after_a_reading(CALL_PID);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
     // covers: S485, S486
     #[test]
     fn a_call_whose_microphone_is_the_cable_is_left_out_without_the_switch() {

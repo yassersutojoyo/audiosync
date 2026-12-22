@@ -333,9 +333,6 @@ impl SystemMaster {
 
     /// Keeps the level for unmuting at 0, where the master is the system's.
     fn note_level(&mut self) {
-        if self.rests_in_call {
-            return;
-        }
         let Some(live) = &self.live else {
             return;
         };
@@ -484,7 +481,6 @@ impl<D: Driver> Controller<D> {
             self.master_rests(heard, reading, first);
             return;
         }
-        self.system_master.rests_in_call = false;
         let settled = reading.and_then(|reading| self.settle(&heard, reading));
         let mut live = match settled {
             Ok(live) => live,
@@ -1730,19 +1726,14 @@ impl<D: Driver> Controller<D> {
         if live.master.model != MasterModel::SystemVolume || self.system_master.drives(id) {
             return;
         }
-        // At 0 and in a call (S512) the last gain the others were heard with
-        // counts (S506).
+        // At 0 the last gain the others were heard with counts (S506).
         let last = self
             .system_master
             .stored
             .clone()
             .unwrap_or_default()
             .saved();
-        let gain = if self.system_master.rests_in_call {
-            last.gain_db
-        } else {
-            live.master.saved(last).gain_db
-        };
+        let gain = live.master.saved(last).gain_db;
         if network {
             if let Some(airplay) = self.airplay.as_mut() {
                 airplay.set_volume(id, first_network_row(gain));
