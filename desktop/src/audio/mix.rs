@@ -567,7 +567,8 @@ impl<S: LaneStream> MixLanes<S> {
     }
 
     /// When the first frame of a stream that joins at `now` is due: where the lane
-    /// furthest behind, which it starts level with, has reached, to stay in step (S386).
+    /// furthest behind, which it starts level with, has reached, to stay in step, but at
+    /// most [`MAX_LAG_FRAMES`] ago, or its first fill would silence that lane (S386).
     fn joins_at(&self, now: u64) -> u64 {
         self.slots
             .iter()
@@ -575,7 +576,8 @@ impl<S: LaneStream> MixLanes<S> {
             .filter_map(|(slot, lane)| Some((lane, slot.as_ref()?.gaps.end()?)))
             .min_by_key(|(lane, _)| lane.len)
             .map_or(now, |(lane, end)| {
-                end + lane.owed as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE)
+                let hns = |frames: usize| frames as u64 * HNS_PER_SECOND / u64::from(SESSION_RATE);
+                (end + hns(lane.owed)).max(now.saturating_sub(hns(MAX_LAG_FRAMES)))
             })
     }
 
@@ -1851,6 +1853,39 @@ mod tests {
             .filter(|&&v| (v - 0.125).abs() > 1e-6)
             .count();
         assert_eq!(missing, 0, "frames of the player's last second");
+    }
+
+    // covers: S386
+    #[test]
+    fn a_quiet_stream_that_joins_never_silences_one_that_always_comes_late() {
+        for late in [5, 8, 12, 20] {
+            let script = || Rc::new(RefCell::new(Script::default()));
+            let (music, quiet) = (script(), script());
+            let mut lanes = MixLanes::new(0);
+            assert!(lanes.adopt(opened(1, &music), 0).is_ok());
+            let mut mixed: Vec<f32> = Vec::new();
+            for tick in 1..=300_u64 {
+                if tick == 100 {
+                    assert!(lanes.adopt(opened(2, &quiet), tick * 100_000).is_ok());
+                }
+                if tick > late {
+                    let start = (tick - late - 1) * 100_000;
+                    music.borrow_mut().packets.push((start, 480, 0.5));
+                }
+                lanes
+                    .read(
+                        tick * 100_000,
+                        &mut |out: &[f32], n: usize, _: &[bool]| {
+                            mixed.extend(out[..n * 2].iter().step_by(2));
+                        },
+                        &mut |_| {},
+                    )
+                    .unwrap();
+            }
+            let last_second = &mixed[mixed.len() - 48_000..];
+            let missing = last_second.iter().filter(|&&v| v != 0.5).count();
+            assert_eq!(missing, 0, "frames of the music, {late}0 ms late");
+        }
     }
 
     // covers: S480
