@@ -1755,6 +1755,29 @@ mod tests {
         assert_eq!(point(None), Vec::<u32>::new());
     }
 
+    // covers: S487, S511
+    #[test]
+    fn a_call_back_in_our_own_sink_is_pointed_again() {
+        let (mut graph, processes) = playing_graph();
+        let node = graph.nodes.get_mut(&22).unwrap();
+        node.props.insert("object.serial".into(), "220".into());
+        let mut targeted = BTreeMap::new();
+        assert_eq!(
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
+            vec![22]
+        );
+        // The user moved the call to a sink that left since, so the session
+        // manager links it to the default sink, ours, where nobody hears it.
+        sink(&mut graph, 2, &[("node.name", OWN_SINK)]);
+        for link in [5220, 5221] {
+            graph.links.get_mut(&link).unwrap().input_node = 2;
+        }
+        assert_eq!(
+            graph.to_target(&mut targeted, &[60], &processes, Some("as-a")),
+            vec![22]
+        );
+    }
+
     // covers: S511
     #[test]
     fn the_sink_for_a_call_is_the_one_pipewire_ranks_first_but_ours() {

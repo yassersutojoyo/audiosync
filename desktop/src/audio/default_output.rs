@@ -528,11 +528,16 @@ impl DefaultSwitch {
     }
 
     /// Where an app left out for a call is pinned (S486, S509, S511): the
-    /// recorded default while it is active, else the endpoints' call output
-    /// unless that is the silent endpoint, else what a restore would take.
-    pub fn call_target(&self, endpoints: &mut dyn DefaultEndpoints) -> Option<String> {
+    /// recorded default while it is among `listed`, the active endpoints, or
+    /// they can't be listed, else the endpoints' call output unless that is
+    /// the silent endpoint, else what a restore would take.
+    pub fn call_target(
+        &self,
+        endpoints: &mut dyn DefaultEndpoints,
+        listed: Option<&[Candidate]>,
+    ) -> Option<String> {
         let record = self.record()?;
-        let Ok(listed) = endpoints.endpoints() else {
+        let Some(listed) = listed else {
             return Some(record.console.clone());
         };
         if listed
@@ -542,9 +547,9 @@ impl DefaultSwitch {
             return Some(record.console.clone());
         }
         endpoints
-            .call_output(&listed)
+            .call_output(listed)
             .filter(|id| *id != record.silent)
-            .or_else(|| reference(&listed))
+            .or_else(|| reference(listed))
     }
 
     /// Sets each role still on the silent endpoint back to its recorded
@@ -876,16 +881,20 @@ pub(crate) mod tests {
     fn a_call_goes_to_the_communications_output_once_the_original_left() {
         let (_, mut fake, mut store) = world();
         let switch = switched(&mut fake, &mut store);
-        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(SPEAKERS));
+        let target = |fake: &mut Fake| {
+            let listed = fake.endpoints.clone();
+            switch.call_target(fake, Some(&listed))
+        };
+        assert_eq!(target(&mut fake).as_deref(), Some(SPEAKERS));
         fake.endpoints.retain(|endpoint| endpoint.id != SPEAKERS);
-        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(HEADSET));
+        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
         fake.endpoints.push(candidate(PHONE, OutputKind::Bluetooth));
         fake.endpoints[2].communications = true;
-        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(PHONE));
+        assert_eq!(target(&mut fake).as_deref(), Some(PHONE));
         // A role on the silent endpoint names no output for the call.
         fake.endpoints[2].communications = false;
         fake.endpoints[1].communications = true;
-        assert_eq!(switch.call_target(&mut fake).as_deref(), Some(HEADSET));
+        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
     }
 
     // covers: S469

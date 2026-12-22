@@ -94,7 +94,9 @@ use super::capture::{
 use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
 use super::clock_probe::{ClockQueue, describe_clock_queue};
-use super::default_output::{DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role};
+use super::default_output::{
+    Candidate, DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role,
+};
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
@@ -1142,6 +1144,9 @@ pub struct Controller<D: Driver> {
     calls_refused: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
+    /// The endpoints as listed for a running call, until the outputs change
+    /// (S509).
+    call_outputs: Option<Vec<Candidate>>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
     app_said: Vec<&'static str>,
@@ -1387,6 +1392,7 @@ impl<D: Driver> Controller<D> {
             calls_stayed: Vec::new(),
             calls_refused: Vec::new(),
             calls_released: Vec::new(),
+            call_outputs: None,
             app_checked: None,
             app_said: Vec::new(),
             restore_guard: None,
@@ -2092,11 +2098,19 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
-        // Re-read at each poll, which a device change wakes, so a call
-        // follows its output out of the active list (S509, S511).
+        // Listed again once a device change woke the poll, so a call follows
+        // its output out of the active list (S509, S511).
+        if self.call_listeners.left_out().next().is_none() {
+            self.call_outputs = None;
+        } else if self.call_outputs.is_none()
+            && let Some((endpoints, _)) = self.default_output.as_mut()
+        {
+            self.call_outputs = endpoints.endpoints().ok();
+        }
+        let listed = self.call_outputs.as_deref();
         let target = match self.default_output.as_mut() {
             _ if self.call_listeners.left_out().next().is_none() => None,
-            Some((endpoints, _)) => self.default_switch.call_target(endpoints.as_mut()),
+            Some((endpoints, _)) => self.default_switch.call_target(endpoints.as_mut(), listed),
             None => self
                 .default_switch
                 .record()
@@ -2793,6 +2807,7 @@ impl<D: Driver> Controller<D> {
             }
         }
         if force || notified || !self.listing_ok {
+            self.call_outputs = None;
             let (changed, listed) = self.refresh_outputs();
             if changed && !self.pending.contains(&BackendEvent::OutputsChanged) {
                 self.pending.push(BackendEvent::OutputsChanged);
@@ -8962,6 +8977,62 @@ mod tests {
         backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
     }
 
+    const CHOSEN: &str = "{0.0.0.00000000}.chosen";
+
+    /// The user moves the call to an output of their own in Windows' volume
+    /// mixer, which is what the app reads from then on.
+    fn user_moves_the_call(
+        apps: &app_fakes::Shared<app_fakes::Fake>,
+        switch: &switch_fakes::Shared<switch_fakes::Fake>,
+    ) -> String {
+        let mut fake = switch.0.borrow_mut();
+        let mut output = fake.endpoints[1].clone();
+        output.id = CHOSEN.to_owned();
+        fake.endpoints.push(output);
+        let chosen = render_interface(CHOSEN);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("call.exe", role, &chosen);
+        }
+        chosen
+    }
+
+    // covers: S486, S509
+    #[test]
+    fn a_call_whose_output_the_user_chose_left_is_pinned_again_where_it_is_heard() {
+        for (original_left, heard) in [
+            (false, switch_fakes::SPEAKERS),
+            (true, switch_fakes::HEADSET),
+        ] {
+            let mut backend = backend();
+            let (apps, _, switch) = with_a_pinned_call(&mut backend);
+            let chosen = user_moves_the_call(&apps, &switch);
+            backend.connect_output(CHOSEN, "Chosen");
+            backend.move_session(CALL_PID, switch_fakes::SPEAKERS, CHOSEN);
+            if original_left {
+                let left = |output: &Candidate| output.id != switch_fakes::SPEAKERS;
+                switch.0.borrow_mut().endpoints.retain(left);
+                backend.disconnect_output(switch_fakes::SPEAKERS);
+            }
+            backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
+            backend.poll();
+            assert_eq!(call_output(&apps), chosen, "the user's choice stands");
+            // That output leaves, and Windows sends the call to the default.
+            let left = |output: &Candidate| output.id != CHOSEN;
+            switch.0.borrow_mut().endpoints.retain(left);
+            backend.disconnect_output(CHOSEN);
+            backend.move_session(CALL_PID, CHOSEN, switch_fakes::CABLE);
+            backend.poll();
+            assert_eq!(
+                call_output(&apps),
+                render_interface(heard),
+                "nobody hears the call, original left {original_left}"
+            );
+            assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+            assert!(backend.calls_stayed.is_empty());
+            backend.stop();
+        }
+    }
+
     // covers: S509
     #[test]
     fn a_running_call_lists_the_outputs_only_once_they_changed() {
@@ -8984,10 +9055,7 @@ mod tests {
     fn a_call_the_user_moved_keeps_that_output_when_its_pinned_output_leaves() {
         let mut backend = backend();
         let (apps, store, switch) = with_a_pinned_call(&mut backend);
-        let chosen = render_interface("{0.0.0.00000000}.chosen");
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("call.exe", role, &chosen);
-        }
+        let chosen = user_moves_the_call(&apps, &switch);
         original_leaves(&mut backend, &switch);
         backend.poll();
         backend.poll();
