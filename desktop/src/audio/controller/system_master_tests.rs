@@ -412,6 +412,22 @@ fn a_speaker_that_refuses_the_write_gets_the_stand_ins_slider_as_a_gain_on_every
     assert_eq!(backend.master_view().output, None);
 }
 
+// covers: S503, S505
+#[test]
+fn an_output_first_met_under_the_stand_ins_gain_starts_at_row_60_as_on_the_mac() {
+    let mut backend = updated(50.0);
+    let _fakes = with_stand_in(&mut backend);
+    backend.hide_output_volume(SPEAKERS);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(backend.master_volume(), 50.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.poll();
+    backend.set_output_enabled(HEADSET, true).unwrap();
+    near(backend.policy.settings(HEADSET).volume, 60.0);
+    near(gain_db(&backend, HEADSET), row_db(60.0, position_db(50.0)));
+}
+
 /// The computer as the user leaves it on its slider: muted, or at 0.
 fn silence(backend: &mut MockBackend, id: &str, muted: bool) {
     if muted {
