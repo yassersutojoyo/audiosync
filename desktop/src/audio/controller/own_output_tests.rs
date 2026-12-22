@@ -650,3 +650,83 @@ fn a_call_stays_left_out_while_the_only_speaker_drops_out_and_returns() {
     world.has_given_way();
     world.call_is_left_out(&apps, &own);
 }
+
+/// The only speaker dropped out in a call pinned to the computer's speakers,
+/// which are the default again.
+fn in_a_pinned_call_with_the_default_back() -> (World, app_fakes::Shared<app_fakes::Fake>) {
+    let mut world = World::new();
+    let apps = world.with_call_app();
+    world.backend.connect_output(HEADSET, "Headset");
+    world.backend.add_app(PLAYER_PID, "player.exe");
+    world.backend.play_on(PLAYER_PID, SPEAKERS);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.call_is(true);
+    world.den_is(SpeakerState::Unannounced);
+    assert_eq!(world.console().as_deref(), Some(SPEAKERS));
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+    (world, apps)
+}
+
+impl World {
+    /// The user picks the headset, and the music's stream follows.
+    fn picks_the_headset(&mut self) {
+        self.default.0.borrow_mut().console = Some(HEADSET.to_owned());
+        self.backend.set_default_output(HEADSET);
+        self.backend.move_session(PLAYER_PID, SPEAKERS, HEADSET);
+        self.backend.follow_outputs();
+    }
+}
+
+/// As without AudioSync; the default's next move pins it to that output.
+// covers: S162, S486
+#[test]
+fn a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    world.call_is_left_out(&apps, "");
+    world.den_is(SpeakerState::Connecting);
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    assert_eq!(world.console().as_deref(), Some(CABLE));
+    world.call_is_left_out(&apps, &render_interface(HEADSET));
+}
+
+// covers: S480, S486
+#[cfg(windows)]
+#[test]
+fn a_call_on_its_way_to_the_output_the_user_picks_is_never_captured() {
+    let (mut world, _apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    // Its own stream still plays on the speakers.
+    for _ in 0..2 {
+        world.backend.check_routing_now();
+        let driver = world.backend.driver();
+        assert_eq!(
+            driver.capture_routes().last(),
+            Some(&Some(HEADSET.to_owned()))
+        );
+        assert_eq!(driver.capture_players(), Some(vec![PLAYER_PID]));
+    }
+}
+
+// covers: S162, S487
+#[test]
+fn on_linux_a_call_pointed_at_the_old_output_follows_the_one_the_user_picks() {
+    let mut world = World::new();
+    world.backend.point_streams();
+    world.backend.connect_output(HEADSET, "Headset");
+    world.backend.add_app(CALL_PID, "call");
+    world.backend.play_on(CALL_PID, SPEAKERS);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.call_is(true);
+    world.den_is(SpeakerState::Unannounced);
+    let speakers = Some(SPEAKERS.to_owned());
+    assert_eq!(world.backend.pointed_at(CALL_PID), speakers);
+    world.picks_the_headset();
+    assert_eq!(world.backend.pointed_at(CALL_PID), None);
+    assert_eq!(world.backend.driver().capture_left_out(), [CALL_PID]);
+}
