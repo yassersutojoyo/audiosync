@@ -16,6 +16,11 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main
 #
+# With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
+# runner image has, its microphone at Chrome's defaults, in place of the script's
+# stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
+# runner only; neither is bundled, vendored or a dependency of AudioSync.
+#
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
@@ -36,9 +41,13 @@ on:
       hole_count:
         description: Ref whose build row 12n counts holes on (main, v0.9.4); empty for the rows above
         default: ''
+      real_apps:
+        description: The music in mpv and the call in Chrome, in place of the stand-ins
+        type: boolean
+        default: false
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}
   cancel-in-progress: true
 
 permissions:
@@ -247,6 +256,20 @@ jobs:
           cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
           mkdir -p bin
           cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+
+      - name: mpv, and the Chrome the image has
+        if: inputs.real_apps
+        shell: bash
+        run: |
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          curl -fsSL -o "$tmp/mpv.7z" https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z
+          echo "f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a  $tmp/mpv.7z" | sha256sum -c
+          7z x -y -o"$RUNNER_TEMP\mpv" "$RUNNER_TEMP\mpv.7z" > /dev/null
+          mpv=$(find "$tmp/mpv" -name mpv.exe | head -1)
+          "$mpv" --version | head -1
+          chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          powershell -NoProfile -Command "(Get-Item '$chrome').VersionInfo.ProductVersion"
+          { echo "REAL_APPS=true"; echo "MPV=$(cygpath -w "$mpv")"; echo "CHROME=$chrome"; } >> "$GITHUB_ENV"
 
       - name: The released 0.9.4, which the package updates
         if: matrix.update

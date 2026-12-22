@@ -40,16 +40,19 @@ import collections
 import ctypes
 import datetime
 import faulthandler
+import http.server
 import json
 import math
 import operator
 import os
+import queue
 import re
 import shutil
 import statistics
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.parse
@@ -81,6 +84,8 @@ SETTLE = 5.0
 STEP_LIMIT = 330
 SWITCH_SECONDS = 8
 ROUND_TRIPS = 5
+# The player is mpv (its path in MPV) and the call one in Chrome, in place of this script's stand-ins.
+REAL_APPS = os.environ.get("REAL_APPS") == "true"
 now = time.perf_counter
 
 
@@ -250,6 +255,116 @@ def call_wave():
     return [TONE_PEAK * math.sin(2 * math.pi * CALL_HZ * i / 48000) for i in range(480)]
 
 
+CALL_PAGE = """<!doctype html><title>Call</title><audio id=far></audio><script>
+const say = text => fetch('/said', {method: 'POST', body: text});
+const context = new AudioContext();
+let mic = null, meter = null, far = null;
+const gathered = pc => new Promise(done => {
+  const check = () => pc.iceGatheringState === 'complete' && done();
+  pc.addEventListener('icegatheringstatechange', check);
+  check();
+});
+async function act(word) {
+  if (word === 'mic on' && !mic) {
+    mic = await navigator.mediaDevices.getUserMedia({audio: true});
+    const analyser = context.createAnalyser(), samples = new Float32Array(analyser.fftSize);
+    context.createMediaStreamSource(mic).connect(analyser);
+    say('mic open');
+    let heard = null;
+    meter = setInterval(() => {
+      analyser.getFloatTimeDomainData(samples);
+      const loud = samples.some(s => Math.abs(s) > 0.01);
+      if (loud !== heard) { heard = loud; say(loud ? 'mic hears sound' : 'mic is silent'); }
+    }, 10);
+  } else if (word === 'mic off' && mic) {
+    clearInterval(meter);
+    mic.getTracks().forEach(track => track.stop());
+    mic = null;
+    say('mic closed');
+  } else if (word === 'tone on' && !far) {
+    // The far end's voice comes through a WebRTC connection to this page, as a call's does.
+    const one = new RTCPeerConnection(), two = new RTCPeerConnection();
+    const tone = context.createOscillator(), gain = context.createGain(), out = context.createMediaStreamDestination();
+    tone.frequency.value = CALL_HZ;
+    gain.gain.value = TONE_PEAK;
+    tone.connect(gain).connect(out);
+    tone.start();
+    one.addTrack(out.stream.getAudioTracks()[0], out.stream);
+    two.ontrack = e => { const audio = document.getElementById('far'); audio.srcObject = e.streams[0]; audio.play(); };
+    await one.setLocalDescription();
+    await gathered(one);
+    await two.setRemoteDescription(one.localDescription);
+    await two.setLocalDescription();
+    await gathered(two);
+    await one.setRemoteDescription(two.localDescription);
+    far = {one, two, tone};
+    say('tone open');
+  } else if (word === 'tone off' && far) {
+    far.tone.stop();
+    far.one.close();
+    far.two.close();
+    document.getElementById('far').srcObject = null;
+    far = null;
+    say('tone closed');
+  }
+}
+(async () => {
+  await context.resume();
+  say('ready');
+  for (;;) {
+    const word = await (await fetch('/word')).text();
+    if (word) await act(word).catch(error => say('error ' + error));
+  }
+})();
+</script>""".replace("CALL_HZ", str(CALL_HZ)).replace("TONE_PEAK", str(TONE_PEAK))
+
+
+def real_call_app():
+    """A call in Chrome, its microphone at the default settings, switched by the stand-in's words on standard input
+    and printing its lines; the page fetches the words from a server on loopback."""
+    words = queue.Queue()
+
+    class Page(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = page = CALL_PAGE
+            if self.path == "/word":
+                try:
+                    body = words.get(timeout=20)
+                except queue.Empty:
+                    body = ""
+            data = body.encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html" if body is page else "text/plain")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_POST(self):
+            said = self.rfile.read(int(self.headers["Content-Length"])).decode()
+            print(f"call app: {said} at {clock()}", flush=True)
+            self.send_response(204)
+            self.end_headers()
+
+        def log_message(self, *_):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Page)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    chrome = os.environ.get("CHROME") or r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+    browser = subprocess.Popen([chrome, f"--user-data-dir={tempfile.mkdtemp(prefix='proof-chrome-')}", "--no-first-run",
+                                "--no-default-browser-check", "--use-fake-ui-for-media-stream",
+                                "--autoplay-policy=no-user-gesture-required", "--disable-background-timer-throttling",
+                                "--disable-renderer-backgrounding", "--disable-backgrounding-occluded-windows",
+                                f"--app=http://127.0.0.1:{server.server_port}/"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    for word in map(str.strip, sys.stdin):
+        words.put(word)
+    # Chrome's audio runs in a child process, which must go with the call.
+    subprocess.run(["taskkill", "/PID", str(browser.pid), "/T", "/F"] if WINDOWS else ["kill", str(browser.pid)],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+    os._exit(0)
+
+
 def linux_call_app(second):
     """One process with a capture and a playback stream, which the command-line players can't be."""
     simple = ctypes.CDLL("libpulse-simple.so.0")
@@ -357,8 +472,8 @@ class Host:
         return sys.executable
 
     def open_call_app(self):
-        self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", "call",
-                                          self.ids.get("B", "")],
+        self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper",
+                                          "realcall" if REAL_APPS else "call", self.ids.get("B", "")],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         # What the call app says, kept with when it came, so a row can tell when its microphone heard sound.
         self.call_said = said = []
@@ -369,6 +484,10 @@ class Host:
                 print(line, end="", flush=True)
 
         threading.Thread(target=echo, daemon=True).start()
+        # Chrome takes a few seconds to open; a call told before its page is up would start late.
+        started = now()
+        while REAL_APPS and now() - started < 60 and not any(": ready at " in line for _, line in list(said)):
+            time.sleep(0.1)
 
     def tell_call(self, words):
         self.call_app.stdin.write(words + "\n")
@@ -376,6 +495,13 @@ class Host:
 
     def end_call_app(self):
         if self.call_app:
+            if REAL_APPS:
+                # The end of its input closes Chrome with it; a kill would leave Chrome in the call.
+                self.call_app.stdin.close()
+                try:
+                    self.call_app.wait(15)
+                except subprocess.TimeoutExpired:
+                    pass
             self.call_app.kill()
             self.call_app.wait(10)
             self.call_app = None
@@ -858,6 +984,8 @@ def make_windows():
 
         if kind == "call":
             run_call_app(mic=call_mic, tone=call_tone)
+        if kind == "realcall":
+            real_call_app()
         if kind == "relay":
             relay(sink, app)
         if kind == "middle":
@@ -978,6 +1106,15 @@ def make_windows():
             self.recorders = []
 
         def play_again(self, wanted="play"):
+            if REAL_APPS and (not self.player or self.player.poll() is not None):
+                # The tone made by FFmpeg inside mpv, which follows the default output as it does with a file.
+                tone = f"{TONE_PEAK}*sin(2*PI*{MUSIC_HZ}*t)"
+                with open(os.path.join(self.options.work, "mpv.log"), "a", encoding="utf-8") as log:
+                    self.player = subprocess.Popen([os.environ["MPV"], "--no-config", "--no-video", "--no-input-terminal",
+                                                    "--volume=100", f"av://lavfi:aevalsrc={tone}|{tone}:s=48000"],
+                                                   stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT, text=True)
+                self.player_moves, self.player_left = [], []
+                self.player_status = self.player_moved = (0.0, "")
             if not self.player or self.player.poll() is not None:
                 self.player = player = start_helper("play", wanted, python=self.player_python)
                 self.player_moves = []
