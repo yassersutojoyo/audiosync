@@ -1,0 +1,134 @@
+name: Mix drift (Windows)
+
+# How far two apps that play at once move apart in an hour when AudioSync mixes
+# them on Windows, and what the listener loses when the mix puts them right. The
+# AudioSync measured is the one at `ref`: scripts/stranger/mix_drift.rs is built
+# into its tests, beside its loopback capture.
+#
+# The build job mixes made-up streams whose clocks differ by 20, 50 and 100 ppm;
+# the others play mpv and Chrome for an hour on one output and on two. Each ends
+# with RESULT lines, "RESULT apart" for the distance between the two apps, and a
+# VERDICT, explained in scripts/stranger/mix_drift.py. The jobs' limits add up to
+# 240 runner minutes while Skia is cached.
+# Runs on pushes to the branch that adds it, and by hand:
+#
+#   gh workflow run mix-drift.yml --ref <branch> -f ref=<branch to measure>
+on:
+  push:
+    branches:
+      - 'ci/mix-drift-1222'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: The branch, tag or commit of AudioSync to measure
+        default: integ/rust6-1222
+      minutes:
+        description: How long the two apps play, in minutes, up to 61
+        default: '61'
+
+concurrency:
+  group: mix-drift.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+
+jobs:
+  skia:
+    uses: ./.github/workflows/skia.yml
+
+  build:
+    name: Build the measurement, and mix made-up clocks
+    needs: skia
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.ref || 'integ/rust6-1222' }}
+          path: measured
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Build
+        run: |
+          echo "measuring $(git -C measured log -1 --format='%H %s')" | tee -a "$GITHUB_STEP_SUMMARY"
+          cp scripts/stranger/mix_drift.rs measured/desktop/src/audio/wasapi/
+          printf '\n#[cfg(test)]\n#[path = "mix_drift.rs"]\nmod mix_drift;\n' >> measured/desktop/src/audio/wasapi/loopback.rs
+          cd measured/desktop
+          cargo test --locked --release --bin audiosync --no-run --target x86_64-pc-windows-msvc --message-format=json > ../../tests.json
+          exe=$(python -I -c "import json,sys; print([m['executable'] for m in map(json.loads, open(sys.argv[1], encoding='utf-8')) if m.get('reason') == 'compiler-artifact' and m.get('profile', {}).get('test') and m.get('executable')][-1])" ../../tests.json)
+          mkdir -p ../../bin
+          cp "$exe" ../../bin/desktop-tests.exe
+
+      - name: Made-up clocks
+        run: |
+          MIX_DRIFT_WORK=made-up bin/desktop-tests.exe mix_drift::made_up_clocks --ignored --nocapture
+          python -I scripts/stranger/mix_drift.py made-up/*.log | tee result.txt
+          sed 's/^/- /' result.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: mix-drift-tests-bin
+          path: bin
+          retention-days: 1
+
+  measure:
+    name: Two apps on ${{ matrix.outputs }} output(s)
+    needs: build
+    # Server 2025 has the audio engine of Windows 11 24H2.
+    runs-on: windows-2025
+    # A pass takes about 70 minutes; a lost runner ends only at this limit.
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        outputs: [1, 2]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: mix-drift-tests-bin
+          path: bin
+
+      - name: Two sound cards, two apps, one mix
+        shell: pwsh
+        env:
+          MINUTES: ${{ inputs.minutes || '61' }}
+        run: ./scripts/stranger/windows_mix_drift.ps1 -Tests bin/desktop-tests.exe -Outputs ${{ matrix.outputs }} -Minutes $env:MINUTES -Work mix-drift
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: mix-drift-${{ matrix.outputs }}
+          path: mix-drift
+          retention-days: 14
