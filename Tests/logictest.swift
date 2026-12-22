@@ -6340,6 +6340,22 @@ do {
     check(resetAsked == nil && resetAnswer == .startPairing(right) && pwReset.holdsPassword(right),
           "P235 native airplay: in a later attempt a member reset again pairs with the password it holds, never asked as turned down",
           "\(String(describing: resetAnswer))")
+    // Right's owner resets it while the pair plays.
+    var pwPlays = pwKept
+    pwPlays.added(pair)
+    _ = pwPlays.apply(.state(id: pair, .playing, retryMs: nil))
+    let playsAnswer = pwPlays.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
+    let playsKept = pwPlays.holdsPassword(right)
+    _ = pwPlays.turnedOff(pair)
+    pwPlays.removed(pair)
+    let playsAsked = pwPlays.turnedOnByUser(pair)
+    pwPlays.added(pair)
+    let playsAgain = pwPlays.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))
+    // covers: P235, S223
+    check(playsAnswer == .turnOff(app(pair), .memberNeedsPassword(right)) && playsKept
+            && playsAsked == nil && playsAgain == .startPairing(right),
+          "P235 native airplay: a member reset while its pair plays keeps its password, and pairs with it when the pair is turned on again",
+          "\(String(describing: playsAnswer)), kept \(playsKept), \(String(describing: playsAgain))")
     // covers: P176
     check(pwAuto.apply(.error(id: pair, .pairingRequired, retryMs: nil, detail: "")) == nil
             && pwAuto.apply(.error(id: right, .pairingRequired, retryMs: nil, detail: ""))

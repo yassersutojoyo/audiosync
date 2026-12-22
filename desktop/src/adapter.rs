@@ -4850,6 +4850,17 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     AirPlayProblem::PairingNotYet => OffReason::PairingNotYet,
                     AirPlayProblem::StillNeedsCode => OffReason::StillNeedsCode,
                     AirPlayProblem::NeedsPin => OffReason::NeedsPin,
+                    // Its password still held, it turned its stored pairing
+                    // down (S223).
+                    AirPlayProblem::NeedsPassword
+                        if self
+                            .audio
+                            .airplay_speakers()
+                            .iter()
+                            .any(|speaker| speaker.id == id && speaker.holds_password) =>
+                    {
+                        OffReason::PairingNotYet
+                    }
                     _ => OffReason::Other,
                 };
                 if pairing_rules::stays_refused(reason, by_hand) {

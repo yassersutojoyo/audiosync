@@ -4856,17 +4856,16 @@ impl AirPlaySpeakers {
                     joined: self.added.contains_key(id),
                 });
                 // Reset, it turned its pairing down and not the password
-                // typed this run, so it pairs again with that one (P235).
-                let pairs_with_password = problem == AirPlayProblem::NeedsPassword
+                // typed this run, which stays to pair it again (S223, P235).
+                let password_stands = problem == AirPlayProblem::NeedsPassword
                     && reason == UserReason::PairingRequired
                     && error.kind != ErrorKind::PairingCancelled
-                    && refused == AfterPinRefusal::PairAgain
                     && self.store.homekit(id).is_some()
                     && self.passwords.contains_key(id);
                 // The password it had, if any, is no good: it asks for one
                 // even if discovery didn't say so.
                 let turned_down = problem == AirPlayProblem::NeedsPassword
-                    && !pairs_with_password
+                    && !password_stands
                     && pairing_rules::password_marked_wrong(
                         self.passwords.remove(id).is_some(),
                         reason == UserReason::WrongPassword,
@@ -4889,7 +4888,7 @@ impl AirPlaySpeakers {
                     )
                 });
                 // A cancelled pairing turned nothing down, so it doesn't pair again (S222).
-                if (problem == AirPlayProblem::NeedsPin || pairs_with_password)
+                if (problem == AirPlayProblem::NeedsPin || password_stands)
                     && error.kind != ErrorKind::PairingCancelled
                 {
                     match refused {
@@ -13009,6 +13008,47 @@ pub mod tests {
         airplay.poll();
         assert!(matches!(&fake.take_calls()[..], [Call::AddTarget { id, .. }, ..] if id == PAIR));
         assert_eq!(airplay.enabled_ids(), [PAIR]);
+    }
+
+    // covers: S223, P235
+    #[test]
+    fn a_password_member_reset_while_its_pair_plays_keeps_the_password_typed_this_run() {
+        use crate::audio::pairings::tests::homekit;
+
+        let fake = FakeAirPlay::new();
+        let (mut airplay, right) = reset_member_password_typed(&fake);
+        let id = id_of(&right);
+        fake.pairing(&right, PairingEvent::HomeKitPaired(homekit(0x44)));
+        airplay.poll();
+        fake.state(&right, SpeakerState::Playing);
+        airplay.poll();
+
+        // Its owner resets it.
+        fake.fail(&right, ErrorKind::PairingRequired);
+        assert!(
+            airplay
+                .poll()
+                .contains(&BackendEvent::AirPlayMemberNeedsPassword {
+                    id: PAIR.to_owned(),
+                    member_id: id.clone(),
+                })
+        );
+        assert!(airplay.enabled_ids().is_empty());
+
+        assert_eq!(airplay.set_enabled(PAIR, true), Ok(()));
+        airplay.begin_attempt(PAIR);
+        fake.take_calls();
+        fake.fail(&right, ErrorKind::PairingRequired);
+        airplay.poll();
+        assert_eq!(airplay.password_prompt(), None, "typed once this run");
+        assert_eq!(
+            fake.take_calls(),
+            [
+                Call::RemoveTarget(PAIR.to_owned()),
+                Call::StartPairing(id.clone()),
+                Call::Password(id, "hunter2".to_owned())
+            ]
+        );
     }
 
     // covers: P235
