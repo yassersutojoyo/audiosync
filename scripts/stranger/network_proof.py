@@ -48,6 +48,8 @@ NEW_HOME = "203.0.113"
 NIGHT_S = 150
 GAP_S = 1.0
 SETTLED_S = 10.0
+# A dead connection plays on or stays quiet for up to 15 s before it is told.
+TOLD_S = 25.0
 GIVE_UP_S = 120.0
 LOUDER_DB = 0.5
 DEAD_IPV6 = "fe80::5:dead"
@@ -88,6 +90,7 @@ class Receiver:
 
     def create(self, address):
         root("ip", "netns", "add", self.ns)
+        root("ip", "netns", "exec", self.ns, "sysctl", "-qw", "net.ipv6.conf.all.disable_ipv6=0", check=False)
         root("ip", "link", "add", f"v-{self.kind}", "type", "veth", "peer", "name", "eth0", "netns", self.ns)
         root("ip", "link", "set", f"v-{self.kind}", "master", BRIDGE, "up")
         root("ip", "-n", self.ns, "link", "set", "lo", "up")
@@ -274,13 +277,15 @@ class Rig:
 
         wait(f"{receiver.name} in the list", limit, there)
 
-    def wait_heard(self, receiver, since, limit=GIVE_UP_S):
-        """Seconds until it is heard and stays so for ten, or None."""
+    def wait_heard(self, receiver, since, least=0.0):
+        """Seconds until it is heard and stays so for ten, or None; judged
+        `least` seconds after `since` at the soonest."""
         while True:
             began, last, _ = heard_again(receiver.loud(since), since)
-            if last - began >= SETTLED_S and time.time() - last < GAP_S:
+            settled = last - began >= SETTLED_S and time.time() - last < GAP_S
+            if settled and time.time() - since >= least:
                 return began - since
-            if time.time() - since >= limit:
+            if time.time() - since >= GIVE_UP_S:
                 return None
             time.sleep(0.5)
 
@@ -386,9 +391,9 @@ ROWS = {
 def run(work, binaries, row):
     change, action, limit = ROWS[row]
     print(f"== {row}", flush=True)
-    results = []
-    rig = Rig(work, binaries, row)
+    results, rig = [], None
     try:
+        rig = Rig(work, binaries, row)
         rig.start(dead_ipv6=row == "dead-ipv6")
         if change is None:
             since, before = {}, {}
@@ -404,7 +409,7 @@ def run(work, binaries, row):
                 since = {receiver.kind: since for receiver in rig.receivers}
         for receiver in rig.receivers:
             start = since[receiver.kind]
-            seconds = rig.wait_heard(receiver, start)
+            seconds = rig.wait_heard(receiver, start, TOLD_S if action == "nothing" else 0.0)
             loud = receiver.loud(start)
             after = rig.levels()[receiver.kind]
             now = rig.row_of(receiver) or {}
@@ -425,12 +430,13 @@ def run(work, binaries, row):
             print(f"  the app's log names an fe80 address in {len(lines)} lines", flush=True)
             for line in lines[:4]:
                 print(f"    {line.rstrip()[:300]}", flush=True)
-    except (RuntimeError, SystemExit, OSError, StopIteration) as error:
+    except (Exception, SystemExit) as error:
         print(f"  the row stopped: {error!r}", flush=True)
         results.append({"row": row, "receiver": "-", "limit": limit, "action": action, "pass": False,
                         "error": str(error)})
     finally:
-        rig.stop()
+        if rig:
+            rig.stop()
     return results
 
 
@@ -457,7 +463,7 @@ def table(results):
 
 
 def write_tone(path):
-    """Ten minutes of 480 Hz at a quarter of full scale."""
+    """Fifteen minutes of 480 Hz at a quarter of full scale."""
     period = array.array("h")
     for n in range(100):
         sample = round(8192 * math.sin(2 * math.pi * n / 100))
@@ -466,7 +472,7 @@ def write_tone(path):
         out.setnchannels(2)
         out.setsampwidth(2)
         out.setframerate(48000)
-        for _ in range(600):
+        for _ in range(900):
             out.writeframes(period.tobytes() * 480)
 
 

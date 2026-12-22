@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 if [ "${1:-}" != --inside ]; then
   [ $# -ge 3 ] || { echo "usage: $0 <work folder> <heard_cast> <heard_rx> [--report-only] [<row>...]" >&2; exit 2; }
   mkdir -p "$1"
-  exec dbus-run-session -- "$0" --inside "$@"
+  exec dbus-run-session -- bash "$0" --inside "$@"
 fi
 shift
 work=$(realpath "$1")

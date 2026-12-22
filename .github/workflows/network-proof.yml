@@ -3,10 +3,11 @@ name: Network proof
 # What a listener hears when addresses change at home: the app installed from
 # its package plays to a Cast TV and an AirPlay speaker in network namespaces
 # of their own while they, or the computer, get other addresses
-# (scripts/stranger/network_proof.py). The branch's package is judged, twice;
-# the released 0.9.4 is measured beside it and only reported.
+# (scripts/stranger/network_proof.py). The package built from package_ref is
+# judged, twice; the released 0.9.4 is measured beside it and only reported.
 #
-#   gh workflow run network-proof.yml --ref <branch> [-f package_run=<run id>] [-f rows="moves computer"]
+#   gh workflow run network-proof.yml --ref <branch> -f package_ref=<branch or full commit> \
+#     [-f package_run=<run id>] [-f rows="moves computer"]
 #
 # With package_run, the package an earlier run of this workflow built is
 # measured again (kept seven days).
@@ -15,6 +16,9 @@ on:
     branches: [ci/network-proof-1223]
   workflow_dispatch:
     inputs:
+      package_ref:
+        description: What the package is built from; a commit in full
+        default: 240b2a2b64c99d39125b7a44ad62deed53d5c977
       package_run:
         description: Run of this workflow whose package is measured; empty builds one
         default: ''
@@ -67,6 +71,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          # The commit with the address rules; the app doesn't build at the
+          # ones after it on this branch.
+          ref: ${{ inputs.package_ref || '240b2a2b64c99d39125b7a44ad62deed53d5c977' }}
           persist-credentials: false
 
       - name: System packages
@@ -144,7 +151,7 @@ jobs:
           options=
           [ "$GITHUB_JOB" != released ] || options=--report-only
           # shellcheck disable=SC2086 # rows and options are lists of words.
-          scripts/stranger/linux_network.sh network-proof receivers/heard_cast receivers/heard_rx $options $ROWS
+          bash scripts/stranger/linux_network.sh network-proof receivers/heard_cast receivers/heard_rx $options $ROWS
 
       - name: Upload the logs (workflow artifact)
         if: ${{ !cancelled() }}
@@ -159,8 +166,8 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  branch:
-    name: This branch, round ${{ matrix.round }}
+  built:
+    name: This build, round ${{ matrix.round }}
     needs: [receivers, package]
     if: ${{ !cancelled() && needs.receivers.result == 'success' && needs.package.result != 'failure' }}
     strategy:
