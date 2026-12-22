@@ -544,3 +544,45 @@ fn migrating_twice_changes_nothing() {
     assert_eq!(migrate(true, []), None);
     assert_eq!(migrate(false, []), Some(Zones::default()));
 }
+
+// covers: S521
+#[test]
+fn an_edit_tells_which_speakers_left_which_zone() {
+    let before = Zones::from_stored([
+        zone("z1", "Downstairs", &["lc:desk", "ap:kitchen"]),
+        zone("z2", "Den", &["cc:den"]),
+    ]);
+    let left = |edit: fn(&mut Zones)| -> Vec<String> {
+        let mut zones = before.clone();
+        edit(&mut zones);
+        zones
+            .left_since(&before)
+            .iter()
+            .map(|(key, zone)| format!("{key} left {}", zone.id))
+            .collect()
+    };
+    assert_eq!(
+        left(|zones| {
+            zones.remove_speaker("ap:kitchen");
+        }),
+        ["ap:kitchen left z1"]
+    );
+    assert_eq!(
+        left(|zones| {
+            zones.move_speaker("lc:desk", "z2");
+        }),
+        ["lc:desk left z1"]
+    );
+    assert_eq!(
+        left(|zones| {
+            zones.delete("z1");
+        }),
+        ["lc:desk left z1", "ap:kitchen left z1"]
+    );
+    let stayed = left(|zones| {
+        zones.move_speaker("ap:study", "z2");
+        zones.move_speaker("cc:den", "z2");
+        zones.set_volume("z1", 5.0);
+    });
+    assert!(stayed.is_empty(), "{stayed:?}");
+}

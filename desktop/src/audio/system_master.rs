@@ -26,6 +26,9 @@ pub struct StoredMaster {
     pub gain_db: Option<f64>,
     /// 0 to 1.
     pub position: f64,
+    /// D(v) at that position, which tells levels above 100 % apart on Linux;
+    /// none in a file from before it was kept.
+    pub db: Option<f64>,
     pub silent: bool,
     /// Saved before the fold's write was read back, which a device may have
     /// rounded (S502).
@@ -56,6 +59,7 @@ impl StoredMaster {
             },
             gain_db: self.gain_db.unwrap_or(f64::NEG_INFINITY),
             position: self.position,
+            db: self.db,
             silent: self.silent,
         }
     }
@@ -65,6 +69,7 @@ impl StoredMaster {
         self.anchor_db = saved.offset.anchor_db;
         self.gain_db = saved.gain_db.is_finite().then_some(saved.gain_db);
         self.position = saved.position;
+        self.db = saved.db;
         self.silent = saved.silent;
         self.fold_unread = false;
     }
@@ -76,6 +81,7 @@ impl StoredMaster {
             (self.k_db, self.anchor_db) = (0.0, 0.0);
         }
         self.gain_db = self.gain_db.filter(|gain| gain.is_finite());
+        self.db = self.db.filter(|db| db.is_finite());
         self.position = if self.position.is_finite() {
             self.position.clamp(0.0, 1.0)
         } else {
@@ -161,6 +167,7 @@ mod tests {
                 },
                 gain_db,
                 position: 0.4,
+                db: Some(-23.9),
                 silent: true,
             };
             let mut stored = StoredMaster::default();

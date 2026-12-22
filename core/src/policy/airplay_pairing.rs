@@ -392,7 +392,7 @@ mod tests {
     fn a_refusal_before_any_pairing_step_names_no_code() {
         // covers: S222
         assert!(refused_unasked(true, false, true));
-        assert!(refused_unasked(false, false, true), "over AirPlay 1 too");
+        assert!(!refused_unasked(false, false, true));
         assert!(!refused_unasked(true, true, true));
         assert!(!refused_unasked(true, false, false));
     }

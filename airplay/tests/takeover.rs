@@ -17,6 +17,7 @@ use audiosync_airplay::sender::{
     Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
 };
 use audiosync_airplay::takeover::TakeoverReport;
+use audiosync_airplay::targets::{Member, Target, TargetId, TargetKind};
 use audiosync_airplay::volume::Volume;
 use plist::Value;
 
@@ -277,6 +278,55 @@ fn an_info_probe_finds_the_sender_that_took_the_receiver() {
     sender.shutdown();
 }
 
+// The same probe answered with the receiver's own `gid`, in the form its
+// `tsid` gives a pair member, is no other sender's.
+// covers: P249, P173
+#[test]
+fn an_info_probe_that_shows_a_members_own_gid_form_is_no_evidence() {
+    let _serial = serial();
+    const TSID: &str = "7e6d5c4b-2222-4333-8444-555566667777";
+    let window = Duration::from_millis(1500);
+    let Rig {
+        receiver: a,
+        sender,
+        _host,
+        mut events,
+        script,
+        key,
+        ..
+    } = playing(window);
+    let mut record = airplay_record(&a, 1, TSID);
+    for entry in [format!("tsid={TSID}"), "gpn=Kitchen".to_owned()] {
+        record.txt.push(entry.into_bytes());
+    }
+    script.push(BrowseEvent::Resolved(record));
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + Duration::from_millis(500),
+    );
+    let info = [
+        ("statusFlags", Value::Integer(0x20004.into())),
+        ("gid", Value::String(format!("{TSID}+1+{FOREIGN}"))),
+        ("pi", Value::String(PI.to_owned())),
+    ];
+    let info = info.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
+    a.behavior().info = Some(bodies::binary(Value::Dictionary(info)));
+
+    a.kill();
+    watch(
+        &mut events,
+        &sender,
+        Instant::now() + window + Duration::from_secs(1),
+    );
+    assert_eq!(info_requests(&a), 1);
+    assert_eq!(
+        takeovers(&events, &key),
+        [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence]
+    );
+    sender.shutdown();
+}
+
 // T4 and T6: a close with no evidence makes no attempt inside the window
 // and reports no evidence at its end. The host's word starts a session no
 // earlier; a Busy answer to it is Taken, with no further attempt.
@@ -387,6 +437,203 @@ fn a_busy_answer_after_a_take_back_is_still_taken() {
         .count();
     assert_eq!(retries, 0);
     sender.shutdown();
+}
+
+/// A stereo pair playing on two receivers, Member 1 and Member 2.
+struct PairRig {
+    receivers: [NetReceiver; 2],
+    sender: Sender,
+    _host: HostAudio,
+    events: Events,
+    pair: Target,
+    keys: [DeviceKey; 2],
+}
+
+impl PairRig {
+    fn plays(&mut self, member: usize, nth: usize) -> bool {
+        let key = &self.keys[member];
+        let playing = |s: &SpeakerState| *s == SpeakerState::Playing;
+        self.events
+            .wait_state(&self.sender, key, nth, LONG, playing)
+            .is_some()
+    }
+
+    fn watch(&mut self, time: Duration) {
+        watch(&mut self.events, &self.sender, Instant::now() + time);
+    }
+
+    fn takeovers(&self, member: usize) -> Vec<TakeoverReport> {
+        takeovers(&self.events, &self.keys[member])
+    }
+
+    /// The states Member `member` reached after its first `skip` events.
+    fn states(&self, member: usize, skip: usize) -> Vec<SpeakerState> {
+        let events = self.events.of(&self.keys[member]).into_iter().skip(skip);
+        events
+            .filter_map(|event| match event {
+                SpeakerEvent::State(state) => Some(state),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn seen(&self, member: usize) -> usize {
+        self.events.of(&self.keys[member]).len()
+    }
+}
+
+fn playing_pair(window: Duration) -> PairRig {
+    let receivers = [(); 2].map(|()| NetReceiver::start(Behavior::default()));
+    let config = SenderConfig {
+        evidence_window: Some(window),
+        ..SenderConfig::default()
+    };
+    let (sender, writer) = Sender::start(config).expect("the sender starts");
+    let _host = HostAudio::start(writer);
+    let script = Script::default();
+    sender.start_discovery_with(Box::new(script.clone()));
+    let members = [1u8, 2].map(|n| {
+        let receiver = &receivers[usize::from(n) - 1];
+        let raop = receiver.record(n, PCM_TXT);
+        let airplay = airplay_record(receiver, n, PI);
+        script.push(BrowseEvent::Resolved(raop.clone()));
+        script.push(BrowseEvent::Resolved(airplay.clone()));
+        let key = DeviceKey::Id(DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, n]));
+        let device =
+            Device::from_records(key.clone(), Some(&raop), Some(&airplay)).expect("device");
+        Member {
+            key,
+            name: format!("Member {n}"),
+            device: Some(Box::new(device)),
+        }
+    });
+    let keys = members.each_ref().map(|member| member.key.clone());
+    let pair = Target {
+        id: TargetId {
+            kind: TargetKind::StereoPair,
+            key: "a1b2c3d4".to_owned(),
+        },
+        name: "Kitchen".to_owned(),
+        members: members.to_vec(),
+        leader: Some(keys[0].clone()),
+        control: None,
+        expected_members: Some(2),
+        partner_unreachable: false,
+    };
+    sender.add_target(pair.clone(), pair_options(), |_, _| {});
+    let mut rig = PairRig {
+        receivers,
+        sender,
+        _host,
+        events: Events::default(),
+        pair,
+        keys,
+    };
+    assert!(rig.plays(0, 1) && rig.plays(1, 1));
+    rig
+}
+
+fn pair_options() -> SpeakerOptions {
+    SpeakerOptions::new(Volume::Db(-20.0))
+}
+
+// One member's receiver closes (a HomePod restarts) and its partner plays
+// on: the retry starts only the member that closed.
+// covers: P181, P249
+#[test]
+fn a_closed_pair_member_is_retried_alone() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let mut rig = playing_pair(window);
+    let partner = rig.seen(1);
+    rig.receivers[0].kill();
+    rig.watch(window + Duration::from_secs(1));
+    let reports = [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence];
+    assert_eq!(rig.takeovers(0), reports);
+
+    rig.sender.retry_closed(&rig.keys[0]);
+    assert!(rig.plays(0, 2), "{:?}", rig.events.of(&rig.keys[0]));
+    rig.watch(Duration::from_secs(1));
+    assert_eq!(rig.states(1, partner), [], "the partner plays on");
+    let sessions = |receiver: &NetReceiver| {
+        let log = receiver.log();
+        let announces = log
+            .requests
+            .iter()
+            .filter(|(_, r)| r.method == Method::Announce);
+        announces.count()
+    };
+    assert_eq!(rig.receivers.each_ref().map(sessions), [2, 1]);
+    rig.sender.shutdown();
+}
+
+// Both members close, the second while the first one's window runs: each
+// waits out its own, and a retry keeps its close, so Busy is Taken.
+// covers: P181, P249
+#[test]
+fn a_closed_pair_member_waits_out_its_own_window() {
+    let _serial = serial();
+    let window = Duration::from_secs(3);
+    let mut rig = playing_pair(window);
+    rig.receivers[0].kill();
+    rig.watch(Duration::from_millis(1500));
+    let closed = rig.seen(1);
+    rig.receivers[1].kill();
+    rig.watch(Duration::from_secs(2));
+    assert_eq!(rig.takeovers(0).last(), Some(&TakeoverReport::NoEvidence));
+    for key in &rig.keys {
+        rig.sender.retry_closed(key);
+    }
+    assert!(rig.plays(0, 2), "{:?}", rig.events.of(&rig.keys[0]));
+    assert_eq!(rig.states(1, closed), [], "a start inside its window");
+
+    rig.watch(Duration::from_secs(2));
+    assert_eq!(rig.takeovers(1).last(), Some(&TakeoverReport::NoEvidence));
+    let mut behavior = rig.receivers[1].behavior();
+    behavior.status.insert("ANNOUNCE".to_owned(), 453);
+    drop(behavior);
+    rig.sender.retry_closed(&rig.keys[1]);
+    rig.watch(Duration::from_secs(2));
+    let taken = TakeoverReport::Taken { group: None };
+    assert_eq!(rig.takeovers(1).last(), Some(&taken));
+    rig.sender.shutdown();
+}
+
+// A pair let go and taken back for fresh sound starts whole: a Busy answer
+// of the member that closed still follows its close, so it is Taken as a
+// single speaker's is (P249, S482).
+// covers: P249, P181
+#[test]
+fn a_busy_pair_member_after_the_pairs_take_back_is_still_taken() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let mut rig = playing_pair(window);
+    rig.receivers[0].kill();
+    rig.watch(window + Duration::from_secs(1));
+    let reports = [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence];
+    assert_eq!(rig.takeovers(0), reports);
+
+    rig.sender.remove_target(&rig.pair.id);
+    for key in &rig.keys {
+        let stopped = |s: &SpeakerState| *s == SpeakerState::Stopped;
+        let stop = rig.events.wait_state(&rig.sender, key, 1, LONG, stopped);
+        assert!(stop.is_some());
+    }
+    let seen = rig.seen(0);
+    let mut behavior = rig.receivers[0].behavior();
+    behavior.status.insert("ANNOUNCE".to_owned(), 453);
+    drop(behavior);
+    let mut options = pair_options();
+    options.take_back = true;
+    rig.sender.add_target(rig.pair.clone(), options, |_, _| {});
+    assert!(rig.plays(1, 2));
+    rig.watch(Duration::from_secs(4));
+    let states = rig.states(0, seen);
+    let taken = TakeoverReport::Taken { group: None };
+    assert_eq!(rig.takeovers(0).last(), Some(&taken), "{states:?}");
+    let retried = |s: &SpeakerState| matches!(s, SpeakerState::Retrying { .. });
+    assert!(!states.iter().any(retried), "{states:?}");
+    rig.sender.shutdown();
 }
 
 // The user switches the speaker off and on after a close with no
