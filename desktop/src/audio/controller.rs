@@ -1180,6 +1180,10 @@ pub struct Controller<D: Driver> {
     calls_refused: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
+    /// Whether a call left out was sent to an output, and the default as first
+    /// read after its return, beside which it stays there (S486, S487).
+    calls_sent: bool,
+    calls_default: Option<String>,
     /// When each app left out was first found listening, by executable, on
     /// the clock `calls_clock` starts; infinite once it played (S480).
     listened_since: BTreeMap<String, f64>,
@@ -1450,6 +1454,8 @@ impl<D: Driver> Controller<D> {
             calls_stayed: Vec::new(),
             calls_refused: Vec::new(),
             calls_released: Vec::new(),
+            calls_sent: false,
+            calls_default: None,
             listened_since: BTreeMap::new(),
             call_outputs: None,
             app_checked: None,
@@ -2121,6 +2127,18 @@ impl<D: Driver> Controller<D> {
             },
             now,
         );
+        let returned = self.default_switch.record().is_none();
+        let default = match self.default_output.as_mut() {
+            Some((endpoints, _)) if returned && self.calls_sent => {
+                endpoints.default_id(Role::Console).ok().flatten()
+            }
+            _ => None,
+        };
+        if !returned || self.calls_default.is_none() {
+            self.calls_default.clone_from(&default);
+        }
+        // As without AudioSync, a call then follows the default.
+        let picked_another = default.is_some() && default != self.calls_default;
         // A pin the rule no longer holds (an earlier run's, or one whose app
         // quit before it rejoined) is put back once the app runs.
         let leftover: Vec<String> = self
@@ -2131,7 +2149,9 @@ impl<D: Driver> Controller<D> {
                     .calls
                     .iter()
                     .map(|app| app.exe.clone())
-                    .filter(|exe| !self.call_listeners.left_out().any(|out| out == exe))
+                    .filter(|exe| {
+                        picked_another || !self.call_listeners.left_out().any(|out| out == exe)
+                    })
                     .collect()
             })
             .unwrap_or_default();
@@ -2205,11 +2225,16 @@ impl<D: Driver> Controller<D> {
                     ));
                 }
             }
+        } else if picked_another {
+            for exe in self.call_listeners.left_out() {
+                self.driver.target_streams(&pids(exe), None);
+            }
         }
         // Listed again once a device change woke the poll, so a call follows
         // its output out of the active list (S509, S511).
         if self.call_listeners.left_out().next().is_none() {
             self.call_outputs = None;
+            self.calls_sent = false;
         } else if self.call_outputs.is_none()
             && let Some((endpoints, _)) = self.default_output.as_mut()
         {
@@ -2230,6 +2255,7 @@ impl<D: Driver> Controller<D> {
             }
             return;
         }
+        self.calls_sent |= target.is_some();
         let audible: Option<Vec<String>> = listed.map(|listed| {
             let heard = listed
                 .iter()
@@ -5889,7 +5915,8 @@ impl<D: Driver> Controller<D> {
         self.hold_at_start_briefly();
     }
 
-    /// `endpoints`, with an app left out that plays nowhere counted on the
+    /// `endpoints`, with an app left out that plays nowhere, or that was sent
+    /// to an output and may follow the default again (S486), counted on the
     /// one captured, since its call may sound there any moment; one that only
     /// ever listened counts for [`LISTENS_ONLY_AFTER`] (S480).
     fn with_awaited_calls(
@@ -5911,15 +5938,21 @@ impl<D: Driver> Controller<D> {
                 *since = f64::INFINITY;
             }
         }
+        let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
         awaited.retain(|pid| {
             processes.get(*pid).is_some_and(|entry| {
                 let exe = &entry.executable;
                 let since = self.listened_since.get(exe);
-                !plays(exe) && since.is_some_and(|since| now - since < LISTENS_ONLY_AFTER)
+                let new = since.is_some_and(|since| now - since < LISTENS_ONLY_AFTER);
+                sent || !plays(exe) && new
             })
         });
         let mut counted = endpoints.to_vec();
+        // On two endpoints it would pass for a relay.
+        for endpoint in &mut counted {
+            endpoint.active_pids.retain(|pid| !awaited.contains(pid));
+        }
         let named = self.system_endpoint.as_deref();
         let mut captured = counted.iter_mut();
         if let Some(endpoint) = captured.find(|endpoint| endpoint.is_captured(named)) {
