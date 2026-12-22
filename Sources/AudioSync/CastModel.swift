@@ -941,7 +941,7 @@ struct CastModel {
     /// What a group's row says about its members, a listed single device by
     /// its row's `name`, any other by the group's name for it (C95); nil
     /// for a single device. A list arrives before the stream plays (C94), so
-    /// one that is still missing once it plays is unknown.
+    /// one that is still missing once it connected is unknown.
     func groupMembers(of id: String, name: (String) -> String) -> CastGroupMembers? {
         guard devices[id]?.group == true else { return nil }
         guard attempt?.device == id else { return .notReported }
@@ -950,7 +950,7 @@ struct CastModel {
             return name(member.id)
         }.filter { !$0.isEmpty }
         if !names.isEmpty { return .known(names) }
-        return attempt?.status == .playing ? .unknown : .notReported
+        return attempt?.status == .connecting ? .notReported : .unknown
     }
 
     /// The selection to name to the sender, nil while it already knows it:

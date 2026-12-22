@@ -14,7 +14,8 @@ use std::time::{Duration, Instant};
 use audiosync_cast::audio::{AudioWriter, StreamFormat, audio_ring};
 use audiosync_cast::client::FingerprintBook;
 use audiosync_cast::discovery::{
-    BrowseEvent, DEVICE_PORT, DeviceId, DeviceKey, DeviceKind, DeviceList, ListEvent, ServiceRecord,
+    BrowseEvent, DEVICE_PORT, DeviceId, DeviceKey, DeviceKind, DeviceList, ListEvent, ProductKind,
+    ServiceRecord,
 };
 use audiosync_cast::error::ConnectError;
 use audiosync_cast::group::{GroupMember, GroupRecords, MemberList, MultizoneMessage};
@@ -241,6 +242,113 @@ fn a_groups_entry_follows_its_records_and_never_a_remembered_address() {
     let records = GroupRecords::new(vec![SocketAddr::new(v4(11), 32_190)]);
     records.set_group(Vec::new());
     assert_eq!(records.get().group, [SocketAddr::new(v4(11), 32_190)]);
+}
+
+fn downstairs_at(port: u16, ip: IpAddr) -> BrowseEvent {
+    record("Downstairs", GROUP, "Downstairs", port, ip)
+}
+
+fn downstairs_expired() -> BrowseEvent {
+    BrowseEvent::Removed {
+        fullname: "Downstairs._googlecast._tcp.local.".to_owned(),
+    }
+}
+
+// covers: C14, C139
+#[test]
+fn a_device_added_by_address_on_another_port_is_a_group_before_any_record() {
+    let mut list = DeviceList::new();
+    let group = SocketAddr::new(v4(10), 32_187);
+    let single = SocketAddr::new(v4(10), DEVICE_PORT);
+    list.add_manual(group);
+    list.add_manual(single);
+    let entry = list.get(DeviceKey::Manual(group)).expect("listed");
+    assert!(entry.is_group());
+    assert_eq!(entry.product(), ProductKind::Speaker);
+    let entry = list.get(DeviceKey::Manual(single)).expect("listed");
+    assert!(!entry.is_group());
+    assert_eq!(entry.product(), ProductKind::Unknown);
+}
+
+// covers: C18, C90, C116
+#[test]
+fn a_group_added_by_address_follows_its_records_once_one_is_in_view() {
+    let typed = SocketAddr::new(v4(10), 32_187);
+    let leader = SocketAddr::new(v4(11), 32_190);
+    let id = DeviceId::parse(GROUP).expect("uuid");
+    let mut added_first = DeviceList::new();
+    added_first.add_manual(typed);
+    assert_eq!(
+        added_first.apply(downstairs_at(32_187, v4(10))),
+        ListEvent::Identified { from: typed, id }
+    );
+    let mut listed_first = DeviceList::new();
+    listed_first.apply(downstairs_at(32_187, v4(10)));
+    listed_first.add_manual(typed);
+    for mut list in [added_first, listed_first] {
+        list.apply(downstairs_at(32_190, v4(11)));
+        assert_eq!(
+            list.get(group_key()).expect("listed").addresses,
+            [leader],
+            "the leader handed over"
+        );
+        assert_eq!(
+            list.add_manual(typed),
+            ListEvent::Updated(group_key()),
+            "the typed address is still that group's"
+        );
+        assert_eq!(list.entries().len(), 1);
+    }
+}
+
+// covers: C18, C90
+#[test]
+fn a_group_added_by_address_whose_records_expire_is_where_it_last_worked_then_where_typed() {
+    let typed = SocketAddr::new(v4(10), 32_187);
+    let leader = SocketAddr::new(v4(11), 32_190);
+    let key = DeviceKey::Manual(typed);
+    let mut list = DeviceList::new();
+    list.add_manual(typed);
+    list.apply(downstairs_at(32_187, v4(10)));
+    list.apply(downstairs_at(32_190, v4(11)));
+    list.set_in_session(group_key(), true);
+    assert_eq!(
+        list.apply(downstairs_expired()),
+        ListEvent::Offline(group_key())
+    );
+    let addresses = |list: &DeviceList, key| list.get(key).expect("listed").addresses.clone();
+    assert_eq!(
+        addresses(&list, group_key()),
+        [typed],
+        "no session connected to the leader"
+    );
+    list.remember_address(group_key(), leader);
+    assert_eq!(addresses(&list, group_key()), [leader, typed]);
+
+    // The session ends: the host lists the typed address again.
+    list.set_in_session(group_key(), false);
+    assert_eq!(list.add_manual(typed), ListEvent::Added(key));
+    assert_eq!(addresses(&list, key), [leader, typed]);
+    assert!(list.get(key).expect("listed").is_group());
+
+    // Its records come back with a third leader.
+    let id = DeviceId::parse(GROUP).expect("uuid");
+    assert_eq!(
+        list.apply(downstairs_at(32_195, v4(12))),
+        ListEvent::Identified { from: typed, id }
+    );
+    assert_eq!(list.entries().len(), 1);
+    assert_eq!(
+        addresses(&list, group_key()),
+        [SocketAddr::new(v4(12), 32_195)]
+    );
+
+    // Taken back and added again, only the typed address is known.
+    list.apply(downstairs_expired());
+    list.add_manual(typed);
+    list.remove_manual(typed);
+    list.add_manual(typed);
+    assert_eq!(addresses(&list, key), [typed]);
 }
 
 // covers: C92, C93

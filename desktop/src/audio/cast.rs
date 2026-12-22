@@ -1229,7 +1229,7 @@ impl CastSpeakers {
 
     /// What the row of the group `id` says about its members. A list
     /// arrives before the stream plays (C94), so one still missing once it
-    /// plays is unknown; members without a name are left out.
+    /// connected is unknown; members without a name are left out.
     fn group_members(&self, id: DeviceId) -> CastMembers<CastMember> {
         let Some(attempt) = self.attempt.filter(|attempt| attempt.device == id) else {
             return CastMembers::NotReported;
@@ -1241,10 +1241,10 @@ impl CastSpeakers {
             .unwrap_or_default();
         if !names.is_empty() {
             CastMembers::Known(names)
-        } else if attempt.status == CastStatus::Playing {
-            CastMembers::Unknown
-        } else {
+        } else if attempt.status == CastStatus::Connecting {
             CastMembers::NotReported
+        } else {
+            CastMembers::Unknown
         }
     }
 
@@ -5143,6 +5143,114 @@ pub mod tests {
         cast.poll();
         assert_eq!(cast.set_enabled(KITCHEN, false), Ok(()));
         assert!(cast.list.get(typed).is_some_and(|entry| !entry.in_session));
+    }
+
+    // covers: C14, C18, C94
+    #[test]
+    fn a_speaker_added_by_address_on_another_port_is_a_group() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|_| true);
+        cast.set_resolver(|_, _| Err(io::Error::new(io::ErrorKind::NotFound, "unknown")));
+        cast.add_address(address("192.0.2.20:32123"));
+        cast.add_address(address("speaker.local:32123"));
+        for row in cast.speakers() {
+            assert_eq!(
+                row.group.expect("a group").members,
+                CastMembers::NotReported,
+                "{}",
+                row.name
+            );
+        }
+        let row_id = address("192.0.2.20:32123").device_id();
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(&row_id.to_string(), true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        assert!(fake.state().groups[0].is_some(), "a group's session");
+        fake.report(HostEvent::Session {
+            attempt: AttemptId(1),
+            device: row_id,
+            event: SessionEvent::Members(vec![member("garage", "Garage")]),
+        });
+        cast.poll();
+        let rows = cast.speakers();
+        let row = rows.iter().find(|row| row.id == row_id.to_string());
+        let group = row.and_then(|row| row.group.as_ref()).expect("a group");
+        assert_eq!(
+            group.members,
+            CastMembers::Known(vec![CastMember {
+                id: None,
+                name: "Garage".to_owned(),
+            }])
+        );
+    }
+
+    // covers: C18, C90
+    #[test]
+    fn a_group_added_by_address_keeps_its_one_row_when_its_leader_changes() {
+        let typed = Ipv4Addr::new(192, 0, 2, 20);
+        let leader = Ipv4Addr::new(192, 0, 2, 21);
+        for listed_first in [false, true] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            if listed_first {
+                fake.announce_at(ATTIC, "Attic", 32_123, typed);
+                cast.poll();
+            }
+            cast.add_address(address("192.0.2.20:32123"));
+            fake.announce_at(ATTIC, "Attic", 32_123, typed);
+            fake.announce_at(ATTIC, "Attic", 32_130, leader);
+            cast.poll();
+            let rows = cast.speakers();
+            assert_eq!(rows.len(), 1, "{rows:?}");
+            assert_eq!(rows[0].id, ATTIC);
+            assert_eq!(rows[0].address.as_deref(), Some("192.0.2.20:32123"));
+
+            cast.set_streaming(true);
+            assert_eq!(cast.set_enabled(ATTIC, true), Ok(()));
+            assert_eq!(
+                fake.state().targets,
+                [vec![SocketAddr::from((leader, 32_130))]]
+            );
+        }
+    }
+
+    // covers: C18, C90, S341
+    #[test]
+    fn a_session_at_a_typed_address_follows_the_records_that_come_back_and_frees_its_row() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|_| true);
+        cast.add_address(address("192.0.2.10:32123"));
+        fake.announce(ATTIC, "Attic", 32_123);
+        cast.poll();
+        fake.withdraw(ATTIC, "Attic");
+        cast.poll();
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(ATTIC, true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        let records = fake.state().groups[0].clone().expect("a group's records");
+
+        let leader = Ipv4Addr::new(192, 0, 2, 21);
+        fake.announce_at(ATTIC, "Attic", 32_130, leader);
+        cast.poll();
+        assert_eq!(fake.state().started.len(), 1, "the session goes on");
+        assert_eq!(records.get().group, [SocketAddr::from((leader, 32_130))]);
+
+        assert_eq!(cast.set_enabled(ATTIC, false), Ok(()));
+        fake.withdraw(ATTIC, "Attic");
+        for _ in 0..200 {
+            cast.poll();
+            if !cast.speakers()[0].offline {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            !cast.speakers()[0].offline,
+            "its address answers, so its row is online"
+        );
     }
 
     // covers: C2, C18

@@ -3419,7 +3419,14 @@ mod tests {
             devices(handle),
             [
                 manual(CAST_APPEARED, "manual:192.0.2.5:8009", offline),
-                manual(CAST_APPEARED, "manual:[fe80::1]:8010", offline),
+                Change {
+                    product: PRODUCT_SPEAKER,
+                    ..manual(
+                        CAST_APPEARED,
+                        "manual:[fe80::1]:8010",
+                        offline | CAST_FLAG_GROUP,
+                    )
+                },
             ]
         );
         let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
@@ -3432,6 +3439,46 @@ mod tests {
             (CAST_APPEARED, KITCHEN)
         );
         assert_eq!(seen[1].former, "manual:192.0.2.5:8009", "what it was");
+        destroy(handle);
+    }
+
+    // CAST_SPEC: C14, C18, C90, C94
+    #[test]
+    fn a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it() {
+        const GROUP: &str = "fedcba9876543210fedcba9876543210";
+        let handle = create();
+        let typed = add(handle, "192.0.2.6:32000");
+        let (attempt, _) = start(handle, &typed);
+        assert!(attempt > 0);
+        let records = inside(handle).attempts[0].group.clone();
+        let records = records.expect("a group's session");
+        let member = GroupMember {
+            device_id: KITCHEN.to_owned(),
+            id: DeviceId::parse(KITCHEN),
+            name: Some("Kitchen speaker".to_owned()),
+        };
+        inside(handle).take_in(HostEvent::Session {
+            attempt: AttemptId(attempt - 1),
+            device: DeviceId::parse(GROUP).unwrap(),
+            event: SessionEvent::Members(vec![member]),
+        });
+        let at = |port, last| {
+            let ip = Ipv4Addr::new(192, 0, 2, last);
+            BrowseEvent::Resolved(record(GROUP, "Downstairs", port, ip))
+        };
+        browse(handle, vec![at(32_000, 6), at(32_010, 7)], false);
+        let seen = devices(handle);
+        let found = seen.iter().find(|change| change.former == typed);
+        assert!(found.is_some_and(|change| change.flags & CAST_FLAG_GROUP != 0));
+        // SAFETY: a live handle.
+        assert_eq!(unsafe { asc_cast_member_count(handle) }, 1);
+        assert_eq!(
+            records.get().group,
+            [SocketAddr::new(IpAddr::from([192, 0, 2, 7]), 32_010)],
+            "the session follows the leader"
+        );
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
         destroy(handle);
     }
 
