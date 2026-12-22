@@ -107,6 +107,9 @@ pub enum DiesOn {
     PlainAnnounceAnswered,
     /// Any ANNOUNCE; no answer.
     Announce,
+    /// Its first ANNOUNCE, with no answer, as one that restarts; after it
+    /// only one with such a key, answered first.
+    KeyAfterRestart,
     /// An OPTIONS without an `Apple-Challenge`, answered first.
     UnchallengedOptions,
     /// An ANNOUNCE whose `User-Agent`, `o=` or `s=` names another sender
@@ -119,14 +122,15 @@ pub enum DiesOn {
 }
 
 impl DiesOn {
-    fn is(self, request: &Request) -> bool {
+    /// `deaths` counts how often it died before.
+    fn is(self, request: &Request, deaths: usize) -> bool {
         let announce = request.method == Method::Announce;
         let body = String::from_utf8_lossy(&request.body);
+        let keyed = body.contains("a=rsaaeskey:") && body.contains("a=aesiv:");
         match self {
-            DiesOn::PlainAnnounce | DiesOn::PlainAnnounceAnswered => {
-                announce && !(body.contains("a=rsaaeskey:") && body.contains("a=aesiv:"))
-            }
+            DiesOn::PlainAnnounce | DiesOn::PlainAnnounceAnswered => announce && !keyed,
             DiesOn::Announce => announce,
+            DiesOn::KeyAfterRestart => announce && (keyed || deaths == 0),
             DiesOn::UnchallengedOptions => {
                 request.method == Method::Options
                     && request.headers.get("Apple-Challenge").is_none()
@@ -143,11 +147,12 @@ impl DiesOn {
         }
     }
 
-    fn answers_first(self) -> bool {
-        matches!(
-            self,
-            DiesOn::PlainAnnounceAnswered | DiesOn::UnchallengedOptions
-        )
+    fn answers_first(self, deaths: usize) -> bool {
+        match self {
+            DiesOn::PlainAnnounceAnswered | DiesOn::UnchallengedOptions => true,
+            DiesOn::KeyAfterRestart => deaths > 0,
+            _ => false,
+        }
     }
 }
 
@@ -599,8 +604,9 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
                     if request.method == Method::Setup {
                         on_setup(&shared, &request, peer);
                     }
-                    if let Some(death) = dies_on.filter(|dies_on| dies_on.is(&request)) {
-                        if death.answers_first() {
+                    let deaths = shared.deaths.load(Ordering::SeqCst);
+                    if let Some(death) = dies_on.filter(|dies_on| dies_on.is(&request, deaths)) {
+                        if death.answers_first(deaths) {
                             let _ = stream.write_all(&fake.feed(&request.encode()));
                         }
                         shared.deaths.fetch_add(1, Ordering::SeqCst);

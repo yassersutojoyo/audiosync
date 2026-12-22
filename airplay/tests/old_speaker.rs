@@ -20,6 +20,7 @@ use rsa::PrivateKey;
 use rsa::traits::PublicKeyParts;
 use sha1::Sha1;
 
+use audiosync_airplay::discovery::{Device, ServiceKind, ServiceRecord};
 use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, SessionError, UnreachableCause};
 use audiosync_airplay::rtsp::{Method, Request};
@@ -62,13 +63,14 @@ fn txt(cn: &'static str, et: &'static str) -> [&'static str; 11] {
 }
 
 fn start() -> (Sender, HostAudio) {
-    start_with(None)
+    start_with(None, false)
 }
 
-fn start_with(receiver_key: Option<ReceiverKey>) -> (Sender, HostAudio) {
+fn start_with(receiver_key: Option<ReceiverKey>, airplay2: bool) -> (Sender, HostAudio) {
     let config = SenderConfig {
         retry_unit: UNIT,
         receiver_key,
+        airplay2,
         ..SenderConfig::default()
     };
     let (sender, writer) = Sender::start(config).expect("the sender starts");
@@ -314,10 +316,10 @@ fn key_pair() -> &'static PrivateKey {
 }
 
 /// A sender that wraps its keys for [`key_pair`].
-fn start_with_a_key() -> (Sender, HostAudio) {
+fn start_with_a_key(airplay2: bool) -> (Sender, HostAudio) {
     let modulus = key_pair().n_bytes();
     let key = ReceiverKey(modulus[..].try_into().expect("256 bytes"));
-    start_with(Some(key))
+    start_with(Some(key), airplay2)
 }
 
 fn announces(receiver: &NetReceiver) -> Vec<Request> {
@@ -380,7 +382,7 @@ fn plays_with_a_key(behavior: Behavior, password: Option<&str>) -> Vec<Request> 
         server: Some(SERVER.to_owned()),
         ..behavior
     });
-    let (sender, _host) = start_with_a_key();
+    let (sender, _host) = start_with_a_key(false);
     let mut options = SpeakerOptions::new(Volume::Db(-20.0));
     options.trace = true;
     options.password = password.map(Secret::from);
@@ -482,13 +484,17 @@ fn keys_sent(dies_on: DiesOn, count: usize) -> Vec<bool> {
         dies_on: Some(dies_on),
         ..Behavior::default()
     });
-    let (sender, _host) = start_with_a_key();
+    let (sender, _host) = start_with_a_key(false);
     sender.add_speaker(
         receiver.device(1, &txt("cn=0,1", "et=0,1")),
         SpeakerOptions::new(Volume::Db(-20.0)),
     );
-    wait_until(LONG, || announces(&receiver).len() >= count);
-    announces(&receiver)
+    first_keys(&receiver, count)
+}
+
+fn first_keys(receiver: &NetReceiver, count: usize) -> Vec<bool> {
+    wait_until(LONG, || announces(receiver).len() >= count);
+    announces(receiver)
         .iter()
         .take(count)
         .map(has_key)
@@ -503,9 +509,56 @@ fn a_speaker_that_answers_an_announce_without_a_key_and_then_dies_never_gets_one
 
 // covers: P59
 #[test]
-fn a_speaker_that_dies_on_an_announce_with_a_key_too_goes_back_to_the_plain_form() {
+fn a_speaker_that_dies_on_every_announce_gets_the_two_forms_in_turn() {
     assert_eq!(
         keys_sent(DiesOn::Announce, 5),
-        [false, true, false, false, false]
+        [false, true, false, true, false]
     );
+}
+
+// It answers the ANNOUNCE with a key, so only its RECORD may settle the form.
+// covers: P59
+#[test]
+fn a_speaker_that_closed_one_announce_while_it_restarted_plays_without_a_key_again() {
+    let receiver = NetReceiver::start(Behavior {
+        dies_on: Some(DiesOn::KeyAfterRestart),
+        ..Behavior::default()
+    });
+    let (sender, _host) = start_with_a_key(false);
+    let device = receiver.device(1, &txt("cn=0,1", "et=0,1"));
+    let key = device.key.clone();
+    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    let mut events = Events::default();
+    let playing = events.wait_state(&sender, &key, 1, LONG, |state| {
+        *state == SpeakerState::Playing
+    });
+    assert!(playing.is_some(), "{:?}", events.of(&key));
+    assert_eq!(first_keys(&receiver, 3), [false, true, false]);
+}
+
+// covers: P59, P2
+#[test]
+fn a_refused_announce_with_a_key_does_not_move_a_speaker_to_airplay_2() {
+    let receiver = NetReceiver::start(Behavior {
+        dies_on: Some(DiesOn::PlainAnnounce),
+        status: [("ANNOUNCE".to_owned(), 500)].into(),
+        ..Behavior::default()
+    });
+    let (sender, _host) = start_with_a_key(true);
+    let raop = receiver.record(1, &txt("cn=0,1", "et=0,1"));
+    let id = receiver.device(1, &[]).key;
+    let airplay = ServiceRecord {
+        kind: ServiceKind::AirPlay,
+        // Bits 38 and 48: AirPlay 2 capable (P16).
+        txt: vec![
+            b"features=0x0,0x10040".to_vec(),
+            b"deviceid=02:00:5E:00:53:01".to_vec(),
+        ],
+        ..raop.clone()
+    };
+    let device = Device::from_records(id, Some(&raop), Some(&airplay)).expect("a device");
+    assert!(device.verdict.airplay2);
+    sender.add_speaker(device, SpeakerOptions::new(Volume::Db(-20.0)));
+    assert_eq!(first_keys(&receiver, 3), [false, true, false]);
+    assert_eq!(receiver.log().count("GET /info"), 0);
 }
