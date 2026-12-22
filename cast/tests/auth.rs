@@ -28,7 +28,7 @@ use rcgen::{
 };
 use rsa::pkcs1::EncodeRsaPublicKey;
 use rsa::pkcs8::EncodePrivateKey;
-use rsa::{Pkcs1v15Sign, PrivateKey};
+use rsa::{Pkcs1v15Sign, RsaPrivateKey};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use sha2::{Digest, Sha256};
 
@@ -47,16 +47,16 @@ const AUDIO_ONLY_POLICIES: [u8; 16] = [
     0x30, 0x0e, 0x30, 0x0c, 0x06, 0x0a, 0x2b, 0x06, 0x01, 0x04, 0x01, 0xd6, 0x79, 0x02, 0x05, 0x02,
 ];
 
-fn rsa_key(bits: usize) -> (PrivateKey, Vec<u8>) {
-    let key = PrivateKey::new(&mut getrandom::SysRng, bits).expect("RSA key");
+fn rsa_key(bits: usize) -> (RsaPrivateKey, Vec<u8>) {
+    let key = RsaPrivateKey::new(&mut rand_core::OsRng, bits).expect("RSA key");
     let pkcs8 = key.to_pkcs8_der().expect("PKCS#8").as_bytes().to_vec();
     (key, pkcs8)
 }
 
 /// One RSA 2048 key for every certificate of the binary: the checks look at
 /// names and signatures, not at distinct keys.
-fn key() -> &'static (PrivateKey, Vec<u8>) {
-    static KEY: OnceLock<(PrivateKey, Vec<u8>)> = OnceLock::new();
+fn key() -> &'static (RsaPrivateKey, Vec<u8>) {
+    static KEY: OnceLock<(RsaPrivateKey, Vec<u8>)> = OnceLock::new();
     KEY.get_or_init(|| rsa_key(2048))
 }
 
@@ -147,7 +147,7 @@ fn chain() -> Chain {
     )
 }
 
-fn sign(key: &PrivateKey, sha1: bool, message: &[u8]) -> Vec<u8> {
+fn sign(key: &RsaPrivateKey, sha1: bool, message: &[u8]) -> Vec<u8> {
     let mut digest_info = Vec::new();
     if sha1 {
         digest_info.extend_from_slice(&SHA1_PREFIX);

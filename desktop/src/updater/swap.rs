@@ -150,13 +150,7 @@ fn swap_one(
 ) -> Result<(), SwapError> {
     let is_exe = progress.exe;
     let leftover = remove_if_there(files, &pair.new);
-    logged(log, format!("1: remove a leftover {name}.new"), leftover).map_err(|error| {
-        if is_exe && is_refused(&error) {
-            SwapError::ReadOnly
-        } else {
-            in_use(error)
-        }
-    })?;
+    logged(log, format!("1: remove a leftover {name}.new"), leftover).map_err(in_use)?;
     let created = logged(
         log,
         format!("1: create {name}.new"),
@@ -165,7 +159,14 @@ fn swap_one(
     let mut out = match created {
         Ok(out) => out,
         Err(error) if is_blocked(&error) => return Err(SwapError::Blocked),
-        Err(error) if is_exe && is_refused(&error) => return Err(SwapError::ReadOnly),
+        Err(error)
+            if matches!(
+                error.kind(),
+                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+            ) && is_exe =>
+        {
+            return Err(SwapError::ReadOnly);
+        }
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(SwapError::InUse),
         Err(error) if is_disk_full(&error) => return Err(SwapError::DiskFull),
         Err(error) => {
@@ -194,11 +195,6 @@ fn swap_one(
     }
     let earlier = remove_if_there(files, &pair.bak);
     logged(log, format!("2: remove an earlier {name}.bak"), earlier).map_err(in_use)?;
-    // A virus scan holds a file just written or first read. The folder has no
-    // exe from step 3 to step 4, so the scan is waited out here.
-    let free = holds(files, &pair.new, source).and_then(|()| files.rename(&pair.new, &pair.new));
-    logged(log, format!("2: check that {name}.new can be moved"), free)
-        .map_err(|error| step_4_error("wait for a scan", error))?;
     match files.rename(&pair.live, &pair.bak) {
         Ok(()) => {
             log.push((format!("3: rename {name} to {name}.bak"), 0));
@@ -213,7 +209,6 @@ fn swap_one(
             return Err(in_use(error));
         }
     }
-    let files = files.at_once().unwrap_or(files);
     let staged = holds(files, &pair.new, source);
     logged(
         log,
@@ -226,14 +221,6 @@ fn swap_one(
         .map_err(|error| step_4_error("rename into place", error))?;
     progress.renamed_in = true;
     Ok(())
-}
-
-/// Whether `error` says this account can't write the folder.
-fn is_refused(error: &io::Error) -> bool {
-    matches!(
-        error.kind(),
-        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-    )
 }
 
 /// Whether `path` holds exactly `source`: another account that can write
@@ -349,14 +336,11 @@ pub fn undo_completed(
 
 #[cfg(all(test, windows))]
 mod tests {
-    use std::os::windows::fs::OpenOptionsExt;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
 
     use super::*;
-    use crate::debug_log::DebugLog;
     use crate::updater::archive::EXE_NAME;
-    use crate::updater::files::{Pause, RealFiles, Retrying, Sink};
+    use crate::updater::files::{RealFiles, Sink};
     use crate::updater::tests::test_dir;
 
     type Fail = Box<dyn Fn(&str, &Path) -> Option<io::Error> + Send + Sync>;
@@ -510,73 +494,6 @@ mod tests {
         assert_eq!(names(&dir), [NOTICES_NAME, EXE_NAME]);
     }
 
-    // covers: S301, S315
-    #[test]
-    fn a_scan_of_the_new_exe_is_waited_out_while_the_old_one_is_in_place() {
-        let (dir, exe, _) = install("scan-before-step-3");
-        let (new, live) = (dir.join("audiosync.exe.new"), dir.join(EXE_NAME));
-        let scan = Arc::new(Mutex::new(None));
-        let started = Arc::clone(&scan);
-        // Windows security opens the new exe once it is written, without
-        // letting it be moved.
-        let files = failing(move |op, path| {
-            if op == "remove" && file_name(path) == "audiosync.exe.bak" {
-                let mut options = std::fs::OpenOptions::new();
-                let held = options.read(true).share_mode(1).open(&new).unwrap();
-                *started.lock().unwrap() = Some(held);
-            }
-            None
-        });
-        let in_place = Arc::new(Mutex::new(Vec::new()));
-        let seen = Arc::clone(&in_place);
-        let pause = Pause::counted(move |_| {
-            let mut seen = seen.lock().unwrap();
-            seen.push(live.exists());
-            if seen.len() == 2 {
-                *scan.lock().unwrap() = None;
-            }
-        });
-        let files = Retrying {
-            inner: &files,
-            log: &DebugLog::default(),
-            pause: &pause,
-        };
-        let result = swap(&dir, EXE_NAME, exe, None, &files, &mut StepLog::new());
-        assert!(result.is_ok(), "{result:?}");
-        assert_eq!(*in_place.lock().unwrap(), [true, true]);
-        assert_eq!(read(dir.join(EXE_NAME)), "new exe");
-    }
-
-    // covers: S301, S302
-    #[test]
-    fn a_new_exe_held_after_step_3_gives_the_old_one_its_place_back_at_once() {
-        let (dir, exe, _) = install("held-after-step-3");
-        let refused = AtomicBool::new(false);
-        let files = failing(move |op, path| {
-            (op == "rename" && file_name(path) == EXE_NAME && !refused.swap(true, Ordering::SeqCst))
-                .then(|| io::Error::from_raw_os_error(32))
-        });
-        let waits = Arc::new(Mutex::new(Vec::new()));
-        let counted = Arc::clone(&waits);
-        let files = Retrying {
-            inner: &files,
-            log: &DebugLog::default(),
-            pause: &Pause::counted(move |wait| counted.lock().unwrap().push(wait)),
-        };
-        let result = swap(&dir, EXE_NAME, exe, None, &files, &mut StepLog::new());
-        let waits = waits.lock().unwrap();
-        assert!(waits.is_empty(), "no wait without an exe: {waits:?}");
-        assert_eq!(
-            result,
-            Err(SwapError::Failed {
-                step: "rename into place",
-                code: 32
-            })
-        );
-        assert_eq!(read(dir.join(EXE_NAME)), "old exe");
-        assert_eq!(names(&dir), [NOTICES_NAME, EXE_NAME]);
-    }
-
     // covers: S302, S315
     #[test]
     fn a_new_another_copy_deleted_before_step_4_reports_another_copy() {
@@ -658,6 +575,7 @@ mod tests {
     // covers: S302
     #[test]
     fn a_locked_exe_reports_another_copy_and_changes_nothing() {
+        use std::os::windows::fs::OpenOptionsExt;
         let (dir, exe, _) = install("locked");
         // Shared for reading only, as a running image is: no delete share,
         // so the rename aside is refused.

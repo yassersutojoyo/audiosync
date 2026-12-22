@@ -509,7 +509,7 @@ struct CalibrateAllSheetView: View {
                 } else if let sheet = status.sheet, !sheet.applied, sheet.ended == nil {
                     Button(t.calibrateAllApply) { model.actions.applyCalibrateAll() }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!sheet.canApply || status.holdsOutputs)
+                        .disabled(!sheet.canApply)
                         .help(t.calibrateAllApplyHelp)
                         .accessibilityHint(t.calibrateAllApplyHelp)
                         .layarKey(t.calibrateAllApply)

@@ -148,10 +148,10 @@ pub fn pin_refused(refusal: PinRefusal) -> AfterPinRefusal {
 }
 
 /// Whether a speaker refused before any pairing step, so its notice names
-/// no code (S222): it asked for a pairing outside the user's attempt while
-/// its listing asked for nothing and it holds no credentials.
-pub fn refused_unasked(in_attempt: bool, listing_asks_nothing: bool) -> bool {
-    !in_attempt && listing_asks_nothing
+/// no code (S222): it asked for a pairing over AirPlay 2 outside the user's
+/// attempt while its listing asked for nothing and it holds no credentials.
+pub fn refused_unasked(over_airplay2: bool, in_attempt: bool, listing_asks_nothing: bool) -> bool {
+    over_airplay2 && !in_attempt && listing_asks_nothing
 }
 
 /// Whether a refused password is asked for again: within the user's
@@ -391,9 +391,10 @@ mod tests {
     #[test]
     fn a_refusal_before_any_pairing_step_names_no_code() {
         // covers: S222
-        assert!(refused_unasked(false, true));
-        assert!(!refused_unasked(true, true));
-        assert!(!refused_unasked(false, false));
+        assert!(refused_unasked(true, false, true));
+        assert!(!refused_unasked(false, false, true));
+        assert!(!refused_unasked(true, true, true));
+        assert!(!refused_unasked(true, false, false));
     }
 
     #[test]
