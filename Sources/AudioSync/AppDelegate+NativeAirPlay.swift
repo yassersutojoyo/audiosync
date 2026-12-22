@@ -387,16 +387,6 @@ extension AppDelegate {
         closeCodePrompt()
     }
 
-    /// The speaker a typed PIN or password was for joins; streaming that
-    /// stopped while its prompt was open starts again (S223).
-    private func joinAfterPrompt() {
-        if StreamingPolicy.startsStreaming(turnedOn: true, streaming: engine.isRunning) {
-            startEngine(origin: .user)
-        } else {
-            syncNativeSpeakers()
-        }
-    }
-
     /// Hands the user's answer to `prompt` (nil: Cancel) to the sender.
     private func nativeAnswered(_ native: NativeAirPlay, _ prompt: NativePrompt, code: String?) {
         let receiver = prompt.id
@@ -801,4 +791,10 @@ extension AppDelegate {
     private func nativeLabel(_ receiver: String) -> String {
         nativeAirPlay?.model.names[receiver].map { "\($0) (\(receiver))" } ?? receiver
     }
+}
+
+extension AppDelegate: PromptJoinHost {
+    var isStreaming: Bool { engine.isRunning }
+    func startStreaming() { startEngine(origin: .user) }
+    func syncSpeakers() { syncNativeSpeakers() }
 }

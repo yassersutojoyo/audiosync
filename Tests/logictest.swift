@@ -6247,6 +6247,16 @@ do {
             && auto.apply(.error(id: right, .passwordRequired, retryMs: nil, detail: ""))
                 == .turnOff(app(pair), .memberNeedsPassword(right)),
           "P176 native airplay: a pair auto-connect turned on goes off when a member asks for a password, naming the member")
+    var autoOff = auto
+    _ = autoOff.turnedOff(pair)
+    autoOff.removed(pair)
+    let offForAuto = autoOff.joinable([app(pair)], after: [], stopped: false).isEmpty && autoOff.refusedOff == [pair]
+    _ = autoOff.turnedOnByUser(pair)
+    // covers: S223, P176
+    check(offForAuto && autoOff.refusedOff.isEmpty
+            && autoOff.plan(streaming: true, enabled: [app(pair)]).add == [pair],
+          "P176 native airplay: a pair whose member refused stays off for auto-connect and the phone until turned on at the Mac",
+          "refused \(autoOff.refusedOff)")
     var fromPhone = listedPair()
     fromPhone.apply(.appeared(NativeReceiver(id: "D4", name: "Den", model: "", availability: .available, reason: nil,
                                              hints: [])))
@@ -7959,6 +7969,30 @@ do {
           "track info wiring: a wait that ends looks again and sends what plays")
 }
 
+// MARK: Prompt join wiring (PromptJoinHost): the speaker a typed PIN or password was for joins
+// covers: S223
+do {
+    final class JoinHost: PromptJoinHost {
+        let isStreaming: Bool
+        var starts = 0, syncs = 0
+        init(isStreaming: Bool) { self.isStreaming = isStreaming }
+        func startStreaming() { starts += 1 }
+        func syncSpeakers() { syncs += 1 }
+    }
+    let stoppedJoin = JoinHost(isStreaming: false)
+    stoppedJoin.joinAfterPrompt()
+    // covers: S223
+    check(stoppedJoin.starts == 1 && stoppedJoin.syncs == 0,
+          "native pairing: a password or PIN typed after streaming stopped starts streaming once",
+          "\(stoppedJoin.starts) starts, \(stoppedJoin.syncs) syncs")
+    let streamingJoin = JoinHost(isStreaming: true)
+    streamingJoin.joinAfterPrompt()
+    // covers: S223
+    check(streamingJoin.starts == 0 && streamingJoin.syncs == 1,
+          "native pairing: a password or PIN typed while AudioSync streams adds its speaker once and starts nothing",
+          "\(streamingJoin.starts) starts, \(streamingJoin.syncs) syncs")
+}
+
 // MARK: Track info call sites: AppDelegate hands a Now Playing change and a sender start to TrackInfoHost
 do {
     // AppDelegate needs AppKit's whole app to build, so the suite reads its source for the two calls the
@@ -8002,16 +8036,18 @@ do {
     check(finishedGuard.contains("!Self.exiting.load(ordering: .relaxed)"),
           "native start: a start that finishes during a quit changes nothing",
           "first line of nativeStartFinished: \(finishedFirst ?? "not found")")
-    let promptJoin = body(native, after: "private func joinAfterPrompt() {")
+    let joinHost = body(native, after: "extension AppDelegate: PromptJoinHost {", until: "\n}")
     let passwordTyped = body(body(native, after: "private func nativeAnswered("), after: "case .sendPassword(let pair):",
                              until: "case .askAgain:")
     let speakerPaired = body(native, after: "case .paired(let id):", until: "case .waiting(")
     // covers: S223
-    check(count(promptJoin, "StreamingPolicy.startsStreaming(turnedOn: true, streaming: engine.isRunning)") == 1
-            && count(promptJoin, "startEngine(origin: .user)") == 1
+    check(count(joinHost, "var isStreaming: Bool { engine.isRunning }") == 1
+            && count(joinHost, "func startStreaming() { startEngine(origin: .user) }") == 1
+            && count(joinHost, "func syncSpeakers() { syncNativeSpeakers() }") == 1
+            && count(app, "func joinAfterPrompt(") == 0
             && count(passwordTyped, "joinAfterPrompt()") == 1 && count(speakerPaired, "joinAfterPrompt()") == 1,
-          "native pairing: a password or PIN typed after streaming stopped starts streaming again",
-          "password: \(passwordTyped.isEmpty ? "not found" : passwordTyped)")
+          "native pairing call site: a typed password and a finished pairing take the tested PromptJoinHost wiring",
+          "host: \(joinHost.isEmpty ? "not found" : joinHost), password: \(passwordTyped.isEmpty ? "not found" : passwordTyped)")
     check(!app.isEmpty && count(app, "extension AppDelegate: TrackInfoHost") == 1
             && count(app, "func nowPlayingChanged(") == 0 && count(app, "func resendTrackInfo(") == 0
             && count(app, "func sendTrackInfo(") == 0 && count(app, "func trackInfoModelUpdated(") == 0

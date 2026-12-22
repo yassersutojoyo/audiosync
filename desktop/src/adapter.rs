@@ -20831,6 +20831,51 @@ mod tests {
 
     // covers: S223, P176
     #[test]
+    fn a_stereo_pair_whose_member_refused_stays_off_until_turned_on_at_the_pc() {
+        use crate::audio::airplay::tests::stereo_pair;
+
+        let (mut adapter, fake, _) = airplay2_adapter(true);
+        let (pair, left, right) = stereo_pair();
+        let appear = || {
+            fake.appear_in(&left, &pair);
+            fake.appear_in(&right, &pair);
+            fake.target(&pair);
+        };
+        appear();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        let id = "ap:pair:5f0c";
+        adapter.set_auto_connect(id, true);
+        adapter.set_speaker_enabled_from_phone(id, true);
+        assert!(speaker_of(&adapter, id).enabled);
+        fake.fail(&right, ErrorKind::PasswordRequired);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, id).enabled);
+        fake.take_calls();
+
+        adapter.set_speaker_enabled_from_phone(id, true);
+        assert!(!speaker_of(&adapter, id).enabled, "for the phone");
+        fake.target_gone(&pair);
+        fake.gone(&left);
+        fake.gone(&right);
+        adapter.poll();
+        appear();
+        adapter.poll();
+        assert!(!speaker_of(&adapter, id).enabled, "for auto-connect");
+        let calls = fake.take_calls();
+        assert!(
+            !calls
+                .iter()
+                .any(|call| matches!(call, Call::AddTarget { .. })),
+            "Left stays silent: {calls:?}"
+        );
+
+        adapter.set_speaker_enabled(id, true);
+        assert!(speaker_of(&adapter, id).enabled, "the user's switch-on");
+    }
+
+    // covers: S223, P176
+    #[test]
     fn a_stereo_pair_waiting_on_its_member_password_prompt_goes_off_with_one_notice_when_the_sender_stops()
      {
         use crate::audio::airplay::tests::stereo_pair;

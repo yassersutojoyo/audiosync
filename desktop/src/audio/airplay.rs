@@ -1175,8 +1175,8 @@ pub struct AirPlaySpeakers {
     /// the one it got down prompts for it instead of turning them off.
     password_attempts: BTreeSet<String>,
     /// The speakers whose session asked for a password: they count as asking
-    /// for one until discovery, which announced it, says so no more, or
-    /// AudioSync quits.
+    /// for one while their prompt is open, unless discovery, which announced
+    /// it, says so no more.
     password_seen: BTreeSet<String>,
     /// The speakers whose session asked for a PIN pairing (P46, P61): they
     /// count as asking for one until paired, the user cancels the pairing,
@@ -2007,7 +2007,9 @@ impl AirPlaySpeakers {
         self.listed
             .get(id)
             .map(|listed| match self.availability_of(id, &listed.info) {
-                AirPlayAvailability::Open if self.password_seen.contains(id) => {
+                AirPlayAvailability::Open
+                    if self.password_seen.contains(id) && self.password_asks.contains_key(id) =>
+                {
                     AirPlayAvailability::NeedsPassword
                 }
                 availability => availability,
@@ -4700,6 +4702,9 @@ impl AirPlaySpeakers {
         let in_attempt =
             self.password_attempts.contains(target) && !self.gone_targets.contains(target);
         let pair = self.store.homekit(member).is_some();
+        if pair && reason == UserReason::PairingRequired {
+            self.turn_down_credentials(member, "AirPlay 2 credentials");
+        }
         // Reset, it turned its pairing down and not the password typed this
         // run, which stays to pair it again, once in an attempt (S223, P235).
         let password_stands = pair

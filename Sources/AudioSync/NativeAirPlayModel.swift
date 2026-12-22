@@ -505,6 +505,27 @@ enum NativePromptAnswer: Equatable {
     case ignore
 }
 
+/// What the app does for the speaker a typed PIN or password was for.
+/// `AppDelegate` conforms; the logic suite drives it with a recorder.
+protocol PromptJoinHost: AnyObject {
+    var isStreaming: Bool { get }
+    func startStreaming()
+    /// Makes the sender's speakers match the switches.
+    func syncSpeakers()
+}
+
+extension PromptJoinHost {
+    /// The speaker joins; streaming that stopped while its prompt was open
+    /// starts again (S223).
+    func joinAfterPrompt() {
+        if StreamingPolicy.startsStreaming(turnedOn: true, streaming: isStreaming) {
+            startStreaming()
+        } else {
+            syncSpeakers()
+        }
+    }
+}
+
 /// What the sender's speakers must do to match the user's choice
 /// (`NativeAirPlayModel.plan`). Receiver IDs, sorted.
 struct NativeAirPlayPlan: Equatable {
