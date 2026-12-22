@@ -46,7 +46,7 @@ extension AppDelegate {
         let planned: Result<CalibrateZonePlan, CalibrateAllBlocker> = if let scope {
             CalibrateAllFlow.zonePlan(calibrateAllInputs(), zone: scope)
         } else {
-            CalibrateAllFlow.wholePlan(calibrateAllInputs())
+            calibrateAllPlan().map { CalibrateZonePlan(speakers: $0, off: $0.map { _ in false }, silenced: []) }
         }
         let plan: CalibrateZonePlan
         switch planned {
@@ -611,9 +611,6 @@ final class CalibrateAllRun {
 
     func silences(airPlay id: String) -> Bool { silenced.contains(id) }
 
-    /// The rows the run measures.
-    private var partOf: [CalibrateAllSpeaker] { speakers.filter { taking.contains($0.id) } }
-
     var hasEnded: Bool { ended }
 
     func start() {
@@ -626,6 +623,7 @@ final class CalibrateAllRun {
         signal = buffer
         CalibrationTap.install(buffer, frames: samples.count)
         CalibrationTap.engage()
+        let partOf = speakers.filter { taking.contains($0.id) }
         stage = .quiet(untilNs: clock.nowNs() + seconds(CalibrateAllFlow.quietSeconds(partOf + outside)))
         app?.showCalibrateAll(.preparing)
         DebugTrace.log("[AudioSync] calibrate all (\(mode)) started at \(rate) Hz: "
@@ -791,15 +789,14 @@ final class CalibrateAllRun {
         timer?.cancel()
         timer = nil
         DebugTrace.log("[AudioSync] calibrate all (\(mode)) stopped: \(reason)")
-        var until: UInt64 = 0
+        var wait = 0.0
         switch stage {
         case .warming(_, let mic, _):
             mic.stop()
         case .playing(let step, let mic, _), .recording(let step, let mic, _, _, _):
             mic.stop()
             if step.row < speakers.count {
-                until = CalibrateAllFlow.clearNs(sentNs: clock.nowNs(), speaker: speakers[step.row],
-                                                 others: outside, holdBacks: app?.localHoldBackTargets() ?? [:])
+                wait = CalibrateAllFlow.settleSeconds(speakers[step.row], silenced: outside)
             }
         default:
             break
@@ -807,14 +804,15 @@ final class CalibrateAllRun {
         stage = .ended
         handle.cancel(reason)
         let sheet = handle.finish()
-        if until > 0 { CalibrationTap.fadeOutSignal() }
-        guard until > 0, sessionGoesOn else {
+        if wait > 0 { CalibrationTap.fadeOutSignal() }
+        guard wait > 0, sessionGoesOn else {
             giveBack()
             app?.calibrateAllEnded(self, sheet: sheet, ended: reason, holdsOutputs: false)
             return
         }
         app?.calibrateAllEnded(self, sheet: sheet, ended: reason, holdsOutputs: true)
-        DebugTrace.log("[AudioSync] calibrate all: the cut-off sweep plays out before the outputs return")
+        DebugTrace.log("[AudioSync] calibrate all: the cut-off sweep plays out for \(wait) s before the outputs return")
+        let until = clock.nowNs() + seconds(wait)
         // Strong on purpose: the run owns the solo gains, the silenced AirPlay
         // speakers and the tap until it gives them back, which cancels this timer.
         let hold = DispatchSource.makeTimerSource(queue: .main)

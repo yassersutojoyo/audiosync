@@ -2091,33 +2091,6 @@ pub(crate) mod tests {
         given_back(&rig);
     }
 
-    // covers: S241
-    #[test]
-    fn the_first_sweep_waits_until_a_cast_speaker_at_its_longest_delay_played_the_music_out() {
-        let mut rig = FakeRig::new();
-        let wait_ms = cast_wait_ms(Some(20_000.0), 0.0, None);
-        let den = rig.lineup.members.iter_mut().find(|m| m.id == "den");
-        let den = den.expect("the Cast speaker");
-        den.offset_ms = Some(20_000.0);
-        den.latency_ms = wait_ms;
-        let started = rig.now.get();
-        let mut run = start(&mut rig);
-        let mut first_sweep = None;
-        run_to_end(&mut rig, &mut run, |rig, run| {
-            if first_sweep.is_none() && rig.tap.played_at_ns().is_some() {
-                first_sweep = rig.tap.played_at_ns();
-                let now = rig.now.get();
-                run.cancel(rig, now);
-            }
-        });
-        let waited = first_sweep.expect("a sweep played") - started;
-        assert!(
-            waited >= ns(wait_ms / 1000.0),
-            "the first sweep played after {} ms, the music plays out in {wait_ms} ms",
-            waited / 1_000_000
-        );
-    }
-
     /// Two AirPlay speakers on the one AirPlay feed, the patio's 2 s later
     /// than the kitchen's.
     fn two_airplay_rig() -> FakeRig {

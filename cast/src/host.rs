@@ -45,7 +45,8 @@ use crate::discovery::DeviceId;
 use crate::group::GroupRecords;
 use crate::media::{IdleReason, MediaError, Metadata};
 use crate::session::{
-    CastSession, EventSink, Fingerprints, SessionConfig, SessionEnd, SessionError, SessionEvent,
+    AskedVolume, CastSession, EventSink, Fingerprints, SessionConfig, SessionEnd, SessionError,
+    SessionEvent,
 };
 
 /// How long the worker drives a session between two looks at the command
@@ -321,6 +322,7 @@ enum Command {
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         announced: Arc<AtomicBool>,
+        asked: AskedVolume,
     },
     Stop,
     SetVolume(f64, u64),
@@ -338,6 +340,7 @@ struct Active {
     device: DeviceId,
     selected: Arc<AtomicBool>,
     announced: Arc<AtomicBool>,
+    asked: AskedVolume,
 }
 
 struct Shared {
@@ -536,6 +539,7 @@ impl CastHost {
         let format = StreamFormat::new(codec, rate).ok_or(StartRefused::Rate(rate))?;
         let selected = Arc::new(AtomicBool::new(true));
         let announced = Arc::new(AtomicBool::new(false));
+        let asked = AskedVolume::default();
         let attempt = AttemptId(self.next_attempt);
         {
             let mut active = lock(&self.shared.active);
@@ -549,6 +553,7 @@ impl CastHost {
                 device: target.id,
                 selected: Arc::clone(&selected),
                 announced: Arc::clone(&announced),
+                asked: Arc::clone(&asked),
             });
         }
         self.next_attempt += 1;
@@ -561,6 +566,7 @@ impl CastHost {
             reader,
             selected,
             announced,
+            asked,
         };
         if self.commands.send(command).is_err() {
             self.shared.release(attempt);
@@ -620,6 +626,9 @@ impl CastHost {
     /// that a report on this ask carries.
     pub fn set_volume(&self, level: f64) -> u64 {
         let ask = new_volume_ask();
+        if let Some(active) = lock(&self.shared.active).as_ref() {
+            *lock(&active.asked) = Some((ask, level));
+        }
         let _ = self.commands.send(Command::SetVolume(level, ask));
         ask
     }
@@ -903,13 +912,14 @@ impl Worker {
                 reader,
                 selected,
                 announced,
+                asked,
             } => self.start(
                 attempt,
                 target,
                 format,
                 (metadata, artwork),
                 reader,
-                (selected, announced),
+                (selected, announced, asked),
             ),
             Command::Stop => self.stop_running(),
             Command::SetVolume(level, ask) => self.with_session(|session| {
@@ -978,7 +988,7 @@ impl Worker {
         format: StreamFormat,
         (metadata, artwork): (Metadata, Option<Vec<u8>>),
         reader: AudioReader,
-        (selected, announced): (Arc<AtomicBool>, Arc<AtomicBool>),
+        (selected, announced, asked): (Arc<AtomicBool>, Arc<AtomicBool>, AskedVolume),
     ) {
         let device = target.id;
         self.in_hand = Some((attempt, device));
@@ -1036,6 +1046,7 @@ impl Worker {
             Ok(mut session) => {
                 session.set_recovery_sink(self.recovery_sink(attempt, device));
                 session.set_announcements(announced);
+                session.set_asked_volume(asked);
                 session.set_quiet(Arc::clone(&self.shared.quiet));
                 let format = session.format();
                 if lock(&self.shared.memory).remember_format(device, format.codec()) {
