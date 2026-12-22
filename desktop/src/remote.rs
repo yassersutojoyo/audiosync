@@ -152,16 +152,14 @@ fn is_airplay(speaker: &Speaker) -> bool {
 }
 
 /// The delay `speaker`'s field shows and the range it takes, in whole
-/// milliseconds; `None` without a field (the reference output).
+/// milliseconds; `None` without a field (the reference output, an AirPlay
+/// speaker while no AirPlay sender runs).
 pub fn delay_field(state: &AppState, speaker: &Speaker) -> Option<(f64, i64, i64)> {
     if is_airplay(speaker) {
-        // Every AirPlay speaker shares the AirPlay delay (spec S178); the Mac
-        // shows it with or without a sender, so the phone does here too.
-        return Some((
-            state.airplay_extra_ms,
-            MIN_DELAY_MS as i64,
-            MAX_DELAY_MS as i64,
-        ));
+        // Every AirPlay speaker shares the window's AirPlay delay (spec S178).
+        return state
+            .airplay_field_ms()
+            .map(|ms| (ms, MIN_DELAY_MS as i64, MAX_DELAY_MS as i64));
     }
     let ms = speaker.delay_ms?;
     // A Cast speaker's offset only holds the others back (spec C77).
@@ -1496,27 +1494,12 @@ pub(crate) mod tests {
             Ok(vec![Action::AirPlayDelay { ms: 20_000.0 }])
         );
         assert_eq!(delay(-2001), Ok(vec![Action::AirPlayDelay { ms: -2000.0 }]));
-    }
-
-    // covers: S343, S376
-    #[test]
-    fn without_an_airplay_sender_the_phone_still_shows_and_sets_the_airplay_delay() {
-        let mut state = with_apple_tv(Availability::Open);
-        state.airplay_delay_ms = None;
-        let snapshot = snapshot(&state, not_virtual, None, "pc", &Text);
-        let tv = snapshot.speakers.iter().find(|s| s.id == "tv").unwrap();
+        let mut no_sender = state.clone();
+        no_sender.airplay_delay_ms = None;
         assert_eq!(
-            (tv.delay_ms, tv.delay_min_ms, tv.delay_max_ms),
-            (78, -2000, 20_000),
-            "the Mac's window shows the AirPlay delay whenever an AirPlay speaker is listed"
-        );
-        let change = SpeakerChange {
-            delay_ms: Some(10),
-            ..Default::default()
-        };
-        assert_eq!(
-            actions(&speaker_command("tv", change), &state, not_virtual),
-            Ok(vec![Action::AirPlayDelay { ms: 10.0 }])
+            actions(&speaker_command("tv", change(10)), &no_sender, not_virtual),
+            Ok(Vec::new()),
+            "no AirPlay sender, no delay field"
         );
     }
 
