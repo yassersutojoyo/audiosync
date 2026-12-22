@@ -65,6 +65,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Windows, when you switch the source from one app to another, the first app plays on your PC again instead of staying silent until you stop streaming.
 - On Windows, an app AudioSync moved gets its own output back even when another program with the same file name is running.
 - On Windows, when you close the app you were streaming and then quit AudioSync, the app plays where you had set it the next time you open it, also after a restart, instead of staying silent until AudioSync runs again. It can stay silent for a moment first, and for up to about 3 seconds if Windows doesn't report that it started playing.
+- On Windows, when AudioSync is installed for everyone on the PC, Install Update asks for an administrator once and installs the new version, instead of only offering the release page. Versions 0.9.3 and 0.9.4 can't do that yet, so install this one from the release page by hand.
 
 ### Security
 

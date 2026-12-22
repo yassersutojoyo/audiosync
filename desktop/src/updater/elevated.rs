@@ -3,14 +3,14 @@
 //! starts itself elevated to verify and swap the downloaded zip.
 
 use std::ffi::{OsStr, OsString};
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use ed25519_dalek::VerifyingKey;
 
 use super::appcast::{Arch, Update};
 use super::archive;
-use super::files::{Files, RealFiles};
+use super::files::{Files, Pause, RealFiles, Retrying, is_blocked};
 use super::flow::{self, Env, Installed};
 use super::signature;
 use super::swap::{self, Rename, StepLog, Swapped};
@@ -34,22 +34,15 @@ pub trait Elevate: Send + Sync {
 /// prompt: only for a folder inside one of `machine_dirs`, so an install
 /// for one user never prompts.
 pub fn elevates(install_dir: &Path, machine_dirs: &[PathBuf]) -> bool {
-    let folded = |path: &Path| {
-        path.to_string_lossy()
-            .replace('/', "\\")
-            .trim_end_matches('\\')
-            .to_lowercase()
+    // Real paths, not their text: the running exe's folder carries a `\\?\`
+    // prefix the environment's don't, and `..` or a link can leave a folder.
+    let Ok(dir) = install_dir.canonicalize() else {
+        return false;
     };
-    let dir = folded(install_dir);
     machine_dirs
         .iter()
-        .map(|machine| folded(machine))
-        .any(|machine| {
-            !machine.is_empty()
-                && dir
-                    .strip_prefix(&machine)
-                    .is_some_and(|rest| rest.starts_with('\\'))
-        })
+        .filter_map(|machine| machine.canonicalize().ok())
+        .any(|machine| dir != machine && dir.starts_with(&machine))
 }
 
 /// Runs the elevated copy for the verified download `zip` and reads its
@@ -223,13 +216,24 @@ fn swap_zip(
     files: &dyn Files,
     log: &DebugLog,
 ) -> Installed {
-    let bytes = match std::fs::read(zip) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            log.log(|| format!("updater: elevated copy can't read the download ({error})"));
-            return Installed::Failed;
-        }
+    let files = Retrying {
+        inner: files,
+        log,
+        pause: &Pause::real(),
     };
+    let mut bytes = Vec::new();
+    if let Err(error) = files
+        .open(zip)
+        .and_then(|mut file| file.read_to_end(&mut bytes))
+    {
+        log.log(|| format!("updater: elevated copy can't read the download ({error})"));
+        // The waiting copy just read it, so Windows security removed one that is gone.
+        return if is_blocked(&error) || error.kind() == io::ErrorKind::NotFound {
+            Installed::Blocked
+        } else {
+            Installed::Failed
+        };
+    }
     if !signature::verifies(&bytes, signature, key) {
         return Installed::BadSignature;
     }
@@ -249,7 +253,7 @@ fn swap_zip(
         archive::EXE_NAME,
         &unpacked.exe,
         unpacked.notices.as_deref(),
-        files,
+        &files,
         &mut steps,
     );
     for (step, code) in &steps {
@@ -727,6 +731,7 @@ pub mod tests {
     #[test]
     fn the_elevated_copy_tries_a_held_file_again() {
         use crate::updater::archive::tests::{fake_exe_reporting, zip_of};
+        use std::os::windows::fs::OpenOptionsExt;
 
         let dir = crate::updater::tests::test_dir("elevated-held");
         let install_dir = dir.join("install");
@@ -745,6 +750,16 @@ pub mod tests {
             OsStr::new(&signed),
         ]
         .map(OsStr::to_os_string);
+        // The download, scanned as the elevated copy starts.
+        let scan = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&zip)
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            drop(scan);
+        });
 
         let code = run_args(
             &args,

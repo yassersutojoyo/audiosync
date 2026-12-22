@@ -1214,6 +1214,17 @@ unsafe extern "system" fn console_quit_procedure(event: u32) -> windows::core::B
     }
 }
 
+/// The quits asked for on this thread: in tests the stored quit only counts.
+#[cfg(all(test, windows))]
+pub(crate) fn counted_quits() -> u32 {
+    thread_local! {
+        static QUITS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+    }
+    // Stored without registering the procedure, so a Ctrl-C still stops the test run.
+    let _ = CONSOLE_QUIT.set(|| QUITS.set(QUITS.get() + 1));
+    QUITS.get()
+}
+
 /// Whether the taskbar (and the notification area) is light, so the tray
 /// icon picks its dark-on-light variant. A contrast theme paints the taskbar
 /// in its own window background, whatever the light or dark setting says.
@@ -1633,19 +1644,13 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn ctrl_c_or_ctrl_break_ends_the_event_loop_as_quit_does_and_keeps_the_process() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::Ordering;
         use windows::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT, CTRL_LOGOFF_EVENT};
 
-        static QUITS: AtomicUsize = AtomicUsize::new(0);
-        // Stored without registering the procedure, so a Ctrl-C still stops the test run.
-        CONSOLE_QUIT
-            .set(|| {
-                QUITS.fetch_add(1, Ordering::Relaxed);
-            })
-            .unwrap();
+        assert_eq!(counted_quits(), 0);
         for event in [CTRL_C_EVENT, CTRL_BREAK_EVENT] {
             CONSOLE_QUIT_SENT.store(false, Ordering::Relaxed);
-            // SAFETY: the procedure only calls the quit stored above.
+            // SAFETY: the procedure only calls the counted quit.
             let handled = unsafe { console_quit_procedure(event) };
             assert!(
                 handled.as_bool(),
@@ -1656,7 +1661,7 @@ mod tests {
             assert!(!again.as_bool(), "a second one ends the process at once");
         }
         assert_eq!(
-            QUITS.load(Ordering::Relaxed),
+            counted_quits(),
             2,
             "each first one ends the event loop, as Quit does"
         );
@@ -1664,7 +1669,7 @@ mod tests {
         // SAFETY: as above.
         let logoff = unsafe { console_quit_procedure(CTRL_LOGOFF_EVENT) };
         assert!(!logoff.as_bool(), "the session's end has its own handler");
-        assert_eq!(QUITS.load(Ordering::Relaxed), 2);
+        assert_eq!(counted_quits(), 2);
     }
 
     #[test]

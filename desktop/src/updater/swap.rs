@@ -150,7 +150,13 @@ fn swap_one(
 ) -> Result<(), SwapError> {
     let is_exe = progress.exe;
     let leftover = remove_if_there(files, &pair.new);
-    logged(log, format!("1: remove a leftover {name}.new"), leftover).map_err(in_use)?;
+    logged(log, format!("1: remove a leftover {name}.new"), leftover).map_err(|error| {
+        if is_exe && is_refused(&error) {
+            SwapError::ReadOnly
+        } else {
+            in_use(error)
+        }
+    })?;
     let created = logged(
         log,
         format!("1: create {name}.new"),
@@ -159,14 +165,7 @@ fn swap_one(
     let mut out = match created {
         Ok(out) => out,
         Err(error) if is_blocked(&error) => return Err(SwapError::Blocked),
-        Err(error)
-            if matches!(
-                error.kind(),
-                io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
-            ) && is_exe =>
-        {
-            return Err(SwapError::ReadOnly);
-        }
+        Err(error) if is_exe && is_refused(&error) => return Err(SwapError::ReadOnly),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => return Err(SwapError::InUse),
         Err(error) if is_disk_full(&error) => return Err(SwapError::DiskFull),
         Err(error) => {
@@ -221,6 +220,14 @@ fn swap_one(
         .map_err(|error| step_4_error("rename into place", error))?;
     progress.renamed_in = true;
     Ok(())
+}
+
+/// Whether `error` says this account can't write the folder.
+fn is_refused(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::PermissionDenied | io::ErrorKind::ReadOnlyFilesystem
+    )
 }
 
 /// Whether `path` holds exactly `source`: another account that can write
