@@ -311,6 +311,18 @@ mod tests {
         }
     }
 
+    // covers: S374
+    #[test]
+    fn a_line_ending_in_a_bare_lf_is_refused() {
+        for bad in [
+            &b"GET / HTTP/1.1\r\nA: 1\nHost: x"[..],
+            b"GET / HTTP/1.1\r\nHost: x\nA: 1\r\nB: 2",
+            b"GET /a\nb HTTP/1.1\r\nHost: x",
+        ] {
+            assert_eq!(parse_head(bad), Err(ReadError::Malformed), "{bad:?}");
+        }
+    }
+
     // covers: S375
     #[test]
     fn every_response_carries_the_security_headers() {
