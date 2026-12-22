@@ -262,6 +262,12 @@ impl SystemMaster {
             && (!stored.silent || live.master.held || !live.is_silent())
         {
             stored.position = live.master.level.position;
+            stored.db = live
+                .master
+                .level
+                .db
+                .is_finite()
+                .then_some(live.master.level.db);
             stored.fold_unread = false;
         }
     }
@@ -539,7 +545,7 @@ impl<D: Driver> Controller<D> {
         let mut moved = false;
         if first
             && let (Before::Same(saved), Ok(now)) = (before, &reading)
-            && (saved.position - now.level.position).abs() > POSITION_SLACK
+            && saved.moved_to(now.level)
             && !folded(saved, now.level.db)
             && now.mute_known
             && let Some(stored) = &mut state.stored
@@ -686,7 +692,7 @@ impl<D: Driver> Controller<D> {
     /// The writes to the stand-in that may still show from the last session.
     fn mirror_so_far(&self) -> Mirror {
         let live = self.system_master.live.as_ref();
-        live.map(|live| live.mirror).unwrap_or_default()
+        live.map(|live| live.mirror.clone()).unwrap_or_default()
     }
 
     /// Waits for the fold's write unless it showed: where a write shows at
@@ -996,7 +1002,7 @@ impl<D: Driver> Controller<D> {
         if written.is_err() {
             return false;
         }
-        let mut echo = self.system_master.echo;
+        let mut echo = std::mem::take(&mut self.system_master.echo);
         self.note_write(&mut echo, device_volume(shown), position, muted);
         let at = self.driver.awake_clock();
         let state = &mut self.system_master;

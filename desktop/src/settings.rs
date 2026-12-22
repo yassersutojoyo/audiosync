@@ -2321,6 +2321,7 @@ mod tests {
                 anchor_db: -9.5,
                 gain_db: Some(-12.25),
                 position: 0.38,
+                db: Some(-25.2),
                 silent: true,
                 fold_unread: true,
                 folded: BTreeSet::from(["cx".to_owned()]),
