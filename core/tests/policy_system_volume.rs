@@ -737,3 +737,59 @@ fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     let lost = gain_master(MasterModel::StandInGain, f64::NAN);
     assert_eq!(lost.gains(), MasterGains::default());
 }
+
+// covers: S516
+#[test]
+fn a_fold_never_raises_a_presets_row_of_its_output() {
+    let arrival = update(50.0, -10.0, Some(80.0));
+    let read_back = at(driver_rounds(target(arrival)));
+    for row in [0.0, 5.0, 30.0, 60.0, 80.0, 100.0] {
+        let before = -10.0 + position_db(50.0) + position_db(row);
+        let kept = arrival.preset_row(row, Some(read_back));
+        let now = read_back.db + position_db(kept);
+        assert!(kept <= row && now <= before + 1e-6, "{row}: {kept}");
+    }
+    assert!(!arrival.loses_the_old_master(Some(read_back)));
+    let found_at_0 = Arrival {
+        found: ZERO,
+        ..arrival
+    };
+    for silent in [found_at_0, update(0.0, -10.0, Some(80.0))] {
+        assert_eq!(silent.settle(Some(ZERO)).unwrap().row, Some(100.0));
+        assert_eq!(silent.preset_row(30.0, Some(ZERO)), 30.0);
+        assert!(silent.loses_the_old_master(Some(ZERO)));
+    }
+    assert!(found_at_0.loses_the_old_master(None));
+    assert!(!change(-5.0, LOWEST, None).loses_the_old_master(None));
+    let silent = update(0.0, -10.0, Some(80.0));
+    assert_eq!(silent.preset_row(0.0, None), 0.0, "a refused write too");
+    let folded = Arrival {
+        folded: true,
+        ..arrival
+    };
+    assert_eq!(folded.preset_row(30.0, None), 30.0);
+}
+
+// covers: S516
+#[test]
+fn a_master_changed_in_an_older_version_is_folded_again_and_never_upwards() {
+    let at_30 = kept(position_db(30.0));
+    for same in [30.0, 30.000000000000004] {
+        assert_eq!(master_after_older(30.0, same, at_30), None);
+    }
+    assert_eq!(master_after_older(30.0, 10.0, at_30), Some(10.0));
+    let raised = master_after_older(30.0, 100.0, at_30).unwrap();
+    assert!(near(raised, 30.0, 1e-9), "{raised}");
+    // The system volume was raised since.
+    let louder = kept(position_db(80.0));
+    assert_eq!(master_after_older(30.0, 50.0, louder), Some(50.0));
+    // At position 0, or with no level known, the others come in at the slider's own.
+    let silent = SavedMaster {
+        silent: true,
+        ..at_30
+    };
+    for unknown in [silent, kept(f64::NEG_INFINITY)] {
+        assert_eq!(others_position(unknown), 100.0);
+        assert_eq!(master_after_older(30.0, 50.0, unknown), Some(50.0));
+    }
+}

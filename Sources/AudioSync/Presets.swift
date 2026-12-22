@@ -113,6 +113,49 @@ struct SpeakerPreset: Codable, Equatable {
     }
 }
 
+extension SpeakerPreset {
+    /// This preset without the master it keeps from before the system volume was the master, which was at
+    /// `oldMaster` (S516). `current`: the zones now, which say whose volume in the preset a member had.
+    func foldingMaster(at oldMaster: Double, zones current: [SpeakerZone]) -> SpeakerPreset {
+        guard let savedAt = master else { return self }
+        var out = self
+        out.master = nil
+        out.members = members.map { member in
+            let zone = current.first { $0.members.contains(member.key) }?.id
+            let zoneVolume = zones.first { $0.id == zone }?.volume ?? SpeakerZone.defaultVolume
+            let isNetwork = SpeakerKey.parseAny(member.key)?.kind != .local
+            return Member(key: member.key, volume: member.volume.map {
+                asc_preset_folded_row(isNetwork, $0, zoneVolume, savedAt, oldMaster)
+            })
+        }
+        return out
+    }
+}
+
+/// The rows the presets hold of the default output, as its fold (S502) moves them (S516).
+struct PresetFolds {
+    /// Before and after the fold, by speaker key and preset ID.
+    private var rows: [String: [String: (before: Double, after: Double)]] = [:]
+
+    /// `presets` with `key`'s rows through `fold`. An output that shows the fold only later is settled
+    /// again: from the rows before it, but for one saved since.
+    mutating func folded(_ presets: [SpeakerPreset], _ key: String, _ fold: (Double) -> Double) -> [SpeakerPreset] {
+        let earlier = rows[key]
+        var out = presets
+        for preset in out.indices {
+            guard let member = out[preset].members.firstIndex(where: { $0.key == key }),
+                  let row = out[preset].members[member].volume else { continue }
+            let last = earlier?[out[preset].id]
+            guard earlier == nil || last?.after == row else { continue }
+            let before = last?.before ?? row
+            let after = fold(before)
+            rows[key, default: [:]][out[preset].id] = (before, after)
+            out[preset].members[member].volume = after
+        }
+        return out
+    }
+}
+
 // Read value by value, so one that can't be read is dropped or falls back on its own (S251).
 extension SpeakerPreset {
     private enum CodingKeys: String, CodingKey {

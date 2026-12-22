@@ -494,7 +494,6 @@ extension AppDelegate {
             DebugTrace.log("[AudioSync] native AirPlay: \(nativeLabel(NativeAirPlayID.receiver(id) ?? id)) stays off, it asks for a code every time")
         }
         airplayOrder = rows
-        metSpeakers.listed(rows.map { SpeakerKey.make(id: $0, airplay: true) })
         nativeAirPlay?.model.appearanceSeen(adoption.asking.map(\.id))
         updatePtpPortNotice { $0.listed(rows) }
         airplayEmptySince = rows.isEmpty ? (airplayEmptySince ?? Date()) : nil

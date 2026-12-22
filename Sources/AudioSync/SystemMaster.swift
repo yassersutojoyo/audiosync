@@ -72,28 +72,21 @@ enum MasterRowNote: Equatable {
 
 /// The speakers whose row a later switch-on keeps, by speaker key (S503).
 struct MetSpeakers: Equatable {
-    private(set) var keys: Set<String>
-    /// The first launch after an update can't tell a new speaker from one
-    /// that played at the default 60, so every speaker it lists counts as met.
-    private let countsListed: Bool
+    /// nil on an install updated from before they were kept: nothing there tells a new speaker from
+    /// one that played at the default 60, so none counts as new (S515).
+    private(set) var keys: Set<String>?
 
-    /// `known`: the speakers earlier settings name.
-    init(stored: Set<String>?, fresh: Bool, known: Set<String>) {
-        keys = stored ?? (fresh ? [] : known)
-        countsListed = stored == nil && !fresh
-    }
-
-    mutating func listed(_ keys: [String]) {
-        if countsListed { self.keys.formUnion(keys) }
+    init(stored: Set<String>?, fresh: Bool) {
+        keys = stored ?? (fresh ? [] : nil)
     }
 
     /// Whether `key` is new, as it is about to play; `hasRow`: its level is stored.
     mutating func switchedOn(_ key: String, hasRow: Bool) -> Bool {
-        keys.insert(key).inserted && !hasRow
+        keys?.insert(key).inserted == true && !hasRow
     }
 
     mutating func moved(_ old: String, to new: String) {
-        if keys.contains(old) { keys.insert(new) }
+        if keys?.contains(old) == true { keys?.insert(new) }
     }
 }
 
@@ -176,6 +169,8 @@ final class SystemMaster {
         /// An output's own row, 0 to 100; nil when it was never heard through one.
         var row: (String) -> Double? = { _ in nil }
         var setRow: (String, Double) -> Void = { _, _ in }
+        /// An output was folded: its row in each preset goes through this too (S516).
+        var foldPresets: (String, (Double) -> Double) -> Void = { _, _ in }
         /// AudioSync's own master, 0 to 100.
         var inAppMaster: () -> Double = { 100 }
         var setInAppMaster: (Double) -> Void = { _ in }
@@ -787,6 +782,12 @@ final class SystemMaster {
         keep(settled.saved, fold.output)
         markUnread()
         if settled.has_row { host.setRow(fold.output.uid, settled.row) }
+        foldPresets(fold, true, fold.target.level)
+    }
+
+    private func foldPresets(_ fold: Fold, _ wrote: Bool, _ level: AscMasterLevel) {
+        guard !fold.arrival.folded else { return }
+        host.foldPresets(fold.output.uid) { asc_master_preset_row(fold.arrival, wrote, level, $0) }
     }
 
     private func markUnread() {
@@ -838,6 +839,7 @@ final class SystemMaster {
         if notice != nil { memory.noticeShown = true }
         keep(settled.saved, output)
         if settled.has_row { host.setRow(output.uid, settled.row) }
+        foldPresets(fold, readBack != nil, level.level)
         log {
             let db = { (value: Double) in String(format: "%.2f dB", value) }
             var parts = ["found \(db(found.db)) at \(String(format: "%.3f", found.position))"]
