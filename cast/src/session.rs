@@ -387,6 +387,9 @@ pub struct CastSession {
     /// would otherwise wait in `events` until the recovery is over.
     recovery_sink: Option<EventSink>,
     recovering: bool,
+    /// A `LOAD` went out and its reply never came: the device may play a
+    /// media session of it whose id the sender never learned (C81).
+    load_unanswered: bool,
     ended: bool,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
@@ -590,6 +593,7 @@ impl CastSession {
             events: VecDeque::new(),
             recovery_sink: None,
             recovering: false,
+            load_unanswered: false,
             ended: false,
             last_volume: None,
             mute_asked: false,
@@ -1130,7 +1134,9 @@ impl CastSession {
     fn load_until_playing(&mut self) -> Result<(), MediaError> {
         self.playing = false;
         let fetches = self.server.stats().fetches;
+        self.load_unanswered = true;
         let media_session_id = self.client.load(&self.load)?;
+        self.load_unanswered = false;
         self.media_session_id = Some(media_session_id);
         let replied = Instant::now();
         loop {
@@ -1308,6 +1314,7 @@ impl CastSession {
     fn recover_now(&mut self, mut reason: EndReason, reload: bool) {
         // A level the dead channel never sent, or sent with no answer, goes on the new one.
         let queued = self.client.take_unanswered_volume();
+        let mut launch_unanswered = false;
         loop {
             if self.ended {
                 return;
@@ -1358,7 +1365,16 @@ impl CastSession {
                     self.load.metadata.images = vec![url];
                 }
             }
-            let reload = reload || rebound;
+            let reload = reload || rebound || self.load_unanswered;
+            // The Default Media Receiver running after our own LAUNCH went
+            // unanswered is the app that LAUNCH started (C81).
+            let own_launch = launch_unanswered
+                && self.client.status().is_some_and(|status| {
+                    status
+                        .default_media_receiver()
+                        .and_then(|app| app.session())
+                        .is_some()
+                });
             let resumed = if reload {
                 self.client.resume(&self.app, None, &self.load.url, false)
             } else {
@@ -1377,14 +1393,16 @@ impl CastSession {
                 self.load_until_playing()
                     .map(|()| false)
                     .map_err(SessionError::from)
-            } else if self.client.status().is_some_and(|status| !status.is_idle()) {
+            } else if !own_launch && self.client.status().is_some_and(|status| !status.is_idle()) {
                 return self.end(SessionEnd::TakenOver);
             } else if self.quiet.load(Ordering::SeqCst) {
                 let quiet = SessionError::Launch(LaunchError::Quiet);
                 return self.end(SessionEnd::Failed(quiet));
             } else {
+                launch_unanswered = true;
                 match self.client.launch() {
                     Ok(app) => {
+                        launch_unanswered = false;
                         self.app = app;
                         self.load_until_playing()
                             .map(|()| true)

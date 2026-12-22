@@ -452,6 +452,38 @@ fn an_error_after_a_minute_of_play_since_the_last_recovery_recovers_again() {
     device.join();
 }
 
+// covers: C86
+#[test]
+fn errors_close_together_after_a_minute_of_healthy_play_keep_recovering() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    let clock = fake_clock(&mut session);
+    *clock.lock().expect("clock") += ReconnectPacer::HEALTHY;
+    for media_session_id in [1, 2, 3] {
+        device.send(Command::Send(media_status(
+            "transport-1",
+            0,
+            media_session_id,
+            "IDLE",
+            Some("ERROR"),
+        )));
+        let seen = run_until(&mut session, Duration::from_secs(15), |event| {
+            matches!(
+                event,
+                SessionEvent::Recovered { .. } | SessionEvent::Ended(_)
+            )
+        });
+        assert!(
+            seen.iter()
+                .any(|event| matches!(event, SessionEvent::Recovered { .. })),
+            "ERROR {media_session_id}: {seen:?}"
+        );
+    }
+    assert!(!session.is_ended());
+    session.stop();
+    device.join();
+}
+
 // covers: C81, C82
 #[test]
 fn a_dead_channel_reconnects_and_reuses_or_relaunches_the_app() {
