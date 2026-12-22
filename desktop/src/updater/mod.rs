@@ -2106,6 +2106,13 @@ pub mod tests {
         }
     }
 
+    /// [`swapped_exe_gone`] whose `.bak` can't be renamed back.
+    pub(crate) fn swapped_exe_gone_bak_held(name: &str) -> Updater {
+        let updater = swapped_with(name, Arc::new(LockedBaks), |_| {});
+        std::fs::remove_file(updater.env.install_dir.join(archive::EXE_NAME)).unwrap();
+        updater
+    }
+
     // covers: S315
     #[test]
     fn the_undo_at_quit_spends_at_most_two_seconds_on_lock_retries() {

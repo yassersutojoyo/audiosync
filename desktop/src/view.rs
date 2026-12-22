@@ -5027,8 +5027,9 @@ impl App {
         }
     }
 
-    /// Once the event loop has ended.
-    pub fn at_quit(&self) {
+    /// Once the event loop has ended. Answers what the user has to do by
+    /// hand when the updater couldn't put a removed exe back.
+    pub fn at_quit(&self) -> Option<String> {
         // The updater's step can wait 2 s, long enough for a phone to pair
         // and get commands accepted that would never apply.
         self.stop_remote_at_exit();
@@ -5036,6 +5037,7 @@ impl App {
         // Changes since the last poll, and where the main window is.
         self.save_settings();
         self.backend.borrow_mut().shut_down();
+        None
     }
 
     /// When Windows ends the session or Linux sends an exit signal, which
@@ -14007,6 +14009,22 @@ pub(crate) mod tests {
             })],
             "the one save already holds the record"
         );
+    }
+
+    // covers: S315, S457
+    #[cfg(windows)]
+    #[test]
+    fn a_quit_that_cant_put_a_removed_exe_back_says_which_file_to_rename() {
+        let app = app_over(MockBackend::new());
+        let updater = crate::updater::tests::swapped_exe_gone_bak_held("quit-refused");
+        *app.updater.borrow_mut() = Some(updater);
+        let renames = vec![("audiosync.exe.bak".to_owned(), "audiosync.exe".to_owned())];
+        let text = update_notice_text(
+            &app.main.global::<Strings>(),
+            &ui_model::UpdaterNotice::RestoreFailed { renames },
+        );
+        assert_eq!(app.at_quit().as_deref(), Some(text.as_str()));
+        assert_eq!(app.at_quit(), None, "said once");
     }
 
     /// An app streaming to an AirPlay and a Google Cast speaker.

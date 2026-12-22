@@ -76,9 +76,11 @@ fn started_by(command: Command, parent: Option<&str>) -> Command {
     }
 }
 
-/// Whether `command` writes the debug log the environment asks for.
-fn logs(_: &Command) -> bool {
-    true
+/// Whether `command` writes the debug log the environment asks for: not for
+/// the uninstaller, elevated for an all-users install, since the user's own
+/// %TEMP% may redirect an elevated write.
+fn logs(command: &Command) -> bool {
+    !matches!(command, Command::Restore | Command::AskToQuit(_))
 }
 
 /// Runs `command` with the settings file's records.
