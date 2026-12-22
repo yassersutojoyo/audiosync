@@ -2,7 +2,7 @@
 """The verdict on rows 12k, 12j and 12-mic-first to 12-call-back-new-default of system_volume_proof.py, from the
 rows.txt files under the folders given.
 
-  call_count.py DIR...
+  call_count.py [--rows ROW,...] DIR...
   call_count.py --self-test
 
 Passes when, for every kind of call, at least 90 were measured with AudioSync
@@ -17,6 +17,9 @@ on the output it belongs on, too few were counted, or an app that only listens
 costs the music more than it should. A call or a change counts while R plays
 the music, or a caller there wouldn't show. Row 12-mic-first-late is a known
 rest: it is printed and never passes or fails.
+
+With --rows it judges those rows alone, for a run that measured no others; a
+row that is one round of each is still judged as a whole count, which it fails.
 """
 
 import collections
@@ -43,6 +46,9 @@ FOLLOWS = 1000
 # Sessions of an app that only listens: at most two holes of about 13 ms, which read 7 to 10, in the first minute. Music
 # that never came is no hole but counts as lost; recorded music ran up to 16 ms off the clock in 226 s.
 MICROPHONES, HOLES, HOLE_MS, LOST_MS = 5, 2, 20, 100
+REST = "12-mic-first-late"
+# The rows that can be judged alone.
+ALONE = {"12k", "12-mic-only", REST, *(f"12-{way}" for way in WAYS)}
 
 
 def median(values):
@@ -63,10 +69,12 @@ def numbers(rows, key):
     return [value for _, values in rows if (value := float(values[key])) == value]
 
 
-def ways(rows, changes):
+def ways(rows, changes, judged):
     """Prints what the ways a caller could still reach R came to; whether all hold, and what doesn't."""
     passed, bad = True, []
     for way, needed in WAYS.items():
+        if not judged(f"12-{way}"):
+            continue
         calls, first = rows[way], way == "mic-first"
         counts, beside, after = (calls, BESIDE_A_CALL, "a_call_from_ms") if first else (changes[way], BESIDE_A_CHANGE, "caller_after_ms")
         counted = sum(float(values["r_played_ms"]) >= beside for _, values in counts)
@@ -90,7 +98,7 @@ def ways(rows, changes):
     counted = sum(float(values["r_played_ms"]) >= BESIDE_A_CALL for _, values in late)
     print(f"KNOWN REST mic-first-late, neither a pass nor a fail: {counted} of {len(late)} calls counted\n"
           f"  heard on R {share(numbers(late, 'r_call_ms'))}")
-    for which, most in (("first", HOLES), ("second", 0)):
+    for which, most in (("first", HOLES), ("second", 0)) if judged("12-mic-only") else ():
         opened = rows[f"mic-only-{which}"]
         counted = [(where, values) for where, values in opened
                    if min(float(values["a_played_ms"]), float(values["r_played_ms"])) >= 0.9 * float(values["measured_ms"])]
@@ -108,7 +116,7 @@ def ways(rows, changes):
     return passed, bad
 
 
-def main(folders):
+def main(folders, only=()):
     calls, stalls, unmeasured = collections.defaultdict(list), collections.defaultdict(list), []
     rows, changes = collections.defaultdict(list), collections.defaultdict(list)
     for path in sorted(path for folder in folders for path in pathlib.Path(folder).rglob("rows.txt")):
@@ -123,8 +131,14 @@ def main(folders):
                 kept[found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
             elif found := ROW.match(line):
                 calls[found[1], found[2]].append((f"{path.parent.name} session {found[3]} at {values['at']}", values))
-    passed, bad = True, []
-    for kind in KINDS:
+    only = set(only) if ALONE.issuperset(only) else set()
+    # The known rest alone is nothing to judge.
+    passed, bad = only != {REST}, []
+
+    def judged(row):
+        return not only or row in only
+
+    for kind in KINDS if judged("12k") else ():
         ours, alone = calls[kind, "with"], calls[kind, "without"]
         print(f"CALLS {kind}: {len(ours)} with AudioSync, {len(alone)} without")
         if not ours or not alone:
@@ -152,7 +166,7 @@ def main(folders):
                 for where, values in ours
                 if float(values["r_call_ms"]) > 0 or float(values["a_call_ms"]) < PLAYED
                 or max(float(values["r_lost_ms"]), float(values["a_lost_ms"])) > usual]
-    held, broken = ways(rows, changes)
+    held, broken = ways(rows, changes, judged)
     passed &= held
     bad += broken
     if bad:
@@ -170,7 +184,7 @@ def main(folders):
 
 def self_test():
     """One set of rows that passes and, per rule, one that breaks it alone."""
-    def verdict(change=lambda kind, side, n: {}, calls=CALLS):
+    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=()):
         """`change` gives what differs in a row, or None for a row that isn't there."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
@@ -199,7 +213,7 @@ def self_test():
                         row(f"ROW row=12-mic-only-{which}-{n}", "mic-only", which, n, measured_ms=1000, a_played_ms=1000, r_played_ms=1000,
                             a_holes=0, a_holes_later=0, a_longest_ms=0, a_lost_ms=0,
                             r_holes=holes, r_holes_later=0, r_longest_ms=10.2, r_lost_ms=20)
-            return main([folder]) == 0
+            return main([folder], only) == 0
 
     def once(kind, side, nth=7, **values):
         return lambda k, s, n: values if (k, s, n) == (kind, side, nth) else {}
@@ -234,10 +248,25 @@ def self_test():
                    verdict(once(way, side, a_call_ms=0, a_call_from_ms="nan", caller_after_ms="nan")), False),
                   (f"one of {way} with no music on R", verdict(once(way, side, r_played_ms=0)), False),
                   (f"no {way}", verdict(without(way, "call", "change")), False)]
+    def other_than(*kept):
+        return lambda k, s, n: {} if k in kept else None
+
+    alone = ("12-call-own-speakers", "12-mic-first-late")
+    cases += [("a row alone", verdict(other_than("call-own-speakers"), only=alone[:1]), True),
+              ("a row alone beside the known rest", verdict(other_than("call-own-speakers", "mic-first-late"), only=alone), True),
+              ("a row alone, heard on R", verdict(once("call-own-speakers", "call", 1, r_call_ms=10), only=alone[:1]), False),
+              ("another row that was asked for and isn't there", verdict(other_than("call-own-speakers"), only=["12-mic-only", *alone]), False),
+              ("the calls of 12k alone", verdict(lambda k, s, n: {} if k in KINDS else None, only=["12k"]), True),
+              ("the calls of 12k that were asked for and aren't there", verdict(other_than(*WAYS), only=["12k"]), False),
+              ("the known rest alone", verdict(only=alone[1:]), False),
+              ("one round of each", verdict(other_than(*WAYS, "mic-only"), only=["12-each"]), False)]
     wrong = [name for name, got, wanted in cases if got != wanted]
     print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases)} cases right"))
     return 1 if wrong else 0
 
 
 if __name__ == "__main__":
-    sys.exit(self_test() if sys.argv[1:] == ["--self-test"] else main(sys.argv[1:]))
+    if sys.argv[1:] == ["--self-test"]:
+        sys.exit(self_test())
+    alone = sys.argv[1:2] == ["--rows"]
+    sys.exit(main(sys.argv[3 if alone else 1:], [row for row in sys.argv[2].split(",") if row] if alone else ()))

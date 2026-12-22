@@ -17,8 +17,9 @@ name: System volume proof
 # 12-call-back-new-default), two of them with VB-CABLE's second output as C:
 # with a second test card most runners are lost. Rows 12k and 12- need
 # real_apps. Leave new_rules off: the count job is the verdict (call_count.py).
-# With rows too, one runner measures those instead: 12k1,12j1 or 12-each is one round
-# of each, too few for the count to pass.
+# With rows too, one runner measures those instead, and the verdict is on them alone, for
+# a row that came out short: rows=12-call-own-speakers, or several with commas. 12k1,12j1
+# or 12-each is one round of each, too few for the count to pass.
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
 #
@@ -339,10 +340,12 @@ jobs:
 
       # The counter's verdict is the job's: red on FAIL, green on PASS.
       - name: Count
+        env:
+          ONLY: ${{ inputs.rows }}
         run: |
           set -o pipefail
           python3 -I scripts/stranger/call_count.py --self-test > /dev/null
-          python3 -I scripts/stranger/call_count.py takes | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I scripts/stranger/call_count.py --rows "$ONLY" takes | tee -a "$GITHUB_STEP_SUMMARY"
 
   windows-heartbeats:
     # Prints each Windows row's last heartbeat, which outlives a lost runner,
