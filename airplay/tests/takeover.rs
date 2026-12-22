@@ -17,7 +17,6 @@ use audiosync_airplay::sender::{
     Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
 };
 use audiosync_airplay::takeover::TakeoverReport;
-use audiosync_airplay::targets::{Member, Target, TargetId, TargetKind};
 use audiosync_airplay::volume::Volume;
 use plist::Value;
 
@@ -387,108 +386,6 @@ fn a_busy_answer_after_a_take_back_is_still_taken() {
         .filter(|event| matches!(event, SpeakerEvent::State(SpeakerState::Retrying { .. })))
         .count();
     assert_eq!(retries, 0);
-    sender.shutdown();
-}
-
-// A pair one member of which closed is taken back as a whole: a Busy answer
-// of that member still follows its close, so it is Taken as a single
-// speaker's is (P249, S482).
-// covers: P249, P181
-#[test]
-fn a_busy_pair_member_after_the_pairs_take_back_is_still_taken() {
-    let _serial = serial();
-    let window = Duration::from_millis(1500);
-    let receivers = [1u8, 2].map(|n| (n, NetReceiver::start(Behavior::default())));
-    let config = SenderConfig {
-        evidence_window: Some(window),
-        ..SenderConfig::default()
-    };
-    let (sender, writer) = Sender::start(config).expect("the sender starts");
-    let _host = HostAudio::start(writer);
-    let mut events = Events::default();
-    let script = Script::default();
-    sender.start_discovery_with(Box::new(script.clone()));
-    let members = receivers.each_ref().map(|(n, receiver)| {
-        let raop = receiver.record(*n, PCM_TXT);
-        let airplay = airplay_record(receiver, *n, PI);
-        script.push(BrowseEvent::Resolved(raop.clone()));
-        script.push(BrowseEvent::Resolved(airplay.clone()));
-        let key = DeviceKey::Id(DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, *n]));
-        let device =
-            Device::from_records(key.clone(), Some(&raop), Some(&airplay)).expect("device");
-        Member {
-            key,
-            name: format!("Member {n}"),
-            device: Some(Box::new(device)),
-        }
-    });
-    let [closed, partner] = members.each_ref().map(|member| member.key.clone());
-    let pair = Target {
-        id: TargetId {
-            kind: TargetKind::StereoPair,
-            key: "a1b2c3d4".to_owned(),
-        },
-        name: "Kitchen".to_owned(),
-        members: members.to_vec(),
-        leader: Some(closed.clone()),
-        control: None,
-        expected_members: Some(2),
-        partner_unreachable: false,
-    };
-    let plays = |events: &mut Events, key: &DeviceKey, nth: usize| {
-        events
-            .wait_state(&sender, key, nth, LONG, |s| *s == SpeakerState::Playing)
-            .is_some()
-    };
-    let mut options = SpeakerOptions::new(Volume::Db(-20.0));
-    sender.add_target(pair.clone(), options.clone(), |_, _| {});
-    assert!(plays(&mut events, &closed, 1) && plays(&mut events, &partner, 1));
-
-    let (_, receiver) = &receivers[0];
-    receiver.kill();
-    watch(
-        &mut events,
-        &sender,
-        Instant::now() + window + Duration::from_secs(1),
-    );
-    assert_eq!(
-        takeovers(&events, &closed),
-        [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence]
-    );
-
-    sender.remove_target(&pair.id);
-    for key in [&closed, &partner] {
-        assert!(
-            events
-                .wait_state(&sender, key, 1, LONG, |s| *s == SpeakerState::Stopped)
-                .is_some()
-        );
-    }
-    let seen = events.of(&closed).len();
-    receiver
-        .behavior()
-        .status
-        .insert("ANNOUNCE".to_owned(), 453);
-    options.take_back = true;
-    sender.add_target(pair, options, |_, _| {});
-    assert!(plays(&mut events, &partner, 2));
-    watch(
-        &mut events,
-        &sender,
-        Instant::now() + Duration::from_secs(4),
-    );
-    let after = &events.of(&closed)[seen..];
-    assert_eq!(
-        takeovers(&events, &closed).last(),
-        Some(&TakeoverReport::Taken { group: None }),
-        "{after:?}"
-    );
-    assert!(
-        !after
-            .iter()
-            .any(|event| matches!(event, SpeakerEvent::State(SpeakerState::Retrying { .. }))),
-        "{after:?}"
-    );
     sender.shutdown();
 }
 

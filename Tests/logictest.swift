@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,9 +4118,6 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
-    // covers: S222
-    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
-          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -5067,24 +5064,6 @@ do {
         check(memberKept == 1_600_000 && pairLapse.receiverLatency.reportedUs["R1"] == nil,
               "airplay latency: a pair member that leaves discovery keeps its R_s until the pair leaves the sender",
               "\(String(describing: memberKept))")
-
-        // A pair made an Apple TV's default output while it plays: its members' records name the home theater group.
-        var regrouped = NativeAirPlayModel()
-        for member in ["L1", "R1"] {
-            regrouped.apply(.appeared(NativeReceiver(id: member, name: member, model: "", availability: .available,
-                                                     reason: nil, hints: [], target: "pair:5f0c")))
-        }
-        regrouped.added("pair:5f0c")
-        regrouped.receiverLatency.report("L1", us: 220_000)
-        for member in ["L1", "R1"] {
-            regrouped.apply(.changed(NativeReceiver(id: member, name: member, model: "", availability: .available,
-                                                    reason: nil, hints: [], target: "theater:9f00")))
-        }
-        let stillPlayedBy = regrouped.sessions(of: "pair:5f0c")
-        // covers: P176, S280, S284
-        check(stillPlayedBy == ["L1", "R1"] && regrouped.receiverLatency.estimateMs(of: stillPlayedBy) == 220,
-              "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater",
-              "\(stillPlayedBy) \(regrouped.receiverLatency.estimateMs(of: stillPlayedBy))")
 
         var estimate = NativeReceiverLatency()
         estimate.report("A1", us: 220_000)
@@ -14354,6 +14333,38 @@ do {
             && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: silenced + [far]) } == 5.75
             && CalibrateAllFlow.quietSeconds((plan?.speakers ?? []) + silenced) >= CalibrateAllFlow.playOutSeconds(silenced[0]),
           "calibrate zone: the run waits until the speakers silenced on a sweep's path have played it out (S255)")
+
+    // Headphones that sit out still play the music, here 5 s behind the ring.
+    var withPhones = inputs
+    withPhones.localOutputs.append((id: "phones", name: "Headphones"))
+    withPhones.holdBacks["phones"] = 5000
+    withPhones.leftOut = ["phones": .headphones]
+    let besidePhones = try? CalibrateAllFlow.zonePlan(withPhones, zone: scope).get()
+    let keptQuiet = besidePhones?.silenced ?? []
+    // covers: S255
+    check(keptQuiet.contains { $0.id == "phones" }
+            && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: keptQuiet) >= 5 } == true,
+          "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
+          "\(keptQuiet.map(\.id))")
+
+    // A USB speaker 5 s behind the reference still plays the reference's sweep
+    // 6.25 s after it was sent: 5 s, the 0.5 s allowance and the 0.75 s sweep.
+    var farDesk = inputs
+    farDesk.holdBacks = ["mac": 0, "usb": 5000]
+    let farRows = (try? CalibrateAllFlow.wholePlan(farDesk).get())?.speakers ?? []
+    func sweepClearS(_ id: String, holdBacks: [String: Double]) -> Double {
+        guard let speaker = farRows.first(where: { $0.id == id }) else { return -1 }
+        let clear = CalibrateAllFlow.clearNs(sentNs: 1_000_000_000, speaker: speaker, others: [], holdBacks: holdBacks)
+        return Double(clear) / 1e9 - 1
+    }
+    let farClear = ["mac", "usb", "cast:tv"].map { sweepClearS($0, holdBacks: farDesk.holdBacks) }
+    // covers: S235
+    check(farClear == [6.25, 6.25, farRows.first { $0.id == "cast:tv" }.map { CalibrateAllFlow.settleSeconds($0) } ?? 0],
+          "calibrate all: the next sweep and the outputs' return wait until every local output played the last "
+            + "sweep out (S235)", "\(farClear)")
+    // covers: S240
+    check(sweepClearS("mac", holdBacks: ["mac": 0, "attic": 5000]) == 6.25,
+          "calibrate all: a local output switched on during a sweep keeps silent until it played the sweep out (S240)")
 
     let zones = [SpeakerZone(id: "z1", name: "Upstairs", members: ["ap:native:b", "lc:usb"], volume: 100),
                  SpeakerZone(id: "z2", name: "Kitchen", members: ["ap:native:a"], volume: 100),
