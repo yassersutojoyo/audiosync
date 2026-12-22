@@ -125,13 +125,12 @@ enum StreamingPolicy {
 }
 
 /// Whether the Mac's own output is silent while streaming: only while a
-/// speaker that is on can play (S162). Playing on its own, it goes silent once
-/// a speaker is heard; silent, it comes back once every speaker that is on has
-/// been off the device list for as long as a brief loss lasts (S328). Times
+/// speaker that is on can be heard (S162). Playing on its own, it goes silent
+/// once one is heard; silent, it comes back as soon as none can be. Times
 /// are the host's uptime in seconds.
 struct OwnOutput {
     private(set) var silent = true
-    /// When `silent` turns over, unless what asks for it ends first.
+    /// When it goes silent, unless the speaker it goes silent for stops first.
     private(set) var dueAt: Double?
 
     /// A new session, not a rebuild or a source switch of the running one.
@@ -140,19 +139,17 @@ struct OwnOutput {
         dueAt = nil
     }
 
-    /// `present`: a network speaker is on, or a local one whose device is
-    /// listed. `heardAfterS`: how long after it starts the first of the
-    /// playing speakers is heard; nil while none plays.
+    /// `present`: a speaker that is on can be heard. `heardAfterS`: how long
+    /// after it starts the first of the playing speakers is heard; nil while
+    /// none plays.
     mutating func update(present: Bool, heardAfterS: Double?, now: Double) {
-        let returns: Double? = present || heardAfterS != nil ? nil : LocalBriefLoss.holdSeconds
-        guard let wait = silent ? returns : heardAfterS else {
-            dueAt = nil
+        guard !silent else {
+            silent = present || heardAfterS != nil
             return
         }
-        let due = min(dueAt ?? .infinity, now + wait)
-        dueAt = due
-        guard now >= due else { return }
-        silent.toggle()
+        dueAt = heardAfterS.map { min(dueAt ?? .infinity, now + $0) }
+        guard let due = dueAt, now >= due else { return }
+        silent = true
         dueAt = nil
     }
 }

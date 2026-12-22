@@ -195,6 +195,10 @@ final class SystemMaster {
     }
     /// A session plays.
     private(set) var streaming = false
+    /// The session silences the default output's own sound; until it does, no fold is written (S502).
+    private var silencing = false
+    /// The fold that waits for that; until then every speaker keeps the gain it had.
+    private var waiting: Fold?
 
     private let access: SystemVolumeAccess
     private let host: Host
@@ -297,9 +301,11 @@ final class SystemMaster {
     /// with; nil for every AirPlay and Cast speaker.
     func position(for uid: String?) -> Double {
         let isDefault = uid != nil && uid == output?.uid
+        // Its own sound still plays there, and both together are up to 6 dB louder.
+        if isDefault, streaming, !silencing { return 0 }
         // Passed on as it is, so a master of 100 stays exactly 1.
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
-        if let fold {
+        if let fold = fold ?? waiting {
             guard isDefault else { return held || silence != nil ? 0 : fold.before }
             // A stop may have moved its row on already.
             let row = host.row(fold.output.uid) ?? 0
@@ -331,7 +337,7 @@ final class SystemMaster {
     /// sets, and where the master is AudioSync's own.
     func firstRow(of uid: String?) -> Double? {
         guard isSystemVolume, uid == nil || uid != output?.uid else { return nil }
-        let gain = fold.map { asc_master_position_db($0.before) }
+        let gain = (fold ?? waiting).map { asc_master_position_db($0.before) }
             ?? asc_master_saved(master(), Self.saved(memory.last)).gain_db
         return asc_master_first_row(uid == nil, gain)
     }
@@ -431,7 +437,7 @@ final class SystemMaster {
     /// The user moved the master or unmuted.
     private func endHold() {
         held = false
-        guard !streaming, let reading, !reading.isSilent, memory.last?.silent == true,
+        guard !streaming || waiting != nil, let reading, !reading.isSilent, memory.last?.silent == true,
               memory.last?.gainDb != nil else { return }
         memory.last?.silent = false
         host.save(memory)
@@ -466,12 +472,22 @@ final class SystemMaster {
         controls = DeviceVolumeControls()
     }
 
-    /// A session's speakers are about to play through the default output `now`.
-    func start(_ now: Output?) {
+    /// A session starts with the default output `now`, whose own sound it has
+    /// `silenced` or, with no speaker on, leaves playing.
+    func start(_ now: Output?, silenced: Bool = true) {
         follow(now)
         streaming = true
+        silencing = silenced
         beforeSwap = nil
         arrive()
+        host.changed()
+    }
+
+    /// The session silences the default output's own sound from now on, or lets it play again.
+    func silences(_ on: Bool) {
+        guard on != silencing else { return }
+        silencing = on
+        if on, waiting != nil { arrive() }
         host.changed()
     }
 
@@ -488,6 +504,7 @@ final class SystemMaster {
             reading = read() ?? reading
         }
         streaming = false
+        waiting = nil
         afterSwap = nil
     }
 
@@ -746,6 +763,7 @@ final class SystemMaster {
     /// The fold, K and what the others keep, for the default output now.
     private func arrive() {
         guard fold == nil else { return }   // it waits on, across a stop and a start
+        waiting = nil
         guard let output, let found = reading else { return arriveInApp() }
         // The fold of an output left and back again may still be on its way.
         let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
@@ -769,12 +787,19 @@ final class SystemMaster {
         folds += 1
         let arriving = Fold(id: folds, output: output, arrival: arrival, asked: asked, wanted: wanted,
                             found: left?.found ?? found, last: last, before: before)
-        guard asked.writes else { return settle(arriving, nil) }
+        // One with nothing to write, as at volume 0, waits too: the others' gain counts from the volume it has then.
+        let waits = !silencing && left == nil && before > 0 && !arrival.folded
+            && (update || arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_CHANGED))
+        guard asked.writes || waits else { return settle(arriving, nil) }
+        held = last?.silent ?? false
+        guard silencing || left != nil else {
+            waiting = arriving
+            return
+        }
         if asked.to_zero {   // the old master was at 0, so nobody heard the level found
             memory.heard[output.key] = nil
             memory.lastHeard = nil
         }
-        held = last?.silent ?? false
         fold = arriving
         let wrote = left != nil || write(wanted, output.device)
         guard fold != nil else { return }   // a listener showed it already
@@ -934,7 +959,7 @@ final class SystemMaster {
     // MARK: What is kept
 
     private func remember() {
-        guard fold == nil else { return }
+        guard fold == nil, waiting == nil else { return }
         keep(asc_master_saved(master(), Self.saved(memory.last)), output)
     }
 

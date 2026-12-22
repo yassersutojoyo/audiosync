@@ -789,7 +789,7 @@ pub(crate) mod tests {
     pub(crate) struct Store {
         calls: Calls,
         pub(crate) record: Option<Record>,
-        fails: bool,
+        pub(crate) fails: bool,
         /// Another program holds the file, so it can't be read.
         pub(crate) held: bool,
     }

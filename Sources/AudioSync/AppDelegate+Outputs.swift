@@ -85,18 +85,29 @@ extension AppDelegate {
         }
     }
 
+    /// Whether a speaker that is on can be heard, or is about to be: not one its device refuses or another app holds,
+    /// one off the list, or a network speaker that waits or reconnects (S162).
+    var speakerCanBeHeard: Bool {
+        let now = ProcessInfo.processInfo.systemUptime
+        let local = enabledLocal.subtracting(stallRetry.held(nowS: now)).subtracting(refusalRetry.held(nowS: now))
+        let airPlay = playableAirPlay.compactMap(NativeAirPlayID.receiver)
+        return !local.isDisjoint(with: localListed) || castModel.canBeHeard
+            || airPlay.contains { nativeAirPlay?.model.canBeHeard($0) == true }
+    }
+
     /// The Mac's own output follows the speakers that are on (`OwnOutput`),
     /// and is looked at again when it is due to change.
     func followOwnOutput() {
         guard engine.isRunning else { return }
-        let present = !playableAirPlay.union(castSwitchedOn).isEmpty || !enabledLocal.isDisjoint(with: localListed)
-        let playing = calibratePlayingIDs()
+        // A local speaker is attached before its device starts, which that device may refuse.
+        let playing = calibratePlayingIDs().subtracting(engine.activeOutputUIDs).union(engine.startedOutputUIDs)
         var heardAfterS: Double? = playing.isEmpty ? nil : 0
         // An AirPlay speaker is heard only L after it starts playing.
         if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
         let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
-        ownOutput.update(present: present, heardAfterS: heardAfterS, now: now)
+        ownOutput.update(present: speakerCanBeHeard, heardAfterS: heardAfterS, now: now)
         engine.silencesSource = ownOutput.silent
+        if !ownOutput.silent { systemMaster.silences(false) }
         guard let due = ownOutput.dueAt, due != dueBefore else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }
     }

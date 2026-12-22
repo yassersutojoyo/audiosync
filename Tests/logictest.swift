@@ -4255,6 +4255,28 @@ do {
     let lapse = killed.apply(.state(id: "R1", .unannounced, retryMs: nil))
     check(lapse == .reconnecting("native:R1", nil) && !killed.isReconnecting("R1") && killed.isUnannounced("R1"),
           "native airplay: a reconnecting speaker whose records lapse is off the network, its notice gone", "\(String(describing: lapse))")
+    // covers: S162
+    do {
+        var model = NativeAirPlayModel()
+        model.apply(.appeared(receiver("H1", "Attic", .available)))
+        let joins = model.canBeHeard("H1") && !model.canBeHeard("H2")
+        model.added("H1")
+        let connects = model.canBeHeard("H1")
+        var errors: [Bool] = []
+        for _ in 0..<3 {
+            _ = model.apply(.error(id: "H1", .notResponding, retryMs: 1000, detail: ""))
+            errors.append(model.canBeHeard("H1"))
+        }
+        _ = model.apply(.state(id: "H1", .playing, retryMs: nil))
+        let plays = model.canBeHeard("H1")
+        _ = model.apply(.state(id: "H1", .unannounced, retryMs: nil))
+        let lapsed = model.canBeHeard("H1")
+        _ = model.apply(.state(id: "H1", .connecting, retryMs: nil))
+        _ = model.apply(.error(id: "H1", .tooManyAirPlay2, retryMs: nil, detail: ""))
+        check(joins && connects && errors == [true, true, false] && plays && !lapsed && !model.canBeHeard("H1"),
+              "native airplay: a speaker that is on can't be heard while it is unlisted, reconnects, waits for a place or is off the network",
+              "\(joins) \(connects) \(errors) \(plays) \(lapsed)")
+    }
     var dropped = NativeAirPlayModel()
     dropped.apply(.appeared(receiver("R2", "Hall", .available)))
     dropped.added("R2")
@@ -14732,6 +14754,12 @@ do {
     check(m.apply(.recovering(attempt: 3)) == .changed && m.status(of: kitchen) == .reconnecting
             && m.apply(.recovered(attempt: 3)) == .playing(kitchen),
           "cast: a lost channel reconnects and plays again")
+    var lostChannel = m
+    let heardPlaying = lostChannel.canBeHeard
+    _ = lostChannel.apply(.recovering(attempt: 3))
+    // covers: S162
+    check(heardPlaying && !lostChannel.canBeHeard && !CastModel().canBeHeard,
+          "cast: the device that is on can't be heard while it reconnects")
     // covers: S281
     check(m.anchorMs == 250 && CastModel.networkWaitMs(airPlay: 2000, cast: m.anchorMs) == 2000
             && CastModel.networkWaitMs(airPlay: nil, cast: 250) == 250
@@ -18422,19 +18450,11 @@ do {
     let ownFromStart = ownNetwork.silent
     for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
     check(ownFromStart && ownNetwork.silent,
-          "own output: silent from the start with a speaker on, and while an AirPlay speaker that is on reconnects")
-
-    // covers: S328
-    let ownBlink = ownOutputRun(hasSpeaker: true, endS: 20, joinsS: 0, goneS: 3..<(3 + LocalBriefLoss.holdSeconds - 1))
-    check(ownBlink.own.allSatisfy { !$0 },
-          "own output: the only speaker off the device list for less than 10 s, as on a wake, never brings it back")
-    // covers: S328
+          "own output: silent from the start with a speaker on, and while that speaker still connects")
+    // covers: S162
     let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
-    let ownBackAt = ownGone.own.firstIndex(of: true).map { Double($0) / 128 }
-    check(ownBackAt == 3 + LocalBriefLoss.holdSeconds,
-          "own output: the only speaker unplugged for longer brings it back after those 10 s", "\(String(describing: ownBackAt))")
-    check(zip(ownGone.own, ownGone.speaker).dropFirst(Int((3 + LocalBriefLoss.holdSeconds) * 128)).allSatisfy { $0 != $1 },
-          "own output: the speaker plugged in again takes it over: never both, never neither")
+    check(ownGone.own.contains(true) && zip(ownGone.own, ownGone.speaker).allSatisfy { $0 != $1 },
+          "own output: the only speaker unplugged, busy or reconnecting brings it back at once, and takes it over once it plays again")
 
     // covers: S13
     let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
@@ -18452,13 +18472,19 @@ do {
             .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
     }
     let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
-    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
+    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: speakerCanBeHeard) }",
                          "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
         .compactMap { ownStart.range(of: $0)?.lowerBound }
     // covers: S162
     check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
           "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
-    // covers: S162, S328
+    let ownHeard = ownBody("AppDelegate+Outputs.swift", "var speakerCanBeHeard: Bool {")
+    // covers: S162
+    check(["stallRetry.held(", "refusalRetry.held(", "localListed", ".canBeHeard(", "castModel.canBeHeard"]
+            .allSatisfy { ownHeard.contains($0) }
+            && ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {").contains("present: speakerCanBeHeard"),
+          "own output: a speaker that is on but refused, busy, stalled again, unlisted or reconnecting counts for nothing")
+    // covers: S162
     check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
             && ownBody("AppDelegate+Outputs.swift", "func syncLocalOutputs(").contains("followOwnOutput()"),
           "own output: every change of what is on, listed or playing is looked at")
@@ -18466,6 +18492,27 @@ do {
     // covers: S13
     check(ownTapChange.contains("inPlace: false") && !ownTapChange.contains("updateTap("),
           "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it")
+    let ownFollow = ownBody("AppDelegate+Outputs.swift", "func followOwnOutput() {")
+    // covers: S162
+    check(ownFollow.contains("engine.startedOutputUIDs")
+            && ownBody("SyncEngine.swift", "func attachOutput(").contains("renderer.onStarted = ")
+            && ownBody("OutputRenderer.swift", "private func finishStart(").contains("onStarted?()"),
+          "own output: a local speaker counts as heard once its device has started, so one that refuses leaves it playing")
+    let ownTapSteps = ["guard self.tap == nil || self.retap(", "self.onSourceSilenced?()"]
+        .compactMap { ownTapChange.range(of: $0)?.lowerBound }
+    // covers: S502
+    check(ownBody("AppDelegate+Engine.swift", "private func startFinished(")
+            .contains("systemMaster.start(defaultOutput(), silenced: ownOutput.silent)")
+            && ownFollow.contains("if !ownOutput.silent { systemMaster.silences(false) }")
+            && ownBody("AppDelegate.swift", "private func handleEngineEvents() {").contains("systemMaster.silences(true)")
+            && ownTapSteps.count == 2 && ownTapSteps == ownTapSteps.sorted(),
+          "own output: the master's fold waits until a tap that mutes it is running")
+    let ownReopen = ownBody("ProcessTapCapture.swift", "func reopen(source:")
+    let ownReopenSteps = ["try start(source:", "if silencesSource { onSourceSilenced?() }"]
+        .compactMap { ownReopen.range(of: $0)?.lowerBound }
+    // covers: S162, S502
+    check(ownReopenSteps.count == 2 && ownReopenSteps == ownReopenSteps.sorted(),
+          "own output: a capture opened again says that its tap mutes, for a speaker heard while it was closed")
     // covers: S13
     check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
           "own output: a tap moved to other processes stays as silent as it was")
@@ -21764,6 +21811,8 @@ do {
         var notices: [MasterNotice] = []
         /// AudioSync's own master as the settings have it.
         var forOlder: Double?
+        /// How often the app was told to give every speaker its gain again.
+        var gainPushes = 0
         var unmuteTo: Double?
         /// What waits for time to pass.
         private var timers: [(due: Double, run: () -> Void)] = []
@@ -21794,7 +21843,10 @@ do {
                 self.kept = $0
                 self.forOlder = self.master.forOlderVersions
             }
-            host.changed = { [unowned self] in self.forOlder = self.master.forOlderVersions }
+            host.changed = { [unowned self] in
+                self.forOlder = self.master.forOlderVersions
+                self.gainPushes += 1
+            }
             host.notice = { [unowned self] in self.notices.append($0) }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
@@ -21995,6 +22047,81 @@ do {
         silent.master.start(speakers)
         let rows = silent.presets[0].members.map { ($0.volume ?? -1).rounded() }
         check(rows == [40, 20, 40], "old presets: after an update at volume 0 each gives up the whole of its own", "\(rows)")
+    }
+
+    // covers: S502 (no fold while the Mac's own sound still plays on the output)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
+        app.master.start(speakers, silenced: false)
+        mac.change(41) { $0.position = 0.8 }
+        check(mac.volumeWrites == 0 && app.rows["built-in"] == 60 && app.notices.isEmpty && near(app.master.shown, 80),
+              "system master: a start with every speaker off leaves the Mac's volume and the row alone",
+              "\(app.master.shown) \(app.rows)")
+        check(near(app.others, 27),
+              "system master: until then a speaker joins at the gain it had before the update", "\(app.others)")
+        app.master.stop()
+        let next = app.relaunched()
+        next.master.start(speakers, silenced: false)
+        check(mac.volumeWrites == 0 && next.rows["built-in"] == 60 && near(next.others, 27),
+              "system master: a stop or a kill in between leaves the fold for later", "\(next.others) \(next.rows)")
+        next.master.silences(true)
+        check(near(-64.5 * (1 - (mac.outputs[41]?.position ?? 0)), -12.9 + db(27) + db(60)) && mac.volumeWrites == 1
+                && next.rows["built-in"] == 100 && near(next.others, 27) && next.notices.count == 1,
+              "system master: the fold runs from the volume then, once the tap mutes the Mac's own sound",
+              "\(String(describing: mac.outputs[41]?.position)) \(next.others) \(next.rows)")
+        next.master.silences(false)
+        next.master.silences(true)
+        next.master.stop()
+        next.master.start(speakers, silenced: false)
+        next.master.silences(true)
+        check(mac.volumeWrites == 1 && near(next.others, 27), "system master: and it runs once only", "\(mac.volumeWrites)")
+    }
+    // covers: S502 (volume 0, where the fold would write nothing)
+    for row in [60.0, nil] {
+        let mac = macWith(0)
+        let app = FakeApp(mac, rows: row.map { ["built-in": $0] } ?? [:], inApp: 27)
+        app.master.start(speakers, silenced: false)
+        check(mac.volumeWrites == 0 && app.rows["built-in"] == row && app.notices.isEmpty,
+              "system master: a start with every speaker off at volume 0 leaves the row alone too", "\(app.rows)")
+        mac.change(41) { $0.position = 0.8 }
+        app.master.silences(true)
+        check(near(app.others, 27) && app.rows["built-in"] == 100,
+              "system master: with the volume up again, the first speaker joins at the gain it had before the update",
+              "\(app.others) \(app.rows)")
+    }
+    // covers: S162 (the default output's own row, with a volume of its own and without one)
+    for (output, level) in [(speakers, 100.0), (hdmi, 30)] {
+        let app = FakeApp(macWith(0.9), rows: ["built-in": 100, "hdmi": 60], inApp: 50)
+        app.master.start(output, silenced: false)
+        check(app.loudness(of: output.uid) == 0 && app.others == 50,
+              "system master: while the Mac plays on \(output.uid) itself, AudioSync's copy is silent there and only there",
+              "\(app.loudness(of: output.uid)) \(app.others)")
+        var pushes = app.gainPushes
+        app.master.silences(true)
+        check(near(app.loudness(of: output.uid), level) && app.gainPushes > pushes,
+              "system master: once the tap mutes the Mac's own sound, the copy on \(output.uid) comes in",
+              "\(app.loudness(of: output.uid))")
+        pushes = app.gainPushes
+        app.master.silences(false)
+        app.master.silences(false)
+        check(app.loudness(of: output.uid) == 0 && app.gainPushes == pushes + 1,
+              "system master: and it goes again, told once, when the Mac's own sound comes back", "\(app.gainPushes - pushes)")
+    }
+    // covers: S502, S506 (another default output while the Mac's own sound plays again)
+    do {
+        let mac = macWith(0.9)
+        let app = FakeApp(mac, rows: ["built-in": 100, "headphones": 60])
+        app.master.start(speakers)
+        mac.change(41) { $0.muted = true }
+        app.master.silences(false)
+        app.master.follow(headphones)
+        check(mac.volumeWrites == 0 && app.rows["headphones"] == 60 && app.others == 0,
+              "system master: a default output met while the Mac's own sound plays keeps its volume and its row", "\(app.rows)")
+        mac.change(52) { $0.position = 0.5 }
+        app.master.silences(true)
+        check(mac.volumeWrites == 1 && app.rows["headphones"] == 100 && near(app.others, 100),
+              "system master: its fold waits for the tap, and a move meanwhile ends the others' silence", "\(app.others) \(app.rows)")
     }
 
     // covers: S493, S500 (the user's moves from AudioSync)

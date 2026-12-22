@@ -917,11 +917,19 @@ struct NativeAirPlayModel {
     /// as unable to play and not playing, or one that is gone, doesn't hold
     /// local outputs back.
     var soundingIDs: [String] {
-        let ids = Set(receivers.keys.filter {
-            availability($0) == .available || (availability($0) == .needsPassword && passwords.contains($0))
-        })
-            .union(states.keys.filter { isPlaying($0) })
+        let ids = Set(receivers.keys.filter { canJoin($0) }).union(states.keys.filter { isPlaying($0) })
         return ids.sorted().map(NativeAirPlayID.app)
+    }
+
+    private func canJoin(_ id: String) -> Bool {
+        availability(id) == .available || (availability(id) == .needsPassword && passwords.contains(id))
+    }
+
+    /// Whether the speaker `id`, which is on, can be heard: in the sender, unless it waits, reconnects or is off the
+    /// network, else once it is listed as able to join (S162).
+    func canBeHeard(_ id: String) -> Bool {
+        guard states[id] != nil else { return canJoin(id) }
+        return !isWaiting(id) && !isReconnecting(id) && !isUnannounced(id)
     }
 
     // MARK: Pairing and passwords

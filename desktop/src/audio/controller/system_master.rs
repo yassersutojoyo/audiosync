@@ -670,7 +670,13 @@ impl<D: Driver> Controller<D> {
         // One that was off at row 60 at launch has no settings, but its level is remembered.
         let played = self.local_volumes.stored.remembered.contains_key(id);
         let heard = played || self.policy.has_settings(id);
-        if !heard || self.held_out().iter().any(|held| held == id) {
+        // At rest no speaker was on, so the stream held none out, but a
+        // default that couldn't move just now still plays the original.
+        let streams = self.system_master.streams();
+        if !heard
+            || self.default_switch.holds_out_default()
+            || (streams && self.held_out().iter().any(|held| held == id))
+        {
             return None;
         }
         let chosen = self.policy.enabled_ids();

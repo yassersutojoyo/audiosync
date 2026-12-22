@@ -1201,6 +1201,15 @@ impl CastSpeakers {
         })
     }
 
+    /// Whether the device that is on can be heard, as far as is known: not
+    /// one that reconnects (S162).
+    pub fn can_be_heard(&self) -> bool {
+        self.chosen()
+            && self
+                .attempt
+                .is_none_or(|attempt| attempt.status != CastStatus::Reconnecting)
+    }
+
     /// How long local outputs wait for the device that is on: its measured
     /// offset (C77); `None` while none is chosen.
     pub fn anchor(&self) -> Option<Duration> {

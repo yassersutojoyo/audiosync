@@ -1046,6 +1046,9 @@ struct Added {
     retries: Retries,
     /// It waits for an AirPlay 2 place or for PTP (S285).
     waiting: bool,
+    /// Since it last played, its reconnecting or waiting notice showed (S222,
+    /// S285) or it left the network (P215).
+    in_trouble: bool,
 }
 
 impl Added {
@@ -1062,6 +1065,7 @@ impl Added {
             read: VolumeRead::new(Instant::now()),
             retries: Retries::default(),
             waiting: false,
+            in_trouble: false,
         }
     }
 
@@ -2301,6 +2305,18 @@ impl AirPlaySpeakers {
         self.settings
             .iter()
             .any(|(id, settings)| settings.enabled && (self.can_join(id) || self.is_playing(id)))
+    }
+
+    /// Whether a speaker that is on can be heard, as far as is known: it can
+    /// join, and has shown no trouble since it last played (S162).
+    pub fn can_be_heard(&self) -> bool {
+        self.settings.iter().any(|(id, settings)| {
+            settings.enabled
+                && match self.added.get(id) {
+                    Some(added) => !added.in_trouble,
+                    None => self.can_join(id),
+                }
+        })
     }
 
     /// The speakers to show: the listed ones, and any in the sender whose
@@ -3799,6 +3815,7 @@ impl AirPlaySpeakers {
             read: VolumeRead::new(Instant::now()),
             retries: Retries::default(),
             waiting: false,
+            in_trouble: false,
         }
     }
 
@@ -4547,6 +4564,11 @@ impl AirPlaySpeakers {
         if state != SpeakerState::Failed && std::mem::take(&mut added.waiting) {
             events.push(BackendEvent::AirPlayWaitOver { id: id.to_owned() });
         }
+        match state {
+            SpeakerState::Playing => added.in_trouble = false,
+            SpeakerState::Unannounced => added.in_trouble = true,
+            _ => {}
+        }
         added.retries.on_state(match state {
             SpeakerState::Playing => SessionState::Playing,
             SpeakerState::Unannounced => SessionState::Unannounced,
@@ -4636,16 +4658,20 @@ impl AirPlaySpeakers {
                             added.state = SpeakerState::Retrying { at };
                         }
                         if notice {
+                            added.in_trouble = true;
                             events.push(BackendEvent::AirPlayTrouble {
                                 id: target.to_owned(),
                                 problem,
                             });
                         }
                     }
-                    ErrorReaction::Wait => events.push(BackendEvent::AirPlayTrouble {
-                        id: target.to_owned(),
-                        problem,
-                    }),
+                    ErrorReaction::Wait => {
+                        added.in_trouble = true;
+                        events.push(BackendEvent::AirPlayTrouble {
+                            id: target.to_owned(),
+                            problem,
+                        });
+                    }
                     ErrorReaction::TurnOff => self.turn_off(target, problem, events),
                 }
                 Some(true)
@@ -4898,6 +4924,7 @@ impl AirPlaySpeakers {
                             added.state = SpeakerState::Retrying { at };
                         }
                         if notice {
+                            added.in_trouble = true;
                             events.push(BackendEvent::AirPlayTrouble {
                                 id: id.to_owned(),
                                 problem,
@@ -4905,10 +4932,13 @@ impl AirPlaySpeakers {
                         }
                     }
                     // The sender starts it once it has a place or PTP is free.
-                    ErrorReaction::Wait => events.push(BackendEvent::AirPlayTrouble {
-                        id: id.to_owned(),
-                        problem,
-                    }),
+                    ErrorReaction::Wait => {
+                        added.in_trouble = true;
+                        events.push(BackendEvent::AirPlayTrouble {
+                            id: id.to_owned(),
+                            problem,
+                        });
+                    }
                     ErrorReaction::TurnOff if unasked => {
                         self.turn_off(id, AirPlayProblem::NotAccepted, events)
                     }
