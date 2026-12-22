@@ -98,13 +98,24 @@ check_linux() {
 }
 
 # Fails when <program> links a library this system lacks, in the words the
-# AppImage's own check at launch uses (desktop/linux/AppRun).
+# AppImage's own check at launch uses (desktop/linux/AppRun), or when the
+# AppImage can't open for want of FUSE or, on X11, of libxkbcommon-x11.
 check_libraries() {   # check_libraries <program>
-  local needs=""
+  local needs="" cache
   case $(ldd "$1" 2>&1) in
     *'libssl.so.3 => not found'*) needs="OpenSSL 3 (libssl.so.3)" ;;
     *'libpipewire-0.3.so.0 => not found'*) needs="PipeWire 1.0 or later (libpipewire-0.3.so.0)" ;;
   esac
+  command -v fusermount3 >/dev/null || command -v fusermount >/dev/null \
+    || needs=${needs:-"FUSE (fusermount3, from the fuse3 package)"}
+  if [ -n "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+    # Debian leaves /sbin out of a user's PATH. Without a cache nothing is known, so nothing is refused.
+    cache=$(PATH=$PATH:/sbin:/usr/sbin ldconfig -p 2>/dev/null) || cache=""
+    case $cache in
+      ''|*libxkbcommon-x11.so.0*) ;;
+      *) needs=${needs:-"libxkbcommon-x11 (libxkbcommon-x11.so.0)"} ;;
+    esac
+  fi
   [ -z "$needs" ] || fail "AudioSync needs $needs, which this system doesn't have. Nothing was installed."
 }
 

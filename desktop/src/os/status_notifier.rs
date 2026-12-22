@@ -20,7 +20,7 @@ use zbus::blocking::Connection;
 use zbus::blocking::fdo::{DBusProxy, PropertiesProxy};
 use zbus::names::{BusName, InterfaceName};
 
-use super::tray_watch::{LossWatch, Watcher};
+use super::tray_watch::{LossWatch, LossWindow, Watcher};
 use crate::debug_log::DebugLog;
 use crate::view::App;
 
@@ -45,6 +45,7 @@ thread_local! {
     static TARGET: RefCell<Option<Target>> = const { RefCell::new(None) };
     /// The icon added after launch.
     static LATE_TRAY: RefCell<Option<Tray>> = const { RefCell::new(None) };
+    static LOSS_WINDOW: RefCell<LossWindow> = RefCell::new(LossWindow::default());
 }
 
 /// What the watcher thread reports to the UI thread.
@@ -184,7 +185,10 @@ fn report(report: Report) {
                 if let Some(app) = app.upgrade() {
                     app.set_tray_available(false);
                     app.hide_flyout();
-                    app.show_main();
+                    let visible = app.main_visible();
+                    if LOSS_WINDOW.with_borrow_mut(|window| window.lost(visible)) {
+                        app.show_main();
+                    }
                 }
             }
             // ksni registers the icon with the new watcher by itself.
@@ -192,6 +196,9 @@ fn report(report: Report) {
                 log.log(|| "tray icon: shown".to_owned());
                 if let Some(app) = app.upgrade() {
                     app.set_tray_available(true);
+                    if LOSS_WINDOW.with_borrow_mut(LossWindow::returned) {
+                        app.close_main();
+                    }
                 }
             }
             Report::HostAppeared => {

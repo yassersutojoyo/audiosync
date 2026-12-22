@@ -122,7 +122,8 @@ fi
 # scripts/install-linux.sh, on any host: a fake uname says Linux, fake
 # pgrep lists $FAKE_PIDS only when asked for this user's audiosync processes,
 # fake getconf and ldd name $FAKE_GLIBC as the C library, the fake ldd reports
-# $FAKE_MISSING as not found, and HOME is a fresh folder per run.
+# $FAKE_MISSING as not found, the fake ldconfig lists $FAKE_LIBRARY alone,
+# fusermount3 is there, and HOME is a fresh folder per run.
 mkdir -p "$tmp/linuxbin"
 cat > "$tmp/linuxbin/uname" <<'EOF'
 #!/bin/bash
@@ -143,6 +144,12 @@ cat > "$tmp/linuxbin/ldd" <<'EOF'
 echo "ldd (GNU libc) ${FAKE_GLIBC:-2.39}"
 [ -z "${FAKE_MISSING:-}" ] || printf '\t%s => not found\n' "$FAKE_MISSING"
 EOF
+cat > "$tmp/linuxbin/ldconfig" <<'EOF'
+#!/bin/bash
+printf '\t%s (libc6,x86-64) => /usr/lib/%s\n' "$FAKE_LIBRARY" "$FAKE_LIBRARY"
+EOF
+export FAKE_LIBRARY=libxkbcommon-x11.so.0
+printf '#!/bin/bash\n' > "$tmp/linuxbin/fusermount3"
 if ! command -v sha256sum >/dev/null; then
   printf '#!/bin/bash\nshasum -a 256 "$@"\n' > "$tmp/linuxbin/sha256sum"
 fi
@@ -274,6 +281,17 @@ fi
 FAKE_GLIBC=2.35 expect_linux_fail "linux: refuses a glibc older than 2.39" '2\.39' 0.9.0
 FAKE_MISSING=libssl.so.3 expect_linux_fail "linux: refuses a system without OpenSSL 3" 'OpenSSL 3' 0.9.0
 FAKE_MISSING=libpipewire-0.3.so.0 expect_linux_fail "linux: refuses a system without libpipewire" 'PipeWire' 0.9.0
+# The host may have fusermount3 itself, so the script's own lookup is told it hasn't.
+cat > "$tmp/no-fuse.sh" <<'EOF'
+command() { case $* in *fusermount*) return 1 ;; esac; builtin command "$@"; }
+EOF
+BASH_ENV="$tmp/no-fuse.sh" expect_linux_fail "linux: refuses a system without FUSE" 'needs FUSE' 0.9.0
+# The app loads libxkbcommon-x11 at start, on X11 only, so ldd never names it.
+DISPLAY=:0 WAYLAND_DISPLAY='' FAKE_LIBRARY=libxkbcommon.so.0 \
+  expect_linux_fail "linux: refuses an X11 session without libxkbcommon-x11" 'libxkbcommon-x11' 0.9.0
+new_home
+DISPLAY=:0 WAYLAND_DISPLAY=wayland-0 FAKE_LIBRARY=libxkbcommon.so.0 \
+  install_ok "linux: a Wayland session installs without libxkbcommon-x11"
 
 # A stand-in key and KEY_SINCE (no real key): a release from KEY_SINCE on without
 # SHA256SUMS.txt.sig is refused, an older one installs on its checksum.
