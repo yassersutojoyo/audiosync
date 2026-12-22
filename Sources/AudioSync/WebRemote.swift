@@ -413,7 +413,7 @@ final class WebRemote {
         SCDynamicStoreCopyComputerName(nil, nil) as String? ?? ""
     }
 
-    /// The Mac's IPv4 address the window shows (`RemoteAddresses.homeIPv4`).
+    /// The Mac's IPv4 address on Wi-Fi or Ethernet; a VPN tunnel's address is no use to a phone.
     private static func primaryIPv4() -> String? {
         var list: UnsafeMutablePointer<ifaddrs>?
         guard getifaddrs(&list) == 0, let first = list else { return nil }
@@ -422,7 +422,7 @@ final class WebRemote {
         for entry in sequence(first: first, next: { $0.pointee.ifa_next }) {
             let flags = Int32(bitPattern: entry.pointee.ifa_flags)
             let interface = String(cString: entry.pointee.ifa_name)
-            guard let address = entry.pointee.ifa_addr,
+            guard interface.hasPrefix("en"), let address = entry.pointee.ifa_addr,
                   address.pointee.sa_family == UInt8(AF_INET),
                   flags & IFF_UP != 0, flags & IFF_RUNNING != 0 else { continue }
             var host = [CChar](repeating: 0, count: Int(NI_MAXHOST))
@@ -431,7 +431,7 @@ final class WebRemote {
             let bytes = host.prefix { $0 != 0 }.map { UInt8(bitPattern: $0) }
             found.append((interface, String(decoding: bytes, as: UTF8.self)))
         }
-        return RemoteAddresses.homeIPv4(found)
+        return (found.first { $0.interface == "en0" } ?? found.first)?.address
     }
 }
 

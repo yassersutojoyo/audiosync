@@ -962,15 +962,6 @@ impl Sender {
         self.command(Command::RemoveSpeaker(key.clone()));
     }
 
-    /// Starts a speaker again after [`TakeoverReport::NoEvidence`], with the
-    /// options it has; for a target's member, the other members play on
-    /// (P181, S482). Does nothing for a speaker in any other state.
-    ///
-    /// [`TakeoverReport::NoEvidence`]: crate::takeover::TakeoverReport::NoEvidence
-    pub fn retry_closed(&self, key: &DeviceKey) {
-        self.command(Command::RetryClosed(key.clone()));
-    }
-
     /// Pairs with an Apple TV that needs the legacy pairing (P46 to P54): on
     /// its own connection to the receiver's RAOP port, it is asked OPTIONS
     /// first (a receiver that can't take AirPlay 1 audio ends the pairing

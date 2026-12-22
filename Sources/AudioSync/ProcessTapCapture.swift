@@ -19,16 +19,6 @@ struct CaptureMakeup {
     }
 }
 
-/// Whether a capture of a source hands over sums the limiter covers (S492):
-/// a tap mixes its processes in float and can pass full scale, one app being
-/// a mix of one; an input device hands over its own channels.
-enum CaptureSummed {
-    static func of(_ source: AudioSource) -> Bool {
-        if case .input = source { return false }
-        return true
-    }
-}
-
 /// The capture stage: reads the session's source and hands its audio to the
 /// session's engine parts as interleaved stereo float32 at the capture rate
 /// (S11–S21). Clause numbers (S…) refer to docs/ENGINE_SPEC.md.
@@ -136,6 +126,9 @@ final class SourceCapture {
     /// process any more, with the processes it had: some apps quit without
     /// macOS's terminate notice (S227).
     var onAppQuit: ((String, [pid_t]) -> Void)?
+    /// Called on the main queue once `silencesSource`, switched on mid-session, is in effect, and after a reopen
+    /// with it on.
+    var onSourceSilenced: (() -> Void)?
 
     /// The session's capture rate (Rc, S16): `CaptureRate.fallback` until a
     /// tap or input format has been read.
@@ -181,13 +174,15 @@ final class SourceCapture {
     /// Whether the tap mutes what it captures on the Mac's own output (`OwnOutput`).
     var silencesSource = true {
         didSet {
-            guard silencesSource != oldValue, tap != nil else { return }
+            guard silencesSource != oldValue, source != nil else { return }
             DebugTrace.log("[AudioSync] capture: the Mac's own output " + (silencesSource ? "goes silent" : "plays again"))
             let mark = sessionMark
             // A tap that can't be built ends the capture, so not inside the caller's work.
             Self.nextTurn { [weak self] in
-                guard let self, self.isCurrent(mark), self.tap != nil else { return }
-                self.retap("the source", to: self.tapped, inPlace: false)
+                guard let self, self.isCurrent(mark) else { return }
+                guard self.tap == nil || self.retap("the source", to: self.tapped, inPlace: false),
+                      self.silencesSource else { return }
+                self.onSourceSilenced?()
             }
         }
     }
@@ -232,8 +227,6 @@ final class SourceCapture {
     private var callWatch: CallListenerWatch?
     /// Polls `callWatch` while it is set.
     private var callPoll: DispatchSourceTimer?
-    /// Wakes `pollCalls` when a process starts or stops reading an input (S514).
-    private var callInputListeners = Listeners()
 
     init() {}
 
@@ -255,7 +248,6 @@ final class SourceCapture {
         self.source = source
         self.inputPair = inputPair
         self.parts = parts
-        parts.equalizer.setSummed(CaptureSummed.of(source))
         _ = Self.runHeard   // the static's lazy init runs here, never on the IO thread
         sink = CaptureSink(parts: parts, provesPermission: CaptureCheck.provesPermission(source))
         sampleRate = CaptureRate.untilRead(reopening: reopening)
@@ -279,6 +271,8 @@ final class SourceCapture {
             sampleRate = rate
             throw error
         }
+        // Switched on while nothing was open, it had no tap to report.
+        if silencesSource { onSourceSilenced?() }
     }
 
     /// Whether the input device with `uid` is listed now (S329).
@@ -310,7 +304,6 @@ final class SourceCapture {
         callPoll?.cancel()
         callPoll = nil
         callWatch = nil
-        callInputListeners.removeAll()
         closeCapture()
         if let sink {
             DebugTrace.log("[AudioSync] capture stopped: \(sink.callbacks.load(ordering: .relaxed)) callbacks, "
@@ -576,27 +569,6 @@ final class SourceCapture {
         }
         timer.resume()
         callPoll = timer
-        sessionListeners.add(AudioObjectID(kAudioObjectSystemObject), kAudioHardwarePropertyProcessObjectList) {
-            [weak self] in
-            guard let self, self.isCurrent(mark) else { return }
-            self.watchCallInputs(mark)
-            self.pollCalls()
-        }
-        watchCallInputs(mark)
-    }
-
-    /// Listens to every audio process's running-input flag, so a microphone
-    /// that opens leaves its call out at once, not at the next poll (S514).
-    private func watchCallInputs(_ mark: UInt64) {
-        guard let own = AudioProcesses.processObject(for: getpid()) else { return }
-        callInputListeners.removeAll()
-        CallListenerWatch.wakeOnInputs(
-            listed: AudioProcesses.processObjects(), own: own,
-            listen: { callInputListeners.add($0, $1, $2) },
-            wake: { [weak self] in
-                guard let self, self.isCurrent(mark) else { return }
-                self.pollCalls()
-            })
     }
 
     /// Feeds the apps listening now to the core's rule and changes the tap
@@ -770,8 +742,10 @@ final class SourceCapture {
 
     /// Moves the app tap to `processes` (S11) while the old tap keeps the app
     /// muted until the new one exists (S13, `AppRetap`). Not `inPlace` to change
-    /// whether it mutes: macOS may take that change and ignore it.
-    private func retap(_ bundleID: String, to processes: [AudioObjectID], inPlace: Bool = true) {
+    /// whether it mutes: macOS may take that change and ignore it. False once
+    /// the session is on its way out instead.
+    @discardableResult
+    private func retap(_ bundleID: String, to processes: [AudioObjectID], inPlace: Bool = true) -> Bool {
         let outcome: AppRetap.Outcome
         do {
             outcome = try AppRetap.run(
@@ -783,15 +757,17 @@ final class SourceCapture {
                 discard: { retire($0) },
                 closeOld: { closeCapture() },
                 startReading: { try startReading($0) })
-        } catch { retapFailed(bundleID, error); return }
+        } catch { retapFailed(bundleID, error); return false }
         switch outcome {
         case .updated, .rebuilt:
             tapped = processes
             DebugTrace.log("[AudioSync] capture: \(bundleID) now has \(processes.count) audio processes; "
                     + (outcome == .updated ? "tap changed in place" : "tap built again"))
+            return true
         case .rateChanged:
             DebugTrace.log("[AudioSync] capture rate changed: \(bundleID)'s new tap runs at another rate than \(sampleRate) Hz")
             interrupt(.formatChanged)
+            return false
         }
     }
 

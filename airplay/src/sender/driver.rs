@@ -90,7 +90,6 @@ pub(crate) enum Command {
         counters: Arc<SpeakerCounters>,
     },
     RemoveSpeaker(DeviceKey),
-    RetryClosed(DeviceKey),
     SetDelay(DeviceKey, Duration),
     SetVolume(DeviceKey, Volume),
     KeepVolume(DeviceKey, Volume),
@@ -1660,7 +1659,7 @@ impl Driver {
             );
         }
         if closing {
-            self.stopped(key, now);
+            self.stopped(key);
         } else if alac_retry {
             self.directory.remember_pcm_refused(key);
             self.start_session(key, StartKind::Host, now);
@@ -1719,20 +1718,6 @@ impl Driver {
         }
         for key in ended {
             self.emit_speaker(&key, SpeakerEvent::Takeover(TakeoverReport::NoEvidence));
-        }
-    }
-
-    /// Starts a speaker again after its window ended with no evidence, its
-    /// target's other members left alone (P181, S482).
-    fn retry_closed(&mut self, key: &DeviceKey, now: Instant) {
-        let waits = self.speakers.get(key).is_some_and(|speaker| {
-            speaker.after_close
-                && speaker.evidence.is_none()
-                && !speaker.removing
-                && matches!(speaker.phase, Phase::Failed)
-        });
-        if waits && self.stopping.is_none() {
-            self.start_session(key, StartKind::Retry, now);
         }
     }
 
@@ -1807,21 +1792,18 @@ impl Driver {
         let (Some(key), Some(body)) = (self.info_probes.remove(&probe), body) else {
             return;
         };
-        let Some(speaker) = self.speakers.get(&key) else {
-            return;
-        };
-        let keys = speaker.device.group_keys().clone();
-        let after_loss = (speaker.after_loss.clone()).filter(|_| speaker.evidence.is_none());
+        let after_loss = (self.speakers.get(&key))
+            .filter(|speaker| speaker.evidence.is_none())
+            .and_then(|speaker| speaker.after_loss.clone());
         if let Some(gid) = after_loss {
-            let own = &self.own_groups;
-            let found = crate::takeover::info_evidence(&body, &keys, gid.as_deref(), own);
+            let found = crate::takeover::info_evidence(&body, gid.as_deref(), &self.own_groups);
             if let Some(group) = found {
                 self.taken_after_loss(&key, group, now);
             }
             return;
         }
         self.evidence_found(&key, |gid, own| {
-            crate::takeover::info_evidence(&body, &keys, gid, own)
+            crate::takeover::info_evidence(&body, gid, own)
         });
     }
 
@@ -1857,7 +1839,7 @@ impl Driver {
             return;
         };
         if speaker.removing || self.stopping.is_some() {
-            self.stopped(key, now);
+            self.stopped(key);
             if was_ap2 {
                 self.wake_ap2_waiter(now);
             }
@@ -1905,9 +1887,8 @@ impl Driver {
         }
     }
 
-    /// Reports a speaker stopped, and forgets it if the host removed it: a
-    /// target that has it as a member and waited for it takes it now (P181).
-    fn stopped(&mut self, key: &DeviceKey, now: Instant) {
+    /// Reports a speaker stopped, and forgets it if the host removed it.
+    fn stopped(&mut self, key: &DeviceKey) {
         if self
             .speakers
             .get(key)
@@ -1920,7 +1901,6 @@ impl Driver {
             self.closed_removed.insert(key.clone());
         }
         self.emit_speaker(key, SpeakerEvent::State(SpeakerState::Stopped));
-        self.rejoin_member(key, now);
     }
 
     fn traced(&self, key: &DeviceKey) -> bool {
@@ -2247,7 +2227,6 @@ impl Driver {
                     self.remove_speaker(&key, now);
                 }
             }
-            Command::RetryClosed(key) => self.retry_closed(&key, now),
             Command::SetDelay(key, delay) => {
                 let Some(speaker) = self.speakers.get_mut(&key) else {
                     return;
@@ -2419,7 +2398,7 @@ impl Driver {
             | Phase::Idle => {
                 // A start still waiting for its turn opens no connection (P224).
                 self.connects.remove(&Turn::Session(key.clone()));
-                self.stopped(key, now);
+                self.stopped(key);
                 if held {
                     self.wake_ap2_waiter(now);
                 }
@@ -3112,7 +3091,7 @@ impl Driver {
                 Phase::Ap2(active) => active.session.teardown(now),
                 _ => {
                     speaker.phase = Phase::Idle;
-                    self.stopped(&key, now);
+                    self.stopped(&key);
                 }
             }
         }

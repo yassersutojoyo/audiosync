@@ -111,44 +111,6 @@ struct SpeakerPreset: Codable, Equatable {
         }
         return out
     }
-
-    /// Speaker `key` left zone `from` for zone `to`, nil for none: at the zone
-    /// volumes stored here its own volume changes as the live one does, so a
-    /// recall plays it as loud as before or quieter (S521).
-    func changingZone(_ key: String, from: String?, to: String?) -> SpeakerPreset {
-        let left = zones.first { $0.id == from }?.volume
-        let joined = zones.first { $0.id == to }?.volume
-        guard left != nil || joined != nil else { return self }
-        var out = self
-        for index in out.members.indices where out.members[index].key == key {
-            out.members[index].volume = out.members[index].volume.map { own in
-                let heard = asc_airplay_device_level(own, left ?? SpeakerZone.noZoneVolume)
-                return SpeakerZone.own(key, heard: heard, joining: joined ?? SpeakerZone.noZoneVolume)
-            }
-        }
-        return out
-    }
-
-    /// The stored zones that aren't in `now`, the deleted ones, leave the
-    /// preset (S521). It doesn't say who was in them, so their lowest volume
-    /// goes into every member no other stored zone holds. An own volume above
-    /// 100 there tells that the speaker left one of the zones before S521,
-    /// maybe one that stays, so the lowest of them all counts.
-    func readingLeftZones(_ now: [SpeakerZone]) -> SpeakerPreset {
-        let ids = Set(now.map(\.id))
-        let stored = Set(zones.map(\.id))
-        let gone = zones.filter { !ids.contains($0.id) }.map(\.volume).min()
-        let lowest = zones.map(\.volume).min()
-        var out = self
-        for (index, member) in members.enumerated() {
-            guard let own = member.volume, let zone = (own > 100 ? lowest : nil) ?? gone,
-                  !now.contains(where: { stored.contains($0.id) && $0.members.contains(member.key) }) else { continue }
-            let heard = asc_airplay_device_level(own, zone)
-            out.members[index].volume = SpeakerZone.own(member.key, heard: heard, joining: SpeakerZone.noZoneVolume)
-        }
-        out.zones.removeAll { !ids.contains($0.id) }
-        return out
-    }
 }
 
 // Read value by value, so one that can't be read is dropped or falls back on its own (S251).

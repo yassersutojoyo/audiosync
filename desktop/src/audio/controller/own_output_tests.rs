@@ -1,0 +1,374 @@
+//! The computer's own output until the first speaker is heard (S162), over
+//! the mock driver, the default output's fakes and fake network speakers.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use audiosync_airplay::discovery::Device;
+use audiosync_airplay::error::ErrorKind;
+use audiosync_airplay::sender::SpeakerState;
+use audiosync_cast::host::{AttemptId, HostEvent};
+use audiosync_cast::session::SessionEvent;
+use audiosync_core::policy::system_volume::{first_network_row, position_db};
+
+use super::*;
+use crate::audio::airplay::tests::{FakeAirPlay, OPEN_TXT, device, id_of};
+use crate::audio::app_output::render_interface;
+use crate::audio::app_output::tests as app_fakes;
+use crate::audio::backend::OutputKind;
+use crate::audio::cast::tests::{FakeCast, KITCHEN, id as cast_id};
+use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
+use crate::audio::mock::MockBackend;
+use crate::audio::test_cells::SyncRefCell;
+
+const DESK: &str = "desk";
+const PLAYER_PID: u32 = 2000;
+/// The computer's volume before a speaker is on, and the old master.
+const FOUND: f32 = 0.7;
+const OLD_MASTER: f64 = 80.0;
+/// The fake sender's L.
+const L: Duration = Duration::from_millis(1750);
+
+struct World {
+    backend: MockBackend,
+    calls: Calls,
+    default: Shared<Fake>,
+    sender: FakeAirPlay,
+    den: Device,
+    cast: FakeCast,
+}
+
+impl World {
+    /// The whole system streams with every speaker off, right after the
+    /// update, so the fold of the computer's speakers is still to come.
+    fn new() -> World {
+        let mut backend = MockBackend::empty();
+        backend.set_stored_master(None);
+        backend.set_master_volume(OLD_MASTER);
+        backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+        backend.connect_output(DESK, "Desk");
+        backend.connect_output_as(CABLE, "Cable", OutputKind::Virtual);
+        backend.read_decibels(false);
+        backend.set_default_output(SPEAKERS);
+        backend.set_output_level(SPEAKERS, FOUND);
+        for id in [SPEAKERS, DESK] {
+            for on in [true, false] {
+                backend.set_output_enabled(id, on).unwrap();
+            }
+        }
+        backend.list_outputs().unwrap();
+        let calls = Calls::default();
+        let default = Shared(Arc::new(SyncRefCell::new(Fake::new(&calls))));
+        let store = Shared(Arc::new(SyncRefCell::new(Store::new(&calls))));
+        backend.set_default_switch(Box::new(default.clone()), Box::new(store));
+        let sender = FakeAirPlay::new();
+        backend.set_airplay(sender.link(), None);
+        let den = device(1, "Den", OPEN_TXT);
+        sender.appear(&den);
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        World {
+            backend,
+            calls,
+            default,
+            sender,
+            den,
+            cast,
+        }
+    }
+
+    fn den_is(&mut self, state: SpeakerState) {
+        self.sender.state(&self.den, state);
+        self.backend.poll();
+    }
+
+    fn turn_den_on(&mut self) {
+        let den = id_of(&self.den);
+        self.backend.set_airplay_enabled(&den, true).unwrap();
+    }
+
+    fn kitchen_plays(&mut self) {
+        self.cast.report(HostEvent::Session {
+            attempt: AttemptId(1),
+            device: cast_id(KITCHEN),
+            event: SessionEvent::Playing,
+        });
+        self.backend.poll();
+    }
+
+    fn passes(&mut self, span: Duration) {
+        self.backend.hold_ui_loop(span);
+        self.backend.poll();
+    }
+
+    fn console(&self) -> Option<String> {
+        self.default.0.borrow().console.clone()
+    }
+
+    fn level(&mut self) -> f32 {
+        let volume = self.backend.driver_mut().endpoint_volume(SPEAKERS);
+        volume.unwrap().level
+    }
+
+    fn gains(&self) -> Vec<f32> {
+        let gain = |id: &String| self.backend.playing_params(id).unwrap().gain;
+        self.backend.playing_ids().iter().map(gain).collect()
+    }
+
+    /// The computer plays by itself at `level`, and no copy sounds.
+    #[track_caller]
+    fn plays_alone_at(&mut self, level: f32) {
+        assert_eq!(self.console().as_deref(), Some(SPEAKERS));
+        let now = self.level();
+        assert!((now - level).abs() < 1e-3, "{now}");
+        assert!(self.gains().iter().all(|gain| *gain == 0.0));
+    }
+
+    /// The default has moved, its volume is folded and every copy sounds.
+    #[track_caller]
+    fn has_given_way(&mut self) {
+        assert_eq!(self.console().as_deref(), Some(CABLE));
+        let now = self.level();
+        assert!(now < 0.5, "{now}");
+        assert!(self.gains().iter().all(|gain| *gain > 0.0));
+        near(self.backend.policy.master(), OLD_MASTER);
+    }
+}
+
+#[track_caller]
+fn near(a: f64, b: f64) {
+    assert!((a - b).abs() < 0.02, "{a} and {b}");
+}
+
+// covers: S162, S469, S502
+#[test]
+fn the_computer_plays_on_until_the_first_airplay_speaker_is_heard() {
+    let mut world = World::new();
+    world.turn_den_on();
+    world.plays_alone_at(FOUND);
+    // Its row and its gain are the ones it has after the fold too.
+    let row = world.backend.airplay_speakers()[0].volume;
+    near(row, first_network_row(position_db(OLD_MASTER)));
+    near(world.backend.policy.master(), OLD_MASTER);
+    for state in [SpeakerState::Connecting, SpeakerState::Playing] {
+        world.den_is(state);
+        world.plays_alone_at(FOUND);
+    }
+    let last = Duration::from_millis(1);
+    world.passes(L - last);
+    world.plays_alone_at(FOUND);
+    world.passes(last);
+    world.has_given_way();
+}
+
+// covers: S162, S469, S502
+#[test]
+fn the_computer_plays_on_until_the_first_cast_speaker_plays() {
+    let mut world = World::new();
+    world.backend.set_cast_enabled(KITCHEN, true).unwrap();
+    world.plays_alone_at(FOUND);
+    world.backend.poll();
+    world.plays_alone_at(FOUND);
+    world.kitchen_plays();
+    world.has_given_way();
+}
+
+// covers: S162, S469, S502
+#[test]
+fn the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it() {
+    for id in [DESK, SPEAKERS] {
+        let mut world = World::new();
+        world.backend.set_output_enabled(id, true).unwrap();
+        world.backend.poll();
+        assert_eq!(world.backend.playing_ids(), [id]);
+        let started = world.backend.driver().start_gains().last().cloned();
+        assert_eq!(started, Some((id.to_owned(), 0.0)));
+        world.has_given_way();
+    }
+}
+
+// covers: S162, S331
+#[test]
+fn a_first_speaker_that_refuses_leaves_the_computer_playing() {
+    let mut world = World::new();
+    world.calls.borrow_mut().clear();
+    world
+        .backend
+        .fail_output(DESK, Some(BackendError::DeviceBusy));
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    for _ in 0..2 * BUSY_RETRY_POLLS {
+        world.plays_alone_at(FOUND);
+        world.backend.poll();
+    }
+    world.turn_den_on();
+    world.den_is(SpeakerState::Connecting);
+    world.sender.fail(&world.den, ErrorKind::PasswordRequired);
+    for _ in 0..2 {
+        world.backend.poll();
+        world.plays_alone_at(FOUND);
+    }
+    assert!(world.calls.borrow().is_empty());
+
+    world.backend.fail_output(DESK, None);
+    for _ in 0..=BUSY_RETRY_POLLS {
+        world.backend.poll();
+    }
+    world.has_given_way();
+}
+
+// covers: S469, S470, S502
+#[test]
+fn a_default_the_system_wont_move_leaves_nothing_folded() {
+    for role in [Role::Console, Role::Multimedia] {
+        for on_at_start in [false, true] {
+            let mut world = World::new();
+            world.default.0.borrow_mut().refuse = Some(role);
+            if on_at_start {
+                world.backend.stop();
+            }
+            world.backend.set_output_enabled(DESK, true).unwrap();
+            if on_at_start {
+                world.backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            world.backend.poll();
+            assert_eq!(world.console().as_deref(), Some(SPEAKERS));
+            near(world.level().into(), FOUND.into());
+            assert_eq!(world.backend.playing_ids(), [DESK]);
+            assert!(world.gains()[0] > 0.0);
+        }
+    }
+}
+
+// covers: S162, S469
+#[test]
+fn a_speaker_that_drops_out_and_returns_takes_over_only_once_it_is_heard() {
+    let mut world = World::new();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.has_given_way();
+    let folded = world.level();
+    for state in [
+        SpeakerState::Unannounced,
+        SpeakerState::Connecting,
+        SpeakerState::Playing,
+    ] {
+        world.den_is(state);
+        world.plays_alone_at(folded);
+    }
+    world.passes(L);
+    world.has_given_way();
+
+    let mut world = World::new();
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    world.has_given_way();
+    let folded = world.level();
+    world.backend.disconnect_output(DESK);
+    world.backend.poll();
+    world.plays_alone_at(folded);
+    world.backend.connect_output(DESK, "Desk");
+    world.backend.poll();
+    world.has_given_way();
+    let started = world.backend.driver().start_gains().last().cloned();
+    assert_eq!(started, Some((DESK.to_owned(), 0.0)));
+}
+
+// covers: S162
+#[test]
+fn the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_first() {
+    let mut world = World::new();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Connecting);
+    world.backend.set_cast_enabled(KITCHEN, true).unwrap();
+    world.backend.poll();
+    world.plays_alone_at(FOUND);
+    world.kitchen_plays();
+    world.has_given_way();
+    let folded = world.level();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.has_given_way();
+    near(world.level().into(), folded.into());
+}
+
+// covers: S162, S502
+#[test]
+fn a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was() {
+    let mut world = World::new();
+    world.calls.borrow_mut().clear();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.backend.stop();
+    world.passes(L);
+    world.plays_alone_at(FOUND);
+    assert!(world.calls.borrow().is_empty());
+    assert!(
+        world.backend.stored_master().is_none(),
+        "the fold is still to come"
+    );
+
+    // On before the start, it takes the computer's output over at once.
+    world.backend.start(&SourceId::WholeSystem).unwrap();
+    world.has_given_way();
+}
+
+// covers: S502, S506
+#[test]
+fn a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from() {
+    let mut world = World::new();
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    for (muted, others) in [(false, OLD_MASTER), (true, 0.0), (false, OLD_MASTER)] {
+        world.backend.set_output_level(SPEAKERS, 0.5);
+        world.backend.mute_output(SPEAKERS, muted);
+        world.backend.follow_volumes();
+        world.plays_alone_at(0.5);
+        near(world.backend.policy.master(), others);
+    }
+    world.passes(L);
+    world.has_given_way();
+    let before = position_db(50.0) + position_db(OLD_MASTER) + position_db(60.0);
+    let now = position_db(f64::from(world.level()) * 100.0);
+    assert!(
+        now <= before + 0.01 && now > before - 0.76,
+        "{now} {before}"
+    );
+}
+
+// covers: S162, S471, S502
+#[test]
+fn a_captured_apps_own_output_moves_once_the_first_speaker_is_heard() {
+    let mut world = World::new();
+    world.backend.stop();
+    world.backend.add_app(PLAYER_PID, "player.exe");
+    let calls = app_fakes::Calls::default();
+    let player = [app_fakes::process(PLAYER_PID, "player.exe")];
+    let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
+        &calls, &player,
+    ))));
+    let store = app_fakes::Store {
+        calls,
+        record: None,
+        failing: false,
+    };
+    world
+        .backend
+        .set_app_output(Box::new(apps.clone()), Box::new(store));
+    let app = SourceId::App {
+        root_pid: PLAYER_PID,
+    };
+    world.backend.start(&app).unwrap();
+    world.backend.play_on(PLAYER_PID, SPEAKERS);
+    let own_output = || apps.0.borrow().output("player.exe", Role::Console);
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    assert_eq!(own_output(), "");
+    world.plays_alone_at(FOUND);
+    world.passes(L);
+    assert_eq!(own_output(), render_interface(CABLE));
+    assert!(world.level() < 0.5);
+}

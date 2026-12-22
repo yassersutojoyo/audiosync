@@ -184,8 +184,7 @@ tray-icon = { version = "0.26.1", default-features = false, features = ["ksni"] 
 # Apache-2.0), the TLS the Cast sender already links (src/updater/fetch.rs).
 native-tls = { version = "0.2.14", default-features = false }
 # The session bus (MIT): whether a StatusNotifier host runs, and now playing
-# from the MPRIS players (src/audio/mpris); the system bus: the name Avahi
-# announces (src/network_profile.rs); version 5, the one ksni and
+# from the MPRIS players (src/audio/mpris); version 5, the one ksni and
 # Slint's Linux backends bring, so the build has one zbus.
 zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 # Blocks on the MPRIS listing's calls asked side by side (Apache-2.0 OR

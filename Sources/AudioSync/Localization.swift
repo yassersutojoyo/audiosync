@@ -96,7 +96,6 @@ struct UIStrings {
     /// An AirPlay or Google Cast speaker that is off.
     func cantPlayNoticeName(_ speaker: String) -> String { "\(speaker) can't play" }
     let airPlayStoppedNoticeName = "AirPlay stopped"
-    let castStoppedNoticeName = "Google Cast stopped"
     let ptpPortsNoticeName = "PTP ports in use"
     let pairingsNotSavedNoticeName = "pairings not saved"
     let pairingsIgnoredNoticeName = "pairings reset"
@@ -793,7 +792,7 @@ struct UIStrings {
         case .needsPin:
             return "\(name) needs pairing with a code, so it's off. Turn it on again\(place) to pair."
         case .needsPassword:
-            return "\(name) asks for a password, so it's off.\nTurn it on again\(place) to enter it."
+            return "\(name) asks for a password, so it's off. Turn it on again\(place) to enter it."
         case .stillNeedsCode:
             return "\(name) still asks for a code after pairing, so it's off.\nIn the Home app, set its access to “Anyone on the Same Network”."
         }
@@ -1141,8 +1140,7 @@ struct UIStrings {
         let first = "\(deviceName) couldn't start, so " + (one ? "it's off. " : "they're off. ")
         let again = one ? "turn the speaker on again." : "turn the speakers on again."
         guard let rate = refusedCaptureRate else {
-            return one ? "\(deviceName) couldn't start, so it's off.\nClose any app using it, then turn it on again."
-                : first + "Close any app using them, then " + again
+            return first + "Close any app using " + (one ? "it" : "them") + ", then " + again
         }
         let highest = kiloHertz(Double(EngineParts.highestCaptureRate))
         return first + "AudioSync captures the audio at \(kiloHertz(rate)), but plays it on local speakers "
