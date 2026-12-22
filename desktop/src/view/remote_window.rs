@@ -1183,6 +1183,44 @@ mod tests {
             .expect("a code in force")
     }
 
+    // covers: S373 (a computer renamed while the remote runs)
+    #[test]
+    fn a_new_computer_name_replaces_the_old_one_while_the_remote_runs() {
+        let app = over_loopback(MockBackend::new());
+        // The name read at launch; the computer has another one by now.
+        app.remote.borrow_mut().host = Some("den".to_owned());
+        let port = free_port();
+        app.ui.borrow_mut().remote.port = port;
+        app.remote_window().invoke_remote_toggled(true);
+        assert!(app.remote_listening());
+        app.poll();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).expect("connected");
+        write!(
+            stream,
+            "GET /api/state HTTP/1.1\r\nHost: den.local:{port}\r\nConnection: close\r\n\r\n"
+        )
+        .expect("sent");
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).expect("read");
+        assert!(answer.starts_with("HTTP/1.1 403 "), "{answer}");
+    }
+
+    // Enter in the port field submits past the disabled Use Port button.
+    // covers: S379
+    #[test]
+    fn submitting_the_port_in_use_keeps_the_remote_and_its_code() {
+        let app = over_loopback(MockBackend::new());
+        let port = free_port();
+        app.ui.borrow_mut().remote.port = port;
+        app.remote_window().invoke_remote_toggled(true);
+        assert!(app.remote_listening());
+        let code = current_code(&app);
+        app.remote_window()
+            .invoke_port_submitted(port.to_string().into());
+        assert!(app.remote_listening());
+        assert_eq!(current_code(&app), code, "the remote started again");
+    }
+
     // covers: S288
     #[test]
     fn the_debug_switch_starts_the_remote_for_this_run_and_saves_nothing() {
