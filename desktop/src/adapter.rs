@@ -3622,6 +3622,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
         if self.taken_over_cast.remove(from) {
             self.taken_over_cast.insert(to.to_owned());
         }
+        let said = NoticeSubject::Cast(from.to_owned());
+        if let Some(posted) = self.notices.get(&said).cloned() {
+            self.notices.clear(&[said]);
+            self.notices
+                .post(NoticeSubject::Cast(to.to_owned()), posted);
+        }
         let (from_key, to_key) = (cast_key(from), cast_key(to));
         if !self.key_kept(&from_key) {
             return;
@@ -21223,6 +21229,45 @@ mod tests {
             "{:?}",
             messages(&adapter)
         );
+    }
+
+    // covers: C131
+    #[test]
+    fn the_unauthenticated_warning_ends_when_its_speaker_is_switched_off_any_way() {
+        type SwitchOff = fn(&mut AudioAdapter<MockBackend>);
+        let ways: [(&str, SwitchOff); 3] = [
+            ("its switch", |adapter| {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
+            }),
+            ("its zone", |adapter| adapter.toggle_zone("zone:1")),
+            ("a preset", |adapter| {
+                adapter.recall_preset("preset:1");
+            }),
+        ];
+        for (way, switch_off) in ways {
+            let (mut adapter, _fake) = cast_adapter();
+            adapter.restore(Settings {
+                speaker_zones: vec![zone(vec![cc(CAST_KITCHEN)])],
+                speaker_presets: vec![saved_preset(&[(key(SPEAKERS), None)])],
+                ..Settings::default()
+            });
+            adapter.poll();
+            turn_on(&mut adapter, SPEAKERS);
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter.handle(BackendEvent::CastUnauthenticated {
+                id: CAST_KITCHEN.to_owned(),
+            });
+            let warned = cast_cant_play("Kitchen", UiCastProblem::Unauthenticated);
+            assert_eq!(messages(&adapter), [warned], "{way}: warned");
+            switch_off(&mut adapter);
+            let state = adapter.snapshot();
+            assert!(!state.speaker(&cc(CAST_KITCHEN)).unwrap().enabled, "{way}");
+            assert!(
+                messages(&adapter).is_empty(),
+                "{way}: {:?}",
+                messages(&adapter)
+            );
+        }
     }
 
     // covers: S246, S252, S266, C43

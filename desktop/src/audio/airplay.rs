@@ -1934,6 +1934,12 @@ impl AirPlaySpeakers {
     /// Brings every speaker's standby hint up to date at `now` and logs one
     /// that shows (P262 to P264). Returns whether a hint came or went.
     fn update_standby(&mut self, now: Instant) -> bool {
+        // A stopped sender's silence is its own, not a receiver's (S222).
+        if self.stopped {
+            let shown = self.standby.values().any(Standby::hint);
+            self.standby.clear();
+            return shown;
+        }
         let at = self.standby_seconds(now);
         let ids: BTreeSet<String> = self
             .settings
