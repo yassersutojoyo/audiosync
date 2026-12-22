@@ -30,10 +30,6 @@ pub enum ConnectError {
     /// A device with a pinned key declined or did not answer the challenge
     /// (C129); retried as any connect failure. Holds the C132 line.
     Unauthenticated(String),
-    /// Another device answers at the address by now, or the device has a new
-    /// key where nothing tells the two apart (C129); retried as any connect
-    /// failure. Holds the C132 line.
-    AnotherDevice(String),
     /// The device's TLS certificate is outside its dates by this host's
     /// clock (C124); retried as any connect failure. Holds the C132 line.
     Clock(String),
@@ -55,7 +51,6 @@ impl fmt::Display for ConnectError {
             ConnectError::NoStatus => f.write_str("the device did not report its status"),
             ConnectError::Ended(reason) => write!(f, "the connection ended: {reason}"),
             ConnectError::Unauthenticated(line)
-            | ConnectError::AnotherDevice(line)
             | ConnectError::Clock(line)
             | ConnectError::Refused(line) => f.write_str(line),
         }

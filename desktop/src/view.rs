@@ -26640,6 +26640,37 @@ pub(crate) mod tests {
         assert_eq!(app.flyout.get_current_preset(), "Party", "the last preset");
     }
 
+    /// Narrator opens Move to Zone in a speaker's menu: UI Automation offers
+    /// no Invoke on a row with an expanded state, so its Expand has to.
+    // covers: S519
+    #[test]
+    fn narrator_opens_move_to_zone_in_a_speakers_menu() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = main_window_over(MockBackend::new());
+        let strings = app.strings();
+        let named = |label: &str| ElementHandle::find_by_accessible_label(&app.main, label).next();
+        let options = strings.invoke_speaker_options(name_of(&app, "local:desk").into());
+        named(&options)
+            .expect("the row's options button")
+            .invoke_accessible_default_action();
+        draw_frames();
+        let row = named(&strings.get_move_to_zone()).expect("Move to Zone");
+        assert!(
+            named(&strings.get_new_zone_item()).is_none(),
+            "it is folded"
+        );
+        if row.accessible_expandable() == Some(true) {
+            row.invoke_accessible_expand_action();
+        } else {
+            row.invoke_accessible_default_action();
+        }
+        draw_frames();
+        assert!(
+            named(&strings.get_new_zone_item()).is_some(),
+            "its zones show"
+        );
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a

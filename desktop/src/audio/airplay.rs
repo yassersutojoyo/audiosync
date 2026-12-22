@@ -1227,6 +1227,9 @@ pub struct AirPlaySpeakers {
     /// From the PC's suspend notice to its resume: no session starts, and
     /// a retried error doesn't count toward reconnecting (S412).
     asleep: bool,
+    /// Speakers whose records changed while the PC slept, which retake
+    /// them at the wake (P142, S412).
+    changed_asleep: BTreeSet<String>,
     /// Rows the host let go while they stay on: yielded to another sender
     /// or released when nothing plays (S482, S483).
     let_go: BTreeSet<String>,
@@ -1365,6 +1368,7 @@ impl AirPlaySpeakers {
             paired_by_user: BTreeSet::new(),
             stream_ended: false,
             asleep: false,
+            changed_asleep: BTreeSet::new(),
             let_go: BTreeSet::new(),
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
@@ -3211,9 +3215,9 @@ impl AirPlaySpeakers {
         }
         for (id, volume) in own {
             let volume = sanitize_own(*volume);
-            let settings = self.settings(id);
-            if settings.volume != volume || settings.held_level.is_some() {
-                let entry = self.entry(id);
+            // As in `set_volume`, given the level it has it still isn't new.
+            let entry = self.entry(id);
+            if entry.volume != volume || entry.held_level.is_some() {
                 entry.volume = volume;
                 entry.held_level = None;
                 self.log_row(id);
@@ -3756,7 +3760,24 @@ impl AirPlaySpeakers {
     pub fn woke(&mut self, slept: Duration) {
         self.slept += slept;
         if std::mem::take(&mut self.asleep) {
+            for id in std::mem::take(&mut self.changed_asleep) {
+                self.retake_records(&id);
+            }
             self.reconcile();
+        }
+    }
+
+    /// A speaker the sender is trying to reach again takes its new records
+    /// for its next session at once (P142).
+    fn retake_records(&mut self, id: &str) {
+        if self
+            .added
+            .get(id)
+            .is_some_and(|added| matches!(added.state, SpeakerState::Retrying { .. }))
+            && self.can_join(id)
+        {
+            let options = self.options(id);
+            let _ = self.link.add_speaker(self.listed[id].device(), options);
         }
     }
 
@@ -4535,6 +4556,11 @@ impl AirPlaySpeakers {
                 }
                 self.drop_withdrawn_asks(&id, Some(&info));
                 self.listed.insert(id.clone(), Listed { info: *info });
+                if reconnect::records_wait_for_wake(self.asleep) {
+                    self.changed_asleep.insert(id.clone());
+                } else {
+                    self.retake_records(&id);
+                }
                 // A speaker that is on stays on whatever discovery says
                 // (see the module documentation); one listed as unable to
                 // play just doesn't join.
@@ -12070,7 +12096,7 @@ pub mod tests {
 
     // covers: S271, S291
     #[test]
-    fn a_retrying_speakers_new_records_leave_its_level_and_delay_with_the_sender() {
+    fn a_retrying_speaker_takes_new_records_with_its_own_level_and_delay() {
         let fake = FakeAirPlay::new();
         let (mut airplay, kitchen, id) = kitchen_playing(&fake, OPEN_TXT);
         airplay.set_volume(&id, 80.0);
@@ -12097,50 +12123,23 @@ pub mod tests {
         );
         fake.change(&moved);
         airplay.poll();
-        // The sender goes on with the new records by itself (P142), at the
-        // level the speaker reported and the delay it already has.
-        assert_eq!(fake.take_calls(), []);
-        assert_eq!(airplay.listed[&id].device(), &moved);
-    }
-
-    // The sender keeps to a wait the receiver asked for whatever its records
-    // say meanwhile; adding the speaker again would cut it short.
-    // covers: P142, P154
-    #[test]
-    fn a_wait_the_receiver_asked_for_holds_when_its_records_change() {
-        let fake = FakeAirPlay::new();
-        let mut store = PairingStore::in_memory();
-        let tv = device(6, "Den TV", APPLE_TV_TXT);
-        let id = id_of(&tv);
-        store
-            .insert(
-                &id,
-                crate::audio::pairings::tests::credentials("0123456789ABCDEF", 3),
-            )
-            .unwrap();
-        let mut airplay = AirPlaySpeakers::new(fake.link(), 100.0, DebugLog::default(), store);
-        fake.appear(&tv);
-        airplay.poll();
-        airplay.set_enabled(&id, true).unwrap();
-        airplay.set_streaming(true);
-        fake.refuse_for_state(&tv);
-        airplay.poll();
-        assert!(matches!(
-            airplay.added[&id].state,
-            SpeakerState::Retrying { .. }
-        ));
-        fake.take_calls();
-
-        let moved = device_at(
-            6,
-            "Den TV",
-            APPLE_TV_TXT,
-            IpAddr::V4(Ipv4Addr::new(192, 0, 2, 66)),
-            7000,
+        let calls = fake.take_calls();
+        let [
+            Call::Add {
+                id: added,
+                volume,
+                delay,
+            },
+        ] = calls.as_slice()
+        else {
+            panic!("one add: {calls:?}");
+        };
+        assert_eq!((added, *delay), (&id, Duration::from_millis(120)));
+        assert!(
+            (volume.wire_db() + 3.0).abs() < 1e-9,
+            "the level the speaker reported, not 100 × k: {volume:?}"
         );
-        fake.change(&moved);
-        airplay.poll();
-        assert_eq!(fake.take_calls(), []);
+        assert_eq!(airplay.listed[&id].device(), &moved);
     }
 
     // covers: S290

@@ -1,16 +1,12 @@
 //! Cast groups (C89 to C103): the member list from the multizone namespace
 //! and the addresses a group session follows while its leader changes.
 
-use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use serde_json::{Map, Value};
 
-use crate::device_keys::OwnRecords;
 use crate::discovery::DeviceId;
-use crate::discovery::host_name::HostName;
 use crate::media::device_text;
 
 /// One member of a group as the multizone namespace names it (C94).
@@ -144,37 +140,6 @@ pub struct GroupAddresses {
     pub members: Vec<IpAddr>,
     /// Where the session last connected, for the host's list to keep (C90).
     pub reached: Option<SocketAddr>,
-    /// The host name typed for the device (C18).
-    pub name: Option<HostName>,
-    /// The device's `id`, once a browse found it.
-    pub id: Option<DeviceId>,
-    /// Each address a device's records in view give, with that device (C18).
-    pub announced: BTreeMap<SocketAddr, DeviceId>,
-}
-
-impl GroupAddresses {
-    /// Leaves out where another device's records say that one is (C18).
-    pub(crate) fn leave_others(&mut self) {
-        let (id, announced) = (self.id, &self.announced);
-        (self.group).retain(|address| {
-            id.is_none()
-                || announced
-                    .get(address)
-                    .is_none_or(|&there| Some(there) == id)
-        });
-    }
-
-    /// What the device's own records in view say about `address`.
-    pub(crate) fn own_records(&self, address: SocketAddr) -> OwnRecords {
-        let own = |id: &DeviceId| Some(*id) == self.id;
-        if self.announced.get(&address).is_some_and(own) {
-            OwnRecords::Here
-        } else if self.announced.values().any(own) {
-            OwnRecords::Elsewhere
-        } else {
-            OwnRecords::Unseen
-        }
-    }
 }
 
 /// [`GroupAddresses`] shared between the host, which updates them as
@@ -204,6 +169,16 @@ impl GroupRecords {
             .clone()
     }
 
+    /// The group's records moved or were resolved again. An empty list
+    /// keeps the last one: the records expired, and the session retries
+    /// where the group was until they come back.
+    pub fn set_group(&self, group: Vec<SocketAddr>) {
+        if group.is_empty() {
+            return;
+        }
+        self.0.lock().unwrap_or_else(PoisonError::into_inner).group = group;
+    }
+
     pub fn set_members(&self, members: Vec<IpAddr>) {
         self.0
             .lock()
@@ -216,29 +191,6 @@ impl GroupRecords {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .reached = Some(address);
-    }
-
-    pub(crate) fn exchange(&self, with: impl FnOnce(&mut GroupAddresses)) {
-        with(&mut self.0.lock().unwrap_or_else(PoisonError::into_inner));
-    }
-
-    /// Where to connect now, with a typed host name looked up again (C18):
-    /// it blocks for that, no longer than `selected` stays set.
-    pub(crate) fn look_up(&self, selected: &AtomicBool) -> Vec<SocketAddr> {
-        if let Some(mut name) = self.get().name
-            && let Some(at) = name.look_up_while(selected)
-        {
-            self.exchange(|shared| {
-                // The name itself says the device has left there.
-                if at != name.at && shared.reached == Some(name.at) {
-                    shared.reached = None;
-                }
-                name.moved(at, &mut shared.group);
-                shared.name = Some(name);
-                shared.leave_others();
-            });
-        }
-        self.get().group
     }
 
     /// Every address the stream server answers for this group (C103).

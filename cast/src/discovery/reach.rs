@@ -7,7 +7,6 @@ use std::net::{SocketAddr, TcpStream};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
-use super::host_name::HostName;
 use super::{DeviceKey, DeviceList, ListEvent};
 use crate::client::{PeekedTcp, tls_connector};
 use crate::worker;
@@ -36,9 +35,9 @@ pub fn connects(address: SocketAddr) -> bool {
     connector.connect(&address.ip().to_string(), tcp).is_ok()
 }
 
-/// A finished check: the address, where its host name is now, whether it
-/// was reached, and the device's session changes when it started.
-type Found = (SocketAddr, Option<SocketAddr>, bool, u64);
+/// A finished check: the address, whether it was reached, and the
+/// device's session changes when it started.
+type Found = (SocketAddr, bool, u64);
 
 struct Check {
     address: SocketAddr,
@@ -77,16 +76,13 @@ impl Reachability {
     /// changed in `list`.
     pub fn poll(&mut self, list: &mut DeviceList, now: Instant) -> Vec<ListEvent> {
         let mut events = Vec::new();
-        while let Ok((address, named, reached, started_under)) = self.results.1.try_recv() {
+        while let Ok((address, reached, started_under)) = self.results.1.try_recv() {
             let stale = started_under != list.session_changes(address);
             if let Some(check) = self.checks.iter_mut().find(|c| c.address == address) {
                 check.running = false;
                 check.due = if stale { now } else { now + CHECK_INTERVAL };
             }
             if !stale {
-                if let Some(at) = named {
-                    list.looked_up(address, at);
-                }
                 events.extend(list.set_reachable(address, reached));
             }
         }
@@ -127,21 +123,16 @@ impl Reachability {
             let sender = self.results.0.clone();
             let failed = self.results.0.clone();
             let probe = self.probe;
-            let mut places = (list.get(DeviceKey::Manual(address)))
+            let places = (list.get(DeviceKey::Manual(address)))
                 .map_or_else(Vec::new, |entry| entry.addresses.clone());
-            let name = list.names.get(&address).cloned();
             let spawned = worker::spawn(
                 "cast-reach",
                 move || {
-                    let named = name.as_ref().and_then(HostName::look_up);
-                    if let (Some(mut name), Some(at)) = (name, named) {
-                        name.moved(at, &mut places);
-                    }
                     let reached = places.into_iter().any(probe);
-                    let _ = sender.send((address, named, reached, session_changes));
+                    let _ = sender.send((address, reached, session_changes));
                 },
                 move || {
-                    let _ = failed.send((address, None, false, session_changes));
+                    let _ = failed.send((address, false, session_changes));
                 },
             );
             match spawned {

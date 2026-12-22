@@ -235,7 +235,6 @@ impl Driver {
         };
         let device = &speaker.device;
         let mut config = Ap2Config::new(addresses, speaker.options.volume);
-        config.others = self.directory.other_ids(key);
         config.trace = speaker.options.trace;
         config.read_volume = speaker.reads_volume;
         config.offload_srp = true;
@@ -363,7 +362,6 @@ impl Driver {
         now: Instant,
     ) -> PinPairing {
         let mut config = Ap2Config::new(device.airplay_socket_addrs(), Volume::Muted);
-        config.others = self.directory.other_ids(&device.key);
         config.txt_flags = device
             .airplay_txt
             .as_ref()

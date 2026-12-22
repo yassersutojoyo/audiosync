@@ -8191,7 +8191,7 @@ mod tests {
     use audiosync_core::render::STOP_FADE_CAP;
 
     use super::*;
-    use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, id_of};
+    use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, device_at, id_of};
     use crate::audio::app_output::Previous;
     use crate::audio::app_output::tests as app_fakes;
     use crate::audio::backend::OutputKind;
@@ -9710,6 +9710,8 @@ mod tests {
         backend.play_on(CALL_PID, switch_fakes::CABLE);
         backend.listen(CALL_PID, true);
         backend.poll();
+        // Its stream follows the pin; one that stays is in the stream (S485).
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
         backend.listen(CALL_PID, false);
         backend.calls_clock -= Duration::from_secs_f64(HOLD);
         backend.listen_after_a_reading(CALL_PID);
@@ -14970,6 +14972,14 @@ mod tests {
         backend.poll();
         backend.set_airplay_enabled(&id_of(&office), true).unwrap();
         fake.lose(&kitchen, ErrorKind::Unreachable);
+        // Kitchen, which the sender retries, moved to a new address.
+        fake.change(&device_at(
+            1,
+            "Kitchen",
+            OPEN_TXT,
+            "192.0.2.11".parse().unwrap(),
+            7000,
+        ));
         assert!(
             !trouble(backend.poll()),
             "no notice for a loss while asleep"
@@ -14981,11 +14991,16 @@ mod tests {
         };
         let calls = fake.take_calls();
         assert!(!added(&calls, &office), "no start while asleep");
+        assert!(!added(&calls, &kitchen), "no new records while asleep");
         backend.pass_wall_time(Duration::from_secs(2 * 3600));
         backend.notify_power(PowerNotice::Resume);
         backend.poll();
         let calls = fake.take_calls();
         assert!(added(&calls, &office), "started at the resume");
+        assert!(
+            added(&calls, &kitchen),
+            "the new records taken at the resume"
+        );
         // The loss after the wake counts from its first failure.
         fake.fail(&kitchen, ErrorKind::Unreachable);
         fake.fail(&kitchen, ErrorKind::Unreachable);

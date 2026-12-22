@@ -9,8 +9,8 @@ use std::net::IpAddr;
 
 use plist::{Dictionary, Integer, Value};
 
+use crate::discovery::Features;
 use crate::discovery::txt::{AirPlayTxt, Txt};
-use crate::discovery::{DeviceId, Features};
 use crate::latency;
 
 pub const PLIST_CONTENT_TYPE: &str = "application/x-apple-binary-plist";
@@ -298,8 +298,6 @@ pub struct InfoAnswer {
     /// `statusFlags`, or the TXT `flags` (`sf` for `txtRAOP`) when the
     /// answer carries only the TXT record (P61).
     pub status_flags: Option<u64>,
-    /// Who answers: the TXT `deviceid` (P9).
-    pub device_id: Option<DeviceId>,
     pub name: Option<String>,
     pub model: Option<String>,
     pub source_version: Option<String>,
@@ -335,7 +333,6 @@ pub fn read_info(body: &[u8]) -> InfoAnswer {
     let mut answer = InfoAnswer {
         features: unsigned(&dictionary, "features").map(Features::from_info),
         status_flags: unsigned(&dictionary, "statusFlags"),
-        device_id: None,
         name: string(&dictionary, "name"),
         model: string(&dictionary, "model"),
         source_version: string(&dictionary, "sourceVersion"),
@@ -348,7 +345,6 @@ pub fn read_info(body: &[u8]) -> InfoAnswer {
     };
     if let Some(data) = dictionary.get("txtAirPlay").and_then(Value::as_data) {
         let txt = AirPlayTxt::read(&Txt::parse(&wire_strings(data)));
-        answer.device_id = txt.device_id;
         answer.features = answer.features.or(txt.features);
         answer.status_flags = answer
             .status_flags

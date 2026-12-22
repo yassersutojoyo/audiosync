@@ -95,9 +95,16 @@ impl World {
         self.backend.set_airplay_enabled(&den, true).unwrap();
     }
 
+    /// The stream stops and has faded out, so the next start isn't put off
+    /// (S186).
+    fn stops(&mut self) {
+        self.backend.stop();
+        self.backend.reap(true);
+    }
+
     /// The per-app outputs, which know `exe`; the stream is to start again.
     fn knows_app(&mut self, pid: u32, exe: &str) -> app_fakes::Shared<app_fakes::Fake> {
-        self.backend.stop();
+        self.stops();
         self.backend.add_app(pid, exe);
         let calls = app_fakes::Calls::default();
         let known = [app_fakes::process(pid, exe)];
@@ -298,7 +305,7 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
             }
             world.default.0.borrow_mut().refuse = Some(role);
             if on_at_start {
-                world.backend.stop();
+                world.stops();
             }
             world.backend.set_output_enabled(DESK, true).unwrap();
             if on_at_start {

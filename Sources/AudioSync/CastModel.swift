@@ -856,11 +856,10 @@ struct CastModel {
         return sender == id ? [id] : [id, sender]
     }
 
-    /// The sender's IDs of the listed `id`, for Remove to take back: its own, whose
-    /// typed addresses the sender forgets, and the `manual:` ones behind it.
+    /// The sender's `manual:` IDs behind the listed `id`, for Remove to take back.
     func manualSenderIDs(of id: String) -> [String] {
         if id.hasPrefix(Self.manualPrefix) { return [id] }
-        return [id] + listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
+        return listedUnder.filter { $0.value == id }.map(\.key) + (stranded[id].map { [$0] } ?? [])
     }
 
     /// The user's Remove on a device added by address. One no browse found
@@ -1608,8 +1607,7 @@ struct CastMemoryStore {
 
 /// A Google Cast device the user adds by address when multicast DNS is
 /// blocked (C18): an IPv4 address or a host name, and a port, 8009 when
-/// none is typed. A host name is looked up when the device is added, and
-/// again by the sender at every new connection.
+/// none is typed. A host name is looked up when the device is added.
 struct CastManualAddress: Hashable {
     static let defaultPort: UInt16 = 8009
 

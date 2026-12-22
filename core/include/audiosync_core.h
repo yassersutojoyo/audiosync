@@ -2695,10 +2695,9 @@ void asc_cast_destroy(AscCast **cast);
 
 /*
  * Starts browsing the local network for Cast devices over multicast DNS;
- * they arrive through asc_cast_next_device. When it runs already, the
- * browser asks for every listed device again, and one that doesn't answer
- * within ten seconds is reported gone. Returns false when the handle is
- * NULL or dead or multicast DNS can't start.
+ * they arrive through asc_cast_next_device. When it runs already, a fresh
+ * browser takes the running one's place and the list stays. Returns false
+ * when the handle is NULL or dead or multicast DNS can't start.
  */
 bool asc_cast_start_discovery(AscCast *cast);
 
@@ -2718,27 +2717,10 @@ void asc_cast_stop_discovery(AscCast *cast);
 bool asc_cast_add_device(AscCast *cast, const char *address);
 
 /*
- * Says the device about to be added at `address`, in the form
- * asc_cast_add_device takes, is the one a browse found to be `id` before a
- * relaunch: another device that is at `address` by now is not taken for it.
- * Returns false for a NULL or dead handle or a text that doesn't read.
- */
-bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
-
-/*
- * Says the device just added at `address`, in the form asc_cast_add_device
- * takes, was typed as the host name `host`: each check of it and each
- * connect of a session looks the name up again from then on. Returns false
- * for a NULL or dead handle or a text that doesn't read.
- */
-bool asc_cast_set_device_host(AscCast *cast, const char *address, const char *host);
-
-/*
- * Takes back a device added by address: by its "manual:<ip:port>" ID one
- * that no browse has found yet, whose gone change follows (turn it off
- * first); by its id one a browse found, which stays listed and is no longer
- * tried at the addresses it was added by. Returns false for a NULL or dead
- * handle, or an ID that names no such device.
+ * Takes back a device added by address that no browse has found yet, by its
+ * "manual:<ip:port>" ID; its gone change follows. Turn it off first. Returns
+ * false for a NULL or dead handle, or an ID that names no such device: one a
+ * browse found stays listed under its id.
  */
 bool asc_cast_remove_device(AscCast *cast, const char *id);
 
@@ -2751,10 +2733,9 @@ bool asc_cast_remove_device(AscCast *cast, const char *id);
 bool asc_cast_clear_device_key(AscCast *cast, const char *id);
 
 /*
- * Names the device the user selected, or none with a NULL or empty id: it
- * stays listed when it doesn't answer a fresh browse, until it is off. The
- * list's cap of 128 devices drops no listed device (C108). Returns false for a
- * NULL or dead handle, or an ID that doesn't read.
+ * Checks the ID of the device the user selected, or none with a NULL or empty
+ * id. Nothing holds it: the list's cap of 128 devices drops no listed device
+ * (C108). Returns false for a NULL or dead handle, or an ID that doesn't read.
  */
 bool asc_cast_set_selected(AscCast *cast, const char *id);
 

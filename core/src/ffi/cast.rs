@@ -42,7 +42,6 @@ use std::time::{Duration, Instant};
 use audiosync_cast::audio::{AudioWriter, Codec, MasterGain, audio_ring};
 use audiosync_cast::client::FingerprintBook;
 use audiosync_cast::device_keys::DeviceKeyBook;
-use audiosync_cast::discovery::host_name;
 use audiosync_cast::discovery::mdns::MdnsBrowser;
 use audiosync_cast::discovery::reach::Reachability;
 use audiosync_cast::discovery::{
@@ -328,11 +327,6 @@ pub struct AscCastEvent {
 trait Browse {
     fn poll_event(&mut self) -> Option<BrowseEvent>;
     fn is_dead(&self) -> bool;
-    /// Asks for every device found so far again; one that doesn't answer
-    /// is reported removed (C134, S352).
-    fn browse_again(&mut self);
-    /// The device that is on stays though it doesn't answer (S352).
-    fn keep_listed(&mut self, _on: Option<DeviceId>) {}
 }
 
 impl Browse for MdnsBrowser {
@@ -342,14 +336,6 @@ impl Browse for MdnsBrowser {
 
     fn is_dead(&self) -> bool {
         MdnsBrowser::is_dead(self)
-    }
-
-    fn browse_again(&mut self) {
-        MdnsBrowser::browse_again(self);
-    }
-
-    fn keep_listed(&mut self, on: Option<DeviceId>) {
-        MdnsBrowser::keep_listed(self, on);
     }
 }
 
@@ -577,8 +563,6 @@ pub struct AscCast {
     announcements: Announcements,
     browser: Option<Box<dyn Browse>>,
     open_browser: OpenBrowser,
-    /// The device the host says is on ([`asc_cast_set_selected`]).
-    selected: Option<DeviceId>,
     changes: VecDeque<Change>,
     /// The strings of the last device change handed out: ID, name, model.
     change_strings: [CString; 4],
@@ -831,7 +815,12 @@ impl AscCast {
             let Some(records) = attempt.group.as_ref().or(attempt.records.as_ref()) else {
                 continue;
             };
-            self.list.follow(attempt.key, records);
+            if let Some(reached) = records.get().reached {
+                self.list.remember_address(attempt.key, reached);
+            }
+            if let Some(entry) = self.list.get(attempt.key) {
+                records.set_group(entry.addresses.clone());
+            }
             if attempt.group.is_some() {
                 records.set_members(member_ips.clone());
             }
@@ -902,7 +891,6 @@ impl AscCast {
         let Some(browser) = self.browser.as_mut() else {
             return;
         };
-        browser.keep_listed(self.selected);
         let mut found = Vec::new();
         while let Some(event) = browser.poll_event() {
             found.push(event);
@@ -1057,9 +1045,9 @@ impl AscCast {
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
         let all = GroupRecords::new(entry.addresses.clone());
         let (group, records) = if entry.is_group() {
-            (Some(all.clone()), None)
+            (Some(all), None)
         } else {
-            (None, Some(all.clone()))
+            (None, Some(all))
         };
         let target = CastTarget {
             id: memory_id(key),
@@ -1067,7 +1055,6 @@ impl AscCast {
             group: group.clone(),
             records: records.clone(),
         };
-        self.list.follow(key, &all);
         let (writer, reader) = audio_ring(RING_FRAMES);
         let attempt = self
             .host
@@ -1441,7 +1428,6 @@ fn create_with(
             announcements: Announcements::default(),
             browser: None,
             open_browser,
-            selected: None,
             changes: VecDeque::new(),
             change_strings: Default::default(),
             events: VecDeque::new(),
@@ -1503,9 +1489,9 @@ pub unsafe extern "C" fn asc_cast_destroy(cast: *mut *mut AscCast) {
 }
 
 /// Starts browsing for Cast devices over multicast DNS (C10); they arrive
-/// through [`asc_cast_next_device`]. When it runs already, the browser asks
-/// for every listed device again, and one that doesn't answer within ten
-/// seconds goes (S352). False when the handle is null or dead or multicast
+/// through [`asc_cast_next_device`]. When it runs already, a fresh browser
+/// takes the running one's place and the list stays (S352); without one the
+/// running browser stays. False when the handle is null or dead or multicast
 /// DNS can't start.
 ///
 /// # Safety
@@ -1518,9 +1504,8 @@ pub unsafe extern "C" fn asc_cast_start_discovery(cast: *mut AscCast) -> bool {
         live(cast, false, |cast| {
             // What the old browser still holds, a device that left included, counts first.
             cast.pump_discovery();
-            match &mut cast.browser {
-                Some(running) => running.browse_again(),
-                None => cast.browser = (cast.open_browser)(),
+            if let Some(fresh) = (cast.open_browser)() {
+                cast.browser = Some(fresh);
             }
             cast.browser.is_some()
         })
@@ -1566,74 +1551,10 @@ pub unsafe extern "C" fn asc_cast_add_device(cast: *mut AscCast, address: *const
     }
 }
 
-/// Says the device about to be added at `address` is the one a browse found
-/// to be `id` before a relaunch: another device that is at `address` by now
-/// is not taken for it (C18). False for a null or dead handle or a text that
-/// doesn't read.
-///
-/// # Safety
-///
-/// `cast` is null or a live handle, called under the threading contract;
-/// `address` and `id` are null or NUL-terminated strings, unchanged during
-/// the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn asc_cast_expect_device(
-    cast: *mut AscCast,
-    address: *const c_char,
-    id: *const c_char,
-) -> bool {
-    // SAFETY: as the caller's.
-    let address = unsafe { host_text(address) }.and_then(manual_address);
-    // SAFETY: as the caller's.
-    let id = unsafe { host_text(id) }.and_then(DeviceId::parse);
-    let (Some(address), Some(id)) = (address, id) else {
-        return false;
-    };
-    // SAFETY: as the caller's.
-    unsafe {
-        live(cast, false, |cast| {
-            cast.list.found_as(address, id);
-            true
-        })
-    }
-}
-
-/// Says the device just added at `address` was typed as the host name
-/// `host`, which each check of it and each connect of a session looks up
-/// again from then on (C18). False for a null or dead handle or a text that
-/// doesn't read.
-///
-/// # Safety
-///
-/// `cast` is null or a live handle, called under the threading contract;
-/// `address` and `host` are null or NUL-terminated strings, unchanged
-/// during the call.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn asc_cast_set_device_host(
-    cast: *mut AscCast,
-    address: *const c_char,
-    host: *const c_char,
-) -> bool {
-    // SAFETY: as the caller's.
-    let address = unsafe { host_text(address) }.and_then(manual_address);
-    // SAFETY: as the caller's.
-    let (Some(address), Some(host)) = (address, unsafe { host_text(host) }) else {
-        return false;
-    };
-    // SAFETY: as the caller's.
-    unsafe {
-        live(cast, false, |cast| {
-            cast.list.set_host_name(address, host, host_name::resolve);
-            true
-        })
-    }
-}
-
-/// Takes back a device added by address (C18): by its `manual:<ip:port>` ID
-/// one that no browse has found yet, whose gone change follows and which the
-/// host turns off first; by its `id` one a browse found, which stays listed
-/// and is no longer tried at the addresses it was added by. False for a null
-/// or dead handle, or an ID that names no such device.
+/// Takes back a device added by address that no browse has found yet, by
+/// its `manual:<ip:port>` ID; its gone change follows (C18). The host turns
+/// it off first. False for a null or dead handle, or an ID that names no
+/// such device: one a browse found stays listed under its `id`.
 ///
 /// # Safety
 ///
@@ -1642,24 +1563,17 @@ pub unsafe extern "C" fn asc_cast_set_device_host(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_cast_remove_device(cast: *mut AscCast, id: *const c_char) -> bool {
     // SAFETY: as the caller's.
-    let Some(key) = unsafe { host_text(id) }.and_then(device_key) else {
+    let Some(DeviceKey::Manual(address)) = unsafe { host_text(id) }.and_then(device_key) else {
         return false;
     };
     // SAFETY: as the caller's.
     unsafe {
         live(cast, false, |cast| {
-            let (typed, found) = match key {
-                DeviceKey::Manual(address) => (vec![address], false),
-                DeviceKey::Id(id) => (cast.list.typed_for(id), true),
+            let Some(event) = cast.list.remove_manual(address) else {
+                return false;
             };
-            let mut removed = found && !typed.is_empty();
-            for address in typed {
-                if let Some(event) = cast.list.remove_manual(address) {
-                    cast.listed(event);
-                    removed = true;
-                }
-            }
-            removed
+            cast.listed(event);
+            true
         })
     }
 }
@@ -1780,9 +1694,9 @@ fn failure(cast: &mut AscCast) -> Option<AscCastEvent> {
     Some(cast.describe_event(pending))
 }
 
-/// Names the device the user selected, or none with a null or empty `id`:
-/// it stays listed when it doesn't answer a fresh browse, until it is off
-/// (S352). The list's cap drops no listed device (C108). False for a null or
+/// Checks the ID of the device the user selected, or none with a null or
+/// empty `id`. Nothing holds it: the list's cap drops no listed device
+/// (C108), but the Mac app still names its selection. False for a null or
 /// dead handle, or an ID that doesn't read.
 ///
 /// # Safety
@@ -1791,28 +1705,17 @@ fn failure(cast: &mut AscCast) -> Option<AscCastEvent> {
 /// `id` is null or a NUL-terminated string, unchanged during the call.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_char) -> bool {
-    let mut on = None;
     if !id.is_null() {
         // SAFETY: non-null, and by the caller's contract NUL-terminated and
         // unchanged during the call.
         match unsafe { CStr::from_ptr(id) }.to_str() {
             Err(_) => return false,
-            Ok("") => {}
-            Ok(text) => match device_key(text) {
-                None => return false,
-                Some(DeviceKey::Id(id)) => on = Some(id),
-                // No browse lists it, so none takes it off the list either.
-                Some(DeviceKey::Manual(_)) => {}
-            },
+            Ok(text) if !text.is_empty() && device_key(text).is_none() => return false,
+            Ok(_) => {}
         }
     }
     // SAFETY: as the caller's.
-    unsafe {
-        live(cast, false, |cast| {
-            cast.selected = on;
-            true
-        })
-    }
+    unsafe { live(cast, false, |_| true) }
 }
 
 /// Starts a session on the listed device `id` in the background and
@@ -2560,9 +2463,7 @@ pub unsafe extern "C" fn asc_cast_input_destroy(input: *mut *mut AscCastInput) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::RefCell;
     use std::net::{Ipv4Addr, TcpListener};
-    use std::rc::Rc;
     use std::time::Instant;
 
     use audiosync_cast::client::{Fingerprint, FingerprintChange};
@@ -2656,49 +2557,6 @@ mod tests {
         fn is_dead(&self) -> bool {
             self.1 && self.0.is_empty()
         }
-
-        fn browse_again(&mut self) {}
-    }
-
-    /// A browser that notes each speaker it hears is on.
-    struct Noted(Rc<RefCell<Vec<Option<DeviceId>>>>);
-
-    impl Browse for Noted {
-        fn poll_event(&mut self) -> Option<BrowseEvent> {
-            None
-        }
-
-        fn is_dead(&self) -> bool {
-            false
-        }
-
-        fn browse_again(&mut self) {}
-
-        fn keep_listed(&mut self, on: Option<DeviceId>) {
-            let mut noted = self.0.borrow_mut();
-            if noted.last() != Some(&on) {
-                noted.push(on);
-            }
-        }
-    }
-
-    // covers: S352
-    #[test]
-    fn the_browser_hears_which_speaker_is_on() {
-        let handle = create();
-        let noted = Rc::new(RefCell::new(Vec::new()));
-        inside(handle).browser = Some(Box::new(Noted(noted.clone())));
-        let kitchen = CString::new(KITCHEN).unwrap();
-        // SAFETY: a live handle, used by this thread only.
-        unsafe {
-            assert!(asc_cast_set_selected(handle, kitchen.as_ptr()));
-            devices(handle);
-            assert!(asc_cast_set_selected(handle, ptr::null()));
-            devices(handle);
-        }
-        let on = DeviceId::parse(KITCHEN).expect("id");
-        assert_eq!(*noted.borrow(), [Some(on), None]);
-        destroy(handle);
     }
 
     fn quiet() -> Option<Box<dyn Browse>> {
@@ -3065,8 +2923,6 @@ mod tests {
         };
         assert_eq!(code(ConnectError::NoAddress), CAST_ERROR_NO_ADDRESS);
         assert_eq!(code(ConnectError::NoStatus), CAST_ERROR_CONNECT);
-        let another = ConnectError::AnotherDevice("another device answers".into());
-        assert_eq!(code(another), CAST_ERROR_REFUSED);
         let own_network = ConnectError::Tcp {
             address: "192.0.2.1:8009".parse().unwrap(),
             error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
@@ -3157,11 +3013,6 @@ mod tests {
             assert!(!asc_cast_start_discovery(no_handle));
             asc_cast_stop_discovery(no_handle);
             assert!(!asc_cast_add_device(no_handle, c"127.0.0.1".as_ptr()));
-            assert!(!asc_cast_set_device_host(
-                no_handle,
-                c"127.0.0.1".as_ptr(),
-                c"localhost".as_ptr()
-            ));
             assert!(!asc_cast_remove_device(
                 no_handle,
                 c"manual:127.0.0.1:8009".as_ptr()
@@ -3205,11 +3056,6 @@ mod tests {
             assert!(!asc_cast_next_event(handle, ptr::null_mut()));
             assert!(!asc_cast_add_device(handle, ptr::null()));
             assert!(!asc_cast_add_device(handle, c"not an address".as_ptr()));
-            assert!(!asc_cast_set_device_host(
-                handle,
-                c"127.0.0.1".as_ptr(),
-                ptr::null()
-            ));
             assert!(!asc_cast_remove_device(handle, ptr::null()));
             assert!(!asc_cast_remove_device(handle, c"\xff".as_ptr()));
             assert_eq!(asc_cast_set_volume(handle, f64::NAN), 0);
@@ -3558,32 +3404,6 @@ mod tests {
 
     // CAST_SPEC: C18
     #[test]
-    fn a_device_typed_as_a_host_name_is_checked_where_the_name_is_now() {
-        let handle = create();
-        add(handle, "192.0.2.5:8010");
-        // SAFETY: a live handle, used by this thread only.
-        assert!(unsafe {
-            asc_cast_set_device_host(handle, c"192.0.2.5:8010".as_ptr(), c"localhost".as_ptr())
-        });
-        inside(handle).reach = Reachability::new(|at| at.ip() == Ipv4Addr::LOCALHOST);
-        let mut seen = Vec::new();
-        for _ in 0..400 {
-            seen.extend(devices(handle).into_iter().map(|c| (c.event, c.flags)));
-            if seen.len() >= 2 {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        let answers = CAST_FLAG_MANUAL | CAST_FLAG_GROUP;
-        assert_eq!(seen.last(), Some(&(CAST_CHANGED, answers)));
-        let typed = manual_address("192.0.2.5:8010").unwrap();
-        let entry = inside(handle).list.get(DeviceKey::Manual(typed)).unwrap();
-        assert_eq!(entry.addresses, [SocketAddr::from(([127, 0, 0, 1], 8010))]);
-        destroy(handle);
-    }
-
-    // CAST_SPEC: C18
-    #[test]
     fn a_device_added_by_address_is_listed_until_a_browse_finds_its_id() {
         let handle = create();
         add(handle, "192.0.2.5");
@@ -3790,89 +3610,6 @@ mod tests {
         assert!(devices(handle).is_empty());
         let (attempt, refused) = start(handle, &id);
         assert_eq!((attempt, refused), (0, CAST_REFUSED_UNKNOWN));
-        destroy(handle);
-    }
-
-    // The app starts again, and the router has given Kitchen's saved address
-    // to Den since: Den gets its own row, and Kitchen's is never played there.
-    // CAST_SPEC: C18
-    #[test]
-    fn another_device_at_a_saved_address_is_not_taken_for_the_saved_one() {
-        let handle = create();
-        let (address, id) = (c"192.0.2.6", CString::new(KITCHEN).unwrap());
-        // SAFETY: a live handle, used by this thread only.
-        unsafe {
-            assert!(asc_cast_expect_device(
-                handle,
-                address.as_ptr(),
-                id.as_ptr()
-            ));
-            assert!(!asc_cast_expect_device(
-                handle,
-                address.as_ptr(),
-                address.as_ptr()
-            ));
-        }
-        let kitchen = add(handle, "192.0.2.6:8009");
-        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
-        browse(handle, vec![BrowseEvent::Resolved(den)], false);
-        let seen = devices(handle);
-        assert!(
-            (seen.iter()).any(|change| change.event == CAST_APPEARED && change.id == DEN),
-            "{seen:?}"
-        );
-        assert!(
-            seen.iter().all(|change| change.event != CAST_GONE),
-            "{seen:?}"
-        );
-        let there = |id: &str| {
-            let key = device_key(id).expect("an id");
-            let entry = inside(handle).list.get(key).expect("listed");
-            entry.addresses.clone()
-        };
-        let den_at = SocketAddr::from(([192, 0, 2, 6], DEVICE_PORT));
-        assert_eq!(there(&kitchen), []);
-        assert_eq!(there(DEN), [den_at]);
-
-        let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 7));
-        browse(handle, vec![BrowseEvent::Resolved(found)], false);
-        assert!(devices(handle).iter().any(|change| change.id == KITCHEN));
-        let kitchen_at = SocketAddr::from(([192, 0, 2, 7], DEVICE_PORT));
-        assert_eq!(there(KITCHEN), [kitchen_at]);
-        destroy(handle);
-    }
-
-    // Remove on a speaker a browse found: it stays listed, and the address
-    // the user took back is no longer tried.
-    // CAST_SPEC: C15, C18
-    #[test]
-    fn a_removed_address_of_a_found_device_is_not_tried_again() {
-        let handle = create();
-        add(handle, "192.0.2.6");
-        for last in [6, 7] {
-            let found = record(
-                KITCHEN,
-                "Kitchen",
-                DEVICE_PORT,
-                Ipv4Addr::new(192, 0, 2, last),
-            );
-            browse(handle, vec![BrowseEvent::Resolved(found)], false);
-        }
-        devices(handle);
-        let tried = |handle| {
-            let key = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
-            let entry = inside(handle).list.get(key).expect("listed");
-            entry.addresses.clone()
-        };
-        let at = |last: u8| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT));
-        assert_eq!(tried(handle), [at(7), at(6)]);
-        let id = CString::new(KITCHEN).unwrap();
-        // SAFETY: a live handle, used by this thread only.
-        assert!(unsafe { asc_cast_remove_device(handle, id.as_ptr()) });
-        assert_eq!(tried(handle), [at(7)]);
-        assert!(devices(handle).is_empty(), "it stays listed");
-        // SAFETY: as above.
-        assert!(!unsafe { asc_cast_remove_device(handle, id.as_ptr()) });
         destroy(handle);
     }
 
@@ -4402,36 +4139,19 @@ mod tests {
 
     const DEN: &str = "fedcba9876543210fedcba9876543210";
 
-    /// A running browser, and what it finds once it browses afresh.
-    struct Refreshed(VecDeque<BrowseEvent>, Vec<BrowseEvent>);
-
-    impl Browse for Refreshed {
-        fn poll_event(&mut self) -> Option<BrowseEvent> {
-            self.0.pop_front()
-        }
-
-        fn is_dead(&self) -> bool {
-            false
-        }
-
-        fn browse_again(&mut self) {
-            self.0.extend(self.1.drain(..));
-        }
-    }
-
-    fn refreshed(handle: *mut AscCast, running: BrowseEvent, afresh: Vec<BrowseEvent>) {
-        inside(handle).browser = Some(Box::new(Refreshed([running].into(), afresh)));
+    fn kitchen_and_den() -> Option<Box<dyn Browse>> {
+        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
+        let events = vec![BrowseEvent::Resolved(kitchen), BrowseEvent::Resolved(den)];
+        Some(Box::new(Script(events.into(), false)))
     }
 
     // covers: S352
     #[test]
     fn starting_discovery_again_browses_afresh_and_keeps_the_list() {
-        let handle = create();
+        let handle = create_with("", None, kitchen_and_den);
         let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
-        let kitchen = BrowseEvent::Resolved(kitchen);
-        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
-        let afresh = vec![kitchen.clone(), BrowseEvent::Resolved(den)];
-        refreshed(handle, kitchen, afresh);
+        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
         let first: Vec<(i32, String)> = devices(handle)
             .into_iter()
             .map(|c| (c.event, c.id))
@@ -4454,20 +4174,23 @@ mod tests {
         destroy(handle);
     }
 
+    fn den_only() -> Option<Box<dyn Browse>> {
+        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
+        Some(Box::new(Script(
+            vec![BrowseEvent::Resolved(den)].into(),
+            false,
+        )))
+    }
+
     // covers: S352
     #[test]
-    fn starting_discovery_again_first_takes_in_what_the_browser_held() {
-        let handle = create();
+    fn starting_discovery_again_first_takes_in_what_the_old_browser_held() {
+        let handle = create_with("", None, den_only);
         let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
         let fullname = kitchen.fullname.clone();
         browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
         assert_eq!(devices(handle).len(), 1);
-        let den = record(DEN, "Den", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 6));
-        refreshed(
-            handle,
-            BrowseEvent::Removed { fullname },
-            vec![BrowseEvent::Resolved(den)],
-        );
+        browse(handle, vec![BrowseEvent::Removed { fullname }], false);
         // SAFETY: a live handle, used by this thread only.
         assert!(unsafe { asc_cast_start_discovery(handle) });
         let seen: Vec<(i32, String)> = devices(handle)
@@ -4481,48 +4204,6 @@ mod tests {
                 (CAST_APPEARED, DEN.to_owned())
             ]
         );
-        destroy(handle);
-    }
-
-    /// A browser that holds a removal back for as many more looks, as the
-    /// live one does for ten seconds (C134).
-    struct HoldsBack(Option<BrowseEvent>, u32);
-
-    impl Browse for HoldsBack {
-        fn poll_event(&mut self) -> Option<BrowseEvent> {
-            if self.1 == 0 {
-                return self.0.take();
-            }
-            self.1 -= 1;
-            None
-        }
-
-        fn is_dead(&self) -> bool {
-            false
-        }
-
-        fn browse_again(&mut self) {}
-    }
-
-    // A device that said goodbye goes, also when discovery starts again
-    // while its removal is held back.
-    // covers: S352, C134
-    #[test]
-    fn starting_discovery_again_keeps_a_removal_the_browser_held_back() {
-        let handle = create();
-        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
-        let fullname = kitchen.fullname.clone();
-        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
-        assert_eq!(devices(handle).len(), 1);
-        let left = BrowseEvent::Removed { fullname };
-        inside(handle).browser = Some(Box::new(HoldsBack(Some(left), 3)));
-        // SAFETY: a live handle, used by this thread only.
-        assert!(unsafe { asc_cast_start_discovery(handle) });
-        let mut seen = Vec::new();
-        for _ in 0..10 {
-            seen.extend(devices(handle).into_iter().map(|c| (c.event, c.id)));
-        }
-        assert_eq!(seen, [(CAST_GONE, KITCHEN.to_owned())]);
         destroy(handle);
     }
 

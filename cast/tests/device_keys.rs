@@ -4,10 +4,10 @@
 use std::io;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use audiosync_cast::auth::{Failure, KeyPin, Outcome, Verified};
-use audiosync_cast::device_keys::{DeviceKeyBook, Entry, OwnRecords, Verdict, auth_wait, decide};
+use audiosync_cast::device_keys::{DeviceKeyBook, Entry, Verdict, auth_wait, decide};
 
 const OLD: KeyPin = KeyPin([0x11; 32]);
 const NEW: KeyPin = KeyPin([0x22; 32]);
@@ -48,32 +48,6 @@ fn a_verified_answer_pins_keeps_or_re_pins_the_key() {
         "cast auth dev: re-pinned, key changed from 1111111111111111 to 2222222222222222"
     );
     assert_eq!(after, Some(Entry::Pin(NEW)));
-}
-
-// covers: C129, C130
-#[test]
-fn a_new_key_is_another_devices_until_the_records_vouch_for_it() {
-    let start = Instant::now();
-    let after = |seconds| start + Duration::from_secs(seconds);
-    for (records, late) in [
-        (OwnRecords::Here, None),
-        (OwnRecords::Elsewhere, Some(Verdict::AnotherDevice)),
-        // No browse tells it from another device: the user does (C133).
-        (OwnRecords::Unseen, Some(Verdict::Refused)),
-    ] {
-        let mut book = DeviceKeyBook::new();
-        book.judge("dev", &verified(OLD), false);
-        let mut at =
-            |key, seconds| book.another_device("dev", &verified(key), records, after(seconds));
-        assert_eq!(at(OLD, 0), None);
-        assert_eq!(at(NEW, 0), Some(Verdict::AnotherDevice), "{records:?}");
-        assert_eq!(at(NEW, 119), Some(Verdict::AnotherDevice), "{records:?}");
-        assert_eq!(at(NEW, 120), late, "{records:?}");
-        assert_eq!(book.entry("dev"), Some(Entry::Pin(OLD)));
-        book.clear("dev");
-        let again = book.another_device("dev", &verified(NEW), records, after(121));
-        assert_eq!(again, None, "removed and added again");
-    }
 }
 
 // covers: C129, C130, C132

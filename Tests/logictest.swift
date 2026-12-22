@@ -15034,16 +15034,6 @@ do {
             && linkLocalOnly.apply(singleNoAddress) == .turnedOff(den, problem: .notResponding)
             && linkLocalOnly.enabled == nil,
           "cast: a speaker with no usable address goes off at its third connect failure (C80)")
-    var newKey = CastModel()
-    newKey.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
-    _ = newKey.turnOn(den)
-    newKey.startSent(den)
-    _ = newKey.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
-    let otherKey = CastEvent.connectFailed(attempt: 8, error: CastError(ASC_CAST_ERROR_REFUSED), retryMs: 1000)
-    // covers: C80, C129
-    check(newKey.apply(otherKey) == nil && newKey.apply(otherKey) == nil
-            && newKey.apply(otherKey) == .turnedOff(den, problem: .notGenuine) && newKey.enabled == nil,
-          "cast: a speaker whose new key nothing vouches for goes off with what to do (C80, C129)")
     var lidClosed = CastModel()
     lidClosed.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     _ = lidClosed.turnOn(den)
@@ -17918,10 +17908,10 @@ do {
             + "even one equal to the saved one's, when the sender says its re-key moved none")
     // covers: S341
     check(nextRun.offsetIDs(of: realID) == [realID, manualID] && sameRun.offsetIDs(of: realID) == [realID]
-            && nextRun.manualSenderIDs(of: realID) == [realID, manualID]
-            && sameRun.manualSenderIDs(of: realID) == [realID] && firstRun.manualSenderIDs(of: manualID) == [manualID],
+            && nextRun.manualSenderIDs(of: realID) == [manualID] && sameRun.manualSenderIDs(of: realID).isEmpty
+            && firstRun.manualSenderIDs(of: manualID) == [manualID],
           "cast: an offset for a speaker listed under a saved id goes to the sender's own id too, and Remove takes "
-            + "back the sender's manual entry behind the row, and the address of a speaker a browse found")
+            + "back the sender's manual entry behind the row")
     var movedAway = nextRun
     _ = movedAway.turnOn(realID)
     let namedBefore = movedAway.selectionToName()
@@ -17935,8 +17925,8 @@ do {
             && movedAway.apply(stale) == nil && movedAway.devices[realID]?.manual == false
             && !movedAway.cantStartNow(realID) && movedAway.senderID(of: realID) == realID
             && movedAway.selectionToName() == CastSelection(id: realID)
-            && movedAway.manualSenderIDs(of: realID) == [realID, manualID] && movedAway.removeManual(realID) == lounge
-            && movedAway.foundIDs.isEmpty && movedAway.manualSenderIDs(of: realID) == [realID],
+            && movedAway.manualSenderIDs(of: realID) == [manualID] && movedAway.removeManual(realID) == lounge
+            && movedAway.foundIDs.isEmpty && movedAway.manualSenderIDs(of: realID).isEmpty,
           "cast: a browse that lists the saved id at another address ends the listing under it: the old address's "
             + "changes are left out, the sender is told the selection again, and Remove still takes the entry back")
     var browsedFirst = CastModel()
@@ -17949,8 +17939,7 @@ do {
     // covers: S341
     check(browsedFirst.apply(atA) == nil && browsedFirst.devices[realID]?.manual == false
             && browsedFirst.rows == [realID] && !browsedFirst.cantStartNow(realID)
-            && browsedFirst.senderID(of: realID) == realID
-            && browsedFirst.manualSenderIDs(of: realID) == [realID, manualID]
+            && browsedFirst.senderID(of: realID) == realID && browsedFirst.manualSenderIDs(of: realID) == [manualID]
             && browsedFirst.removeManual(realID) == lounge && browsedFirst.devices[realID] != nil,
           "cast: a saved address added after a browse listed its saved id at another address leaves the browsed "
             + "row alone, and Remove still takes the address's entry back")
@@ -17963,8 +17952,7 @@ do {
                                                     offsetMs: nil))
     // covers: S341
     check(earlierReplaced == lounge && twoAddresses.senderID(of: realID) == manualB
-            && twoAddresses.manualSenderIDs(of: realID) == [realID, manualB, manualID]
-            && twoAddresses.apply(fromEarlier) == nil
+            && twoAddresses.manualSenderIDs(of: realID) == [manualB, manualID] && twoAddresses.apply(fromEarlier) == nil
             && twoAddresses.manualAddresses == [realID: loungeB] && twoAddresses.foundIDs.count == 2
             && twoAddresses.removeManual(realID) == loungeB && twoAddresses.forgetAddresses(of: realID) == [lounge.text]
             && twoAddresses.foundIDs.isEmpty,

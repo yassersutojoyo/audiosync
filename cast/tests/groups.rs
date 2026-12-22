@@ -26,7 +26,7 @@ use audiosync_cast::session::{CastSession, Fingerprints, SessionConfig, SessionE
 use audiosync_cast::stream::{
     Popped, ResponseEnd, Responses, ServerEvent, StreamConfig, StreamServer,
 };
-use common::{Behavior, Command, FakeDevice, http, json_message, move_records};
+use common::{Behavior, Command, FakeDevice, http, json_message};
 use serde_json::{Map, Value, json};
 
 const GROUP: &str = "6a1c0e5b9d2f4e7a8b3c1d0e9f8a7b6c";
@@ -240,7 +240,7 @@ fn a_groups_entry_follows_its_records_and_never_a_remembered_address() {
 
     // An empty update keeps where the group was until its records return.
     let records = GroupRecords::new(vec![SocketAddr::new(v4(11), 32_190)]);
-    DeviceList::new().follow(group_key(), &records);
+    records.set_group(Vec::new());
     assert_eq!(records.get().group, [SocketAddr::new(v4(11), 32_190)]);
 }
 
@@ -561,7 +561,7 @@ fn a_leader_handover_reconnects_to_the_new_records_and_relaunches() {
     };
     let (mut session, records, _feed) = start_group_with(&old_leader, Some(fingerprints));
     assert_eq!(records.get().reached, Some(old_leader.address));
-    move_records(&records, new_leader.address);
+    records.set_group(vec![new_leader.address]);
     old_leader.join();
     let seen = run_until(&mut session, Duration::from_secs(15), |event| {
         matches!(event, SessionEvent::Recovered { .. })
@@ -611,7 +611,7 @@ fn a_group_without_addresses_keeps_retrying_until_its_records_list_one() {
     let mut failures = Vec::new();
     let session = CastSession::start(config, reader, selected, |error, wait| {
         failures.push((matches!(error, ConnectError::NoAddress), wait));
-        move_records(&records, leader.address);
+        records.set_group(vec![leader.address]);
     });
     let session = session.expect("plays once the records list an address");
     assert_eq!(failures, [(true, Duration::from_secs(1))]);
@@ -643,14 +643,14 @@ fn a_playing_group_resolved_with_no_addresses_keeps_reconnecting_until_announced
         if matches!(event, SessionEvent::ConnectFailed { .. }) {
             failures += 1;
             if failures == 3 {
-                move_records(&sink_records, address);
+                sink_records.set_group(vec![address]);
                 announced.store(true, Ordering::SeqCst);
             }
         }
         sink_seen.lock().unwrap().push((Instant::now(), event));
         Ok(())
     }));
-    DeviceList::new().follow(group_key(), &records);
+    records.set_group(Vec::new());
     assert_eq!(records.get().group, [old_leader.address], "keeps the last");
     old_leader.join();
     let until = Instant::now() + Duration::from_secs(30);
@@ -888,7 +888,7 @@ fn a_group_keeps_one_stream_response_per_address() {
     let mut refused = get();
     let (head, _) = http::read_response(&mut refused, Duration::ZERO);
     assert_eq!(http::status(&head), 403);
-    move_records(&records, SocketAddr::new(local, 32_187));
+    records.set_group(vec![SocketAddr::new(local, 32_187)]);
     let _feed = feed(writer);
     let mut first = get();
     let (head, _) = http::read_response(&mut first, Duration::from_millis(200));
@@ -906,7 +906,7 @@ fn a_group_keeps_one_stream_response_per_address() {
         thread::sleep(Duration::from_millis(20));
     }
     assert!(seen.contains(&ServerEvent::ResponseEnded(ResponseEnd::Replaced)));
-    move_records(&records, SocketAddr::new(v4(10), 32_187));
+    records.set_group(vec![SocketAddr::new(v4(10), 32_187)]);
     records.set_members(vec![local]);
     let mut member = get();
     let (head, _) = http::read_response(&mut member, Duration::from_millis(200));
@@ -939,7 +939,7 @@ fn an_address_the_group_dropped_gets_403() {
     let mut leader = get();
     let (head, _) = http::read_response(&mut leader, Duration::from_millis(200));
     assert_eq!(http::status(&head), 200);
-    move_records(&records, SocketAddr::new(v4(10), 32_187));
+    records.set_group(vec![SocketAddr::new(v4(10), 32_187)]);
     let mut dropped = get();
     let (head, _) = http::read_response(&mut dropped, Duration::ZERO);
     assert_eq!(
@@ -1072,7 +1072,7 @@ fn records_that_move_under_a_live_channel_open_no_second_channel() {
     });
     let elsewhere = FakeDevice::start(Behavior::default());
     let (mut session, records, _feed) = start_group(&leader);
-    move_records(&records, elsewhere.address);
+    records.set_group(vec![elsewhere.address]);
     let seen = drain(&mut session, Duration::from_millis(1_500));
     assert!(
         !seen
@@ -1148,12 +1148,10 @@ fn the_stream_answers_members_only_while_they_are_members() {
     assert_eq!(ask("HEAD"), 403);
 
     // Any of the group's own addresses is served.
-    let mut list = DeviceList::new();
-    if let BrowseEvent::Resolved(mut found) = downstairs_at(32_187, v4(10)) {
-        found.addresses.push(local);
-        list.apply(BrowseEvent::Resolved(found));
-    }
-    list.follow(group_key(), &records);
+    records.set_group(vec![
+        SocketAddr::new(v4(10), 32_187),
+        SocketAddr::new(local, 32_187),
+    ]);
     assert_eq!(ask("GET"), 200, "the group's second address");
     server.stop();
 }

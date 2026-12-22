@@ -1004,51 +1004,25 @@ impl Directory {
                     self.seen.insert(key.clone());
                 }
                 let mut affected = vec![key.clone()];
-                affected.extend(self.others_at(&key, &record));
-                if let Some((old_key, old, _)) = self.services.remove(&id) {
-                    affected.extend(self.others_at(&key, &old));
-                    if old_key != key {
-                        affected.push(old_key);
-                    }
+                if let Some((old_key, ..)) = self.services.remove(&id)
+                    && old_key != key
+                {
+                    affected.push(old_key);
                 }
                 self.resolved += 1;
                 self.services.insert(id, (key, record, self.resolved));
-                self.rebuild_all(affected)
+                affected
+                    .into_iter()
+                    .filter_map(|key| self.rebuild(key))
+                    .collect()
             }
             BrowseEvent::Removed { kind, instance } => {
-                let Some((key, record, _)) = self.services.remove(&(kind, instance)) else {
-                    return Vec::new();
-                };
-                let mut affected = vec![key.clone()];
-                affected.extend(self.others_at(&key, &record));
-                self.rebuild_all(affected)
+                match self.services.remove(&(kind, instance)) {
+                    Some((key, ..)) => self.rebuild(key).into_iter().collect(),
+                    None => Vec::new(),
+                }
             }
         }
-    }
-
-    /// The other devices with a service of `record`'s kind at an address and
-    /// port of it: only the one resolved last is there now (P18).
-    fn others_at<'a>(
-        &'a self,
-        key: &'a DeviceKey,
-        record: &'a ServiceRecord,
-    ) -> impl Iterator<Item = DeviceKey> + 'a {
-        (self.services.values())
-            .filter(move |(owner, other, _)| {
-                owner != key
-                    && other.kind == record.kind
-                    && other.port == record.port
-                    && (other.addresses.iter()).any(|address| record.addresses.contains(address))
-            })
-            .map(|(owner, ..)| owner.clone())
-    }
-
-    fn rebuild_all(&mut self, keys: Vec<DeviceKey>) -> Vec<DirectoryEvent> {
-        let mut rebuilt = BTreeSet::new();
-        keys.into_iter()
-            .filter(|key| rebuilt.insert(key.clone()))
-            .filter_map(|key| self.rebuild(key))
-            .collect()
     }
 
     /// Forgets every service and device, as when discovery stops. What was
@@ -1058,11 +1032,6 @@ impl Directory {
         self.devices.clear();
     }
 
-    /// Each service in view, and the device it belongs to.
-    pub fn services(&self) -> impl Iterator<Item = (&(ServiceKind, String), &DeviceKey)> {
-        self.services.iter().map(|(id, (key, ..))| (id, key))
-    }
-
     /// `None` when the device is listed and its records changed nothing.
     fn rebuild(&mut self, key: DeviceKey) -> Option<DirectoryEvent> {
         let find = |kind: ServiceKind| {
@@ -1070,26 +1039,12 @@ impl Directory {
                 .values()
                 .filter(|(owner, record, _)| *owner == key && record.kind == kind)
                 .max_by_key(|(.., order)| *order)
-                .map(|(_, record, order)| {
-                    let port = record.port;
-                    let taken = |address: &ScopedAddr| {
-                        (self.services.values()).any(|(owner, later, at)| {
-                            *owner != key
-                                && at > order
-                                && later.kind == kind
-                                && later.port == port
-                                && later.addresses.contains(address)
-                        })
-                    };
-                    let mut record = record.clone();
-                    record.addresses.retain(|address| !taken(address));
-                    record
-                })
+                .map(|(_, record, _)| record)
         };
         match Device::from_records(
             key.clone(),
-            find(ServiceKind::Raop).as_ref(),
-            find(ServiceKind::AirPlay).as_ref(),
+            find(ServiceKind::Raop),
+            find(ServiceKind::AirPlay),
         ) {
             Some(device) => {
                 if self.devices.get(&key) == Some(&device) {
@@ -1113,20 +1068,6 @@ impl Directory {
 
     pub fn devices(&self) -> impl Iterator<Item = &Device> {
         self.devices.values()
-    }
-
-    /// The ids of the other devices a record was resolved for in this run,
-    /// for a device that has one itself (P41).
-    pub fn other_ids(&self, key: &DeviceKey) -> Vec<DeviceId> {
-        let DeviceKey::Id(own) = key else {
-            return Vec::new();
-        };
-        (self.seen.iter())
-            .filter_map(|seen| match seen {
-                DeviceKey::Id(id) if id != own => Some(*id),
-                _ => None,
-            })
-            .collect()
     }
 
     /// Whether a record of the device was resolved in this run (P215).

@@ -1150,6 +1150,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.saved = saved;
         // The stored value is ignored, which alone is no change to write (S227).
         self.saved.when_source_quits = self.when_source_quits.stored().to_owned();
+        // Nor is the master for older versions, filled in where none was kept (S516).
+        if let Some(master) = &mut self.saved.system_master {
+            master.in_app.get_or_insert(self.saved.master_volume);
+        }
     }
 
     /// The speakers' settings to save: the saved ones, updated with what the
@@ -12568,12 +12572,8 @@ mod tests {
                     .any(|call| matches!(call, Call::Add { .. })),
                 "{way}"
             );
-            let told = if way == "preset" {
-                left_off_notice("Evening", &[("Kitchen", PresetLeftOff::CantPlay)])
-            } else {
-                refusal[0].clone()
-            };
-            assert!(messages(&adapter).contains(&told), "{way}");
+            // Its own notice after a preset too, since that says why (S266).
+            assert!(messages(&adapter).contains(&refusal[0]), "{way}");
         }
     }
 
@@ -21239,13 +21239,16 @@ mod tests {
                 [40.0, 80.0, 30.0],
             ]
         );
-        // The default output's own volume went down by row 80, so its rows
-        // go up by that, and the lower preset stays half as far up.
+        // The default output's own volume went down for row 80, and past it
+        // by the device's steps. Its rows go up by that, though not over 100.
+        let now = adapter.snapshot().master_volume;
+        let as_before = |row: f64| row * now / 70.0;
         let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
-        assert!(live > 80.0, "{live}");
+        assert!(live > 80.0 && as_before(live) <= 80.0, "{live} at {now}");
         let output = [0, 1, 2, 3].map(|preset| rows[preset][0]);
         assert_eq!([output[0], output[2], output[3]], [live, 0.0, live]);
-        assert!((output[1] - live / 2.0).abs() <= 1.0, "{output:?}");
+        let lower = as_before(output[1]);
+        assert!((lower - 40.0).abs() < 0.1, "{output:?} at {now}");
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
