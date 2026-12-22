@@ -266,8 +266,8 @@ pub struct AscCastDevice {
 #[repr(C)]
 #[derive(Debug, Clone, Copy)]
 pub struct AscCastMember {
-    /// The listed device it is, as [`AscCastDevice::id`] names it; "" when
-    /// no discovered device matches, and the host shows the name alone.
+    /// Its `deviceId`, written as [`AscCastDevice::id`] is, whether or not a
+    /// browse has listed the device; "" when it doesn't read as a UUID.
     pub id: *const c_char,
     /// The name the group gives it; "" when none.
     pub name: *const c_char,
@@ -2111,8 +2111,8 @@ pub unsafe extern "C" fn asc_cast_member_count(cast: *mut AscCast) -> usize {
 
 /// Writes member `index` of the playing group into `*member` and returns
 /// true; false, leaving it as it was, for an index past the count or a null
-/// pointer or handle. A member matches the listed single device whose `id`
-/// equals its `deviceId` read as a UUID (C95).
+/// pointer or handle. The host matches a member to the listed single device
+/// of its `id` whenever it reads the list, as a browse may list it later (C95).
 ///
 /// # Safety
 ///
@@ -2131,11 +2131,7 @@ pub unsafe extern "C" fn asc_cast_member(
     let found = unsafe {
         live(cast, None, |cast| {
             let found = cast.members.get(index)?;
-            let id = cast
-                .list
-                .member(found)
-                .map(|entry| device_id_text(entry.key))
-                .unwrap_or_default();
+            let id = found.id.map(|id| id.to_string()).unwrap_or_default();
             let name = found.name.clone().unwrap_or_default();
             cast.member_strings = [c_string(&id), c_string(&name)];
             Some(AscCastMember {

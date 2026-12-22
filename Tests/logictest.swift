@@ -15104,7 +15104,7 @@ do {
     m.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: 120))
     m.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
     m.apply(.appeared(CastDevice(id: home, name: "Home", group: true), offsetMs: 400))
-    let name: (CastMember) -> String = { $0.id == kitchen ? "Kitchen speaker" : $0.name }
+    let name: (String) -> String = { $0 == kitchen ? "Kitchen speaker" : $0 }
     // covers: C89, C101
     check(m.rows == [den, home, kitchen] && m.groupMembers(of: home, name: name) == .notReported
             && m.groupMembers(of: kitchen, name: name) == nil && m.offset(of: home) == 400,
@@ -15127,6 +15127,12 @@ do {
     _ = silent.apply(.members(attempt: 5, []))
     // covers: C94
     check(silent.groupMembers(of: home, name: name) == .unknown, "cast group: an empty member list stays unknown")
+    _ = silent.apply(.paused(attempt: 5))
+    let pausedMembers = silent.groupMembers(of: home, name: name)
+    _ = silent.apply(.recovering(attempt: 5))
+    // covers: C94, C95
+    check(pausedMembers == .unknown && silent.groupMembers(of: home, name: name) == .unknown,
+          "cast group: paused or reconnecting without a member list says the members are unknown")
 
     let list = [CastMember(id: kitchen, name: "Kitchen"), CastMember(id: "", name: "Garage")]
     // covers: C94
@@ -15138,6 +15144,14 @@ do {
     // covers: C95
     check(m.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
           "cast group: members by their row's name, an unlisted one by the group's name for it")
+    var late = m
+    late.apply(.gone(id: kitchen))
+    let unlistedMembers = late.groupMembers(of: home, name: name)
+    late.apply(.appeared(CastDevice(id: kitchen, name: "Kitchen"), offsetMs: nil))
+    // covers: C95
+    check(unlistedMembers == .known(["Kitchen", "Garage"])
+            && late.groupMembers(of: home, name: name) == .known(["Kitchen speaker", "Garage"]),
+          "cast group: a member a browse lists after the member list came takes its row's name")
     // covers: C96
     check(m.apply(.groupLog("Cast group message PLAYBACK_SESSION_UPDATED")) == nil,
           "cast group: a group log line changes nothing shown")

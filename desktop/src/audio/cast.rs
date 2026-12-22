@@ -3291,6 +3291,39 @@ pub mod tests {
 
     // covers: C94, C95
     #[test]
+    fn a_paused_or_reconnecting_group_without_a_member_list_has_its_members_unknown() {
+        let session = |event| HostEvent::Session {
+            attempt: AttemptId(1),
+            device: id(ATTIC),
+            event,
+        };
+        for (event, status) in [
+            (SessionEvent::Paused, CastStatus::Paused),
+            (
+                SessionEvent::Recovering(audiosync_cast::error::EndReason::Silent),
+                CastStatus::Reconnecting,
+            ),
+        ] {
+            let (fake, mut cast) = listed();
+            cast.set_streaming(true);
+            cast.set_enabled(ATTIC, true).unwrap();
+            fake.report(playing(ATTIC));
+            fake.report(session(event));
+            cast.poll();
+            assert_eq!(cast.speakers()[0].status, status);
+            assert_eq!(group_members(&cast), CastMembers::Unknown, "{status:?}");
+
+            fake.report(members(ATTIC, vec![member("garage", "Garage")]));
+            cast.poll();
+            assert!(
+                matches!(group_members(&cast), CastMembers::Known(_)),
+                "a list already known stays"
+            );
+        }
+    }
+
+    // covers: C94, C95
+    #[test]
     fn members_nobody_names_are_left_out_and_none_named_is_unknown() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);

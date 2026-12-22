@@ -435,7 +435,7 @@ extension AppDelegate {
                                     systemName: text.deviceName(device.name),
                                     cast: CastRow(status: castModel.status(of: id), muted: volume?.muted ?? false,
                                                   volumeFixed: volume?.fixed ?? false,
-                                                  group: castModel.groupMembers(of: id, name: castMemberName),
+                                                  group: castModel.groupMembers(of: id, name: castName),
                                                   manual: device.manual,
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
@@ -450,13 +450,6 @@ extension AppDelegate {
 
     private func shownCastName(_ id: String, listedAs listed: String) -> String {
         speakerNames.shown(key: CastID.key(id), system: text.deviceName(listed))
-    }
-
-    /// A group member as its row shows it: the listed device's name, the
-    /// user's when renamed, else the name the group gives it (C95).
-    private func castMemberName(_ member: CastMember) -> String {
-        if !member.id.isEmpty, castModel.devices[member.id] != nil { return castName(member.id) }
-        return member.name
     }
 
     private func castLabel(_ id: String) -> String {

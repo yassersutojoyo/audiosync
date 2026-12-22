@@ -90,7 +90,7 @@ enum CastDeviceChange: Equatable {
 
 /// One member of the playing group, as its session reports it (C94, C95).
 struct CastMember: Equatable {
-    /// The listed device it is, or "" when none matches.
+    /// Its device ID, whether or not a browse has listed it, or "".
     var id: String
     /// The name the group gives it, or "".
     var name: String
@@ -938,13 +938,17 @@ struct CastModel {
         members = nil
     }
 
-    /// What a group's row says about its members, each named by `name`; nil
+    /// What a group's row says about its members, a listed single device by
+    /// its row's `name`, any other by the group's name for it (C95); nil
     /// for a single device. A list arrives before the stream plays (C94), so
     /// one that is still missing once it plays is unknown.
-    func groupMembers(of id: String, name: (CastMember) -> String) -> CastGroupMembers? {
+    func groupMembers(of id: String, name: (String) -> String) -> CastGroupMembers? {
         guard devices[id]?.group == true else { return nil }
         guard attempt?.device == id else { return .notReported }
-        let names = (members ?? []).map(name).filter { !$0.isEmpty }
+        let names = (members ?? []).map { member -> String in
+            guard let device = devices[member.id], !device.group, !device.manual else { return member.name }
+            return name(member.id)
+        }.filter { !$0.isEmpty }
         if !names.isEmpty { return .known(names) }
         return attempt?.status == .playing ? .unknown : .notReported
     }
