@@ -26,7 +26,10 @@ a microphone open and a tone of its own, while the whole system streams; row 13
 mutes in the middle of that call; row 12m, Linux only, has the app record what
 outputs play in place of a microphone, and row 12f has a noise filter on the
 microphone and an equalizer as the default output. Row 14, Windows only: A turned into a 7.1
-output and back while it is captured; row 14a with one or two apps as the source. Without --new-rules a row only
+output and back while it is captured; row 14a with one or two apps as the source. Rows 12k and 12j,
+Windows with REAL_APPS only, are counted by call_count.py: 12k what of each call the receiver plays and all the
+music each speaker loses, with AudioSync and without it; 12j an app that starts in a call as AudioSync's capture
+thread stands still. 12k1 and 12j1 are one session of each. Without --new-rules a row only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -70,8 +73,8 @@ TONE_DB = 20 * math.log10(TONE_PEAK / math.sqrt(2))
 MUSIC_HZ, CALL_HZ = 1000, 1700
 # A second app's tone, for two apps read apart.
 SECOND_HZ = 1300
-# The call under music at its own level can't be heard below this.
-CALL_HEARD = -40.0
+# The call's own sound comes at 0 to -20 dB; the click of a cut in the music reaches -25 in its band (run 50977560112).
+CALL_HEARD = -20.0
 # A call is on the other speakers until the first check that finds it, every 0.5 s.
 CALL_START_LIMIT = 700
 # What a speaker still plays of the sound it already had: the stream's delay with an AirPlay speaker in it.
@@ -83,6 +86,10 @@ SETTLE = 5.0
 # The longest step, the 20 switches, takes about 220 s.
 STEP_LIMIT = 330
 SWITCH_SECONDS = 8
+# Row 12k's calls: how long after the microphone each one's sound starts, or None when the app's sound plays before it.
+CALL_KINDS = {"first": 0.3, "later": 0.3, "later-playing": None, "late-5s": 5, "late-60s": 60}
+# How long row 12j's capture thread stands still, in ms; 0 is the same start without it.
+STALLS = (0, 120, 160, 200)
 ROUND_TRIPS = 5
 # The player is mpv (its path in MPV) and the call one in Chrome, in place of this script's stand-ins.
 REAL_APPS = os.environ.get("REAL_APPS") == "true"
@@ -163,6 +170,13 @@ class Recording:
             longest = max(longest, run)
         return 10 * longest
 
+    def music_lost(self, start, end, steady, under=20):
+        """All the music that came over `under` dB below its steady level, or by more than 50 ms not at all, in ms:
+        a window's ends move by 20 ms with how the blocks arrive."""
+        levels = self.music(start, end)
+        missing = 1000 * (end - start) - 10 * len(levels)
+        return 10 * sum(music < steady - under for music in levels) + (round(missing) if missing > 50 else 0)
+
     def gap_start(self, start, end, steady):
         """When the music first fell over 20 dB under its steady level."""
         return next((at for at, music, _ in list(self.tones) if start <= at < end and music < steady - 20), math.nan)
@@ -214,6 +228,44 @@ def record_pipe(recording, stream, rate, kind):
             recording.raw.append(data)
             samples = array.array("f", [s / 32768 for s in samples])
         recording.add(now(), samples, samples[0::2])
+
+
+def open_thread(pid, name):
+    """Windows: a process's thread by its name, which Rust gives it, to stall it with; None with no such thread."""
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+    class Entry(ctypes.Structure):
+        _fields_ = [*((field, ctypes.c_ulong) for field in ("size", "usage", "thread", "process")),
+                    ("priority", ctypes.c_long), ("delta", ctypes.c_long), ("flags", ctypes.c_ulong)]
+
+    kernel32.CreateToolhelp32Snapshot.restype = kernel32.OpenThread.restype = ctypes.c_void_p
+    snapshot = ctypes.c_void_p(kernel32.CreateToolhelp32Snapshot(4, 0))
+    entry, found = Entry(size=ctypes.sizeof(Entry)), None
+    more = kernel32.Thread32First(snapshot, ctypes.byref(entry))
+    while more and not found:
+        # Suspend and resume, and read the name.
+        thread = ctypes.c_void_p(kernel32.OpenThread(0x802, False, entry.thread) if entry.process == pid else None)
+        text = ctypes.c_void_p()
+        if thread and kernel32.GetThreadDescription(thread, ctypes.byref(text)) >= 0:
+            found = thread if ctypes.wstring_at(text) == name else None
+            kernel32.LocalFree(text)
+        if thread and not found:
+            kernel32.CloseHandle(thread)
+        more = kernel32.Thread32Next(snapshot, ctypes.byref(entry))
+    kernel32.CloseHandle(snapshot)
+    return found
+
+
+def stall(thread, ms):
+    """Keeps the thread from running for `ms` and lets it go; how long it stood still, in ms."""
+    kernel32, began = ctypes.WinDLL("kernel32", use_last_error=True), now()
+    if ms:
+        if kernel32.SuspendThread(thread) == -1:
+            raise ctypes.WinError(ctypes.get_last_error())
+        time.sleep(ms / 1000)
+        kernel32.ResumeThread(thread)
+    kernel32.CloseHandle(thread)
+    return 1000 * (now() - began)
 
 
 def rise(blocks, before):
@@ -299,6 +351,8 @@ async function act(word) {
     await one.setRemoteDescription(two.localDescription);
     far = {one, two, tone};
     say('tone open');
+  } else if (word.startsWith('pitch ') && far) {
+    far.tone.frequency.value = Number(word.slice(6));
   } else if (word === 'tone off' && far) {
     far.tone.stop();
     far.one.close();
@@ -2316,6 +2370,97 @@ class Proof:
     def gaps_in_calls_without_audiosync(self):
         self.gaps_in_calls(False)
 
+    def counted_calls(self, streaming, *kinds):
+        """A session's calls, each hung up before the next but for `later-playing`: there the app's sound goes on
+        between the two calls at another pitch, so what a speaker plays at the call's was played with the microphone open."""
+        host, side = self.host, "with" if streaming else "without"
+        if not REAL_APPS:
+            raise RuntimeError("the call and the player are the real ones here: REAL_APPS=true")
+        if streaming:
+            steady = self.start_for_a_call()
+        else:
+            self.round += 1
+            self.set_up(0.7)
+            host.open_call_app()
+            time.sleep(3)
+            steady = {"A": statistics.median(host.recordings["A"].music(now() - 2, now()) or [SILENT])}
+        if min(steady.values()) < SILENT_BELOW:
+            raise RuntimeError(f"a speaker has no music before the call: {steady}")
+        for kind, following in zip(kinds, (*kinds[1:], None)):
+            steps, began = {"at": clock()}, now()
+            host.tell_call("mic on")
+            if CALL_KINDS[kind] is None:
+                host.tell_call(f"pitch {CALL_HZ}")
+            else:
+                time.sleep(CALL_KINDS[kind])
+                host.tell_call("tone on")
+            sounds = now()
+            time.sleep(6)
+            closed = now()
+            host.tell_call("tone off" if following is None or CALL_KINDS[following] is not None else f"pitch {SECOND_HZ}")
+            host.tell_call("mic off")
+            time.sleep(6)
+            end = now() - 0.5
+            for name, level in steady.items():
+                recording, key = host.recordings[name], name.lower()
+                heard = recording.call_heard(sounds, closed) if name == "A" else recording.call_heard(began, end)
+                steps |= {f"{key}_music": level, f"{key}_call_ms": 10 * len(heard),
+                          f"{key}_call_from_ms": 1000 * (heard[0] - began) if heard else math.nan,
+                          f"{key}_lost_ms": recording.music_lost(began - 1, end, level),
+                          f"{key}_dipped_ms": recording.music_lost(began - 1, end, level, 6),
+                          f"{key}_gap_ms": recording.music_gap(began - 1, end, level)}
+            self.row(f"12k-{kind}-{side}-audiosync-{self.round}",
+                     [("r_call_not_heard", not steps.get("r_call_ms")),
+                      *((f"{name.lower()}_music_whole", steps[f"{name.lower()}_lost_ms"] == 0) for name in steady)], **steps)
+        host.end_call_app()
+
+    def calls_from_the_start(self):
+        self.counted_calls(True, "first", "later", "later-playing")
+
+    def call_sound_5_s_late(self):
+        self.counted_calls(True, "late-5s")
+
+    def call_sound_60_s_late(self):
+        self.counted_calls(True, "late-60s")
+
+    def calls_without_audiosync(self):
+        self.counted_calls(False, *CALL_KINDS)
+
+    def apps_after_a_stall(self):
+        """Apps that start in a call, which has AudioSync capture each app by a stream of its own, as the capture thread
+        stands still: what of each one's sound the receiver plays from a second later on."""
+        host = self.host
+        steady, receiver = self.start_for_a_call()["R"], host.recordings["R"]
+        if steady < SILENT_BELOW:
+            raise RuntimeError(f"the receiver has no music before the call: {steady:.2f} dB")
+        host.tell_call("mic on")
+        time.sleep(0.3)
+        host.tell_call("tone on")
+        time.sleep(6)
+        for start in range(8):
+            # Gone for a moment when the capture opens again.
+            capture = wait("the capture thread", 10, lambda: open_thread(host.app.pid, "audiosync-capture"))
+            app = host.second_player(sys.executable, "play-second")
+            try:
+                while not (line := app.stdout.readline()).startswith("moved "):
+                    if not line:
+                        raise RuntimeError("the second app ended")
+                at, began = clock(), now()
+                stalled = stall(capture, STALLS[start % len(STALLS)])
+                time.sleep(6)
+                end = now() - 0.5
+                sound = receiver.second(began + 1, end)
+                lost = 10 * sum(db < steady - 20 for db in sound)
+                first = next((when for when, db in list(receiver.seconds) if when >= began and db > steady - 20), math.nan)
+                self.row(f"12j-app-after-a-stall-{self.round}-{start}", [("app_whole", lost == 0)], at=at, stalled_ms=stalled,
+                         app_first_at_ms=1000 * (first - began), app_lost_ms=lost, app_measured_ms=10 * len(sound),
+                         music_lost_ms=receiver.music_lost(began - 1, end, steady))
+            finally:
+                app.kill()
+                app.wait(10)
+            time.sleep(2)
+        host.end_call_app()
+
     def cost_with_three_players(self):
         """AudioSync's CPU, in % of one core, and private memory while it streams the whole system with three
         players on the default output and no call."""
@@ -2912,6 +3057,7 @@ class Proof:
             self.names.append("R")
         if self.only_receiver:
             self.names = ["R"]
+        counted = [[self.calls_from_the_start], [self.call_sound_5_s_late], [self.call_sound_60_s_late], [self.calls_without_audiosync]]
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
@@ -2934,6 +3080,10 @@ class Proof:
                  # Row 12g's count, 30 calls a side; with first, as the side without reads the app's log.
                  "12n": [[self.gaps_in_calls_with_audiosync], [self.gaps_in_calls_without_audiosync]] * 6,
                  "12c": [[self.cost_with_three_players]] * 3,
+                 "12k": counted * 6,
+                 "12k1": counted,
+                 "12j": [[self.apps_after_a_stall]] * 12,
+                 "12j1": [[self.apps_after_a_stall]],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
