@@ -19833,10 +19833,16 @@ mod tests {
                     volume: *volume,
                 })
                 .collect(),
-            zones: vec![settings::SavedPresetZone {
-                id: "zone:1".to_owned(),
-                volume: 45.0,
-            }],
+            zones: vec![
+                settings::SavedPresetZone {
+                    id: "zone:1".to_owned(),
+                    volume: 45.0,
+                },
+                settings::SavedPresetZone {
+                    id: presets::FOLDED_ZONE.to_owned(),
+                    volume: 70.0,
+                },
+            ],
             master_volume: Some(70.0),
             gains_db: [2.0; audiosync_core::eq::BAND_COUNT],
             reference_member: true,
@@ -20035,10 +20041,17 @@ mod tests {
     /// [`airplay_adapter`] with the speakers' own volume, at 70%, as the
     /// master, restored from `saved`.
     fn system_master_airplay_adapter(saved: Settings) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
+        system_master_airplay_adapter_at(0.7, saved)
+    }
+
+    fn system_master_airplay_adapter_at(
+        volume: f64,
+        saved: Settings,
+    ) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
         let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
-        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_output_level(SPEAKERS, volume);
         adapter.restore(saved);
         adapter.poll();
         turn_on(&mut adapter, SPEAKERS);
@@ -20124,6 +20137,7 @@ mod tests {
                 .enumerate()
                 .map(|(index, &saved_at)| SavedPreset {
                     id: format!("preset:{}", index + 1),
+                    zones: Vec::new(),
                     master_volume: Some(saved_at),
                     ..saved_preset(&members)
                 })
@@ -20139,21 +20153,17 @@ mod tests {
         let (adapter, _fake) = system_master_airplay_adapter(old);
         let saved = adapter.current_settings();
         let (rows, masters) = preset_rows(&saved);
-        assert_eq!(masters, [None; 4]);
-        let others: Vec<_> = rows.iter().map(|rows| &rows[1..]).collect();
+        let kept = [50.0, 25.0, 0.0, 100.0].map(Some);
+        assert_eq!(masters, kept, "for an older version");
         assert_eq!(
-            others,
+            rows,
             [
-                [40.0, 80.0, 30.0],
-                [20.0, 19.79, 0.0],
-                [0.0, 0.0, 0.0],
-                [40.0, 80.0, 30.0],
+                [80.0, 40.0, 80.0, 30.0],
+                [40.0, 20.0, 19.79, 0.0],
+                [0.0, 0.0, 0.0, 0.0],
+                [80.0, 40.0, 80.0, 30.0],
             ]
         );
-        let live = speaker_of(&adapter, &key(SPEAKERS)).volume;
-        assert_eq!(rows[0][0], live, "as the fold left the output's own row");
-        assert_eq!(rows[1][0], (live / 2.0).floor());
-        assert_eq!(rows[2][0], 0.0);
 
         let (adapter, _fake) = system_master_airplay_adapter(saved);
         assert_eq!(preset_rows(&adapter.current_settings()).0, rows);
@@ -20164,10 +20174,100 @@ mod tests {
     fn after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own() {
         let old = settings_with_old_presets(0.0, &[50.0, 0.0]);
         let (adapter, _fake) = system_master_airplay_adapter(old);
-        let (rows, masters) = preset_rows(&adapter.current_settings());
-        assert_eq!(masters, [None; 2]);
-        assert_eq!(rows[0][1..], [20.0, 19.79, 0.0]);
-        assert_eq!(rows[1], [0.0; 4]);
+        let (rows, _) = preset_rows(&adapter.current_settings());
+        assert_eq!(rows, [[40.0, 20.0, 19.79, 0.0], [0.0; 4]]);
+    }
+
+    // covers: S516
+    #[test]
+    fn after_an_update_at_volume_0_a_preset_gives_up_the_whole_of_its_master() {
+        let old = settings_with_old_presets(50.0, &[50.0, 0.0]);
+        let (adapter, _fake) = system_master_airplay_adapter_at(0.0, old);
+        let (rows, _) = preset_rows(&adapter.current_settings());
+        assert_eq!(rows, [[40.0, 20.0, 19.79, 0.0], [0.0; 4]]);
+    }
+
+    /// The settings of a first start after the update at `master`, with one
+    /// preset from before, and the system volume it left.
+    fn updated(master: f64) -> (f64, Settings) {
+        let old = settings_with_old_presets(master, &[master]);
+        let (adapter, _fake) = system_master_airplay_adapter(old);
+        let volume = adapter.snapshot().master_volume / 100.0;
+        (volume, adapter.current_settings())
+    }
+
+    // covers: S516
+    #[test]
+    fn a_preset_saved_in_an_older_version_after_the_update_is_folded_too() {
+        let (volume, mut saved) = updated(50.0);
+        let resaved = settings_with_old_presets(50.0, &[25.0]).speaker_presets;
+        saved
+            .speaker_presets
+            .extend(resaved.into_iter().map(|preset| SavedPreset {
+                id: "preset:2".to_owned(),
+                ..preset
+            }));
+        let (adapter, _fake) = system_master_airplay_adapter_at(volume, saved);
+        let saved = adapter.current_settings();
+        let (rows, _) = preset_rows(&saved);
+        assert_eq!(rows[0], [80.0, 40.0, 80.0, 30.0], "folded before");
+        // No master is on the default output, so it gives up the whole 25.
+        assert_eq!(rows[1], [20.0, 20.0, 19.79, 0.0]);
+        let (adapter, _fake) = system_master_airplay_adapter_at(volume, saved);
+        assert_eq!(preset_rows(&adapter.current_settings()).0, rows, "once");
+    }
+
+    // covers: S502, S516
+    #[test]
+    fn an_in_app_master_changed_in_an_older_version_never_makes_a_speaker_louder() {
+        let under = |adapter: &AudioAdapter<MockBackend>| {
+            let master = adapter.snapshot().master;
+            master.others_under_db.expect("the system volume")
+        };
+        let (volume, saved) = updated(50.0);
+        let (adapter, _fake) = system_master_airplay_adapter_at(volume, saved.clone());
+        assert_eq!(under(&adapter), 18);
+        // Cut there from 50 to 10, or raised to 100.
+        for (left, now) in [(10.0, 60), (100.0, 18)] {
+            let visited = Settings {
+                master_volume: left,
+                ..saved.clone()
+            };
+            let (adapter, _fake) = system_master_airplay_adapter_at(volume, visited);
+            assert_eq!(under(&adapter), now, "left at {left}");
+            let after = adapter.snapshot().master_volume / 100.0;
+            assert!(after < volume, "left at {left}: {after}");
+            let saved = adapter.current_settings();
+            let (adapter, _fake) = system_master_airplay_adapter_at(after, saved);
+            assert_eq!(under(&adapter), now, "once");
+        }
+    }
+
+    // covers: S516
+    #[test]
+    fn a_preset_from_master_0_leaves_a_cast_speaker_without_a_volume_off() {
+        for (saved_at, stays_on) in [(0.0, false), (10.0, true)] {
+            let (mut adapter, _fake) = cast_adapter();
+            let members = [(key(SPEAKERS), Some(40.0)), (cc(CAST_KITCHEN), None)];
+            adapter.restore(Settings {
+                master_volume: 30.0,
+                system_master: None,
+                speaker_presets: vec![SavedPreset {
+                    zones: Vec::new(),
+                    master_volume: Some(saved_at),
+                    ..saved_preset(&members)
+                }],
+                ..Settings::default()
+            });
+            adapter.poll();
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter
+                .recall_preset("preset:1")
+                .expect("the preset exists");
+            assert!(speaker_of(&adapter, &key(SPEAKERS)).enabled);
+            let kitchen = speaker_of(&adapter, &cc(CAST_KITCHEN));
+            assert_eq!(kitchen.enabled, stays_on, "saved at {saved_at}");
+        }
     }
 
     // covers: S507

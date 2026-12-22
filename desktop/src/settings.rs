@@ -2169,7 +2169,7 @@ mod tests {
     use crate::audio::system_master::RowFold;
     use crate::data_folder::copies_kept_aside;
     use crate::debug_log::test_dir;
-    use audiosync_core::policy::system_volume::{Arrival, Before, Level, Lower};
+    use audiosync_core::policy::system_volume::{Arrival, Before, Level, Lower, position_db};
 
     /// Settings with something in every field.
     pub fn sample() -> Settings {
@@ -2381,6 +2381,7 @@ mod tests {
                 fold_unread: true,
                 folded: BTreeSet::from(["cx".to_owned()]),
                 notice_shown: true,
+                in_app: Some(27.0),
             }),
             met_speakers: Some(BTreeSet::from([
                 "ap:AA:BB:CC:DD:EE:FF".to_owned(),
@@ -4441,15 +4442,72 @@ mod tests {
         };
         fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
-        assert_eq!(read.system_master.as_ref(), Some(&master));
+        let kept = StoredMaster {
+            in_app: Some(50.0),
+            ..master
+        };
+        assert_eq!(read.system_master.as_ref(), Some(&kept));
         assert_eq!(read.outputs["speakers"].volume, 100.0);
         assert_eq!(read.master_volume, settings.master_volume);
         let preset = &read.speaker_presets[0];
-        assert_eq!(preset.master_volume, None);
+        assert_eq!(preset.master_volume, Some(25.0), "for an older version");
         let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(50.0), Some(40.0)]);
+        assert_eq!(rows, [Some(40.0), Some(40.0)]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
+
+        // Lowered to 0, no offset carries the old master.
+        file.save(&settings).expect("saved");
+        let silent = RowFold {
+            read_back: Some(level(0.0, -65.0)),
+            ..fold.clone()
+        };
+        fold_saver(Some(path))(&StoredMaster::default(), 100.0, &silent).expect("written");
+        let (read, _) = file.load();
+        let members = read.speaker_presets[0].members.iter();
+        let rows: Vec<_> = members.map(|member| member.volume).collect();
+        assert_eq!(rows, [Some(20.0), Some(20.0)]);
         assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
+    }
+
+    // covers: S516
+    #[test]
+    fn an_in_app_master_an_older_version_changed_starts_the_update_again() {
+        let kept = StoredMaster {
+            output: Some("speakers".to_owned()),
+            system_volume: true,
+            gain_db: Some(position_db(30.0)),
+            in_app: Some(30.0),
+            ..StoredMaster::default()
+        };
+        let visited = |left, system_master: &StoredMaster| {
+            let settings = Settings {
+                master_volume: left,
+                system_master: Some(system_master.clone()),
+                ..Settings::default()
+            };
+            let settings = settings.with_presets_folded();
+            (settings.master_volume, settings.system_master.is_none())
+        };
+        assert_eq!(visited(30.0, &kept), (30.0, false));
+        assert_eq!(visited(10.0, &kept), (10.0, true));
+        let (raised, again) = visited(100.0, &kept);
+        assert!(again && (raised - 30.0).abs() < 1e-9, "{raised}");
+        // Its own gain is as the older version left it; a file without the value says nothing.
+        let own = StoredMaster {
+            system_volume: false,
+            ..kept.clone()
+        };
+        assert_eq!(visited(10.0, &own), (10.0, false));
+        let unknown = StoredMaster {
+            in_app: None,
+            ..kept
+        };
+        assert_eq!(visited(10.0, &unknown), (10.0, false));
+        let fresh = StoredMaster {
+            in_app: Some(100.0),
+            ..StoredMaster::default()
+        };
+        assert_eq!(visited(10.0, &fresh), (10.0, true));
     }
 
     /// Old Notepad and PowerShell 5 start a UTF-8 file with a byte order mark.

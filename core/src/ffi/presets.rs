@@ -236,6 +236,24 @@ pub extern "C" fn asc_preset_master(model: u32, master: f64) -> f64 {
     })
 }
 
+/// [`presets::stays_off`] under a `MASTER_` code, NaN standing for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_preset_stays_off(
+    model: u32,
+    master: f64,
+    held_at: f64,
+    has_row: bool,
+) -> bool {
+    guard(false, || {
+        presets::stays_off(
+            master_model(model),
+            optional(master),
+            optional(held_at),
+            has_row,
+        )
+    })
+}
+
 /// [`presets::folded_row`]
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_preset_folded_row(

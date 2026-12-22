@@ -326,6 +326,33 @@ pub extern "C" fn asc_master_preset_row(
     })
 }
 
+/// [`Arrival::loses_the_old_master`]; `wrote` as in [`asc_master_settle`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_loses_old(
+    from: AscMasterArrival,
+    wrote: bool,
+    read_back: AscMasterLevel,
+) -> bool {
+    guard(false, || {
+        arrival(from)
+            .is_some_and(|arrival| arrival.loses_the_old_master(wrote.then(|| read_back.into())))
+    })
+}
+
+/// [`system_volume::others_position`]
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
+    guard(0.0, || system_volume::others_position(last.into()))
+}
+
+/// [`system_volume::master_after_older`], NaN for none.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_after_older(left: f64, found: f64, last: AscSavedMaster) -> f64 {
+    guard(f64::NAN, || {
+        system_volume::master_after_older(left, found, last.into()).unwrap_or(f64::NAN)
+    })
+}
+
 /// [`system_volume::first_network_row`] for a `network` speaker, else
 /// [`system_volume::first_local_row`].
 #[unsafe(no_mangle)]
