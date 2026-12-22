@@ -26754,6 +26754,37 @@ pub(crate) mod tests {
         assert!(!window.is_visible(), "Escape closed the flyout");
     }
 
+    /// Narrator folds Move to Zone again: Slint passes no Collapse on, so an
+    /// open row has to offer UI Automation's Invoke, which a row with an
+    /// expanded state never does.
+    // covers: S519
+    #[test]
+    fn narrator_folds_an_open_move_to_zone_again() {
+        use i_slint_backend_testing::ElementHandle;
+        let app = main_window_over(MockBackend::new());
+        let strings = app.strings();
+        let named = |label: &str| ElementHandle::find_by_accessible_label(&app.main, label).next();
+        let options = strings.invoke_speaker_options(name_of(&app, "local:desk").into());
+        named(&options)
+            .expect("the row's options button")
+            .invoke_accessible_default_action();
+        draw_frames();
+        let row = || named(&strings.get_move_to_zone()).expect("Move to Zone");
+        row().invoke_accessible_expand_action();
+        draw_frames();
+        assert!(named(&strings.get_new_zone_item()).is_some(), "it is open");
+        assert!(
+            !cfg!(windows) || row().accessible_expandable() != Some(true),
+            "UI Automation offers Invoke"
+        );
+        row().invoke_accessible_default_action();
+        draw_frames();
+        assert!(
+            named(&strings.get_new_zone_item()).is_none(),
+            "it is folded"
+        );
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a
