@@ -145,6 +145,7 @@ impl Master {
                 self.gain_db()
             },
             position: self.level.position,
+            db: self.level.db.is_finite().then_some(self.level.db),
             silent: zero || self.held,
         }
     }
@@ -158,8 +159,22 @@ pub struct SavedMaster {
     /// g at the last position above 0; not finite while none is known.
     pub gain_db: f64,
     pub position: f64,
+    /// D(v) with that position; none where it wasn't kept.
+    pub db: Option<f64>,
     /// The other speakers were silent at position 0, or still held so.
     pub silent: bool,
+}
+
+impl SavedMaster {
+    /// Whether `now` is another level than the one kept (S506). At the top
+    /// of the slider only the dB tells levels apart (Linux above 100 %).
+    pub fn moved_to(&self, now: Level) -> bool {
+        let top = |position: f64| position >= 1.0 - POSITION_SLACK;
+        (self.position - now.position).abs() > POSITION_SLACK
+            || (top(self.position)
+                && top(now.position)
+                && self.db.is_some_and(|db| (db - now.db).abs() > DB_SLACK))
+    }
 }
 
 impl Default for SavedMaster {
@@ -168,6 +183,7 @@ impl Default for SavedMaster {
             offset: Offset::default(),
             gain_db: f64::NEG_INFINITY,
             position: 0.0,
+            db: None,
             silent: false,
         }
     }
@@ -321,9 +337,7 @@ impl Arrival {
         let held = match self.before {
             Before::FreshInstall => false,
             Before::Update { .. } => gain.is_none() && !level.is_zero(),
-            Before::Same(saved) => {
-                saved.silent && (saved.position - level.position).abs() <= POSITION_SLACK
-            }
+            Before::Same(saved) => saved.silent && !saved.moved_to(level),
             Before::Changed(saved) => saved.silent,
         };
         let row = match (self.before, self.target_db()) {
@@ -398,17 +412,16 @@ pub fn slider_at_or_below(target_db: f64, found: f64) -> f64 {
 /// Which of the stand-in's readings are the user's moves, to copy to the
 /// replaced speaker (S496). A master moved in AudioSync is written to both by
 /// the host.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Mirror {
     /// AudioSync's writes that may still show, oldest first, with their time.
-    written: [Option<(DeviceVolume, Duration)>; LATE_WRITES],
+    /// Kept by age alone: a long drag's events lag up to [`LATE_WRITE`], so any
+    /// fixed count drops writes whose echo is still on its way.
+    written: Vec<(DeviceVolume, Duration)>,
 }
 
 /// How long a write may take to show. After it a reading is the user's.
 pub const LATE_WRITE: Duration = Duration::from_millis(500);
-
-/// More than a drag writes in that time.
-const LATE_WRITES: usize = 32;
 
 /// How far a device may round a position it was given.
 const ROUNDED: f64 = 0.02;
@@ -417,8 +430,8 @@ impl Mirror {
     /// AudioSync wrote `value` to the stand-in at `now` on the host's clock
     /// (Linux, whose events carry no tag).
     pub fn wrote(&mut self, value: DeviceVolume, now: Duration) {
-        self.written.rotate_left(1);
-        self.written[LATE_WRITES - 1] = Some((value, now));
+        self.forget_old(now);
+        self.written.push((value, now));
     }
 
     /// The stand-in reads `value` at `now`: what to copy, or `None` for
@@ -435,9 +448,8 @@ impl Mirror {
             return None;
         }
         self.forget_old(now);
-        let own = |own: &Option<(DeviceVolume, _)>| own.is_some_and(|(own, _)| own == value);
-        if let Some(at) = self.written.iter().position(own) {
-            self.written[..at].fill(None);
+        if let Some(at) = self.written.iter().position(|(own, _)| *own == value) {
+            self.written.drain(..at);
             return None;
         }
         *self = Mirror::default();
@@ -448,33 +460,28 @@ impl Mirror {
     /// rounded. As in [`Mirror::seen`], it drops the older writes, or all.
     pub fn echoes(&mut self, value: DeviceVolume, now: Duration) -> bool {
         self.forget_old(now);
-        let own = |own: &Option<(DeviceVolume, _)>| {
-            own.is_some_and(|(own, _)| {
-                own.muted == value.muted
-                    && own.volume.zip(value.volume).is_some_and(|(own, value)| {
-                        // A device rounds nothing to or from 0.
-                        (own > 0.0) == (value > 0.0) && (own - value).abs() <= ROUNDED
-                    })
-            })
+        let own = |(own, _): &(DeviceVolume, _)| {
+            own.muted == value.muted
+                && own.volume.zip(value.volume).is_some_and(|(own, value)| {
+                    // A device rounds nothing to or from 0.
+                    (own > 0.0) == (value > 0.0) && (own - value).abs() <= ROUNDED
+                })
         };
         let at = self.written.iter().position(own);
-        self.written[..at.unwrap_or(LATE_WRITES)].fill(None);
+        let end = at.unwrap_or(self.written.len());
+        self.written.drain(..end);
         at.is_some()
     }
 
     /// Whether a write that leaves the mute at `muted` may still show.
     pub fn may_show_mute(&mut self, muted: bool, now: Duration) -> bool {
         self.forget_old(now);
-        let mut own = self.written.iter().flatten();
-        own.any(|(own, _)| own.muted == Some(muted))
+        self.written.iter().any(|(own, _)| own.muted == Some(muted))
     }
 
     fn forget_old(&mut self, now: Duration) {
-        for own in &mut self.written {
-            if own.is_some_and(|(_, at)| now.saturating_sub(at) > LATE_WRITE) {
-                *own = None;
-            }
-        }
+        self.written
+            .retain(|(_, at)| now.saturating_sub(*at) <= LATE_WRITE);
     }
 }
 
