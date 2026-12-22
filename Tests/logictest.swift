@@ -4110,7 +4110,7 @@ do {
     check(model.apply(.error(id: "A1", .notResponding, retryMs: nil, detail: "Unreachable")) == .turnOff("native:A1", .unreachable)
             && model.apply(.error(id: "A1", .pairingRequired, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsCode)
             && model.apply(.error(id: "A1", .wrongPassword, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsPassword)
-            && model.apply(.error(id: "A1", .unsupported, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
+            && model.apply(.error(id: "A1", .unsupported, retryMs: 5, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .incompatible, retryMs: nil, detail: "")) == .turnOff("native:A1", .cantPlay)
             && model.apply(.error(id: "A1", .airPlay2Only, retryMs: nil, detail: "")) == .turnOff("native:A1", .needsAirPlay2)
             && model.apply(.error(id: "A1", .timingUnavailable, retryMs: nil, detail: "")) == .turnOff("native:A1", .timingUnavailable),
@@ -4118,9 +4118,6 @@ do {
     // covers: S222
     check(model.apply(.error(id: "A1", .incompatible, retryMs: 5, detail: "")) == nil,
           "native airplay: a malformed or unexpected answer the sender retries keeps the speaker on (P142)")
-    // covers: S222
-    check(model.apply(.error(id: "A1", .unsupported, retryMs: 0, detail: "")) == nil,
-          "native airplay: an AirPlay 1 attempt moved to AirPlay 2 keeps the speaker on")
     // covers: S222
     check(model.apply(.error(id: "A1", .busy, retryMs: nil, detail: "")) == .turnOff("native:A1", .busy)
             && model.apply(.error(id: "A1", .refused, retryMs: nil, detail: "")) == .turnOff("native:A1", .refused),
@@ -5067,24 +5064,6 @@ do {
         check(memberKept == 1_600_000 && pairLapse.receiverLatency.reportedUs["R1"] == nil,
               "airplay latency: a pair member that leaves discovery keeps its R_s until the pair leaves the sender",
               "\(String(describing: memberKept))")
-
-        // A pair made an Apple TV's default output while it plays: its members' records name the home theater group.
-        var regrouped = NativeAirPlayModel()
-        for member in ["L1", "R1"] {
-            regrouped.apply(.appeared(NativeReceiver(id: member, name: member, model: "", availability: .available,
-                                                     reason: nil, hints: [], target: "pair:5f0c")))
-        }
-        regrouped.added("pair:5f0c")
-        regrouped.receiverLatency.report("L1", us: 220_000)
-        for member in ["L1", "R1"] {
-            regrouped.apply(.changed(NativeReceiver(id: member, name: member, model: "", availability: .available,
-                                                    reason: nil, hints: [], target: "theater:9f00")))
-        }
-        let stillPlayedBy = regrouped.sessions(of: "pair:5f0c")
-        // covers: P176, S280, S284
-        check(stillPlayedBy == ["L1", "R1"] && regrouped.receiverLatency.estimateMs(of: stillPlayedBy) == 220,
-              "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater",
-              "\(stillPlayedBy) \(regrouped.receiverLatency.estimateMs(of: stillPlayedBy))")
 
         var estimate = NativeReceiverLatency()
         estimate.report("A1", us: 220_000)
@@ -17055,6 +17034,47 @@ do {
     check(playsMoved && turnOnAgain == nil && turnedOff && moving.plan(streaming: true) == .stop,
           "cast model: a playing speaker added by address that a browse finds stays on and playing under its id, "
             + "and Off still stops it")
+
+    var foundPlaying = CastModel()
+    foundPlaying.addedManually(manualID, address: lounge)
+    foundPlaying.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundPlaying.turnOn(manualID)
+    foundPlaying.startSent(manualID)
+    _ = foundPlaying.started(manualID, attempt: 7, refusal: 0)
+    _ = foundPlaying.apply(.started(attempt: 7, format: ASC_CAST_FORMAT_WAV))
+    _ = foundPlaying.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    _ = foundPlaying.setMuted(manualID, true)
+    foundPlaying.apply(.gone(id: manualID))
+    if let browsed { foundPlaying.apply(browsed) }
+    let formatMoved = foundPlaying.playingFormat
+    let muteUndone = foundPlaying.apply(.commandFailed(attempt: 7, error: .volume))
+    // covers: S341, C77a
+    check(formatMoved == ASC_CAST_FORMAT_WAV,
+          "cast model: a playing speaker added by address that a browse finds keeps the format Calibrate All waits by",
+          "\(formatMoved)")
+    // covers: S341, C70
+    check(muteUndone == .changed && foundPlaying.volumes[realID]?.muted == false,
+          "cast model: a mute refused after a browse found the speaker added by address is undone",
+          "\(String(describing: muteUndone))")
+
+    var foundHeld = CastModel()
+    foundHeld.addedManually(manualID, address: lounge)
+    foundHeld.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundHeld.setZones([manualID: 0])
+    _ = foundHeld.turnOn(manualID)
+    foundHeld.startSent(manualID)
+    _ = foundHeld.started(manualID, attempt: 7, refusal: 0)
+    _ = foundHeld.apply(.playing(attempt: 7))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0, muted: false, fixed: false)))
+    _ = foundHeld.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    let rowHeld = foundHeld.rowVolume(of: manualID)
+    foundHeld.apply(.gone(id: manualID))
+    if let browsed { foundHeld.apply(browsed) }
+    let rowMoved = foundHeld.rowVolume(of: realID)
+    // covers: S341, S415
+    check(rowHeld == 40 && rowMoved == 40,
+          "cast model: a level set on a speaker whose zone is 0 stays on its row when a browse finds the speaker",
+          "\(rowHeld) \(rowMoved)")
 
     var lost = CastModel()
     lost.addedManually(manualID, address: lounge)

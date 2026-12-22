@@ -5,11 +5,7 @@
 //! network (P215). The sender's own
 //! backoff is the airplay crate's (P142).
 //!
-//! Plain data in and out; the Mac host keeps its own copy in Swift for now,
-//! except whether a speaker stays on after an error, which it reads from
-//! the error event (S222).
-
-use audiosync_airplay::error::ErrorKind;
+//! Plain data in and out; the Mac host keeps its own copy in Swift for now.
 
 use super::Seconds;
 
@@ -222,59 +218,9 @@ pub fn stays_in_sender(streaming: bool, on: bool, let_go: bool) -> bool {
     streaming && on && !let_go
 }
 
-/// Whether a speaker stays on after an error the sender reported, with
-/// `retry_given` when the sender named a time for its next try: only while
-/// that try can end in playing without the user (S222). Off otherwise, with
-/// the error's reason.
-pub fn stays_on_after(kind: ErrorKind, retry_given: bool) -> bool {
-    // The sender retries a cancelled PIN pairing, but the retry asks for
-    // the code again.
-    retry_given && kind != ErrorKind::PairingCancelled
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // covers: S222
-    #[test]
-    fn each_sender_error_kind_stays_on_only_while_its_retry_can_play_without_the_user() {
-        use audiosync_airplay::error::UnsupportedReason;
-
-        let retried_and_plays = [
-            ErrorKind::Unreachable,
-            ErrorKind::Timeout,
-            ErrorKind::Lost,
-            ErrorKind::Busy,
-            ErrorKind::Refused,
-            ErrorKind::ProtocolError,
-            // An AirPlay 1 attempt the sender moves to AirPlay 2 at once (P2).
-            ErrorKind::Unsupported(UnsupportedReason::Methods),
-            // A pair-verify refusal for the receiver's state (P154).
-            ErrorKind::PairingFailed,
-        ];
-        for kind in retried_and_plays {
-            assert!(stays_on_after(kind, true), "{kind:?}");
-        }
-        assert!(
-            !stays_on_after(ErrorKind::PairingCancelled, true),
-            "its retry asks for the code again"
-        );
-        let not_retried = [
-            ErrorKind::Unreachable,
-            ErrorKind::PasswordRequired,
-            ErrorKind::WrongPassword,
-            ErrorKind::PairingRequired,
-            ErrorKind::PairingFailed,
-            ErrorKind::CodeRefused,
-            ErrorKind::PairingCancelled,
-            ErrorKind::ReceiverUnverified,
-            ErrorKind::Unsupported(UnsupportedReason::Codec),
-        ];
-        for kind in not_retried {
-            assert!(!stays_on_after(kind, false), "{kind:?}");
-        }
-    }
 
     const RETRIED: SpeakerError = SpeakerError {
         retried: true,

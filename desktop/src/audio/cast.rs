@@ -3057,6 +3057,33 @@ pub mod tests {
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
     }
 
+    // covers: C2, C17, S339
+    #[test]
+    fn a_group_whose_row_went_offline_goes_off_when_its_session_ends_while_quiet() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(ATTIC, true).unwrap();
+        cast.set_quiet(true);
+        fake.withdraw(ATTIC, "Attic");
+        cast.poll();
+        assert!(cast.speakers().iter().any(|speaker| speaker.id == ATTIC));
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(ATTIC),
+            end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+        });
+        let events = cast.poll();
+        assert!(
+            events.contains(&BackendEvent::CastFailed {
+                id: ATTIC.to_owned(),
+                problem: CastProblem::NotResponding,
+            }),
+            "{events:?}"
+        );
+        assert!(!cast.is_on());
+        assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+    }
+
     fn members(device: &str, members: Vec<GroupMember>) -> HostEvent {
         HostEvent::Session {
             attempt: AttemptId(1),

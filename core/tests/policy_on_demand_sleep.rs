@@ -110,7 +110,7 @@ fn after_a_close_past_the_wake(
     policy.set_asleep(false, now);
     now += close_after;
     policy.closed_by_receiver(&"tv", &"tv");
-    policy.no_evidence(&"tv", &"tv", now + 10.0)
+    policy.no_evidence(&"tv", now + 10.0)
 }
 
 // A receiver that gave up on the sleeping host closes at the first exchange
@@ -148,10 +148,7 @@ fn a_close_after_the_receiver_answered_past_the_wake_is_judged_as_usual() {
     policy.set_asleep(false, 1.0);
     policy.answered(&"tv", &"tv");
     policy.closed_by_receiver(&"tv", &"tv");
-    assert_eq!(
-        policy.no_evidence(&"tv", &"tv", 12.0),
-        Some(Action::Release("tv"))
-    );
+    assert_eq!(policy.no_evidence(&"tv", 12.0), Some(Action::Release("tv")));
 }
 
 // A pair reports one close per member (P177): the second must not undo the
@@ -166,11 +163,8 @@ fn a_pair_whose_members_both_close_after_a_noticed_wake_is_retried() {
     policy.closed_by_receiver(&"pair", &"left");
     policy.closed_by_receiver(&"pair", &"right");
     assert_eq!(
-        policy.no_evidence(&"pair", &"left", 12.0),
-        Some(Action::Retry("left"))
+        policy.no_evidence(&"pair", 12.0),
+        Some(Action::Start("pair"))
     );
-    assert_eq!(
-        policy.no_evidence(&"pair", &"right", 12.0),
-        Some(Action::Retry("right"))
-    );
+    assert_eq!(policy.no_evidence(&"pair", 12.0), None);
 }
