@@ -442,11 +442,11 @@ impl<D: Driver> Controller<D> {
             return false;
         }
         let level = level.clamp(0.0, 1.0);
-        // The Mac's order: a level set on a muted output alone stays silent.
-        if reading.muted == Some(true) {
+        let result = self.driver.set_endpoint_level(id, level as f32);
+        // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
+        if result.is_ok() && reading.muted == Some(true) {
             let _ = self.driver.set_endpoint_mute(id, false);
         }
-        let result = self.driver.set_endpoint_level(id, level as f32);
         if let Err(error) = &result {
             self.log.log(|| {
                 format!(

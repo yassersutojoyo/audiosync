@@ -330,11 +330,13 @@ final class DeviceVolumes {
         return results.contains(noErr)
     }
 
-    /// The output's System slider (S197): a level set on a muted device alone
-    /// stays silent, so the move unmutes it too. False when the level was refused.
+    /// The output's System slider (S197): the level goes first so the unmute
+    /// never plays the old one. False, and still muted, when the level was refused.
     func setLevelUnmuting(_ device: AudioDeviceID, _ level: Double) -> Bool {
-        if muted(device) { unmute(device) }
-        return setLevel(device, level)
+        let wasMuted = muted(device)
+        guard setLevel(device, level) else { return false }
+        if wasMuted { unmute(device) }
+        return true
     }
 
     /// The fix the user clicked under output `uid` (S197): reads the device

@@ -22823,6 +22823,11 @@ do {
         check(firstWrite.muted || firstWrite.position < 0.11,
               "system master: a move of a muted output writes the level before the unmute, so the old level never plays",
               "first write left it at \(firstWrite.position), muted \(firstWrite.muted)")
+        mutedMac.deliver()
+        let afterMove = mutedMac.outputs[41]!
+        check(!afterMove.muted && abs(afterMove.position - 0.1) < 0.011,
+              "system master: a move of a muted output ends unmuted at the new level",
+              "left at \(afterMove.position), muted \(afterMove.muted)")
     }
 
     // covers: S494 (S456's remembered level leaves the default output alone)
