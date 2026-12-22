@@ -85,7 +85,11 @@ fn volume(device: &IMMDevice) -> Option<EndpointVolume> {
             .ok()?;
         let muted = control.GetMute().ok()?.as_bool();
         let level = control.GetMasterVolumeLevelScalar().ok()?;
-        Some(EndpointVolume { muted, level })
+        Some(EndpointVolume {
+            muted,
+            level,
+            hands_free: false,
+        })
     }
 }
 

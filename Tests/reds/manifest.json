@@ -1,0 +1,3282 @@
+{
+ "rust": [
+  {
+   "tree": "6d9b6c5f1aac17a063cce9a7f62ee697ccd6889c",
+   "branch": "batch/reds-1222",
+   "fix": "996fb8e28",
+   "tests": [
+    {
+     "name": "an_airplay1_attempt_the_receiver_cannot_take_reports_a_retry_and_plays_over_airplay2",
+     "file": "airplay/tests/ap2_driver.rs"
+    },
+    {
+     "name": "an_old_master_at_0_whose_write_to_0_is_refused_leaves_the_output_at_row_100",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "a_linux_move_above_100_percent_while_closed_ends_the_hold",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "a_zone_click_picks_its_taken_airplay_member_again",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "neither_auto_connect_nor_a_wake_picks_a_taken_airplay_speaker_again",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_restore_record_in_settings_held_at_launch_puts_the_default_back_once_read",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_cancelled_pin_pairing_turns_the_speaker_off",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "an_airplay1_attempt_the_receiver_cant_take_keeps_the_speaker_on_while_it_moves_to_airplay2",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "the_standby_run_counts_awake_time_only",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_call_is_left_out_without_the_switch_when_the_per_app_interface_is_missing",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_call_whose_first_pin_is_refused_is_pinned_at_the_next_poll",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_call_the_user_moved_keeps_that_output_when_its_pinned_output_leaves",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_call_that_reads_the_default_once_its_output_left_is_pinned_again",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_call_whose_output_left_with_none_to_take_its_place_stays_in_the_stream",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_pin_refused_again_and_again_writes_the_record_once",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "the_wake_waits_for_a_switched_on_airplay_speaker_not_listed_yet",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_level_changed_in_windows_after_an_idle_slider_move_wins",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    },
+    {
+     "name": "a_found_level_owed_to_the_default_output_after_a_crash_is_dropped_for_good",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    },
+    {
+     "name": "a_waiting_cast_speaker_picked_again_by_a_zone_click_is_active_as_on_the_mac",
+     "file": "desktop/src/audio/controller/on_demand_feed_tests.rs"
+    },
+    {
+     "name": "an_output_first_met_under_the_stand_ins_gain_starts_at_row_60_as_on_the_mac",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "an_output_first_met_under_a_silent_stand_in_or_without_one_starts_at_row_60",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_fresh_installs_first_default_output_without_a_readable_volume_keeps_row_60",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_folded_default_output_listed_under_a_new_id_is_not_folded_again",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_second_time",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "streams_that_join_while_the_others_come_late_play_on_without_holes",
+     "file": "desktop/src/audio/mix.rs"
+    },
+    {
+     "name": "a_headsets_hands_free_profile_keeps_its_output_and_gives_it_back",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "a_call_that_stays_in_a_real_default_sink_is_not_captured_through_its_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "an_output_pipewire_stops_pulling_is_stalled_after_2_s",
+     "file": "desktop/src/audio/pipewire/pull.rs"
+    },
+    {
+     "name": "an_output_pipewire_suspended_or_paused_is_never_stalled",
+     "file": "desktop/src/audio/pipewire/pull.rs"
+    },
+    {
+     "name": "a_first_buffer_that_asks_for_nothing_leaves_the_period_to_the_first_real_request",
+     "file": "desktop/src/audio/pipewire/pull.rs"
+    },
+    {
+     "name": "a_restore_record_in_a_newer_settings_file_is_still_put_back",
+     "file": "desktop/src/settings.rs"
+    },
+    {
+     "name": "an_app_output_record_in_a_newer_settings_file_is_still_put_back",
+     "file": "desktop/src/settings.rs"
+    }
+   ],
+   "subject": "the fixes of the first batch",
+   "red": "210a5127c"
+  },
+  {
+   "tree": "b3b5f0ce8f1af229250841b0eb65929996c77f45",
+   "branch": "fix/pairing-1222",
+   "fix": "811b4cf3a",
+   "tests": [
+    {
+     "name": "a_new_sender_that_drops_a_members_password_prompt_turns_its_pair_off",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_pairing_asked_for_at_connect_that_audiosync_cant_do_turns_the_speaker_off_saying_why",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_password_a_cancelled_pairing_reports_turned_down_is_never_sent_again",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_password_member_reset_twice_in_a_run_pairs_again_with_the_password_typed_once",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_password_typed_for_a_pairing_whose_tv_left_turns_it_off_with_a_notice",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_reset_password_speaker_pairs_again_with_the_password_typed_earlier_this_run",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_sender_that_goes_while_a_member_pairs_turns_its_pair_off",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_speaker_back_on_the_network_without_its_password_just_joins",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_speaker_that_plays_once_its_password_is_removed_closes_its_prompt",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_speaker_whose_listing_asks_no_pin_turning_its_credentials_down_pairs_again",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_speaker_whose_owner_removed_its_password_just_joins",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_tv_that_announced_no_pin_asks_for_none_after_a_cancelled_pairing",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_tv_whose_owner_turned_its_pin_off_just_joins",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "an_airplay1_speaker_refusing_for_a_pairing_outside_the_users_attempt_never_pairs",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "an_airplay1_speaker_that_listed_no_pairing_and_refuses_for_one_pairs_in_the_users_attempt",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "credentials_a_session_reports_after_a_forget_are_dropped",
+     "file": "core/src/ffi/airplay.rs"
+    },
+    {
+     "name": "credentials_a_session_reports_after_forget_pairing_are_dropped",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "forgetting_a_pairing_closes_the_speakers_password_prompt",
+     "file": "desktop/src/audio/airplay.rs"
+    }
+   ],
+   "subject": "Turn a speaker off with a notice when the password typed for its pairing finds it gone from the network, on the Mac, Windows and Linux",
+   "red": "09d0306cb"
+  },
+  {
+   "tree": "54258a3957401e3ef52663a086a242e198e0b41c",
+   "branch": "fix/zone-level-1222",
+   "fix": "3cd324027",
+   "tests": [
+    {
+     "name": "a_cast_speaker_and_an_output_that_leave_their_zone_play_on_as_they_were",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_level_set_on_a_speaker_in_a_zone_at_0_stays_when_it_leaves_the_zone",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_recall_plays_a_speaker_whose_zone_is_gone_as_loud_as_when_it_was_saved",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_recall_sends_a_playing_cast_speaker_one_level",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_recall_sends_airplay_speakers_one_level_and_none_to_one_it_switches_off",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_speaker_moved_to_another_zone_is_never_louder_and_gets_one_level",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_speaker_not_on_the_network_is_saved_at_the_level_heard_when_its_zone_is_deleted",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_zone_deleted_while_its_speakers_are_off_leaves_each_at_the_level_heard",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_airplay_speaker_that_leaves_its_zone_plays_on_as_it_was",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_older_files_preset_plays_no_speaker_louder_once_its_zone_is_gone",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume",
+     "file": "core/tests/policy_presets.rs"
+    }
+   ],
+   "subject": "Give the core the speakers an edit takes out of a zone, and presets that keep each as loud as it was in that zone",
+   "red": "f6be3fa52"
+  },
+  {
+   "tree": "887a0338652d727c5f506269d2a39b22ecdba236",
+   "branch": "fix/zone-level-1222",
+   "fix": "80446571a",
+   "tests": [
+    {
+     "name": "a_new_zone_lists_its_speakers_in_the_windows_order",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, list a new zone's speakers in the windows' order (not compiled)",
+   "red": "1fd238b1c"
+  },
+  {
+   "tree": "d0b98e8dfe1c37ebc3c809ef3782c0ab0eef2ff1",
+   "branch": "fix/zone-level-1222",
+   "fix": "6c0fc0d4f",
+   "tests": [
+    {
+     "name": "a_cast_speaker_and_an_output_that_join_a_zone_play_on_as_they_were",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_pair_that_takes_its_members_place_in_a_zone_keeps_its_level",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_speaker_joining_a_zone_takes_its_level_along_up_to_100",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_speaker_louder_than_a_zone_joins_it_at_100_and_plays_quieter",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_speaker_put_back_in_its_zone_ten_times_keeps_its_row",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_speaker_taken_out_of_its_zone_and_put_back_has_its_row_back",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_zone_deleted_before_goes_into_an_older_presets_own_volumes_once",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_zone_deleted_in_an_older_version_goes_into_its_presets_own_volumes_once",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_zone_the_preset_doesnt_store_leaves_its_own_volumes_alone",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "an_edit_tells_which_speakers_went_from_which_zone_to_which",
+     "file": "core/tests/policy_zones.rs"
+    },
+    {
+     "name": "an_older_files_preset_never_sets_a_new_zones_volume",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder",
+     "file": "core/tests/policy_presets.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, give a speaker that joins a zone the own volume that keeps its level, and take a deleted zone out of the presets (core and app, not compiled)",
+   "red": "1ecbe7427"
+  },
+  {
+   "tree": "65b49f87206b7967f954b6e72d535b8ceda33dce",
+   "branch": "fix/zone-level-1222",
+   "fix": "2273a0271",
+   "tests": [
+    {
+     "name": "a_speaker_that_left_a_zone_that_stays_is_read_at_it_when_another_is_gone",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "an_older_files_preset_plays_a_speaker_at_the_zone_it_left_when_another_is_gone",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Read an old preset's own volume above 100 at the lowest zone it stores, deleted or not, so no speaker recalls louder than it was heard (not compiled)",
+   "red": "a5aa94f84"
+  },
+  {
+   "tree": "3a32c954798c5cf23aa5996eb3fac13d5a1210a5",
+   "branch": "fix/zone-level-1222",
+   "fix": "2e4365e4d",
+   "tests": [
+    {
+     "name": "a_speaker_taken_out_before_its_zone_is_deleted_recalls_as_loud_as_it_was",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "deleting_a_zone_leaves_the_presets_other_speakers_as_loud_as_they_were",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Have a deleted zone change only its own speakers in the presets, and read who left it from their volumes at load only (not compiled)",
+   "red": "5aded2cf1"
+  },
+  {
+   "tree": "984704207a3fefb1f5a9a5725aef7a7d49e7d136",
+   "branch": "fix/own-output-until-heard-1222",
+   "fix": "08ce86298",
+   "tests": [
+    {
+     "name": "a_captured_apps_own_output_moves_once_the_first_speaker_is_heard",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_default_the_system_wont_move_leaves_nothing_folded",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_first_speaker_that_refuses_leaves_the_computer_playing",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_speaker_that_drops_out_and_returns_takes_over_only_once_it_is_heard",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_stop_while_the_first_speaker_connects_leaves_the_computer_as_it_was",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_volume_moved_while_the_fold_waits_is_the_one_it_starts_from",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "the_computer_gives_way_to_the_speaker_heard_first_not_the_one_switched_on_first",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "the_computer_plays_on_until_the_first_airplay_speaker_is_heard",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "the_computer_plays_on_until_the_first_cast_speaker_plays",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "the_first_local_speaker_is_silent_until_the_computer_gave_way_to_it",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Fold the speakers' volume only once the system has moved the default output, so a refused move leaves it alone",
+   "red": "656d20f85"
+  },
+  {
+   "tree": "743293ebb04883e4417cac85be9cba3c85e4f618",
+   "branch": "fix/own-output-until-heard-1222",
+   "fix": "f72064ed7",
+   "tests": [
+    {
+     "name": "a_call_in_the_default_output_is_not_in_its_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "a_call_is_left_out_before_the_first_speaker_is_heard_and_stays_where_it_plays",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_call_stays_left_out_while_the_only_speaker_drops_out_and_returns",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_call_that_ends_before_the_first_speaker_is_heard_joins_the_stream_unmoved",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Leave a call out of the stream also while the first speaker connects, and send it back to its own output in the step that moves the default",
+   "red": "c2fd5dbc8"
+  },
+  {
+   "tree": "62d70ba07162a130fc4c25c2cc511b6975b66c3b",
+   "branch": "fix/own-output-until-heard-1222",
+   "fix": "c66f9f9bc",
+   "tests": [
+    {
+     "name": "a_new_default_while_the_fold_waits_brings_no_speaker_back_up",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "a_volume_raised_from_0_and_lowered_while_the_fold_waits_lowers_the_others",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Turn the first speaker down with the computer while it connects, by one rule in the core for all three systems",
+   "red": "146d2abf5"
+  },
+  {
+   "tree": "ed80d5a4907445af94e7ad6324ee052838c532d3",
+   "branch": "fix/level-memory-1222",
+   "fix": "107a4ca96",
+   "tests": [
+    {
+     "name": "a_recall_starts_a_network_speaker_at_the_60_the_preset_holds",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_speaker_left_off_at_60_keeps_60_when_switched_on_after_a_relaunch",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_airplay_speaker_comes_on_at_its_saved_volume_once_retry_starts_the_sender",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_airplay_speaker_known_before_the_update_is_switched_on_again_at_its_row_60",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_airplay_speaker_on_at_quit_comes_back_on_at_its_volume",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_offline_cast_speaker_saved_as_on_stays_off_once_online_after_its_address_was_removed",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_output_known_before_the_update_is_switched_on_again_at_its_row_60",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_output_the_old_file_only_names_keeps_60_though_it_was_unplugged_at_the_update",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "the_fold_counts_row_60_of_a_default_output_that_played_before_the_update_and_is_off",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, remember which speakers were met before, so one left off at 60 comes back at 60 after a restart or the update instead of at a new speaker's louder level",
+   "red": "2f0e52482"
+  },
+  {
+   "tree": "0f420efff95fab8c9d6662077d8b24a25a7f6d77",
+   "branch": "fix/level-memory-1222",
+   "fix": "761161abc",
+   "tests": [
+    {
+     "name": "a_preset_saved_below_the_old_master_gives_up_the_difference_once",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Fold a preset saved with the old master once: each row gives up what that master was below the last one (S516)",
+   "red": "081b421dd"
+  },
+  {
+   "tree": "8ecb384d91d3578b5685e9206f5de07a46d00176",
+   "branch": "fix/level-memory-1222",
+   "fix": "7f3c13281",
+   "tests": [
+    {
+     "name": "on_an_updated_install_an_unknown_speaker_starts_at_60_at_every_launch",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "After an update, start every speaker AudioSync doesn't know at 60, at every later launch too, so none comes on louder than it was left",
+   "red": "bd15862e6"
+  },
+  {
+   "tree": "065445c27a0704dfcd498c661c7b767bc036953f",
+   "branch": "fix/level-memory-1222",
+   "fix": "8442fe38e",
+   "tests": [
+    {
+     "name": "after_a_damaged_settings_file_an_unknown_speaker_starts_at_60",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, treat an empty or damaged settings file as an updated install, so no speaker starts louder after it",
+   "red": "4a02acf26"
+  },
+  {
+   "tree": "7e85e2e493e45392d431ecfe6e4de2606a84fa38",
+   "branch": "fix/level-memory-1222",
+   "fix": "a5a214ccc",
+   "tests": [
+    {
+     "name": "a_usb_speaker_left_off_at_60_isnt_new_in_another_port",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Keep a USB speaker that was left off at 60 from counting as new in another port, on all three systems",
+   "red": "77ef4642b"
+  },
+  {
+   "tree": "7c20e29d89ceeac8a1b02d022cdd00154917d784",
+   "branch": "fix/linux-putback-clear-1222",
+   "fix": "e2a5e38ee",
+   "tests": [
+    {
+     "name": "a_clear_that_leaves_the_own_sink_in_use_sets_the_recorded_one",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_configured_default_is_set_back",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_default_never_configured_is_cleared_at_a_stop_a_quit_and_a_logout",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_default_never_configured_is_cleared_at_the_launch_after_a_crash",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_default_never_configured_is_cleared_when_the_own_sink_goes",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_record_without_configured_or_in_use_sets_its_sink",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_sink_picked_while_streaming_stays_the_configured_one",
+     "file": "desktop/src/audio/default_output.rs"
+    },
+    {
+     "name": "a_stream_after_a_failed_restore_still_clears_a_default_never_configured",
+     "file": "desktop/src/audio/default_output.rs"
+    }
+   ],
+   "subject": "On Linux, leave the default output to the system again after AudioSync when none was ever picked, so headphones plugged in later become the default, and never overwrite one picked meanwhile",
+   "red": "c742b4ada"
+  },
+  {
+   "tree": "6c1f7fc3af89e2f3a484dbcdc68ebf64f4a50b9e",
+   "branch": "fix/airplay-groups-1222",
+   "fix": "218195f77",
+   "tests": [
+    {
+     "name": "a_busy_pair_member_after_the_pairs_take_back_is_still_taken",
+     "file": "airplay/tests/takeover.rs"
+    },
+    {
+     "name": "a_members_own_gid_changing_form_is_no_evidence",
+     "file": "airplay/src/takeover.rs"
+    },
+    {
+     "name": "a_pair_member_in_its_own_window_is_not_started_with_its_partner",
+     "file": "desktop/src/audio/controller/pair_no_evidence_tests.rs"
+    },
+    {
+     "name": "a_pair_member_retried_after_its_close_never_restarts_the_pair",
+     "file": "core/src/ffi/airplay.rs"
+    },
+    {
+     "name": "a_pair_member_that_plays_on_is_left_alone_when_its_partner_is_retried",
+     "file": "desktop/src/audio/controller/pair_no_evidence_tests.rs"
+    },
+    {
+     "name": "a_pair_with_one_member_taken_yields_as_a_whole",
+     "file": "core/src/ffi/airplay.rs"
+    },
+    {
+     "name": "a_target_plays_its_members_once_another_target_lets_them_go",
+     "file": "airplay/tests/target_sessions.rs"
+    },
+    {
+     "name": "an_info_probe_that_shows_a_members_own_gid_form_is_no_evidence",
+     "file": "airplay/tests/takeover.rs"
+    }
+   ],
+   "subject": "Do not take a pair member's own gid form for another sender: a new gid that is its tsid, its psgid or <tsid>+<n>+<uuid> no longer yields the speaker",
+   "red": "c42a5639c"
+  },
+  {
+   "tree": "fed689230338d1bcb35d50f3572c9dd991b7ff75",
+   "branch": "fix/airplay-groups-1222",
+   "fix": "29af47fb1",
+   "tests": [
+    {
+     "name": "a_pairs_take_back_is_told_to_the_sender_once",
+     "file": "core/src/ffi/airplay.rs"
+    }
+   ],
+   "subject": "Keep a pair member's close in memory when the pair is taken back, on the Mac too, so a member another sender took is yielded instead of retried for ever",
+   "red": "fa961c293"
+  },
+  {
+   "tree": "4140144ee0d9d171176630a95010bcf74ad6b693",
+   "branch": "fix/cast-groups-1222",
+   "fix": "ab612c474",
+   "tests": [
+    {
+     "name": "a_cast_group_that_goes_off_when_its_session_stops_unlisted_is_named_in_its_notice",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_cast_group_that_leaves_the_list_along_with_another_speaker_is_named_in_its_notice",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_group_whose_row_went_offline_goes_off_when_its_session_ends_while_quiet",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Turn a Cast speaker off when its session ends while nothing plays and its row had already gone offline, so it no longer blocks the others with no row",
+   "red": "c9c93bdf8"
+  },
+  {
+   "tree": "265783b63366c3142e93e0f6d5a563f35debfe02",
+   "branch": "fix/cast-groups-1222",
+   "fix": "4b5e717e6",
+   "tests": [
+    {
+     "name": "a_member_no_browse_has_listed_yet_crosses_with_its_device_id",
+     "file": "core/src/ffi/cast.rs"
+    }
+   ],
+   "subject": "Show a Cast group's member by its row's name on the Mac as soon as a browse finds it, also when the member list came first",
+   "red": "c6d4ab289"
+  },
+  {
+   "tree": "5796d90449ad541e57dd9b5716dbd3f1386d465e",
+   "branch": "fix/cast-groups-1222",
+   "fix": "cebc25783",
+   "tests": [
+    {
+     "name": "a_paused_or_reconnecting_group_without_a_member_list_has_its_members_unknown",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Say a Cast group's members are unknown while it is paused or reconnecting with no member list, on Mac, Windows and Linux",
+   "red": "e0ef332a1"
+  },
+  {
+   "tree": "35b25b3350c5b95d7889f39a703284b197f804fb",
+   "branch": "fix/cast-groups-1222",
+   "fix": "f44837c8e",
+   "tests": [
+    {
+     "name": "a_device_added_by_address_on_another_port_is_a_group_before_any_record",
+     "file": "cast/tests/groups.rs"
+    },
+    {
+     "name": "a_group_added_by_address_follows_its_records_once_one_is_in_view",
+     "file": "cast/tests/groups.rs"
+    },
+    {
+     "name": "a_group_added_by_address_is_checked_where_it_last_worked_too",
+     "file": "cast/tests/discovery.rs"
+    },
+    {
+     "name": "a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it",
+     "file": "core/src/ffi/cast.rs"
+    },
+    {
+     "name": "a_group_added_by_address_keeps_its_one_row_when_its_leader_changes",
+     "file": "desktop/src/audio/cast.rs"
+    },
+    {
+     "name": "a_group_added_by_address_whose_records_expire_is_where_it_last_worked_then_where_typed",
+     "file": "cast/tests/groups.rs"
+    },
+    {
+     "name": "a_session_at_a_typed_address_follows_the_records_that_come_back_and_frees_its_row",
+     "file": "desktop/src/audio/cast.rs"
+    },
+    {
+     "name": "a_speaker_added_by_address_on_another_port_is_a_group",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Keep a Cast group added by address in one row that follows its leader and shows its members, also after its records expire, on Mac, Windows and Linux",
+   "red": "2a19f85ef"
+  },
+  {
+   "tree": "9a6bb9b3aac6152628f5407aced1fda17747907d",
+   "branch": "fix/issue10-old-airplay-1222",
+   "fix": "848ae2f47",
+   "tests": [
+    {
+     "name": "a_speaker_that_answers_an_announce_without_a_key_and_then_dies_leaves_setup_unanswered",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_a_sender_other_than_itunes_leaves_announce_unanswered",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_an_announce_without_a_key_closes_stays_away_and_closes_again",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_an_unchallenged_options_leaves_announce_unanswered",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_auth_setup_leaves_it_unanswered",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_pcm_without_an_fmtp_line_leaves_announce_unanswered",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "the_debug_log_shows_each_request_and_answer_and_no_password_or_address",
+     "file": "airplay/tests/old_speaker.rs"
+    }
+   ],
+   "subject": "On every system, show in the debug log each request and answer of an AirPlay 1 session, the request a closed connection left unanswered, why a connect failed and what the speaker advertises",
+   "red": "9ea551923"
+  },
+  {
+   "tree": "a53368f4766f450780250090c9e26247cd01bab3",
+   "branch": "fix/issue10-old-airplay-1222",
+   "fix": "0eb9dbc21",
+   "tests": [
+    {
+     "name": "a_speaker_that_closed_in_setup_and_starts_again_is_tried_within_5_s_of_being_back",
+     "file": "airplay/src/sender/driver.rs"
+    }
+   ],
+   "subject": "On every system, try an AirPlay 1 speaker that closed the session and is starting again within 5 s of it being back, not up to 30 s later",
+   "red": "d866c9842"
+  },
+  {
+   "tree": "a8dd6087fe54a835bb7da5946eb235b2a7812c89",
+   "branch": "fix/issue10-old-airplay-1222",
+   "fix": "cd7c46bc2",
+   "tests": [
+    {
+     "name": "a_speaker_that_dies_on_an_announce_without_a_key_plays_with_one",
+     "file": "airplay/tests/old_speaker.rs"
+    }
+   ],
+   "subject": "Try the encrypted form of AirPlay 1 once with a speaker that closed the plain ANNOUNCE without an answer",
+   "red": "7ccc3c7a4"
+  },
+  {
+   "tree": "62e71326341cb456282374b58d07d595e8c0fca2",
+   "branch": "fix/issue10-old-airplay-1222",
+   "fix": "9d7acba0f",
+   "tests": [
+    {
+     "name": "a_challenged_announce_with_a_key_goes_again_whole",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_payload_is_encrypted_from_the_iv_each_time_and_its_tail_stays",
+     "file": "airplay/tests/encrypted.rs"
+    },
+    {
+     "name": "a_speaker_that_answers_an_announce_without_a_key_and_then_dies_never_gets_one",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "an_announce_ends_by_what_the_receiver_did_with_it",
+     "file": "airplay/tests/session.rs"
+    },
+    {
+     "name": "only_the_encrypted_speakers_payloads_change_and_a_resend_repeats_them",
+     "file": "airplay/tests/encrypted.rs"
+    },
+    {
+     "name": "the_receivers_key_is_the_one_the_spec_gives",
+     "file": "airplay/tests/encrypted.rs"
+    }
+   ],
+   "subject": "Make the Cast tests' RSA keys with rsa 0.10, so no exception for RUSTSEC-2023-0071 is left",
+   "red": "cdbfd2840"
+  },
+  {
+   "tree": "ab8f6a70e8a5ad25f1a1f6cb8f13c130cf7f6a5d",
+   "branch": "fix/issue10-old-airplay-1222",
+   "fix": "b6c4ca319",
+   "tests": [
+    {
+     "name": "a_refused_announce_with_a_key_does_not_move_a_speaker_to_airplay_2",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_closed_one_announce_while_it_restarted_plays_without_a_key_again",
+     "file": "airplay/tests/old_speaker.rs"
+    },
+    {
+     "name": "a_speaker_that_dies_on_every_announce_gets_the_two_forms_in_turn",
+     "file": "airplay/tests/old_speaker.rs"
+    }
+   ],
+   "subject": "On every system, keep the encrypted form of AirPlay 1 only once a speaker answered RECORD in it, so one that restarted once plays again",
+   "red": "61cd908db"
+  },
+  {
+   "tree": "876db63cfbab752e4bef28f470be61d66d4df972",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "851e74395",
+   "tests": [
+    {
+     "name": "a_load_left_unanswered_after_a_relaunch_is_tried_again",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "a_receiver_that_restarts_and_misses_the_first_launch_still_comes_back",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Retry a Cast launch or load that gets no answer during a recovery instead of ending the session, so a speaker comes back after a receiver restart",
+   "red": "19b22b7a4"
+  },
+  {
+   "tree": "454a8174c41105ff4eb95616f3e3fbddeb7e63e0",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "ece75dde8",
+   "tests": [
+    {
+     "name": "a_relaunch_cut_off_before_its_answer_is_not_a_takeover",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "a_resync_load_cut_off_before_its_answer_is_not_a_takeover",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    }
+   ],
+   "subject": "Pick up a Cast app or media session started by the sender's own LAUNCH or LOAD whose answer an outage cut off, instead of ending as taken over",
+   "red": "2e35f7f11"
+  },
+  {
+   "tree": "d530467b65e711bcc19e261d411fafc4c20c0895",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "07db6e1fa",
+   "tests": [
+    {
+     "name": "errors_close_together_after_a_minute_of_healthy_play_keep_recovering",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Keep recovering a Cast session from every ERROR once it has had a minute of healthy play",
+   "red": "e5ff658bf"
+  },
+  {
+   "tree": "2eac632e5d8501a5b07da92adf6eb73a98c453a6",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "8e7b6d1e2",
+   "tests": [
+    {
+     "name": "a_relaunch_louder_than_before_the_outage_is_set_back_and_our_mute_sent_again",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "a_relaunch_quieter_than_before_the_outage_is_followed",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Hold a Cast relaunch in a recovery to the level before the outage when it comes back louder, and send our mute again",
+   "red": "b74bb9eac"
+  },
+  {
+   "tree": "9f1f435ffe459915676e5ffe763403bec280926b",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "c0ee97472",
+   "tests": [
+    {
+     "name": "an_adopted_app_playing_other_content_was_taken_over",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "an_adopted_app_without_media_gets_our_load",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    }
+   ],
+   "subject": "Settle a Cast app adopted after a cut-off launch at the media step: our LOAD when it holds no media, taken over with no STOP or LOAD when it plays other content",
+   "red": "51f372306"
+  },
+  {
+   "tree": "e10eebce3044ef8315c5f6a68bb904d1629753ba",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "853b525ea",
+   "tests": [
+    {
+     "name": "a_level_set_during_the_outage_is_sent_even_when_the_relaunch_is_quieter",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "at_zone_0_a_relaunch_at_any_level_is_sent_0",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Cap a Cast relaunch's first level at the level in force when the channel dropped, and send a level set during the outage either way",
+   "red": "948b79697"
+  },
+  {
+   "tree": "6382938636696211893d50e1c409eb94639ec92a",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "e1c16af8d",
+   "tests": [
+    {
+     "name": "a_media_poll_whose_write_fails_is_reported_as_the_end_of_the_channel",
+     "file": "cast/tests/session.rs"
+    },
+    {
+     "name": "a_volume_write_that_fails_starts_the_recovery",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "an_adopted_app_asked_again_after_a_drop_gets_our_load_when_it_holds_no_media",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "an_adopted_app_is_asked_again_for_its_media_after_a_drop_before_the_answer",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "an_adopted_app_is_not_stopped_when_the_user_deselects_before_its_media_is_known",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "an_adopted_app_that_never_answered_gets_no_load_when_a_reload_is_due",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    }
+   ],
+   "subject": "Leave a Cast app adopted after a cut-off launch alone and ask it again until its media status answers",
+   "red": "5700f041d"
+  },
+  {
+   "tree": "4f1d178baa250aab3eb00c87fd08061f8dab5d28",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "cdeccee14",
+   "tests": [
+    {
+     "name": "a_channel_that_drops_right_after_listing_the_adopted_app_is_replaced",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    }
+   ],
+   "subject": "Go on with the Cast recovery when the channel ended between the launch and the load",
+   "red": "f2078e723"
+  },
+  {
+   "tree": "9e8a45f92e9e043234935d88df08a961a751f947",
+   "branch": "fix/cast-adoption-1222",
+   "fix": "a0064e444",
+   "tests": [
+    {
+     "name": "a_level_set_while_the_device_is_away_is_the_only_one_its_relaunch_gets",
+     "file": "cast/tests/host.rs"
+    }
+   ],
+   "subject": "Take a level the user sets while a Cast device reconnects into the recovery, ahead of the host's other commands",
+   "red": "0cab25812"
+  },
+  {
+   "tree": "6030242964aeec17d9724248983f240e3dbadf31",
+   "branch": "fix/capture-format-1222",
+   "fix": "c467708c5",
+   "tests": [
+    {
+     "name": "a_default_output_moved_to_one_with_other_channels_reaches_the_capture_of_an_app",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_app_of_a_mix_that_failed_to_open_again_is_tried_at_the_next_check",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "an_app_on_another_output_is_opened_again_when_the_default_outputs_channels_change",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "an_app_opened_just_before_the_channels_changed_is_opened_again_too",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "an_app_that_joins_after_the_channels_changed_leaves_no_other_app_on_the_old_ones",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "the_regular_check_of_where_apps_play_reaches_the_capture_of_an_app",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "On Windows, tell the capture when the default output moves to another one, so apps keep their loudness after a switch to an output with more channels",
+   "red": "aedf993db"
+  },
+  {
+   "tree": "e676afb57d0db3ba6aee38fd5295e64f1ffb0d0a",
+   "branch": "fix/joined-levels-1222",
+   "fix": "9ad4e5475",
+   "tests": [
+    {
+     "name": "a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left",
+     "file": "desktop/src/settings.rs"
+    },
+    {
+     "name": "a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_row_set_before_the_fold_shows_moves_by_what_the_volume_moved",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "a_row_set_before_the_fold_shows_stays_as_loud_as_the_user_has_it",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "audiosync_gone_before_the_fold_shows_starts_again_as_loud",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "what_the_user_sets_before_the_fold_shows_stays_as_loud",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Give the core the rule that moves an output's row as it is now by what its volume moved",
+   "red": "eef475431"
+  },
+  {
+   "tree": "d2d3de33ca598b46921b6f83c043030b7166fd54",
+   "branch": "fix/joined-levels-1222",
+   "fix": "87338cf77",
+   "tests": [
+    {
+     "name": "a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Let a move of the master before a slow output shows its lower volume count from the level the slider showed, so turning it down is never louder",
+   "red": "33452fcbd"
+  },
+  {
+   "tree": "ef110af156207e3a1ba87272c0d4cfb9a47e4b56",
+   "branch": "fix/joined-levels-1222",
+   "fix": "b120a0491",
+   "tests": [
+    {
+     "name": "a_fold_on_its_way_goes_on_when_the_user_takes_the_default_back",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Keep what the user sets while a slow output still shows its old volume, and save its lower volume at a quit",
+   "red": "fd9e394aa"
+  },
+  {
+   "tree": "4a8868deb885fe065aa202fcc648a605fda86d5d",
+   "branch": "fix/call-routes-1222",
+   "fix": "d87a30ab5",
+   "tests": [
+    {
+     "name": "a_call_on_the_new_default_output_stays_out_while_the_players_own_streams_open",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "a_call_stays_out_while_the_loopback_of_a_new_default_output_opens",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "a_call_stays_out_while_windows_lists_no_default_output",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_that_begins_while_a_loopback_opens_fades_out_at_once",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    },
+    {
+     "name": "a_copy_waits_in_a_call_until_the_capture_has_left_the_old_default_output",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_output_that_fails_before_the_new_one_is_open_leaves_silence_and_no_call",
+     "file": "desktop/src/audio/wasapi/loopback.rs"
+    }
+   ],
+   "subject": "Keep a call out of the mix while the captured output changes",
+   "red": "08b9618d9"
+  },
+  {
+   "tree": "e5b3a0e3a3531d765bab8672eba19c750616efe4",
+   "branch": "fix/call-routes-1222",
+   "fix": "d6b2602db",
+   "tests": [
+    {
+     "name": "a_call_is_never_captured_as_the_computers_own_speakers_are_switched_on",
+     "file": "desktop/src/audio/controller/own_output_tests.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_stays_out_as_the_default_and_a_copy_trade_outputs",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Keep a call out as a copy starts on the output captured",
+   "red": "f5c6740f4"
+  },
+  {
+   "tree": "8867b7ec8c038f3008f03ad7e4e50c7bcd35560a",
+   "branch": "fix/call-routes-1222",
+   "fix": "70a875213",
+   "tests": [
+    {
+     "name": "a_call_app_that_takes_its_microphone_first_is_out_before_its_first_sound",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "an_app_that_only_listens_takes_the_music_off_its_route_once",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "the_music_is_on_its_own_stream_before_a_call_gives_the_default_back",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "the_music_is_on_its_own_stream_before_a_call_without_a_sound_gives_the_default_back",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Take the music off the captured output before a call app's first sound",
+   "red": "2133e663f"
+  },
+  {
+   "tree": "b3be9af1aad886e7d34051fdd9ef3c3103d350ec",
+   "branch": "fix/call-routes-1222",
+   "fix": "ec4c8537d",
+   "tests": [
+    {
+     "name": "a_call_on_its_way_to_the_output_the_user_picks_is_never_captured",
+     "file": "desktop/src/audio/controller/own_output_tests.rs",
+     "windows": true
+    },
+    {
+     "name": "a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_pointed_at_the_old_output_follows_the_one_the_user_picks",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Let a call follow the output the user picks once the default is back",
+   "red": "4f971a1bb"
+  },
+  {
+   "tree": "90184cb7e52afe6d97ae674e69e8b3269e1ee2f5",
+   "branch": "fix/call-routes-1222",
+   "fix": "684332767",
+   "tests": [
+    {
+     "name": "a_call_app_that_plays_nowhere_yet_takes_the_capture_off_the_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "a_call_that_names_no_output_is_never_captured_from_a_new_defaults_monitor",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "Take no output's monitor that could carry a call on Linux",
+   "red": "a81731a12"
+  },
+  {
+   "tree": "a8d613415983e58dff12caf3601f01180775697b",
+   "branch": "fix/call-routes-1222",
+   "fix": "fd389efcf",
+   "tests": [
+    {
+     "name": "a_target_in_the_metadata_counts_until_it_is_cleared_or_its_stream_goes",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "Leave a running call out of a Mac capture's tap from its first frame",
+   "red": "c3f99868c"
+  },
+  {
+   "tree": "3b40f4f5fe3e347990f8ced7e6bdbeebddf6d40f",
+   "branch": "fix/call-routes-1222",
+   "fix": "a351ae961",
+   "tests": [
+    {
+     "name": "a_capture_lost_during_a_call_opens_again_without_the_call",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    },
+    {
+     "name": "a_stream_that_starts_during_a_call_leaves_it_out_before_the_first_poll",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Leave a running call out as a capture starts or opens again",
+   "red": "7d47e4159"
+  },
+  {
+   "tree": "31c0516346773d65469fb5b9e002a0c9bf3574a6",
+   "branch": "fix/call-routes-1222",
+   "fix": "5e35fc92c",
+   "tests": [
+    {
+     "name": "stalls_of_the_capture_thread_cut_no_stream_and_add_no_delay",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "Count how late a stream is only once every stream was read",
+   "red": "dc814f47c"
+  },
+  {
+   "tree": "4b0cd0e5e39650fe7cf557faba19840af35ec8cf",
+   "branch": "fix/cast-volume-1222",
+   "fix": "1387d4f92",
+   "tests": [
+    {
+     "name": "a_drag_back_to_the_reported_level_while_another_waits_goes_to_the_next_channel",
+     "file": "cast/tests/channel.rs"
+    },
+    {
+     "name": "a_level_lost_in_an_outage_is_not_sent_over_one_set_on_the_device_meanwhile",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "a_step_interval_above_one_counts_as_missing_and_sends_nothing",
+     "file": "cast/tests/media.rs"
+    }
+   ],
+   "subject": "Read a Cast step outside 0 to 1 as no step in the Mac's volume model, so one arrow press never means full volume",
+   "red": "61dababda"
+  },
+  {
+   "tree": "3c706ec37297a624a4aba8cfbabc4350a4d51268",
+   "branch": "fix/cast-volume-1222",
+   "fix": "0cd024bbb",
+   "tests": [
+    {
+     "name": "a_change_from_elsewhere_is_no_answer_to_ours_on_a_device_with_a_step_above_one",
+     "file": "cast/tests/media.rs"
+    },
+    {
+     "name": "a_step_that_is_zero_negative_or_no_number_counts_as_missing",
+     "file": "cast/tests/media.rs"
+    },
+    {
+     "name": "the_answer_to_the_first_of_two_equal_levels_keeps_the_last_one_unanswered",
+     "file": "cast/tests/channel.rs"
+    }
+   ],
+   "subject": "Read a Cast step outside 0 to 1 as no step in the Cast crate, so one press never jumps to full volume and a change from elsewhere is never taken for our answer",
+   "red": "fd82109f4"
+  },
+  {
+   "tree": "bc155c71dfcf1759a03a238c3c6be904e0088c68",
+   "branch": "fix/cast-volume-1222",
+   "fix": "87abe050e",
+   "tests": [
+    {
+     "name": "a_level_set_elsewhere_during_the_outage_is_followed_over_ours",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_level_the_speaker_got_before_the_outage_is_not_sent_again",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_level_the_speaker_never_got_is_sent_again_after_the_outage",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_speaker_left_at_an_older_level_of_a_drag_gets_the_last_one",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_speaker_that_had_reported_no_level_gets_ours_after_the_outage",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "After a Cast reconnect to the running app, send the lost level again only when the speaker still reports the level from before it",
+   "red": "8c3f453fb"
+  },
+  {
+   "tree": "694dbaa6a297224c6d939820b781b3b9b89951dd",
+   "branch": "fix/cast-volume-1222",
+   "fix": "5c451e3eb",
+   "tests": [
+    {
+     "name": "a_level_changed_on_the_device_after_ours_is_not_undone_by_an_outage",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Drop a Cast level still unanswered once the speaker reports a change from elsewhere, so an outage never brings the louder one back",
+   "red": "42a379fe1"
+  },
+  {
+   "tree": "bf42824ecd567161bb003d9e4ecbcb39b9468715",
+   "branch": "fix/cast-volume-1222",
+   "fix": "63a210990",
+   "tests": [
+    {
+     "name": "a_louder_relaunch_is_set_back_before_its_load_and_never_reaches_the_host",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_second_drop_before_the_answer_keeps_the_level_and_the_mute_of_before_the_first",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Hold a relaunched Cast speaker to the level in force from before its LOAD until a status answers it",
+   "red": "4fec35c5f"
+  },
+  {
+   "tree": "15ca517edcc1bd86ee76c5e9c919b6026267acc7",
+   "branch": "fix/cast-volume-1222",
+   "fix": "cede37bc4",
+   "tests": [
+    {
+     "name": "a_mute_taken_back_before_the_outage_leaves_the_speaker_playing",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "a_mute_the_speaker_never_got_is_sent_again_after_the_outage",
+     "file": "cast/tests/outage_volume.rs"
+    },
+    {
+     "name": "an_unmute_the_speaker_never_got_is_sent_again_after_the_outage",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Send a Cast mute or unmute no status answered again after a reconnect, so the last one asked for stays",
+   "red": "0c5d584a8"
+  },
+  {
+   "tree": "dfe57da7f3ae81ce69566d60e8d49066c4ccb78c",
+   "branch": "fix/installers-1222",
+   "fix": "484d185c6",
+   "tests": [
+    {
+     "name": "a_download_gone_before_the_elevated_copy_reads_it_counts_as_blocked",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    },
+    {
+     "name": "a_leftover_new_under_a_program_folder_still_goes_to_the_elevated_copy",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    },
+    {
+     "name": "a_path_that_leaves_its_program_folder_never_elevates",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    },
+    {
+     "name": "the_elevated_copy_tries_a_held_file_again",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    },
+    {
+     "name": "the_running_exes_folder_is_found_inside_its_program_folder",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    }
+   ],
+   "subject": "On Windows, ask for an administrator when an install for everyone updates: compare the real paths of its folder and Program Files, since the running copy's own path carries a prefix the environment's doesn't",
+   "red": "5cf7a92ff"
+  },
+  {
+   "tree": "7f010c6bec00288e226c4bdc560519d476f16525",
+   "branch": "fix/installers-1222",
+   "fix": "0282cc1f7",
+   "tests": [
+    {
+     "name": "a_close_request_puts_back_the_level_of_a_second_local_output",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "On Windows, take a close request to the app's hidden window as Quit, so a program that asks AudioSync to end lets it put back every output's level first",
+   "red": "ebe977bed"
+  },
+  {
+   "tree": "26f65489e936f9fde1216ff0cde07ebf30f2f83b",
+   "branch": "fix/installers-1222",
+   "fix": "df87413ae",
+   "tests": [
+    {
+     "name": "a_copy_that_wont_quit_leaves_its_guard_the_time_to_restore",
+     "file": "desktop/src/restore_guard.rs"
+    },
+    {
+     "name": "the_uninstaller_asks_the_running_copy_to_quit",
+     "file": "desktop/src/restore_guard.rs"
+    },
+    {
+     "name": "the_uninstaller_stops_a_copy_in_a_folder_with_curly_apostrophes",
+     "file": "desktop/src/restore_guard.rs"
+    }
+   ],
+   "subject": "Let the Windows uninstaller ask the running copy to quit and wait up to 10 s, and end one that won't before its guard, so the outputs go back in the account that streamed",
+   "red": "972e0e9d9"
+  },
+  {
+   "tree": "d7b17ea70308a985b1b09408d85565fe0b614853",
+   "branch": "fix/installers-1222",
+   "fix": "c420e52c3",
+   "tests": [
+    {
+     "name": "the_install_script_asks_a_running_copy_to_quit_and_stops_when_it_wont",
+     "file": "desktop/src/restore_guard.rs"
+    }
+   ],
+   "subject": "Let install.ps1 ask a running copy to quit, as install.sh does on the Mac, and stop with nothing installed when it is still running after 10 s",
+   "red": "511613513"
+  },
+  {
+   "tree": "4fe8d78d7a858bd76a1b4243b6b3686e27ed4098",
+   "branch": "fix/cast-joint-1222",
+   "fix": "0dd7e7450",
+   "tests": [
+    {
+     "name": "a_resumed_app_that_does_not_say_what_it_plays_is_asked_again_and_gets_no_load",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "an_adopted_app_another_sender_loads_on_moments_later_was_taken_over",
+     "file": "cast/tests/own_requests_cut_off.rs"
+    },
+    {
+     "name": "another_sender_that_loads_moments_after_an_outage_is_not_loaded_over",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "another_senders_media_on_our_app_after_an_outage_is_a_takeover",
+     "file": "cast/tests/playback.rs"
+    },
+    {
+     "name": "switching_off_before_the_apps_media_is_known_sends_no_stop",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Keep a Mac zone at 100 as a zone, so a Cast speaker added by address and found in it never gets a level its user did not set",
+   "red": "01c2abea6"
+  },
+  {
+   "tree": "4786bef7417e9c57b6479e8d988bec1255487281",
+   "branch": "fix/cast-joint-1222",
+   "fix": "d79726711",
+   "tests": [
+    {
+     "name": "a_level_set_during_a_relaunch_goes_out_once_and_before_its_load",
+     "file": "cast/tests/host.rs"
+    },
+    {
+     "name": "a_level_set_during_a_relaunch_replaces_the_steps_before_it_only",
+     "file": "cast/tests/host.rs"
+    }
+   ],
+   "subject": "Number each Cast volume step when it is pressed and skip one older than the level a recovery took, so a speaker turned down while it reconnects stays there",
+   "red": "2f5793453"
+  },
+  {
+   "tree": "0d85cc4098288b48eb76020d9eb2b2f3b0a1764f",
+   "branch": "fix/cast-joint-1222",
+   "fix": "8c715beea",
+   "tests": [
+    {
+     "name": "a_channel_that_drops_again_after_an_address_change_still_brings_the_new_address",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Keep the new LOAD due after the computer's address changed until it goes out, so a second drop is not read as a takeover that silences a Cast speaker",
+   "red": "bcb3871a3"
+  },
+  {
+   "tree": "6d57661ba96fbaae2e67493c8011baee652b3388",
+   "branch": "fix/cast-joint-1222",
+   "fix": "d4f5ec3ca",
+   "tests": [
+    {
+     "name": "a_speaker_a_browse_finds_while_it_connects_starts_at_the_level_its_row_showed",
+     "file": "desktop/src/audio/cast.rs"
+    }
+   ],
+   "subject": "Start a Cast speaker a browse finds while it still connects at the level its row showed on Windows and Linux, over one kept for its device ID and rescaled for that ID's zone, 100 included",
+   "red": "36549a28b"
+  },
+  {
+   "tree": "55ae93cbf374d76c3afe1c3cada4a2aca09f59f7",
+   "branch": "fix/cast-joint-1222",
+   "fix": "4e4134a16",
+   "tests": [
+    {
+     "name": "another_senders_load_during_ours_is_neither_stopped_nor_loaded_over",
+     "file": "cast/tests/playback.rs"
+    }
+   ],
+   "subject": "Break a long line in the Cast browse test as rustfmt does",
+   "red": "d5aa29b44"
+  },
+  {
+   "tree": "3833da2f0e11ed27a63d3e9829b5f26f7c1a8a96",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "6c04a6690",
+   "tests": [
+    {
+     "name": "a_folded_preset_goes_with_the_master_its_rows_were_folded_for",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_master_changed_in_an_older_version_is_folded_again_and_never_upwards",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "a_preset_from_master_0_leaves_a_speaker_without_a_volume_of_its_own_off",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_visit_to_an_older_version_crosses_the_boundary",
+     "file": "core/src/ffi/system_volume.rs"
+    },
+    {
+     "name": "no_way_through_the_update_makes_a_preset_louder_than_saved",
+     "file": "core/tests/policy_presets.rs"
+    }
+   ],
+   "subject": "Keep a folded preset's master for older versions, mark it as folded, and never raise a row in a fold",
+   "red": "a53fc7295"
+  },
+  {
+   "tree": "93c482fcacd8b4b30a1051a626a2a6adeb4ea31d",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "5b48bb703",
+   "tests": [
+    {
+     "name": "a_preset_from_master_0_leaves_a_cast_speaker_without_a_volume_off",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_preset_saved_in_an_older_version_after_the_update_is_folded_too",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "after_an_update_at_volume_0_a_preset_gives_up_the_whole_of_its_master",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_in_app_master_an_older_version_changed_starts_the_update_again",
+     "file": "desktop/src/settings.rs"
+    },
+    {
+     "name": "an_in_app_master_changed_in_an_older_version_never_makes_a_speaker_louder",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Keep presets and speakers from getting louder after a visit to an older version, on Windows and Linux",
+   "red": "1c6124bf0"
+  },
+  {
+   "tree": "2b619607b72330cfce0df015be6554c55227b9d3",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "f4d0c9444",
+   "tests": [
+    {
+     "name": "a_preset_saved_on_the_system_volume_has_a_master_for_older_versions_only",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume",
+     "file": "core/tests/policy_system_volume.rs"
+    },
+    {
+     "name": "an_older_version_never_plays_louder_than_this_one_left_it",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "the_master_for_older_versions_is_where_the_others_are_heard_now",
+     "file": "core/tests/policy_system_volume.rs"
+    }
+   ],
+   "subject": "Give an old preset its level back on the default output, and work out the master an older version may play at",
+   "red": "8408576ab"
+  },
+  {
+   "tree": "d4163b13ce86ba9efd43c195b9068547e1419a38",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "4cc14bf44",
+   "tests": [
+    {
+     "name": "a_launch_keeps_the_master_for_older_versions_until_it_reads_a_volume",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "an_older_version_after_this_one_plays_the_others_as_low_as_they_are_now",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "an_older_version_finds_its_master_where_the_others_are_heard_now",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Keep the other speakers as low in an older version as they are now, on Windows and Linux",
+   "red": "51ce1c36c"
+  },
+  {
+   "tree": "9ce271185cbcb3c50faf29e5cd2e1307ed0ab3eb",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "b1a653cb0",
+   "tests": [
+    {
+     "name": "a_volume_moved_at_rest_counts_for_a_preset_an_older_version_saves",
+     "file": "core/tests/policy_presets.rs"
+    },
+    {
+     "name": "an_older_versions_preset_is_folded_for_where_the_file_has_the_others",
+     "file": "desktop/src/settings.rs"
+    }
+   ],
+   "subject": "Fold a preset saved in an older version for where this one left the other speakers",
+   "red": "e0bdb3d27"
+  },
+  {
+   "tree": "f6c0227365af186c1b35787c08ee3d5f27e8618f",
+   "branch": "fix/mac-start-off-1222",
+   "fix": "f05819059",
+   "tests": [
+    {
+     "name": "a_capture_lost_to_an_audio_service_not_back_yet_gets_the_usual_tries",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_refused_output_another_app_held_meanwhile_gets_its_30_s_and_its_notice_again",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "an_audio_service_that_restarts_mid_stream_leaves_every_output_on",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "an_input_device_that_leaves_again_right_after_it_came_back_is_waited_for",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Linux, keep every local output switched on when PipeWire restarts mid-stream and open it again, as a Windows audio restart does",
+   "red": "a230d0882"
+  },
+  {
+   "tree": "679cd4d78b19b5aa3f7771650faf175b1a3b5bf7",
+   "branch": "fix/tray-notices-1222",
+   "fix": "fb3bf7e1b",
+   "tests": [
+    {
+     "name": "a_cast_notice_moves_to_the_id_a_browse_found_and_goes_once_it_plays",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "a_standby_hint_goes_once_the_sender_stops",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_stopped_sender_never_makes_a_denon_receiver_read_as_asleep",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "the_notice_that_the_computer_is_muted_goes_once_it_is_unmuted_at_0",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, stop showing a Denon or Marantz receiver as in standby after AudioSync's AirPlay sender stopped",
+   "red": "5108db6e3"
+  },
+  {
+   "tree": "fda29b6f194b2bf6f88b37e49cb217b54ef67a8c",
+   "branch": "fix/tray-notices-1222",
+   "fix": "a76cae6e4",
+   "tests": [
+    {
+     "name": "the_unauthenticated_warning_ends_when_its_speaker_is_switched_off_any_way",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, drop the warning that a Google Cast speaker plays without proving it's genuine once it is switched off",
+   "red": "3c2b8558e"
+  },
+  {
+   "tree": "96f3ff47e1fe6f7a53df2ee42239d46689b7c480",
+   "branch": "fix/tray-notices-1222",
+   "fix": "4f2aca85b",
+   "tests": [
+    {
+     "name": "another_source_clears_the_notice_that_the_old_one_isnt_connected",
+     "file": "desktop/src/adapter.rs"
+    },
+    {
+     "name": "another_source_keeps_the_notice_that_no_speaker_is_on",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, drop the notice that a source couldn't start once another source is picked",
+   "red": "3d8f7585c"
+  },
+  {
+   "tree": "ec486ff3a54bafcb99c7d1f3f5e925d6fe35cf56",
+   "branch": "fix/airplay-groups-r2-1222",
+   "fix": "69da341b6",
+   "tests": [
+    {
+     "name": "a_pair_and_its_group_both_yield_a_taken_member",
+     "file": "desktop/src/audio/controller/pair_no_evidence_tests.rs"
+    },
+    {
+     "name": "a_pair_member_closed_while_quiet_is_started_alone_once_anything_sounds",
+     "file": "core/src/policy/on_demand.rs"
+    },
+    {
+     "name": "a_taken_member_is_left_alone_by_every_other_target_that_has_it",
+     "file": "airplay/tests/takeover.rs"
+    },
+    {
+     "name": "every_added_target_that_holds_a_taken_speaker_yields_in_id_order",
+     "file": "core/src/ffi/airplay.rs"
+    }
+   ],
+   "subject": "Work in progress, not compiled: no pair or group takes up a speaker another sender took, and every row that has it yields in ID order",
+   "red": "af6d326fb"
+  },
+  {
+   "tree": "38b2f9a1f3806e0e1348188a594cbc9922d7da20",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "e8bd1a9b8",
+   "tests": [
+    {
+     "name": "a_default_that_cant_move_plays_on_at_its_own_volume",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, fold the default output's row only once the default has moved, so one that can't move keeps the volume it was left at",
+   "red": "cdf71d35e"
+  },
+  {
+   "tree": "5056d1db5903c39fe98af3e28559be7188693a45",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "accdd65bd",
+   "tests": [
+    {
+     "name": "a_cast_speaker_that_reconnects_gives_the_default_back_until_it_plays",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "an_airplay_speaker_that_cant_be_heard_gives_the_default_back_until_it_plays",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_force",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "the_only_output_on_gives_the_default_back_while_it_refuses_and_takes_it_once_it_plays",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, let the computer play on by itself while no speaker that is on can be heard, and hand over only once one plays again",
+   "red": "aed0630ec"
+  },
+  {
+   "tree": "67c15e3082fcd8c2cd0d4497c1b041fc3579f042",
+   "branch": "fix/remote-server-1222",
+   "fix": "73eb5b4d9",
+   "tests": [
+    {
+     "name": "a_new_computer_name_replaces_the_old_one_while_the_remote_runs",
+     "file": "desktop/src/view/remote_window.rs"
+    },
+    {
+     "name": "a_pairing_a_restart_cut_off_never_takes_the_device_file_back",
+     "file": "remote/src/server.rs"
+    },
+    {
+     "name": "submitting_the_port_in_use_keeps_the_remote_and_its_code",
+     "file": "desktop/src/view/remote_window.rs"
+    }
+   ],
+   "subject": "Keep the web remote running when Enter submits the port it already uses, on the Mac, Windows and Linux",
+   "red": "77e6817e0"
+  },
+  {
+   "tree": "1abc67242670a6ebceb55fb52e122d5840dcb7ca",
+   "branch": "fix/remote-server-1222",
+   "fix": "7884c08e2",
+   "tests": [
+    {
+     "name": "linux_shows_the_wifi_address_not_a_vpn_tunnels",
+     "file": "desktop/src/remote.rs"
+    },
+    {
+     "name": "the_window_shows_the_local_name_the_network_thread_read",
+     "file": "desktop/src/view/remote_window.rs"
+    }
+   ],
+   "subject": "Show Wi-Fi's or Ethernet's address in the web remote on Linux under a VPN, and the .local name Avahi announces",
+   "red": "4a9c78383"
+  },
+  {
+   "tree": "473aac01632af337eae46ee2e0737cfe26bff906",
+   "branch": "fix/linux-bt-profile-r2-1222",
+   "fix": "14e296231",
+   "tests": [
+    {
+     "name": "a_found_level_a_crash_left_is_not_written_in_a_call",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    },
+    {
+     "name": "a_headset_started_in_a_call_keeps_its_stereo_level_after_it",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    },
+    {
+     "name": "a_headset_stopped_in_a_call_gets_its_found_level_back_after_it",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    }
+   ],
+   "subject": "On Linux, leave a headset's call mode level out of the level memory and write none into it, so after a call its stereo sink is at the level the user chose",
+   "red": "f0313ac5a"
+  },
+  {
+   "tree": "f03f8e53c3649a752ce03ba9b6a24431678b43a7",
+   "branch": "fix/linux-bt-profile-r2-1222",
+   "fix": "9f5362bb6",
+   "tests": [
+    {
+     "name": "a_default_headset_met_in_a_call_is_folded_at_the_next_start_after_it",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Linux, fold a default headset's row only at a start on its stereo sink, and make the master a gain on every speaker in a call, so the headset isn't louder after it",
+   "red": "8d39c8474"
+  },
+  {
+   "tree": "be39cca22140d25c24d9c2855c4efefb5f8b67ed",
+   "branch": "fix/linux-bt-profile-r2-1222",
+   "fix": "39684be8e",
+   "tests": [
+    {
+     "name": "a_found_level_waits_while_the_volume_does_not_read",
+     "file": "desktop/src/audio/controller/device_volume.rs"
+    }
+   ],
+   "subject": "Put a found level back only once the output's volume reads, so none reaches a headset that is changing to call mode",
+   "red": "4df45ad13"
+  },
+  {
+   "tree": "6f26da88123bcb0442c972488cc605a41dc7e2e5",
+   "branch": "fix/eq-nan-r3-1222",
+   "fix": "98df00870",
+   "tests": [
+    {
+     "name": "a_broken_sample_rings_out_like_a_zero_resets_nothing_and_leaves_silence_silent",
+     "file": "core/tests/eq.rs"
+    },
+    {
+     "name": "a_broken_sample_under_a_boosted_curve_leaves_the_music_around_it_alone",
+     "file": "core/tests/eq.rs"
+    },
+    {
+     "name": "a_filter_that_overflows_starts_its_channel_over_and_leaves_the_other_alone",
+     "file": "core/src/eq.rs"
+    }
+   ],
+   "subject": "Count a NaN or infinite sample as 0 before the equalizer's bands, so the filters keep their state and the music after it keeps its level",
+   "red": "cac4e319c"
+  },
+  {
+   "tree": "44f7d4a5d0815b24e92cb425ad01daf07b598a72",
+   "branch": "fix/pairs-headset-r3-1222",
+   "fix": "00372f107",
+   "tests": [
+    {
+     "name": "a_taken_member_out_of_view_joins_the_pair_started_again",
+     "file": "airplay/tests/takeover.rs"
+    }
+   ],
+   "subject": "Take a pair's speaker another device had back when the pair is started again, also one that is off the network then",
+   "red": "b8c5963d4"
+  },
+  {
+   "tree": "73b4e2ef9df900576a86b0c521ef21be929367ca",
+   "branch": "fix/pairs-headset-r3-1222",
+   "fix": "985e2d26f",
+   "tests": [
+    {
+     "name": "a_short_sound_starts_a_closed_member_again_only_while_its_partner_plays",
+     "file": "core/src/ffi/airplay.rs"
+    }
+   ],
+   "subject": "Start a pair's speaker that closed in silence again after a sound only while another of its speakers plays, and otherwise let the pair go",
+   "red": "c0c087f03"
+  },
+  {
+   "tree": "08001419d78200c38229536d0bd494d3e25c3c41",
+   "branch": "fix/pairs-headset-r3-1222",
+   "fix": "c05df29a5",
+   "tests": [
+    {
+     "name": "a_call_while_the_headset_streams_moves_no_other_speaker",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_move_of_the_master_in_a_call_never_raises_the_others_first",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_start_in_a_call_keeps_the_others_at_their_last_gain",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Never take the level a Linux headset has in a call for a move of the user's, so the other speakers stay where they are",
+   "red": "1cba53f58"
+  },
+  {
+   "tree": "04dc029340043147b257dc91c3db38af452b62d4",
+   "branch": "fix/pairs-headset-r3-1222",
+   "fix": "20f489a28",
+   "tests": [
+    {
+     "name": "a_start_in_a_call_keeps_the_others_muted_with_the_headset",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_stop_in_a_call_ends_no_wait_a_muted_output_left",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Keep the speakers a mute left silent quiet when a session stops, quits or starts in a call on a Linux headset",
+   "red": "f5877084e"
+  },
+  {
+   "tree": "d44b4867f764cdef823b5672d937ce305b5b6713",
+   "branch": "fix/call-pin-1222",
+   "fix": "5c002ea2e",
+   "tests": [
+    {
+     "name": "a_stream_pointed_at_a_sink_that_left_is_pointed_at_the_next",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "the_sink_for_a_call_is_the_one_pipewire_ranks_first_but_ours",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "Keep a call on a local output when the output it was pinned to leaves, as a Bluetooth headset going hands-free does, on Windows and Linux, and keep a call whose pin Windows refuses in the stream while the pin is retried",
+   "red": "bca939798"
+  },
+  {
+   "tree": "3c42ab825e90755691055d5210214c18650df241",
+   "branch": "fix/parity-calls-1222",
+   "fix": "2d7f90260",
+   "tests": [
+    {
+     "name": "a_call_is_left_out_at_the_notice_of_a_new_session_not_at_the_next_poll",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_capture_stream_that_starts_recording_a_source_wakes_the_check_once",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "Leave a call out the moment its microphone opens: on the Mac each audio process's running-input flag wakes the poll, on Linux a capture stream that starts recording a source does, and Windows' session notice now runs the check for calls too",
+   "red": "3f99c6cfd"
+  },
+  {
+   "tree": "477e59261204eb2a412faef858fe0a976b2cae67",
+   "branch": "fix/linux-packages-1222",
+   "fix": "1bdc0015b",
+   "tests": [
+    {
+     "name": "a_copy_started_from_another_apps_appimage_never_updates_that_file",
+     "file": "desktop/src/updater/appimage.rs"
+    },
+    {
+     "name": "a_copy_whose_package_was_upgraded_starts_the_new_one_in_its_place",
+     "file": "desktop/src/surface_loss.rs"
+    }
+   ],
+   "subject": "On Linux, update an AppImage only when it is AudioSync's own",
+   "red": "c1d2f6963"
+  },
+  {
+   "tree": "d8c21007536ecc30972b1ddedfb6379c56fad8eb",
+   "branch": "fix/call-pin-r2-1222",
+   "fix": "b3a13d3ed",
+   "tests": [
+    {
+     "name": "a_call_the_user_moves_once_an_output_is_back_leaves_the_stream_again",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "on_linux_a_call_pointed_at_a_sink_that_returned_leaves_the_stream_again",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, take a call out of the stream again once an output is back for it, so it isn't heard twice",
+   "red": "3b315e7a7"
+  },
+  {
+   "tree": "a0d2a07200a7c1c59f4fb476f745928341657aff",
+   "branch": "fix/call-pin-r2-1222",
+   "fix": "5f45351ec",
+   "tests": [
+    {
+     "name": "a_running_call_lists_the_outputs_only_once_they_changed",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, list the computer's outputs during a call only once they changed, not every 500 ms",
+   "red": "bcc04af29"
+  },
+  {
+   "tree": "a4bd77bbb82488cc7e838bbb20f9be84f278723d",
+   "branch": "fix/call-pin-r2-1222",
+   "fix": "cb2f391a5",
+   "tests": [
+    {
+     "name": "a_call_back_in_our_own_sink_is_pointed_again",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    },
+    {
+     "name": "a_call_whose_output_the_user_chose_left_is_pinned_again_where_it_is_heard",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, play a call on your own output again when the output you moved it to leaves, instead of nowhere",
+   "red": "10ef609a2"
+  },
+  {
+   "tree": "0d82c94cacf6c31657c2ba25fee2223c06e6f35b",
+   "branch": "fix/app-output-record-1222",
+   "fix": "2506cb7cd",
+   "tests": [
+    {
+     "name": "a_record_read_while_the_whole_system_streams_never_plays_it_twice",
+     "file": "desktop/src/audio/controller.rs"
+    },
+    {
+     "name": "a_restore_record_held_only_at_the_launchs_first_read_puts_the_default_back",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, put the default output back also when another program let go of the settings file only partway through the launch",
+   "red": "6bae6e148"
+  },
+  {
+   "tree": "09ccda3f1fbdf26bd0b0028199123e0430a7d73d",
+   "branch": "fix/app-output-record-1222",
+   "fix": "c151cb4c6",
+   "tests": [
+    {
+     "name": "a_move_before_the_late_read_keeps_the_record_a_crash_left",
+     "file": "desktop/src/audio/app_output.rs"
+    },
+    {
+     "name": "a_record_read_while_its_app_streams_never_plays_the_app_twice",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows, put a captured app back on its own output after a crash also when another program held the settings file at the next launch, and don't play it twice meanwhile",
+   "red": "e44eea66b"
+  },
+  {
+   "tree": "5d48a03942ed73bf5b557f5f49672d6ff43e1f00",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "62e5fbc20",
+   "tests": [
+    {
+     "name": "a_password_speaker_reset_while_it_plays_keeps_the_password_typed_this_run",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "a_password_speaker_reset_while_it_plays_stays_off_until_turned_on_at_the_pc",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Keep the password typed this run when a speaker reset while it plays turns only its stored pairing down, on Windows and Linux as on the Mac",
+   "red": "0ae934892"
+  },
+  {
+   "tree": "a947aa97b724aad65c58793d3a3fc257cb25be6e",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "1198f455c",
+   "tests": [
+    {
+     "name": "a_password_member_reset_while_its_pair_plays_keeps_the_password_typed_this_run",
+     "file": "desktop/src/audio/airplay.rs"
+    }
+   ],
+   "subject": "Keep a stereo pair member's password when the member, reset while its pair plays, turns only its stored pairing down, on the Mac, Windows and Linux",
+   "red": "9e65499d3"
+  },
+  {
+   "tree": "211138ff364e3ee059ea85613359b7351476f00a",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "25afdab77",
+   "tests": [
+    {
+     "name": "a_speaker_whose_password_was_never_announced_joins_once_its_owner_removed_it",
+     "file": "desktop/src/audio/airplay.rs"
+    }
+   ],
+   "subject": "Ask for a password a speaker never announced only while its prompt is open, on Windows and Linux as on the Mac, so it just joins once its owner removed it",
+   "red": "00d4acbdf"
+  },
+  {
+   "tree": "6655977cf4dc48604290a05c60afb1998c32e5e0",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "58ef0fb75",
+   "tests": [
+    {
+     "name": "a_stereo_pair_whose_member_refused_stays_off_until_turned_on_at_the_pc",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "Keep a stereo pair whose member refused off for the phone and auto-connect until it is turned on at the computer, so its other speaker no longer plays for a moment, on the Mac, Windows and Linux",
+   "red": "58f56bdca"
+  },
+  {
+   "tree": "b205121c5dde05e9f7169981677434f141436527",
+   "branch": "fix/win-late-call-r3-1222",
+   "fix": "4a749b4c1",
+   "tests": [
+    {
+     "name": "a_stream_that_joins_at_the_wake_after_a_stall_is_heard",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "On Windows, count how far back a stream may join the mix from the mix's last read, at most 50 ms, so one that joins after the capture thread stalled is heard (not compiled; in a model of the mixer 10 to 55 ms cut nothing in 540 cases, 60 ms from the join cut 216)",
+   "red": "322d1cd8c"
+  },
+  {
+   "tree": "b98d433002e8c5ed67e33c42d69f00aafe9a7e74",
+   "branch": "fix/win-late-call-r3-1222",
+   "fix": "ff7692806",
+   "tests": [
+    {
+     "name": "a_lane_cut_to_pieces_or_silent_is_let_back_in",
+     "file": "desktop/src/audio/mix.rs"
+    },
+    {
+     "name": "music_put_behind_by_a_players_first_sound_is_heard_again",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "On Windows, let a stream back into the mix once the lag rule dropped 100 ms more of it than it played, so music a player's late first sound put behind is heard again instead of never (not compiled; a model of the mixer: 0 of 300 random runs silent for good, 32 before)",
+   "red": "6e5c7677d"
+  },
+  {
+   "tree": "a9aa86b34e18f0e802dce30addc759aa55ec5b2f",
+   "branch": "fix/linux-packages-r2-1222",
+   "fix": "d6d6cf842",
+   "tests": [
+    {
+     "name": "a_window_closed_to_the_tray_is_closed_again_after_each_screen_lock",
+     "file": "desktop/src/os/tray_watch.rs"
+    },
+    {
+     "name": "a_window_open_before_the_tray_went_away_stays_open",
+     "file": "desktop/src/os/tray_watch.rs"
+    }
+   ],
+   "subject": "On Linux, close a window that opened only because the tray went away once the tray is back, as after a GNOME screen lock",
+   "red": "fc66d3b97"
+  },
+  {
+   "tree": "46545c3e04950306054913d269d38848492c8e3a",
+   "branch": "fix/installers-r2-1222",
+   "fix": "6b3078194",
+   "tests": [
+    {
+     "name": "a_new_exe_held_after_step_3_gives_the_old_one_its_place_back_at_once",
+     "file": "desktop/src/updater/swap.rs"
+    },
+    {
+     "name": "a_scan_of_the_new_exe_is_waited_out_while_the_old_one_is_in_place",
+     "file": "desktop/src/updater/swap.rs"
+    }
+   ],
+   "subject": "Wait out a virus scan of the new exe before an update moves the installed one aside, so a sign-out or a power cut in that wait leaves an exe",
+   "red": "84ff8a960"
+  },
+  {
+   "tree": "31758b0fb71af2d355aeef3d888da5fe243c9790",
+   "branch": "fix/installers-r2-1222",
+   "fix": "18c6ee46d",
+   "tests": [
+    {
+     "name": "the_exe_started_with_admin_rights_is_the_one_in_the_checked_folder",
+     "file": "desktop/src/updater/elevated.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Start the exe in the checked Program Files folder when an all-users update asks for admin rights, not the path AudioSync was started by",
+   "red": "5434f3034"
+  },
+  {
+   "tree": "6b544fdb645900e4a7adaa5a071d27385ee57de6",
+   "branch": "fix/installers-r2-1222",
+   "fix": "86bc44f5d",
+   "tests": [
+    {
+     "name": "neither_run_of_the_uninstaller_writes_the_debug_log",
+     "file": "desktop/src/restore_guard.rs"
+    }
+   ],
+   "subject": "Write no debug log from the Windows uninstaller's two runs, whatever AUDIOSYNC_DEBUG says",
+   "red": "5c79c2357"
+  },
+  {
+   "tree": "6fda03dfb888ececcdd545f9f48a001db0245280",
+   "branch": "fix/installers-r2-1222",
+   "fix": "a1cf3580c",
+   "tests": [
+    {
+     "name": "a_quit_that_cant_put_a_removed_exe_back_says_which_file_to_rename",
+     "file": "desktop/src/view.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Say at quit which file to rename when Windows security removed the updated exe and AudioSync may not put the old one back",
+   "red": "486043f4f"
+  },
+  {
+   "tree": "71925346ea73b4cde3d76701043ede73dc98de3f",
+   "branch": "fix/installers-r2-1222",
+   "fix": "1699eff6c",
+   "tests": [
+    {
+     "name": "an_uninstall_sets_the_defaults_back_once_and_deletes_the_record",
+     "file": "desktop/src/audio/silent_output.rs"
+    },
+    {
+     "name": "an_uninstall_that_cant_set_a_default_back_leaves_the_record",
+     "file": "desktop/src/audio/silent_output.rs"
+    }
+   ],
+   "subject": "Delete the VB-CABLE setup's record of the defaults at an uninstall once none of them is left on the cable",
+   "red": "c4226113d"
+  },
+  {
+   "tree": "9ada7ce10eac30f4037b887806f4c283af1811f7",
+   "branch": "fix/headset-r4-1222",
+   "fix": "75226eb58",
+   "tests": [
+    {
+     "name": "unmuting_after_a_call_never_brings_back_the_calls_level",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "unmuting_in_a_session_started_in_a_call_brings_back_its_own_level",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Never keep the volume of a call as the level unmuting brings back, on Linux",
+   "red": "d35dfcc44"
+  },
+  {
+   "tree": "10aa2bcf1259f2d4c4ca1407959d705073a66f46",
+   "branch": "fix/headset-r4-1222",
+   "fix": "58f297eaa",
+   "tests": [
+    {
+     "name": "an_output_first_met_in_a_call_gets_its_row_from_the_others_last_gain",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Set the first level of a speaker switched on during a call by the other speakers, not by the call's volume, on Linux",
+   "red": "062ac6cef"
+  },
+  {
+   "tree": "de9e25238088ec8394f14d3585a5c9764ea894d7",
+   "branch": "fix/headset-r4-1222",
+   "fix": "9e7713b15",
+   "tests": [
+    {
+     "name": "a_mute_in_a_call_leaves_the_calls_level_as_it_is",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_mute_right_before_a_call_ends_leaves_no_level_of_the_call_to_unmute_to",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Leave the volume of a call as it is when AudioSync mutes or unmutes during it, on Linux",
+   "red": "3d33f9b1c"
+  },
+  {
+   "tree": "3db5783916e3052b656de205d5e7c78aca0f43e2",
+   "branch": "fix/call-leftover-1222",
+   "fix": "38d27d204",
+   "tests": [
+    {
+     "name": "a_call_that_begins_while_the_last_one_is_let_back_in_stays_left_out",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Keep a call off the network speakers that begins while the last one is let back in",
+   "red": "381034cd6"
+  },
+  {
+   "tree": "7f96e9dc907c460f36124d0179479253f86f42ab",
+   "branch": "fix/call-leftover-1222",
+   "fix": "634379ac0",
+   "tests": [
+    {
+     "name": "a_call_beside_audiosyncs_copy_on_the_endpoint_has_every_app_heard_on_its_own",
+     "file": "desktop/src/audio/capture.rs"
+    },
+    {
+     "name": "a_call_is_never_captured_while_the_copy_on_its_output_still_plays",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Keep a call off the network speakers while AudioSync's copy on its output stops",
+   "red": "07fa83bce"
+  },
+  {
+   "tree": "281a413ee16fc615d8fa2747261f16faf6df1ad1",
+   "branch": "fix/call-leftover-1222",
+   "fix": "586edca43",
+   "tests": [
+    {
+     "name": "a_call_whose_pin_was_refused_is_left_out_once_the_default_is_back",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Keep the music on the network speakers when a call gives the default output back",
+   "red": "fab94a449"
+  },
+  {
+   "tree": "3b758c660a005e16e0127bca42fd2937fbe84db7",
+   "branch": "fix/call-leftover-1222",
+   "fix": "553fb450b",
+   "tests": [
+    {
+     "name": "a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "Let music back in after a few late packets instead of cutting it at every one",
+   "red": "904aa7dd8"
+  },
+  {
+   "tree": "c3c9489c996701ea5c68305aaf8bc12db081c780",
+   "branch": "fix/real-call-leak-1222",
+   "fix": "b41ddec40",
+   "tests": [
+    {
+     "name": "a_call_leaves_the_capture_as_soon_as_the_copy_on_its_output_stops",
+     "file": "desktop/src/audio/controller.rs",
+     "windows": true
+    }
+   ],
+   "subject": "On Windows, take a call out of the capture as soon as AudioSync's copy on its output stops, so its first sound no longer reaches the other speakers",
+   "red": "4393c4461"
+  },
+  {
+   "tree": "fc2e6a363083a833af9ce421268179001e1e1b88",
+   "branch": "fix/retry-rule-r2-1222",
+   "fix": "5d0effd74",
+   "tests": [
+    {
+     "name": "a_speaker_dropped_while_its_pairing_computes_stays_on",
+     "file": "core/src/policy/airplay_reconnect.rs"
+    }
+   ],
+   "subject": "Count a receiver that closes while a speaker's pairing computes as lost, so the speaker stays on and retries on every system",
+   "red": "c809bbcc1"
+  },
+  {
+   "tree": "6b79efb2b8b25e6f663907cc987903285fae0a7e",
+   "branch": "fix/parity-volume-r2-1222",
+   "fix": "be636702f",
+   "tests": [
+    {
+     "name": "a_default_output_left_at_0_and_back_at_100_under_a_new_id_keeps_the_others_silent",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, count a default output plugged into another port as a changed default output at the next start, so no other speaker gets louder or comes back from silence",
+   "red": "5037a0c18"
+  },
+  {
+   "tree": "068081e8aafa60bee51e7ca4d0cd93cf927037b6",
+   "branch": "fix/parity-standby-r2-1222",
+   "fix": "b4771cd4b",
+   "tests": [
+    {
+     "name": "a_clock_set_an_hour_forward_takes_no_time_from_the_standby_run",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "Count a sleep inside the standby run on the clocks that no correction moves, and drop the ignored test of a finding",
+   "red": "d8fa7aa42"
+  },
+  {
+   "tree": "cdefb8a857506b0ab16114f0fb7137ec0a032d6c",
+   "branch": "fix/eq-nan-r2-1222",
+   "fix": "a3b1f45b5",
+   "tests": [
+    {
+     "name": "a_sample_that_is_not_finite_plays_as_silence_and_the_music_around_it_keeps_its_level",
+     "file": "core/tests/eq_makeup.rs"
+    }
+   ],
+   "subject": "Play a NaN or infinite sample of a touched frame as silence before any peak is taken, so it neither clicks nor ducks the music on any system",
+   "red": "168c5eee8"
+  },
+  {
+   "tree": "32e286e4d1905c87573e0702fb31490b0b4ba174",
+   "branch": "fix/linux-stall-period-r2-1222",
+   "fix": "c23e0d7b9",
+   "tests": [
+    {
+     "name": "a_link_that_takes_longer_than_2_s_after_the_first_silence_is_not_stalled",
+     "file": "desktop/src/audio/pipewire/pull.rs"
+    }
+   ],
+   "subject": "On Linux, start the 2 s stall watch at the first frames PipeWire asks for, not at the silence before them, so a slow link isn't ended as stalled",
+   "red": "ba2102278"
+  },
+  {
+   "tree": "9ca8afb820a8a5f777a1d4c6b0ff4af90befbfbb",
+   "branch": "fix/calibrate-1222",
+   "fix": "8a6cda5ef",
+   "tests": [
+    {
+     "name": "the_first_sweep_waits_until_a_cast_speaker_at_its_longest_delay_played_the_music_out",
+     "file": "desktop/src/audio/calibrate_all.rs"
+    }
+   ],
+   "subject": "Work out in the Calibrate All plan when a sweep has played out on the Mac, where a test can reach it",
+   "red": "a08f25de9"
+  },
+  {
+   "tree": "79790d99ff04e21d283fd31b4184e19ec3ea980e",
+   "branch": "fix/calibrate-1222",
+   "fix": "8754d4eb9",
+   "tests": [
+    {
+     "name": "a_speaker_switched_on_ends_the_run_while_it_still_connects",
+     "file": "desktop/src/audio/calibrate_all.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, end Calibrate All as soon as a speaker is switched on, also while it still connects, as on the Mac",
+   "red": "79dd3d729"
+  },
+  {
+   "tree": "df72cc1ae530c527bd2600de87afc791a9bb93cf",
+   "branch": "fix/calibrate-1222",
+   "fix": "4a5718f53",
+   "tests": [
+    {
+     "name": "a_speaker_switched_on_during_a_sweep_is_silent_until_it_played_the_sweep_out",
+     "file": "desktop/src/audio/calibrate_all.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, keep a speaker switched on during a calibration sweep silent until it played that sweep out, so a longer delay never lets it be heard there",
+   "red": "5b7cf2821"
+  },
+  {
+   "tree": "5353eb5d1b9d1936bebe4a450aadaf011075b34b",
+   "branch": "fix/calibrate-1222",
+   "fix": "6a7c35279",
+   "tests": [
+    {
+     "name": "a_zone_with_a_member_that_sits_out_opens_its_sheet_before_any_sweep",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, open Calibrate Zone's sheet first when a member such as headphones sits out, so it can be included before any sweep, as on the Mac",
+   "red": "fb5ccca43"
+  },
+  {
+   "tree": "2e9ce9043c37a5dae44d983242ba866872beda64",
+   "branch": "fix/parity-calls-r2-1222",
+   "fix": "5a5bd4a99",
+   "tests": [
+    {
+     "name": "a_playback_stream_that_starts_during_a_recording_wakes_the_check_once",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "On Linux, point a call's stream that starts after its microphone opened at the call's output at once, not at the next poll, so the network speakers stop playing it sooner",
+   "red": "1d8f5a59f"
+  },
+  {
+   "tree": "72ff2462384a97822fce930af9a3d02932d33024",
+   "branch": "fix/preset-rules-1222",
+   "fix": "fbb69f8ff",
+   "tests": [
+    {
+     "name": "a_virtual_output_only_a_preset_holds_is_listed_after_a_restart",
+     "file": "desktop/src/view.rs"
+    }
+   ],
+   "subject": "Keep a virtual output that only a preset holds in the speaker list, so a recall after a relaunch plays it on the Mac too, and Windows and Linux list its row as well",
+   "red": "f439d2ddc"
+  },
+  {
+   "tree": "119f8614610f877e7069f73e88239bdd2a8181bb",
+   "branch": "fix/win-late-call-r2-1222",
+   "fix": "34515b3bf",
+   "tests": [
+    {
+     "name": "a_quiet_stream_that_joins_never_silences_one_that_always_comes_late",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "On Windows, let a stream that joins the mix stand for at most 60 ms ago, so a quiet one no longer silences a stream that always comes late",
+   "red": "a7161768a"
+  },
+  {
+   "tree": "73b56899b638dc350043057d7f0baae485dd12ea",
+   "branch": "fix/app-output-record-r2-1222",
+   "fix": "5e12a4385",
+   "tests": [
+    {
+     "name": "a_record_taken_over_while_streaming_moves_an_app_that_left_the_silent_endpoint_again",
+     "file": "desktop/src/audio/app_output.rs"
+    }
+   ],
+   "subject": "On Windows, never play an app twice after a crash when the user moved it to another output before its restore record could be read",
+   "red": "2cc32cf7e"
+  },
+  {
+   "tree": "b0d97a4186b125cbfd6f3038bcef53f38917eda5",
+   "branch": "fix/app-output-record-r2-1222",
+   "fix": "654920271",
+   "tests": [
+    {
+     "name": "a_save_keeps_the_restore_records_no_restore_could_read_yet",
+     "file": "desktop/src/adapter.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, keep a restore record a crash left in the settings file until it could be read, so no save writes none over it",
+   "red": "e96f64f80"
+  },
+  {
+   "tree": "1b2b1656ee6cac2bd7abb97b693bd0228e3b2d37",
+   "branch": "fix/mac-start-off-r2-1222",
+   "fix": "a0a1e99f6",
+   "tests": [
+    {
+     "name": "a_start_with_every_speaker_off_folds_nothing_until_the_first_one_is_switched_on",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, fold the default output's row into its volume only when the first speaker takes the stream, never while every speaker is off",
+   "red": "9ef8773f1"
+  },
+  {
+   "tree": "17977d335300789c64d5ac4f4db859817b5c79f7",
+   "branch": "fix/parity-calls-r3-1222",
+   "fix": "a599746fe",
+   "tests": [
+    {
+     "name": "a_stream_that_takes_over_a_gone_ones_id_wakes_the_check",
+     "file": "desktop/src/audio/pipewire/graph.rs"
+    }
+   ],
+   "subject": "On Linux, forget a stream that ended before its ID goes to the next, so a call's stream that takes the ID over is pointed at the call's output at once, not up to 500 ms later (not compiled)",
+   "red": "448350a65"
+  },
+  {
+   "tree": "654d00038be7ff0e4301a85421460272aaf504b0",
+   "branch": "fix/parity-calls-r3-1222",
+   "fix": "bbf90662c",
+   "tests": [
+    {
+     "name": "an_output_that_leaves_checks_for_calls_before_the_next_poll",
+     "file": "desktop/src/audio/controller.rs"
+    }
+   ],
+   "subject": "On Windows and Linux, run the check for calls at the notice that an output left, so a call that played there is moved off the stream about 50 ms later, not up to 500 ms (not compiled)",
+   "red": "af67baa44"
+  },
+  {
+   "tree": "78409291b8538568f6f3b3d3efd471d7e3190894",
+   "branch": "fix/network-1222",
+   "fix": "152283b1c",
+   "tests": [
+    {
+     "name": "a_speaker_that_left_and_came_back_while_waiting_to_retry_starts_at_once",
+     "file": "airplay/src/sender/driver.rs"
+    },
+    {
+     "name": "a_send_with_our_network_down_is_unreachable",
+     "file": "airplay/src/transport.rs"
+    },
+    {
+     "name": "a_wait_the_receiver_asked_for_holds_when_its_records_change",
+     "file": "desktop/src/audio/airplay.rs"
+    },
+    {
+     "name": "starting_discovery_again_keeps_a_removal_the_old_browser_held_back",
+     "file": "core/src/ffi/cast.rs"
+    }
+   ],
+   "subject": "Count an AirPlay send that fails because this computer's network is down as unreachable, so the speaker is lost and retried within two sends on Mac, Windows and Linux",
+   "red": "c4451891c"
+  }
+ ],
+ "swift": [
+  {
+   "tree": "5915667178a4fc3122d3309ed0dbcc9425bef891",
+   "branch": "fix/airplay-groups-1222",
+   "fix": "a6613f4b1",
+   "subject": "Keep the members of a playing pair on the Mac when their records name a home theater group, so its latency no longer reads 0",
+   "checks": [
+    "airplay latency: a playing pair keeps its members and their R_s when they are regrouped into a home theater"
+   ],
+   "red": "c341f88aa"
+  },
+  {
+   "tree": "9ca8afb820a8a5f777a1d4c6b0ff4af90befbfbb",
+   "branch": "fix/calibrate-1222",
+   "fix": "8a6cda5ef",
+   "subject": "Work out in the Calibrate All plan when a sweep has played out on the Mac, where a test can reach it",
+   "checks": [
+    "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)"
+   ],
+   "red": "a08f25de9"
+  },
+  {
+   "tree": "14a9012fee79a741e85d6bd4eef3d00ee3232959",
+   "branch": "fix/calibrate-1222",
+   "fix": "8189093f9",
+   "subject": "On the Mac, start Calibrate All's next sweep and give the outputs back only once every speaker on the last sweep's path played it, so a speaker with a long delay never plays another's sweep",
+   "checks": [
+    "calibrate all: a local output switched on during a sweep keeps silent until it played the sweep out (S240)",
+    "calibrate all: the next sweep and the outputs' return wait until every local output played the last "
+   ],
+   "red": "e42b88ae4"
+  },
+  {
+   "tree": "3d50f04359fc017fed7df22dd2fb615008edd27e",
+   "branch": "fix/calibrate-1222",
+   "fix": "30b98c498",
+   "subject": "On the Mac, count headphones and virtual outputs that sit out in every calibration wait, so none of them plays the end of a sweep",
+   "checks": [
+    "calibrate all: headphones that sit out play the music out before the first sweep, also of a Measure Again (S235)"
+   ],
+   "red": "18f984fc0"
+  },
+  {
+   "tree": "a8d613415983e58dff12caf3601f01180775697b",
+   "branch": "fix/call-routes-1222",
+   "fix": "fd389efcf",
+   "subject": "Leave a running call out of a Mac capture's tap from its first frame",
+   "checks": [
+    "calls: a call that began while the tap was being made leaves as soon as it is read",
+    "calls: a tap that starts during a call leaves it out from its first frame"
+   ],
+   "red": "c3f99868c"
+  },
+  {
+   "tree": "93d401f2528b7146a65c4d46aeab621ab0f5aee4",
+   "branch": "fix/cast-groups-1222",
+   "fix": "ad3e0a9ba",
+   "subject": "Keep the format, a mute the speaker hasn't answered and a level held at zone 0 when a browse finds a Cast speaker added by address on the Mac, so its row no longer drops to 0 while it plays",
+   "checks": [
+    "cast model: a level set on a speaker whose zone is 0 is the loudness it keeps in its id's own zone",
+    "cast model: a level set on a speaker whose zone is 0 stays on its row when a browse finds the speaker",
+    "cast model: a mute refused after a browse found the speaker added by address is undone",
+    "cast model: a playing speaker added by address that a browse finds keeps the format Calibrate All waits by",
+    "cast model: the late answer to a level sent before a browse found the speaker still moves its row"
+   ],
+   "red": "f2a8ff084"
+  },
+  {
+   "tree": "5796d90449ad541e57dd9b5716dbd3f1386d465e",
+   "branch": "fix/cast-groups-1222",
+   "fix": "cebc25783",
+   "subject": "Say a Cast group's members are unknown while it is paused or reconnecting with no member list, on Mac, Windows and Linux",
+   "checks": [
+    "cast group: paused or reconnecting without a member list says the members are unknown"
+   ],
+   "red": "e0ef332a1"
+  },
+  {
+   "tree": "4fe8d78d7a858bd76a1b4243b6b3686e27ed4098",
+   "branch": "fix/cast-joint-1222",
+   "fix": "0dd7e7450",
+   "subject": "Keep a Mac zone at 100 as a zone, so a Cast speaker added by address and found in it never gets a level its user did not set",
+   "checks": [
+    "cast model: a playing speaker added by address that a browse finds in a zone at 100 plays as loud as before"
+   ],
+   "red": "01c2abea6"
+  },
+  {
+   "tree": "13ef0560a751b8e8adc898073bebab2e4a051797",
+   "branch": "fix/cast-joint-1222",
+   "fix": "b8168bc78",
+   "subject": "Keep the level a Cast device ID already has on the Mac when a browse finds its address with no session, as S341 and the desktop do",
+   "checks": [
+    "cast model: a speaker added by address that a browse finds with no session brings its own level only to an "
+   ],
+   "red": "a0d6da005"
+  },
+  {
+   "tree": "4b0cd0e5e39650fe7cf557faba19840af35ec8cf",
+   "branch": "fix/cast-volume-1222",
+   "fix": "1387d4f92",
+   "subject": "Read a Cast step outside 0 to 1 as no step in the Mac's volume model, so one arrow press never means full volume",
+   "checks": [
+    "cast step: a device whose step is not between 0 and 1 moves by the fallback step"
+   ],
+   "red": "61dababda"
+  },
+  {
+   "tree": "ad016d6576014390d4a6aad4634b51d5ca83366a",
+   "branch": "fix/eq-nan-r2-1222",
+   "fix": "00277ab0a",
+   "subject": "On the Mac, mark every tap as summed so the limiter keeps a mix of apps over full scale from the speakers, as on Windows and Linux",
+   "checks": [
+    "summed taps: a tap's sum over full scale leaves at or under full scale, equalizer off",
+    "summed taps: every tap, one app alone too, goes through the limiter; an input device does not",
+    "summed taps: frames at or under full scale pass bit for bit and as late as unmarked",
+    "summed taps: the core's equalizer can be made"
+   ],
+   "red": "0e629e851"
+  },
+  {
+   "tree": "e676afb57d0db3ba6aee38fd5295e64f1ffb0d0a",
+   "branch": "fix/joined-levels-1222",
+   "fix": "041665e04",
+   "subject": "Keep on the Mac what the user set before a slow output shows its lower volume: heard at once, and its row and its presets' move by what the volume moved",
+   "checks": [
+    "system master: a lower row stays when the default output changes before that",
+    "system master: a row at 0 stays there when the lower volume shows",
+    "system master: and so does a preset, saved meanwhile or before"
+   ],
+   "red": "eef475431"
+  },
+  {
+   "tree": "d48c17e7cba33542a587d76a4cb1850a2396e5ca",
+   "branch": "fix/joined-levels-1222",
+   "fix": "0a60fd4e3",
+   "subject": "Count a master the user moves on the Mac before a slow output shows its lower volume from the level the slider showed",
+   "checks": [
+    "system master: also with a row set lower before",
+    "system master: and then moves every speaker by as much as the slider moved"
+   ],
+   "red": "56527c03e"
+  },
+  {
+   "tree": "1dd9b4463693759501a6f94d1ff75a096df73db5",
+   "branch": "fix/level-memory-1222",
+   "fix": "88b0e1370",
+   "subject": "On the Mac, a Google Cast speaker removed while it is offline no longer turns on by itself when it comes back",
+   "checks": [
+    "cast: a speaker saved as on and removed while offline stays off when it is listed again",
+    "cast: a speaker saved as on and switched off while offline stays off once it is online (C112)"
+   ],
+   "red": "34cbd9acc"
+  },
+  {
+   "tree": "c31e64eb879e31f159270065294557f0eb9a21e3",
+   "branch": "fix/level-memory-1222",
+   "fix": "1cbd0cf73",
+   "subject": "On the Mac, fold the presets saved with the old master once at the update, so none plays louder than when it was saved",
+   "checks": [
+    "old presets: a second launch before the first start folds nothing again",
+    "old presets: after an old master of 0 each gives up the whole of its own",
+    "old presets: one saved since the update keeps its rows"
+   ],
+   "red": "52c9b94bb"
+  },
+  {
+   "tree": "8ecb384d91d3578b5685e9206f5de07a46d00176",
+   "branch": "fix/level-memory-1222",
+   "fix": "7f3c13281",
+   "subject": "After an update, start every speaker AudioSync doesn't know at 60, at every later launch too, so none comes on louder than it was left",
+   "checks": [
+    "new speakers: on an updated install none is new, nor at a later launch"
+   ],
+   "red": "bd15862e6"
+  },
+  {
+   "tree": "7e85e2e493e45392d431ecfe6e4de2606a84fa38",
+   "branch": "fix/level-memory-1222",
+   "fix": "a5a214ccc",
+   "subject": "Keep a USB speaker that was left off at 60 from counting as new in another port, on all three systems",
+   "checks": [
+    "moved output: one left off at 60 with nothing else set isn't new in another port"
+   ],
+   "red": "77ef4642b"
+  },
+  {
+   "tree": "e6719cb4b1ce6ca261ef19746ca6362673af2d1a",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "c859f0ea5",
+   "subject": "Keep presets and speakers from getting louder after a visit to an older version, on the Mac",
+   "checks": [
+    "old presets: after an update at volume 0 each gives up the whole of its own",
+    "old presets: each keeps its master for an older version",
+    "old presets: one saved in an older version after the update is folded too",
+    "older version: one that left the master where it was changed nothing"
+   ],
+   "red": "b8c8aa368"
+  },
+  {
+   "tree": "fc7efacb9c388274765d08ba65db7d8abf6c9f65",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "08141d914",
+   "subject": "Keep the other speakers as low in an older version as they are now, on the Mac",
+   "checks": [
+    "old presets: each gives up once what its master was below the last one, and plays as loud as it was saved ",
+    "older version: a Mac at 0 keeps the others silent there",
+    "older version: a muted Mac keeps the others silent there",
+    "older version: a volume lowered while nothing plays counts too",
+    "older version: an output without a volume leaves it",
+    "older version: and unmuted they are back",
+    "older version: as the next start plays",
+    "older version: right after the update it finds the master it left",
+    "presets: AudioSync's own master is saved as it is",
+    "presets: one saved on the system volume tells an older version where the others were",
+    "presets: that master is neither compared, shown nor folded in here"
+   ],
+   "red": "87e3dc3f1"
+  },
+  {
+   "tree": "9ce271185cbcb3c50faf29e5cd2e1307ed0ab3eb",
+   "branch": "fix/level-memory-r3-1222",
+   "fix": "b1a653cb0",
+   "subject": "Fold a preset saved in an older version for where this one left the other speakers",
+   "checks": [
+    "old presets: one saved in an older version is folded for where the settings had the others"
+   ],
+   "red": "e0bdb3d27"
+  },
+  {
+   "tree": "f0c35351d4e6fa46eb28663a5b6715d0f1854f7a",
+   "branch": "fix/mac-start-off-1222",
+   "fix": "71caa2d0c",
+   "subject": "On the Mac, tell the disconnected notice for a speaker whose listed device refuses to open and then leaves the list, as on Windows and Linux",
+   "checks": [
+    "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
+    "S331 refused start: a new session ends the busy notice of the last one, so none stays up once the device refuses for another reason or leaves the list",
+    "S331 refused start: a speaker that never started gets the disconnected notice once its device leaves the list, as on Windows"
+   ],
+   "red": "990054f41"
+  },
+  {
+   "tree": "c4c8955dc67d6bced752898bd22e0409ec5f9d86",
+   "branch": "fix/mac-start-off-1222",
+   "fix": "355a9ebec",
+   "subject": "WIP: the Mac's rule for when the computer's own output is silent while streaming, and a tap that can let it through; not used by the engine yet",
+   "checks": [
+    "own output: a first speaker that never plays, such as one asking for a code, leaves it playing",
+    "own output: a start with every speaker off leaves the Mac's own output playing",
+    "own output: the tap lets through what it captures while the own output plays, and mutes it while it is silent"
+   ],
+   "red": "a3901c800"
+  },
+  {
+   "tree": "b7a28f201dd964e934831b16657bf2561d9ea4b9",
+   "branch": "fix/mac-start-off-1222",
+   "fix": "fbd69fdb2",
+   "subject": "On the Mac, leave the computer's own output playing while no speaker is on or the only one has been unplugged for 10 s, and silence it once a speaker is heard",
+   "checks": [
+    "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it",
+    "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was",
+    "own output: a tap moved to other processes stays as silent as it was",
+    "own output: every change of what is on, listed or playing is looked at"
+   ],
+   "red": "5dd112a42"
+  },
+  {
+   "tree": "0dccd5cb110fefc47692a76536d005230d5ebdc2",
+   "branch": "fix/mac-start-off-1222",
+   "fix": "c0d060c32",
+   "subject": "Name the type of the Mac's wait before its own output plays again",
+   "checks": [
+    "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time"
+   ],
+   "red": "9bd52aa29"
+  },
+  {
+   "tree": "1b2b1656ee6cac2bd7abb97b693bd0228e3b2d37",
+   "branch": "fix/mac-start-off-r2-1222",
+   "fix": "eb88ad79d",
+   "subject": "On the Mac, hold the fold of the default output's row back until the stream silences that output's own sound",
+   "checks": [
+    "system master: a default output met while the Mac's own sound plays keeps its volume and its row",
+    "system master: a start with every speaker off leaves the Mac's volume and the row alone",
+    "system master: a stop or a kill in between leaves the fold for later",
+    "system master: and it runs once only",
+    "system master: its fold waits for the tap, and a move meanwhile ends the others' silence",
+    "system master: the fold runs from the volume then, once the tap mutes the Mac's own sound",
+    "system master: until then a speaker joins at the gain it had before the update"
+   ],
+   "red": "9ef8773f1"
+  },
+  {
+   "tree": "a916c553a3870cf912d2c4104bf7b06fca8bf998",
+   "branch": "fix/mac-start-off-r2-1222",
+   "fix": "bbf6cddb6",
+   "subject": "On the Mac, count a local speaker as heard once its device has started, and fold only once a tap that mutes is running",
+   "checks": [
+    "own output: a local speaker counts as heard once its device has started, so one that refuses leaves it playing",
+    "own output: the master's fold waits until a tap that mutes it is running"
+   ],
+   "red": "4d01ed2ab"
+  },
+  {
+   "tree": "9c8794b46db2fc94b5e69642988ddc0037745ea6",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "9a4525543",
+   "subject": "On a Mac, let the default output's fold wait for the first speaker at volume 0 too, so that speaker joins at the gain it had",
+   "checks": [
+    "system master: a start with every speaker off at volume 0 leaves the row alone too",
+    "system master: with the volume up again, the first speaker joins at the gain it had before the update"
+   ],
+   "red": "e08e33d13"
+  },
+  {
+   "tree": "4fbf2506ce3d5b69a4f28441d5b5154631b0b2e1",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "e26e7375d",
+   "subject": "On a Mac, keep AudioSync's copy on the default output silent until the Mac's own sound there is muted, so the two never add up",
+   "checks": [
+    "system master: and it goes again, told once, when the Mac's own sound comes back"
+   ],
+   "red": "bca659f65"
+  },
+  {
+   "tree": "b403ea6221d082e7a78e4d35319a2716048ffe2a",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "cc9c0dbc2",
+   "subject": "On a Mac, fold the default output's row for a speaker first heard while the capture was opening again",
+   "checks": [
+    "own output: a capture opened again says that its tap mutes, for a speaker heard while it was closed"
+   ],
+   "red": "1bedd619b"
+  },
+  {
+   "tree": "e1f9d7bbcd58385c34312d90e5f5490454395e99",
+   "branch": "fix/mac-start-off-r3-1222",
+   "fix": "b1a9e5408",
+   "subject": "On a Mac, let the Mac play on by itself as soon as no speaker that is on can be heard, not 10 s after the last one was unplugged",
+   "checks": [
+    "cast: the device that is on can't be heard while it reconnects",
+    "native airplay: a speaker that is on can't be heard while it is unlisted, reconnects, waits for a place or is off the network",
+    "own output: a speaker that is on but refused, busy, stalled again, unlisted or reconnecting counts for nothing",
+    "own output: silent from the start with a speaker on, and while that speaker still connects",
+    "own output: the only speaker unplugged, busy or reconnecting brings it back at once, and takes it over once it plays again"
+   ],
+   "red": "f2f53ce3c"
+  },
+  {
+   "tree": "b3b5f0ce8f1af229250841b0eb65929996c77f45",
+   "branch": "fix/pairing-1222",
+   "fix": "811b4cf3a",
+   "subject": "Turn a speaker off with a notice when the password typed for its pairing finds it gone from the network, on the Mac, Windows and Linux",
+   "checks": [
+    "P235 native airplay: in a later attempt a member reset again pairs with the password it holds, never asked as turned down",
+    "native pairing: a password typed for a pairing whose TV left the network turns it off with a notice"
+   ],
+   "red": "09d0306cb"
+  },
+  {
+   "tree": "a947aa97b724aad65c58793d3a3fc257cb25be6e",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "1198f455c",
+   "subject": "Keep a stereo pair member's password when the member, reset while its pair plays, turns only its stored pairing down, on the Mac, Windows and Linux",
+   "checks": [
+    "P235 native airplay: a member reset while its pair plays keeps its password, and pairs with it when the pair is turned on again"
+   ],
+   "red": "9e65499d3"
+  },
+  {
+   "tree": "a0c869172c6c30c3eb20af66abed4586e9b0c081",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "ae6a4da29",
+   "subject": "Put what follows a typed password or PIN on the Mac behind a small host protocol, so its test runs the decision instead of reading the source",
+   "checks": [
+    "native pairing call site: a typed password and a finished pairing take the tested PromptJoinHost wiring",
+    "native pairing: a password or PIN typed after streaming stopped starts streaming once",
+    "native pairing: a password or PIN typed while AudioSync streams adds its speaker once and starts nothing"
+   ],
+   "red": "00b4565a8"
+  },
+  {
+   "tree": "6655977cf4dc48604290a05c60afb1998c32e5e0",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "58ef0fb75",
+   "subject": "Keep a stereo pair whose member refused off for the phone and auto-connect until it is turned on at the computer, so its other speaker no longer plays for a moment, on the Mac, Windows and Linux",
+   "checks": [
+    "P176 native airplay: a pair whose member refused stays off for auto-connect and the phone until turned on at the Mac"
+   ],
+   "red": "58f56bdca"
+  },
+  {
+   "tree": "c1728d415cc50a644551676c4ce670b995675076",
+   "branch": "fix/pairing-r2-1222",
+   "fix": "7f807c540",
+   "subject": "Pair a member that turned its pairing down before its stereo pair joins at the user's click, with the password typed before, so one click brings both speakers back, on the Mac, Windows and Linux",
+   "checks": [
+    "P235 native airplay: a member that turned its pairing down while its pair played pairs first when the pair is ",
+    "native pairing call site: a click on a pair pairs the members that turned their pairing down first"
+   ],
+   "red": "78ff99de1"
+  },
+  {
+   "tree": "3c42ab825e90755691055d5210214c18650df241",
+   "branch": "fix/parity-calls-1222",
+   "fix": "2d7f90260",
+   "subject": "Leave a call out the moment its microphone opens: on the Mac each audio process's running-input flag wakes the poll, on Linux a capture stream that starts recording a source does, and Windows' session notice now runs the check for calls too",
+   "checks": [
+    "calls: every audio process but AudioSync's own is listened to for a microphone that opens"
+   ],
+   "red": "3f99c6cfd"
+  },
+  {
+   "tree": "bd3fb6a56d093de79b8b152d332b8033f2c74bac",
+   "branch": "fix/parity-standby-1222",
+   "fix": "26d6d85e0",
+   "subject": "Let a zone click pick a taken AirPlay speaker again on every system, and count Windows' standby run in awake time only",
+   "checks": [
+    "native airplay: a let-go speaker still on that the user's zone click picks again joins"
+   ],
+   "red": "daf7c4368"
+  },
+  {
+   "tree": "ae932748ab40006f10df7ce06696f1a4f4daf887",
+   "branch": "fix/parity-standby-r2-1222",
+   "fix": "244055c1b",
+   "subject": "Let a zone click on the phone and a preset recall pick a taken AirPlay speaker again on the Mac, as on Windows and Linux",
+   "checks": [
+    "native airplay: a zone click, on the phone too, and a preset recall pick a taken speaker again, auto-connect never does"
+   ],
+   "red": "6fbeae57a"
+  },
+  {
+   "tree": "516f82e9733a2f6d169cb7a17a0167dbce821624",
+   "branch": "fix/parity-volume-1222",
+   "fix": "dd4c02876",
+   "subject": "On the Mac, take the level the device reads after an idle System slider move as the one AudioSync left, so a later change in macOS wins, and keep the default output out",
+   "checks": [
+    "macOS volume: a level changed in macOS after a slider move while the output is off wins, even one back where it was left"
+   ],
+   "red": "e4705baa9"
+  },
+  {
+   "tree": "72ff2462384a97822fce930af9a3d02932d33024",
+   "branch": "fix/preset-rules-1222",
+   "fix": "fbb69f8ff",
+   "subject": "Keep a virtual output that only a preset holds in the speaker list, so a recall after a relaunch plays it on the Mac too, and Windows and Linux list its row as well",
+   "checks": [
+    "devices: a virtual output only a preset holds is listed after a relaunch, and one nobody chose stays hidden",
+    "devices: an output that is on, set to auto-connect or in a zone counts as chosen"
+   ],
+   "red": "f439d2ddc"
+  },
+  {
+   "tree": "381a05c5ca62c8c9dfe8ed696c5beeb9148ea27c",
+   "branch": "fix/remote-cantplay-1222",
+   "fix": "ec7ac1ec0",
+   "subject": "On the Mac, keep the web remote from switching on a stereo pair or home theater none of whose members can play",
+   "checks": [
+    "web remote: a group no member of which can play can't be switched on from the phone, as on Windows, but can be switched off"
+   ],
+   "red": "a97a2f537"
+  },
+  {
+   "tree": "50cff5dccfe2d4b70a92c625a919c17e2fb26767",
+   "branch": "fix/remote-server-1222",
+   "fix": "73eb5b4d9",
+   "subject": "Keep the web remote running when Enter submits the port it already uses, on the Mac, Windows and Linux",
+   "checks": [
+    "web remote: Enter in the port field takes only a port the Use Port button takes, so the port in use never starts it again",
+    "web remote: a device paired 365 days ago isn't counted, however recently it was seen"
+   ],
+   "red": "60c5b6754"
+  },
+  {
+   "tree": "1abc67242670a6ebceb55fb52e122d5840dcb7ca",
+   "branch": "fix/remote-server-1222",
+   "fix": "7884c08e2",
+   "subject": "Show Wi-Fi's or Ethernet's address in the web remote on Linux under a VPN, and the .local name Avahi announces",
+   "checks": [
+    "web remote: an address the Mac gave itself without a router isn't shown",
+    "web remote: the IP address is Wi-Fi's or Ethernet's, never a VPN tunnel's or a bridge's"
+   ],
+   "red": "4a9c78383"
+  },
+  {
+   "tree": "d46b9a24ad98f09435874f9a358342969d7b2e51",
+   "branch": "fix/tray-notices-1222",
+   "fix": "0af0251bc",
+   "subject": "On the Mac, put three rules about notices where the logic tests reach them",
+   "checks": [
+    "cast: the sender's notice has a name for its close button, as Windows titles it",
+    "notices: a speaker that couldn't start or asks for a password is off in Windows' words"
+   ],
+   "red": "5df3c82dc"
+  },
+  {
+   "tree": "37da8a8a1d00604ca45d5ccdc77737e7e300df3c",
+   "branch": "fix/tray-notices-1222",
+   "fix": "0583ba300",
+   "subject": "On the Mac, have VoiceOver name the notice that Google Cast stopped on its close button",
+   "checks": [
+    "EC5 source: picking another source clears the notice of why the old one couldn't start",
+    "EC5 source: picking another source keeps the notice that no speaker is on or that the engine couldn't be set up",
+    "cast: the warning that a speaker didn't prove it's genuine goes once that speaker isn't on, and only that notice"
+   ],
+   "red": "b53cbf500"
+  },
+  {
+   "tree": "1fe7da46347327430dfffb8880e4d4330d67be0c",
+   "branch": "fix/zone-level-1222",
+   "fix": "be276d19b",
+   "subject": "On the Mac, let a speaker leave its zone at the level it was heard at, and have the presets with that zone play it as loud as before (not compiled)",
+   "checks": [
+    "presets: a recall gives a playing Cast speaker one level, its zone's and its own in one step",
+    "presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker",
+    "zones: a Cast speaker that is off leaves its zone at the level heard, and one whose own level isn't known has none",
+    "zones: a playing Cast speaker that leaves its zone keeps its level and is sent none"
+   ],
+   "red": "7069235ca"
+  },
+  {
+   "tree": "32f51ac3b1938e6653d7d940d7d23defd2357a36",
+   "branch": "fix/zone-level-1222",
+   "fix": "a5cb109d4",
+   "subject": "On the Mac, have a preset recall stop the speakers it leaves out first and send each playing speaker one level, the final one (not compiled)",
+   "checks": [
+    "presets: a recall stops the speakers it leaves out before a level moves, then sets the zones and own volumes in one step"
+   ],
+   "red": "29498e4df"
+  },
+  {
+   "tree": "9cb5925723b65c6428a8ab4212c58d950a99580d",
+   "branch": "fix/zone-level-1222",
+   "fix": "60714135a",
+   "subject": "On the Mac, keep the name of a member that isn't found when it goes into a new zone (not compiled)",
+   "checks": [
+    "zones: a member that isn't found keeps its name in a new zone"
+   ],
+   "red": "bd62df446"
+  },
+  {
+   "tree": "c11b7dae286bd4daca66bc698cb97af9371e48b4",
+   "branch": "fix/zone-level-1222",
+   "fix": "4e193f701",
+   "subject": "On the Mac, keep the kind's glyph of a member that isn't found when it goes into another zone (not compiled)",
+   "checks": [
+    "zones: a member that isn't found keeps its kind's glyph in another zone"
+   ],
+   "red": "36a132c58"
+  },
+  {
+   "tree": "c78b07ebd4a3583e3eccef1681adf67ee2cdca0c",
+   "branch": "fix/zone-level-1222",
+   "fix": "af75a8618",
+   "subject": "On the Mac, give a speaker that joins a zone the own volume that keeps its level, and take a deleted zone out of the presets (not compiled)",
+   "checks": [
+    "presets: a deleted zone goes into the own volumes of the speakers no other stored zone holds, whatever zone they join later",
+    "presets: a preset plays a speaker that left or joined a zone as loud as before, or quieter",
+    "presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good",
+    "zones: a playing Cast speaker that joins a zone keeps its level and is sent none",
+    "zones: a speaker taken out of its zone and put back has its row back and is never louder",
+    "zones: a speaker that leaves or joins a zone keeps the level heard, up to an own volume of 100",
+    "zones: an edit tells which speakers went from which zone to which"
+   ],
+   "red": "d815f69cb"
+  },
+  {
+   "tree": "65b49f87206b7967f954b6e72d535b8ceda33dce",
+   "branch": "fix/zone-level-1222",
+   "fix": "2273a0271",
+   "subject": "Read an old preset's own volume above 100 at the lowest zone it stores, deleted or not, so no speaker recalls louder than it was heard (not compiled)",
+   "checks": [
+    "presets: an older preset's own volume above 100 is read at the zone the speaker left, not at a louder one that is gone"
+   ],
+   "red": "a5aa94f84"
+  },
+  {
+   "tree": "3a32c954798c5cf23aa5996eb3fac13d5a1210a5",
+   "branch": "fix/zone-level-1222",
+   "fix": "2e4365e4d",
+   "subject": "Have a deleted zone change only its own speakers in the presets, and read who left it from their volumes at load only (not compiled)",
+   "checks": [
+    "presets: deleting a zone changes only its own speakers, one taken out before it no more",
+    "zones: every edit, Delete Zone too, gives the presets and the speakers that left or joined their levels, then sets the zones once"
+   ],
+   "red": "5aded2cf1"
+  }
+ ]
+}

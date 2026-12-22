@@ -14,7 +14,7 @@ use audiosync_airplay::discovery::{
 use audiosync_airplay::error::UserReason;
 use audiosync_airplay::rtsp::Method;
 use audiosync_airplay::sender::{
-    Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
+    ReceiverEvent, Sender, SenderConfig, SenderEvent, SpeakerEvent, SpeakerOptions, SpeakerState,
 };
 use audiosync_airplay::takeover::TakeoverReport;
 use audiosync_airplay::targets::{Member, Target, TargetId, TargetKind};
@@ -445,6 +445,7 @@ struct PairRig {
     sender: Sender,
     _host: HostAudio,
     events: Events,
+    script: Script,
     pair: Target,
     keys: [DeviceKey; 2],
 }
@@ -526,6 +527,7 @@ fn playing_pair(window: Duration) -> PairRig {
         sender,
         _host,
         events: Events::default(),
+        script,
         pair,
         keys,
     };
@@ -633,6 +635,91 @@ fn a_busy_pair_member_after_the_pairs_take_back_is_still_taken() {
     assert_eq!(rig.takeovers(0).last(), Some(&taken), "{states:?}");
     let retried = |s: &SpeakerState| matches!(s, SpeakerState::Retrying { .. });
     assert!(!states.iter().any(retried), "{states:?}");
+    rig.sender.shutdown();
+}
+
+// A pair and the home theater group of the same speakers are both on and
+// another sender takes one member: once the pair lets it go the group plays
+// the other one only, until the host starts the group itself.
+// covers: P181, P249
+#[test]
+fn a_taken_member_is_left_alone_by_every_other_target_that_has_it() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let mut rig = playing_pair(window);
+    let mut group = rig.pair.clone();
+    group.id.kind = TargetKind::HomeTheater;
+    let target = group.clone();
+    rig.sender.add_target(target, pair_options(), |_, _| {});
+    rig.receivers[0].kill();
+    rig.watch(window + Duration::from_secs(1));
+    let mut behavior = rig.receivers[0].behavior();
+    behavior.status.insert("ANNOUNCE".to_owned(), 453);
+    drop(behavior);
+    rig.sender.retry_closed(&rig.keys[0]);
+    rig.watch(Duration::from_secs(2));
+    let taken = TakeoverReport::Taken { group: None };
+    assert_eq!(rig.takeovers(0).last(), Some(&taken));
+
+    let seen = rig.seen(0);
+    rig.sender.remove_target(&rig.pair.id);
+    assert!(rig.plays(1, 2), "{:?}", rig.events.of(&rig.keys[1]));
+    rig.watch(Duration::from_secs(1));
+    assert_eq!(rig.states(0, seen), [SpeakerState::Stopped]);
+
+    rig.sender.remove_target(&group.id);
+    rig.receivers[0].behavior().status.remove("ANNOUNCE");
+    rig.sender.add_target(group, pair_options(), |_, _| {});
+    assert!(rig.plays(0, 2), "{:?}", rig.events.of(&rig.keys[0]));
+    rig.sender.shutdown();
+}
+
+// Another sender took one member and it is off the network when the host
+// starts the pair again: the other one plays, and it joins once it is back,
+// as any member out of view does.
+// covers: P181, P249
+#[test]
+fn a_taken_member_out_of_view_joins_the_pair_started_again() {
+    let _serial = serial();
+    let window = Duration::from_millis(1500);
+    let mut rig = playing_pair(window);
+    rig.receivers[0].kill();
+    rig.watch(window + Duration::from_secs(1));
+    let mut behavior = rig.receivers[0].behavior();
+    behavior.status.insert("ANNOUNCE".to_owned(), 453);
+    drop(behavior);
+    rig.sender.retry_closed(&rig.keys[0]);
+    rig.watch(Duration::from_secs(2));
+    let taken = TakeoverReport::Taken { group: None };
+    assert_eq!(rig.takeovers(0).last(), Some(&taken));
+    rig.sender.remove_target(&rig.pair.id);
+
+    let records = [
+        rig.receivers[0].record(1, PCM_TXT),
+        airplay_record(&rig.receivers[0], 1, PI),
+    ];
+    for record in &records {
+        rig.script.push(BrowseEvent::Removed {
+            kind: record.kind,
+            instance: record.instance.clone(),
+        });
+    }
+    let gone = rig.events.wait_for(&rig.sender, LONG, |event| {
+        matches!(event, SenderEvent::Receiver(ReceiverEvent::Gone(key)) if *key == rig.keys[0])
+    });
+    assert!(gone.is_some());
+    rig.receivers[0].behavior().status.remove("ANNOUNCE");
+    let mut pair = rig.pair.clone();
+    pair.members[0].device = None;
+    let mut options = pair_options();
+    options.take_back = true;
+    rig.sender.add_target(pair, options, |_, _| {});
+    assert!(rig.plays(1, 2), "{:?}", rig.events.of(&rig.keys[1]));
+
+    for record in records {
+        rig.script.push(BrowseEvent::Resolved(record));
+    }
+    assert!(rig.plays(0, 2), "{:?}", rig.events.of(&rig.keys[0]));
     rig.sender.shutdown();
 }
 

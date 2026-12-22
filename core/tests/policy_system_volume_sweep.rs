@@ -172,6 +172,7 @@ impl Host {
             lowest_db: self.system.lowest(),
             folded,
             row,
+            fell_db: 0.0,
         };
         let host = Host::arrive(self.system, arrival, self.heard);
         match (self.others_db(), host.others_db()) {
@@ -193,6 +194,7 @@ impl Host {
             lowest_db: self.system.lowest(),
             folded: true,
             row: self.row,
+            fell_db: 0.0,
         };
         let host = Host::arrive(self.system, arrival, self.heard);
         assert_eq!(host.master.offset, self.master.offset);
@@ -210,6 +212,7 @@ fn first_start(system: System, position: f64, master: f64, row: Option<f64>) -> 
         lowest_db: system.lowest(),
         folded: false,
         row,
+        fell_db: 0.0,
     };
     let old = (master > 0.0).then(|| position_db(master));
     let host = Host::arrive(system, arrival, old);

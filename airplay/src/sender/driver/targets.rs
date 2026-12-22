@@ -38,6 +38,10 @@ impl Driver {
         if self.stopping.is_some() {
             return;
         }
+        // A member out of view too, which joins later (P181).
+        for (key, ..) in &members {
+            self.taken.remove(key);
+        }
         let id = target.id.clone();
         if let Some(run) = self.driven.get_mut(&id) {
             for (key, options, counters) in &members {
@@ -335,9 +339,9 @@ impl Driver {
     }
 
     /// A member of a target the host plays came into view, or was let go by
-    /// what held it: it joins (P181).
+    /// what held it: it joins, unless another sender took it (P181).
     pub(super) fn rejoin_member(&mut self, key: &DeviceKey, now: Instant) {
-        if self.speakers.contains_key(key) || self.stopping.is_some() {
+        if self.speakers.contains_key(key) || self.taken.contains(key) || self.stopping.is_some() {
             return;
         }
         let Some((id, (options, counters), given)) = self.driven.iter().find_map(|(id, run)| {

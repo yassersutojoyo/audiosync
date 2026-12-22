@@ -106,6 +106,12 @@ pub fn answers_level(sent: f64, reported: f64) -> bool {
     (sent - reported).abs() <= ANSWER_TOLERANCE
 }
 
+/// Whether a `stepInterval` is one: any other than above 0 and at most 1
+/// counts as missing (C69).
+fn usable_step(step: &f64) -> bool {
+    *step > 0.0 && *step <= 1.0
+}
+
 /// [`answers_level`], or within half the `stepInterval` of a device that
 /// rounds to its step (C70).
 pub fn answers_volume(sent: f64, volume: &DeviceVolume) -> bool {
@@ -113,8 +119,38 @@ pub fn answers_volume(sent: f64, volume: &DeviceVolume) -> bool {
         && (answers_level(sent, volume.level)
             || volume
                 .step_interval
-                .filter(|step| step.is_finite())
+                .filter(usable_step)
                 .is_some_and(|step| (sent - volume.level).abs() < step / 2.0))
+}
+
+/// The level a dead channel left waiting for its turn or its answer (C70).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LostVolume {
+    pub ask: u64,
+    pub level: f64,
+    /// The asks and levels sent before it, unanswered too, oldest first.
+    pub earlier: Vec<(u64, f64)>,
+    /// The level the device last reported before it.
+    pub before: Option<f64>,
+    /// A level set elsewhere came in since and is the one in force instead.
+    pub overtaken: bool,
+}
+
+impl LostVolume {
+    /// Whether what the device reports after the reconnect shows that the
+    /// level never reached it (C70).
+    pub fn never_arrived(&self, reported: &DeviceVolume) -> bool {
+        if self.overtaken || answers_volume(self.level, reported) {
+            return false;
+        }
+        let Some(before) = self.before else {
+            return true;
+        };
+        let earlier = self.earlier.iter().map(|&(_, level)| level);
+        earlier
+            .chain([before])
+            .any(|level| answers_volume(level, reported))
+    }
 }
 
 /// One entry of `applications` (C37).
@@ -179,7 +215,10 @@ impl ReceiverStatus {
                     other => ControlType::Other(device_text(other)),
                 };
             }
-            volume.step_interval = object.get("stepInterval").and_then(Value::as_f64);
+            volume.step_interval = object
+                .get("stepInterval")
+                .and_then(Value::as_f64)
+                .filter(usable_step);
         }
         let applications = status
             .get("applications")

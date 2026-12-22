@@ -79,6 +79,7 @@ use audiosync_airplay::discovery::mdns::{MdnsAdvertiser, MdnsBrowser};
 use audiosync_airplay::discovery::{
     Browser, Device, DeviceKey, ProductKind, ProtocolPath, ServiceKind, shown_text,
 };
+use audiosync_airplay::encrypted::ReceiverKey;
 use audiosync_airplay::error::{ErrorKind, UnsupportedReason, UserReason, Warning};
 use audiosync_airplay::homekit::HomeKitCredentials;
 use audiosync_airplay::input::InputWriter;
@@ -818,6 +819,10 @@ pub struct AscAirPlay {
     /// The receivers in `ending` whose pairing the host forgot since: what
     /// their cancelled pairing still reports pairs nothing.
     forgotten_while_ending: HashSet<String>,
+    /// The receivers whose pairing the host forgot since they were last
+    /// added: credentials the session under way then still reports are
+    /// dropped.
+    forgotten_since_add: HashSet<String>,
     /// The zone position, 0 to 100, of each speaker ID in a zone
     /// ([`asc_airplay_set_zone_volume`]); one not here is in no zone.
     zones: HashMap<String, f64>,
@@ -859,6 +864,8 @@ pub struct AscAirPlay {
     /// The key of each receiver that closed, by its ID, for a retry of that
     /// member alone (P181).
     closed_keys: HashMap<String, DeviceKey>,
+    /// The receivers whose session plays, for a pair's partner (S482).
+    playing: HashSet<String>,
     /// The start of the window the policy takes next, and the largest
     /// peak handed over since.
     demand_fed: Option<Instant>,
@@ -1055,6 +1062,18 @@ fn c_string(text: &str) -> CString {
 fn zone_in(zones: &HashMap<String, f64>, id: &str) -> f64 {
     zones.get(id).copied().unwrap_or(NO_ZONE_POSITION)
 }
+
+/// Stores zone position `zone` for speaker `id`; 100 is no zone.
+fn keep_zone(zones: &mut HashMap<String, f64>, id: &str, zone: f64) {
+    if zone == NO_ZONE_POSITION {
+        zones.remove(id);
+    } else {
+        zones.insert(id.to_owned(), zone);
+    }
+}
+
+/// Two device levels closer than this are one: only the arithmetic differs.
+const SAME_LEVEL: f64 = 1e-6;
 
 /// The volume an AirPlay speaker plays at for its own volume and its zone's
 /// (P118 leaves the mapping to the host; S249, S290), never the master's
@@ -1262,6 +1281,17 @@ impl AscAirPlay {
             }
             SenderEvent::Speaker { key, mut event } => {
                 let id = receiver_id(&key);
+                match &event {
+                    SpeakerEvent::State(SpeakerState::Playing) => {
+                        self.playing.insert(id.clone());
+                    }
+                    // The sender sends no state with a receiver's close (P249).
+                    SpeakerEvent::State(_)
+                    | SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) => {
+                        self.playing.remove(&id);
+                    }
+                    _ => {}
+                }
                 if let SpeakerEvent::Path(path) = event {
                     self.note_session_path(&id, Some(path));
                     return;
@@ -1298,6 +1328,10 @@ impl AscAirPlay {
                     self.relist(&id);
                 }
                 if let SpeakerEvent::HomeKitPaired(credentials) = event {
+                    if self.forgotten_since_add.contains(&id) {
+                        self.sender.forget_homekit(&key);
+                        return;
+                    }
                     // When the file can't be written they last for this
                     // handle; the sender keeps them as well.
                     let _ = self.identity.insert(&id, credentials);
@@ -1326,9 +1360,10 @@ impl AscAirPlay {
                 if matches!(
                     event,
                     SpeakerEvent::State(SpeakerState::Playing) | SpeakerEvent::VolumeReported(_)
-                ) && let Some(owner) = self.reporting_for(&id)
-                {
-                    self.on_demand.answered(&owner, &id);
+                ) {
+                    for row in self.rows_with(&id) {
+                        self.on_demand.answered(&row, &id);
+                    }
                 }
                 // P184 stops reads for one session only: the next one is
                 // asked again.
@@ -1493,6 +1528,17 @@ impl AscAirPlay {
             .iter()
             .find(|(_, added)| added.members.iter().any(|member| member == id))
             .map(|(target, _)| target.clone())
+    }
+
+    /// The added rows that have the receiver `id`, by ID: itself and every
+    /// target it is a member of (S482).
+    fn rows_with(&self, id: &str) -> Vec<String> {
+        let mut rows: Vec<String> = (self.added.iter())
+            .filter(|(row, added)| *row == id || added.members.iter().any(|member| member == id))
+            .map(|(row, _)| row.clone())
+            .collect();
+        rows.sort();
+        rows
     }
 
     /// A volume read answered `db` (S291): read after the host last set the
@@ -1963,22 +2009,23 @@ impl AscAirPlay {
     /// of a speaker or of a target's member (P249, S482).
     fn takeover(&mut self, key: DeviceKey, report: TakeoverReport, at: Instant) {
         let id = receiver_id(&key);
-        let Some(owner) = self.reporting_for(&id) else {
-            return;
-        };
         let now = self.demand_now(at);
-        match report {
-            TakeoverReport::ClosedByReceiver => {
-                self.on_demand.closed_by_receiver(&owner, &id);
-                self.closed_keys.insert(id, key);
-            }
-            TakeoverReport::Taken { .. } => {
-                self.on_demand.taken(&owner, now);
-                self.let_go(owner, true);
-            }
-            TakeoverReport::NoEvidence => {
-                let action = self.on_demand.no_evidence(&owner, &id, now);
-                self.carry_out(action.into_iter().collect());
+        for row in self.rows_with(&id) {
+            match report {
+                TakeoverReport::ClosedByReceiver => {
+                    self.on_demand.closed_by_receiver(&row, &id);
+                    self.closed_keys.insert(id.clone(), key.clone());
+                }
+                TakeoverReport::Taken { .. } => {
+                    self.on_demand.taken(&row, now);
+                    self.let_go(row, true);
+                }
+                TakeoverReport::NoEvidence => {
+                    let mut members = self.added[&row].members.iter();
+                    let partner_plays = members.any(|m| *m != id && self.playing.contains(m));
+                    let action = self.on_demand.no_evidence(&row, &id, partner_plays, now);
+                    self.carry_out(action.into_iter().collect());
+                }
             }
         }
     }
@@ -2745,6 +2792,7 @@ fn sender_config(switch: Option<&str>, auto: Option<&str>) -> SenderConfig {
     SenderConfig {
         on_driver_thread: Some(raise_driver_thread),
         host_answers_latency: true,
+        receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()
     }
     .with_airplay2_switch(airplay2_auto(auto), airplay2_switch(switch))
@@ -2845,6 +2893,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 pairing: HashMap::new(),
                 ending: HashMap::new(),
                 forgotten_while_ending: HashSet::new(),
+                forgotten_since_add: HashSet::new(),
                 zones: HashMap::new(),
                 master: 100.0,
                 hold_back: Duration::ZERO,
@@ -2861,6 +2910,7 @@ pub(crate) fn create_with(open_browser: OpenBrowser) -> *mut AscAirPlay {
                 on_demand: OnDemand::new(0.0),
                 taking_back: HashSet::new(),
                 closed_keys: HashMap::new(),
+                playing: HashSet::new(),
                 demand_fed: None,
                 demand_peak: 0.0,
             })),
@@ -3117,7 +3167,10 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                     .members
                     .iter()
                     .map(|member| receiver_id(&member.key))
-                    .collect();
+                    .collect::<Vec<String>>();
+                for member in &members {
+                    airplay.forgotten_since_add.remove(member);
+                }
                 let counters =
                     airplay
                         .sender
@@ -3146,6 +3199,7 @@ pub unsafe extern "C" fn asc_airplay_add_speaker(
                 return false;
             };
             let device = info.device.clone();
+            airplay.forgotten_since_add.remove(id);
             let position = sanitize_own(volume);
             let key = device.key.clone();
             let zone = zone_in(&airplay.zones, id);
@@ -3415,14 +3469,54 @@ pub unsafe extern "C" fn asc_airplay_set_zone_volume(
             if zone == zone_in(&airplay.zones, id) {
                 return true;
             }
-            if zone == NO_ZONE_POSITION {
-                airplay.zones.remove(id);
-            } else {
-                airplay.zones.insert(id.to_owned(), zone);
-            }
+            keep_zone(&mut airplay.zones, id, zone);
             if let Some(added) = airplay.added.get_mut(id) {
                 added.volume_set();
                 added.set_volume(&airplay.sender, speaker_volume(added.position, zone));
+            }
+            true
+        })
+    }
+}
+
+/// Sets the zone position of speaker `id` as [`asc_airplay_set_zone_volume`]
+/// does and its own position in the same step (S252, S518): live, it gets
+/// one level, the final one, and none when it has that level already. False,
+/// changing nothing, when the handle or `id` is null or a value isn't finite.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract; `id` is null or a NUL-terminated string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_set_zone_and_own_volume(
+    airplay: *mut AscAirPlay,
+    id: *const c_char,
+    zone: f64,
+    own_position: f64,
+) -> bool {
+    // SAFETY: by the caller's contract null or a NUL-terminated string.
+    let Some(id) = (unsafe { host_text(id) }) else {
+        return false;
+    };
+    if !zone.is_finite() || !own_position.is_finite() {
+        return false;
+    }
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, false, |airplay| {
+            let zone = zone.clamp(0.0, 100.0);
+            keep_zone(&mut airplay.zones, id, zone);
+            if let Some(added) = airplay.added.get_mut(id) {
+                added.position = sanitize_own(own_position);
+                let volume = speaker_volume(added.position, zone);
+                let level = device_level_for_db(volume.wire_db()).unwrap_or(0.0);
+                if (level - added.level).abs() > SAME_LEVEL {
+                    added.volume_set();
+                    added.set_volume(&airplay.sender, volume);
+                    airplay.remote.forget(id);
+                }
             }
             true
         })
@@ -4588,6 +4682,7 @@ pub unsafe extern "C" fn asc_airplay_forget_pairing(
             if airplay.ending.contains_key(id) {
                 airplay.forgotten_while_ending.insert(id.to_owned());
             }
+            airplay.forgotten_since_add.insert(id.to_owned());
             // Also when it isn't paired, so a copy kept aside that holds it
             // goes; forgotten for this handle even when the file can't be
             // written.
@@ -5203,6 +5298,14 @@ mod tests {
     fn airplay2_stays_off_without_the_environment_variable() {
         assert!(!sender_config(None, Some("0")).airplay2);
         assert!(!sender_config(Some("0"), Some("0")).airplay2);
+    }
+
+    #[test]
+    fn the_app_hands_the_sender_the_key_of_the_encrypted_airplay_1_form() {
+        assert_eq!(
+            sender_config(None, None).receiver_key,
+            Some(ReceiverKey::SHARED)
+        );
     }
 
     #[test]
@@ -6942,6 +7045,48 @@ mod tests {
                 expected,
                 "no zone: as before zones"
             );
+        }
+    }
+
+    // covers: S252, S518
+    #[test]
+    fn a_zone_and_an_own_volume_set_together_give_the_speaker_one_level() {
+        let mut handle = create_with(quiet);
+        let id = "02005E005368";
+        let c_id = c_string(id);
+        let key = DeviceKey::Id(DeviceId([0x02, 0, 0x5E, 0, 0x53, 0x68]));
+        // SAFETY: a live handle, used by this thread only; a C string.
+        let set = |zone, own| unsafe {
+            asc_airplay_set_zone_and_own_volume(handle, c_id.as_ptr(), zone, own)
+        };
+        assert!(set(0.0, 50.0), "before it is added");
+        add_for_volume(handle, id, key.clone(), 50.0);
+        // SAFETY: as above.
+        unsafe { asc_airplay_read_volumes(handle) };
+        report_volume(handle, &key, -6.0);
+        let level = || inside(handle).added[id].level;
+        assert!((level() - 80.0).abs() < 1e-9, "set on the speaker itself");
+        assert!(!just_sent(handle, id), "read, not sent");
+
+        assert!(set(100.0, 80.0));
+        assert!(!just_sent(handle, id), "out of the zone at that level");
+        assert!((level() - 80.0).abs() < 1e-9);
+        assert_eq!(inside(handle).added[id].position, 80.0);
+        assert!(!inside(handle).zones.contains_key(id));
+
+        assert!(set(50.0, 50.0));
+        assert!(just_sent(handle, id));
+        assert!((level() - 25.0).abs() < 1e-9, "{}", level());
+        assert!(!set(f64::NAN, 50.0) && !set(50.0, f64::NAN));
+        // SAFETY: a null ID is refused; the handle is destroyed once, by this thread.
+        unsafe {
+            assert!(!asc_airplay_set_zone_and_own_volume(
+                handle,
+                ptr::null(),
+                50.0,
+                50.0
+            ));
+            asc_airplay_destroy(&mut handle);
         }
     }
 
@@ -10512,6 +10657,40 @@ mod tests {
         assert_eq!(again.get(id), None);
     }
 
+    // covers: S223, S224
+    #[test]
+    fn credentials_a_session_reports_after_a_forget_are_dropped() {
+        let id = "02005E005334";
+        let mut handle = listing(vec![loopback_record(id, "Attic", closed_port())]);
+        let c_id = c_string(id);
+        inside(handle)
+            .identity
+            .insert(id, homekit_blob(6))
+            .expect("kept");
+        let late = |byte| SenderEvent::Speaker {
+            key: DeviceKey::Id(DeviceId([0x02, 0, 0x5E, 0, 0x53, 0x34])),
+            event: SpeakerEvent::HomeKitPaired(homekit_blob(byte)),
+        };
+        // SAFETY: a live handle, used by this thread only and destroyed
+        // once; a local C string.
+        unsafe {
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            assert_eq!(
+                asc_airplay_forget_pairing(handle, c_id.as_ptr()),
+                AIRPLAY_FORGET_FORGOTTEN
+            );
+            inside(handle).take_in(late(7));
+            assert_eq!(inside(handle).identity.get(id), None);
+            asc_airplay_remove_speaker(handle, c_id.as_ptr());
+
+            // Switched on again, it pairs for good.
+            assert!(asc_airplay_add_speaker(handle, c_id.as_ptr(), 50.0));
+            inside(handle).take_in(late(8));
+            assert_eq!(inside(handle).identity.get(id), Some(&homekit_blob(8)));
+            asc_airplay_destroy(&mut handle);
+        }
+    }
+
     // covers: S224
     #[test]
     fn forget_tells_the_host_when_the_identity_file_cant_be_written() {
@@ -12175,8 +12354,11 @@ mod tests {
         unsafe { asc_airplay_destroy(&mut handle) };
     }
 
-    /// The let-go or yielded (true) and take-back (false) events waiting now.
+    /// The let-go or yielded (true) and take-back (false) events waiting now,
+    /// after the receiver changes, which a host takes first and events wait
+    /// behind.
     fn demand_events(handle: *mut AscAirPlay) -> Vec<(String, bool)> {
+        while next_now(handle).is_some() {}
         std::iter::from_fn(|| take_event(handle))
             .filter(|e| {
                 [
@@ -12391,6 +12573,35 @@ mod tests {
         }
     }
 
+    // Left closes with no evidence while nothing plays, and one short sound
+    // follows inside its window: Left is started again only while Right plays
+    // that sound. With Right closed too, or dropped, the pair is let go.
+    // covers: P181, S482
+    #[test]
+    fn a_short_sound_starts_a_closed_member_again_only_while_its_partner_plays() {
+        let closed = SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver);
+        let dropped = SpeakerEvent::State(SpeakerState::Retrying { at: Instant::now() });
+        for right_event in [None, Some(closed), Some(dropped)] {
+            let (mut handle, pair_id, [left, right]) = pair_playing_music();
+            let mut at = inside(handle).created_at + Duration::from_secs(8);
+            feed_for(handle, &mut at, 10.0, 0.0);
+            take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+            if let Some(event) = right_event.clone() {
+                inside(handle).take_in(SenderEvent::Speaker { key: right, event });
+            }
+            feed_for(handle, &mut at, 0.3, 0.1);
+            take_over(handle, &left, TakeoverReport::NoEvidence);
+            let let_go = right_event.as_ref().map(|_| (pair_id, true));
+            assert_eq!(
+                demand_events(handle),
+                let_go.into_iter().collect::<Vec<_>>(),
+                "Right: {right_event:?}"
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
+    }
+
     // A pair taken back for fresh sound keeps its members' closes in memory,
     // as a single speaker's take-back does, so a Busy member is Taken; the
     // user's own switch on later is no take-back.
@@ -12423,6 +12634,48 @@ mod tests {
         assert_eq!(demand_events(handle), [(pair_id, true)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    /// Adds the home theater group of the members of the pair `pair_id`, as
+    /// the user does before switching the old pair off, and returns its ID.
+    fn add_group_of(handle: *mut AscAirPlay, pair_id: &str) -> String {
+        let mut group = inside(handle).targets[pair_id].clone();
+        group.id.kind = audiosync_airplay::targets::TargetKind::HomeTheater;
+        let group_id = group.id.to_string();
+        inside(handle).take_in(SenderEvent::Receiver(ReceiverEvent::Target(
+            TargetChange::Updated(Box::new(group)),
+        )));
+        let c_id = c_string(&group_id);
+        // SAFETY: a live handle, used by this thread only; a C string.
+        assert!(unsafe { asc_airplay_add_speaker(handle, c_id.as_ptr(), 40.0) });
+        group_id
+    }
+
+    // A pair and the home theater group of the same speakers are both on:
+    // when one member is lost to another sender both yield, the pair first,
+    // or the one left on would play on one side.
+    // covers: P181, S482
+    #[test]
+    fn every_added_target_that_holds_a_taken_speaker_yields_in_id_order() {
+        for quiet_close in [false, true] {
+            let (mut handle, pair_id, [left, _]) = pair_playing_music();
+            let group_id = add_group_of(handle, &pair_id);
+            if quiet_close {
+                let mut at = inside(handle).created_at + Duration::from_secs(8);
+                feed_for(handle, &mut at, 10.0, 0.0);
+                take_over(handle, &left, TakeoverReport::ClosedByReceiver);
+                take_over(handle, &left, TakeoverReport::NoEvidence);
+            } else {
+                take_over(handle, &left, TakeoverReport::Taken { group: None });
+            }
+            assert_eq!(
+                demand_events(handle),
+                [(pair_id, true), (group_id, true)],
+                "closed while quiet: {quiet_close}"
+            );
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
     }
 
     // The Mac row says "In use by another device" from the kind of the

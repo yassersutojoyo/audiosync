@@ -99,6 +99,33 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
 
+# The license lines of PipeWire's module-raop-sink.c, then its COPYING file.
+PIPEWIRE = """\
+SPDX-FileCopyrightText: Copyright © 2021 Wim Taymans
+SPDX-License-Identifier: MIT
+
+Copyright © 2018 Wim Taymans
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice (including the next
+paragraph) shall be included in all copies or substantial portions of the
+Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+"""
+
 BSD_2_CLAUSE = """\
 BSD 2-Clause License
 
@@ -807,6 +834,14 @@ def cast_roots_notice(out):
              "the Cast root certificates")
 
 
+def airplay_key_notice(out):
+    """The receiver public key the AirPlay sender embeds (airplay/src/encrypted.rs)."""
+    out.add("", "", "AudioSync's AirPlay sender embeds the public key of older AirPlay",
+            "receivers, from PipeWire, (c) Wim Taymans, under the MIT License.",
+            "https://github.com/PipeWire/pipewire")
+    out.text("PipeWire's license (MIT)", PIPEWIRE, "the AirPlay receiver key")
+
+
 def ijg_notice(package, paths):
     """Code translated from the Independent JPEG Group's libjpeg: its terms,
     copied from the comment that opens each such source file, and the statement
@@ -1113,6 +1148,7 @@ def build(target):
         app.get("repository") or "")
     out.text("LICENSE", read_text(os.path.join(REPO, "LICENSE")), "AudioSync")
     cast_roots_notice(out)
+    airplay_key_notice(out)
     if not linux:
         # Fetched on the user's PC, never shipped, so no licence text (VC60).
         out.add("", "", "VB-CABLE, the virtual audio cable by VB-Audio (Vincent Burel), isn't part",

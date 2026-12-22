@@ -132,9 +132,9 @@ fn a_pair_member_that_plays_on_is_left_alone_when_its_partner_is_retried() {
     );
 }
 
-/// A stereo pair playing music for 6 s, its calls so far forgotten: the
-/// backend, its sender, the pair's ID and its members.
-fn playing_pair() -> (MockBackend, FakeAirPlay, String, [Device; 2]) {
+/// A stereo pair on and playing while nothing sounds, its calls so far
+/// forgotten: the backend, its sender, the pair's ID and its members.
+fn quiet_pair() -> (MockBackend, FakeAirPlay, String, [Device; 2]) {
     let mut backend = MockBackend::empty();
     let fake = FakeAirPlay::new();
     fake.set_airplay2(true);
@@ -151,13 +151,19 @@ fn playing_pair() -> (MockBackend, FakeAirPlay, String, [Device; 2]) {
     fake.state(&left, SpeakerState::Playing);
     fake.state(&right, SpeakerState::Playing);
     backend.poll();
+    fake.take_calls();
+    (backend, fake, id, [left, right])
+}
+
+/// The pair of [`quiet_pair`], playing music for 6 s.
+fn playing_pair() -> (MockBackend, FakeAirPlay, String, [Device; 2]) {
+    let (mut backend, fake, id, members) = quiet_pair();
     let now = backend.on_demand_now(Instant::now());
     for n in (0..60).rev() {
         backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
     }
     assert!(backend.on_demand.playing());
-    fake.take_calls();
-    (backend, fake, id, [left, right])
+    (backend, fake, id, members)
 }
 
 /// `device` reports `report`, taken in by a poll of its own.
@@ -202,6 +208,37 @@ fn a_pair_member_in_its_own_window_is_not_started_with_its_partner() {
     assert!(calls.contains(&retry(&left)) && !calls.contains(&retry(&right)));
 }
 
+// Left closes with no evidence while nothing plays, and one short sound
+// follows inside its window: Left is started again only while Right plays that
+// sound. With Right closed too, or dropped, the pair is let go.
+// covers: P181, S482
+#[test]
+fn a_short_sound_starts_a_closed_member_again_only_while_its_partner_plays() {
+    let closed = SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver);
+    let dropped = SpeakerEvent::State(SpeakerState::Retrying { at: Instant::now() });
+    for right_event in [None, Some(closed), Some(dropped)] {
+        let (mut backend, fake, pair, [left, right]) = quiet_pair();
+        reported(&mut backend, &fake, &left, TakeoverReport::ClosedByReceiver);
+        if let Some(event) = right_event.clone() {
+            let key = right.key.clone();
+            fake.push(SenderEvent::Speaker { key, event });
+            backend.poll();
+        }
+        let now = backend.on_demand_now(Instant::now());
+        backend.on_demand.window(0.1, now);
+        reported(&mut backend, &fake, &left, TakeoverReport::NoEvidence);
+
+        let calls = fake.take_calls();
+        let retried = calls.contains(&Call::RetryClosed(speaker_id(&left.key)));
+        let let_go = calls.contains(&Call::RemoveTarget(pair));
+        assert_eq!(
+            (retried, let_go),
+            (right_event.is_none(), right_event.is_some()),
+            "Right: {right_event:?}, {calls:?}"
+        );
+    }
+}
+
 // Another sender took one member: to the user the pair is one speaker, so it
 // is let go whole and waits for sound.
 // covers: P181, S482
@@ -223,4 +260,34 @@ fn a_pair_with_one_member_taken_yields_as_a_whole() {
         backend.on_demand.status(&pair),
         Some(Status::Waiting { .. })
     ));
+}
+
+// The pair and the home theater group of the same speakers are both on: when
+// another sender takes one member both are let go, or the one left on would
+// play on one side.
+// covers: P181, S482
+#[test]
+fn a_pair_and_its_group_both_yield_a_taken_member() {
+    let (mut backend, fake, pair, [left, _]) = playing_pair();
+    let mut group = stereo_pair().0;
+    group.id.kind = audiosync_airplay::targets::TargetKind::HomeTheater;
+    let theater = group.id.to_string();
+    fake.target(&group);
+    backend.poll();
+    backend.set_airplay_enabled(&theater, true).unwrap();
+    backend.poll();
+    fake.take_calls();
+    reported(
+        &mut backend,
+        &fake,
+        &left,
+        TakeoverReport::Taken { group: None },
+    );
+    let calls = fake.take_calls();
+    let removed: Vec<&Call> = calls
+        .iter()
+        .filter(|call| matches!(call, Call::RemoveTarget(_)))
+        .collect();
+    let both = [Call::RemoveTarget(pair), Call::RemoveTarget(theater)];
+    assert_eq!(removed, both.iter().collect::<Vec<_>>());
 }

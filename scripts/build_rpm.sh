@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
 # Packs a Linux build of the desktop app into an .rpm for Fedora 40 or newer
-# (glibc 2.39), with the files of the .deb and no scriptlets: Fedora's file
-# triggers refresh the menu and icon caches.
+# (glibc 2.39), with the files and the removal script of the .deb: Fedora's
+# file triggers refresh the menu and icon caches.
 #
 #   scripts/build_rpm.sh <audiosync> <THIRD-PARTY-NOTICES.txt> <version> <output>
 #
 # rpmbuild packs the files as they are. Requires names Fedora's packages for
-# the libraries the binary links, as the .deb's Depends does, instead of the
-# sonames rpm would generate on the build host. The build tree is made next to
-# <output> and removed.
+# the libraries the binary links and the X11 ones winit loads by name, as the
+# .deb's Depends does, instead of the sonames rpm would generate on the build
+# host. The build tree is made next to <output> and removed.
 set -euo pipefail
 
 if [ $# -ne 4 ]; then
@@ -45,6 +45,14 @@ Requires: glibc >= 2.39
 Requires: fontconfig
 Requires: openssl-libs
 Requires: pipewire-libs
+Requires: libX11-xcb
+Requires: libXcursor
+Requires: libXi
+Requires: libXrandr
+Requires: libxkbcommon-x11
+Recommends: pipewire
+Recommends: wireplumber
+Recommends: libnotify
 
 %description
 AudioSync plays this computer's sound on AirPlay and Google Cast speakers
@@ -62,6 +70,9 @@ install -D -m 644 \$s/$id.metainfo.xml %{buildroot}/usr/share/metainfo/$id.metai
 install -D -m 644 \$s/$id.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/$id.png
 install -D -m 644 \$s/THIRD-PARTY-NOTICES.txt %{buildroot}/usr/share/doc/audiosync/THIRD-PARTY-NOTICES.txt
 install -D -m 644 \$s/LICENSE %{buildroot}/usr/share/doc/audiosync/LICENSE
+
+%preun
+$(cat "$linux/before-removal.sh")
 
 %files
 /usr/bin/audiosync
