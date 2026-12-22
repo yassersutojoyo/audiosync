@@ -56,6 +56,8 @@ pub enum OnLoad {
     NoFetch,
     /// The reply and the fetch, but never `PLAYING`.
     NeverPlay,
+    /// As [`OnLoad::NeverPlay`], its reply this much later.
+    ReplyLate(Duration),
     /// The reply, then `IDLE` with this reason before any `PLAYING`.
     IdleBeforePlaying(&'static str),
     /// The reply, `IDLE` without an `idleReason`, then the fetch and
@@ -958,6 +960,13 @@ impl Device {
         self.content = Some(payload["media"]["contentId"].clone());
         let session = self.media_session;
         let mut replies = vec![media_status(&transport, id, session, "BUFFERING", None)];
+        if let OnLoad::ReplyLate(delay) = on_load {
+            let (commands, reply) = (self.commands.clone(), replies.remove(0));
+            thread::spawn(move || {
+                thread::sleep(delay);
+                let _ = commands.send(Command::Send(reply));
+            });
+        }
         match on_load {
             OnLoad::IdleBeforePlaying(reason) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
@@ -965,7 +974,7 @@ impl Device {
             OnLoad::LoadedOver(reason, _) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
             }
-            OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
+            OnLoad::Play | OnLoad::NeverPlay | OnLoad::ReplyLate(_) | OnLoad::IdleThenPlay => {
                 if on_load == OnLoad::IdleThenPlay {
                     replies.push(media_status(&transport, 0, session, "IDLE", None));
                 }
@@ -973,7 +982,7 @@ impl Device {
                     .as_str()
                     .unwrap_or("")
                     .to_owned();
-                let play = on_load != OnLoad::NeverPlay;
+                let play = !matches!(on_load, OnLoad::NeverPlay | OnLoad::ReplyLate(_));
                 if play {
                     self.loaded_at = Some(Instant::now());
                     self.loads.lock().expect("loads").extend(self.loaded_at);

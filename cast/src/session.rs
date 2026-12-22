@@ -408,8 +408,8 @@ pub struct CastSession {
     lost_volume: Option<LostVolume>,
     /// The mute or unmute the last channel left unanswered (C70).
     lost_mute: Option<bool>,
-    /// What a relaunch in the recovery is held to, until a status answers
-    /// it (C81).
+    /// What a relaunch in the recovery is held to, until it plays and a
+    /// status answers it (C81).
     relaunch_check: Option<RelaunchCheck>,
     ended: bool,
     last_volume: Option<DeviceVolume>,
@@ -458,6 +458,9 @@ pub struct CastSession {
     /// When the recovery after an `IDLE` `ERROR` ended, on `clock`; another
     /// within [`ReconnectPacer::HEALTHY`] of play ends the session (C86).
     error_recovered: Option<Instant>,
+    /// What plays was loaded before an outage, which may have ended the
+    /// device's fetch: its `ERROR` is no refusal (C86).
+    outlived_outage: bool,
     /// The first `PLAYING`, on `clock`.
     first_played: Option<Instant>,
     /// The session has had 60 s of healthy play: no `ERROR` ends it (C86).
@@ -656,6 +659,7 @@ impl CastSession {
             lag_doublings: 0,
             lag_reload_held: None,
             error_recovered: None,
+            outlived_outage: false,
             first_played: None,
             healthy_minute: false,
             last_finished: None,
@@ -1310,6 +1314,10 @@ impl CastSession {
         self.position_moved = false;
         self.moving_since = None;
         self.lag_over_count = 0;
+        self.outlived_outage = false;
+        if !self.client.volume_awaited() {
+            self.relaunch_check = None;
+        }
         self.report(SessionEvent::Playing);
     }
 
@@ -1366,7 +1374,9 @@ impl CastSession {
             let _ = self.client.set_muted(muted);
         }
         if relaunched {
-            self.relaunch_check = Some(RelaunchCheck::Settled);
+            self.relaunch_check = self
+                .in_force
+                .map(|(cap, _)| RelaunchCheck::Settled { cap, sent });
         }
     }
 
@@ -1386,6 +1396,21 @@ impl CastSession {
                         return;
                     }
                     self.relaunch_check = None;
+                    if let RelaunchCheck::Settled { cap, sent } = check
+                        && !self.playing
+                    {
+                        let louder =
+                            status.volume.level > cap && !answers_volume(cap, &status.volume);
+                        if louder && !sent {
+                            // Nobody turned it up: nothing has played yet.
+                            self.in_force = Some((cap, false));
+                            self.relaunch_check = Some(RelaunchCheck::Due);
+                            return self.settle_volume();
+                        }
+                        if !louder {
+                            self.relaunch_check = Some(RelaunchCheck::Settled { cap, sent: false });
+                        }
+                    }
                 }
                 if status.volume.has_level && !self.client.volume_awaited() {
                     self.in_force = Some((status.volume.level, false));
@@ -1435,6 +1460,9 @@ impl CastSession {
                 }
             }
             Event::PlaybackEnded(PlaybackEnd::Replaced) => self.end(SessionEnd::TakenOver),
+            Event::PlaybackEnded(PlaybackEnd::Error(_)) if self.outlived_outage => {
+                self.recover(EndReason::Io("playback error".to_owned()), true);
+            }
             Event::PlaybackEnded(PlaybackEnd::Error(reason)) => {
                 let now = (self.clock)();
                 let healthy =
@@ -1586,6 +1614,7 @@ impl CastSession {
                         if let Some(id) = self.media_session_id {
                             self.client.carry_on(id, &self.load.url, rebuffering, media);
                         }
+                        self.outlived_outage = true;
                         self.settle_volume();
                         self.playing = true;
                         self.next_diagnostics = Instant::now() + DIAGNOSTICS_INTERVAL;
@@ -1779,8 +1808,10 @@ impl CastSession {
 enum RelaunchCheck {
     /// What this channel's device came back with is still to be checked.
     Due,
-    /// It was, and the level or the mute sent where it differed.
-    Settled,
+    /// It was, and the level or the mute sent where it differed. `sent`
+    /// until a status shows the device took `cap`; one that never does is
+    /// not asked again.
+    Settled { cap: f64, sent: bool },
 }
 
 fn queue_report(events: &mut VecDeque<SessionEvent>, mut event: SessionEvent) {
