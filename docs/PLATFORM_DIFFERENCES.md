@@ -69,6 +69,7 @@ Master is your computer's own volume on all three, so the volume keys, the syste
 
 - **Windows and Linux:** while everything you play streams, the system's default output is a silent one, so the keys and the system's slider move that one. AudioSync copies each move to your real speaker at once, and gives the silent output its old volume back when you stop. Your speaker keeps the last level you chose. Windows marks the changes AudioSync makes itself; PipeWire doesn't, so on Linux AudioSync compares each change with what it wrote last.
 - **Mac:** the default output stays your real speaker, so there's nothing to copy.
+- **Headphones on the same output:** when the headphone jack belongs to the same output as the computer's speakers, the system reports the jack's own volume the same way as a move of yours. So on the Mac, a volume key or a Sound menu move in the half second before or after you plug in can count as the headphones' own volume, and the other speakers then keep the level from before it until you move the volume again. On Windows and Linux the keys move the silent output while everything you play streams, so AudioSync knows that move was yours; with no silent output it's the same as on the Mac.
 - **An output whose volume can't be read:** on a Mac (some HDMI displays and aggregate devices) the keys do nothing in macOS, so AudioSync takes them, moves a Master of its own and shows its own volume pop-up. That's what Volume Keys Control AudioSync in the Mac's Settings is for. On Windows and Linux the silent output still has a volume, so the keys stay the system's and Master follows it. With no silent output there, Master is AudioSync's own and only its slider moves it.
 
 ## Permissions and the network
@@ -85,6 +86,7 @@ AudioSync's animations follow the system's own switch, which has a different nam
 
 - **Mac:** a notice that is closing drops out of VoiceOver at once and takes no clicks (`Sources/AudioSync/NoticeMotion.swift:51-52`).
 - **Windows and Linux:** a closing notice takes no clicks, but Narrator or Orca can still reach it during its fade, about a third of a second. The toolkit the app is built with can't hide a control from a screen reader while it is still drawn.
+- **Windows:** Narrator says that Move to Zone and Several Apps in a menu can open, but not that they're open, because the toolkit doesn't pass on Narrator's command to close them. The command that opened one closes it.
 
 ## Text
 
