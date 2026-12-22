@@ -291,6 +291,8 @@ impl Graph {
         self.ports.remove(&id);
         self.links.remove(&id);
         self.clients.remove(&id);
+        // PipeWire gives a gone device's ID to another (S512).
+        self.stereo_sinks.remove(&id.to_string());
         self.nodes.remove(&id).is_some_and(|node| {
             node.class() == SINK_CLASS || SOURCE_CLASSES.contains(&node.class())
         })
@@ -319,7 +321,11 @@ impl Graph {
     /// Output `name`'s own volume.
     pub fn volume(&self, name: &str) -> Result<EndpointVolume, BackendError> {
         let (_, node) = self.named(name).ok_or(BackendError::DeviceGone)?;
-        node.volume.ok_or(BackendError::NotResponding)
+        let volume = node.volume.ok_or(BackendError::NotResponding)?;
+        Ok(EndpointVolume {
+            hands_free: node.hands_free(),
+            ..volume
+        })
     }
 
     /// The stereo sink's node name that hands-free sink `node` is listed
@@ -1035,6 +1041,13 @@ mod tests {
         assert_eq!(graph.named(STEREO).map(|(id, _)| id), Some(2));
         graph.nodes.get_mut(&2).unwrap().volume = Some(endpoint_volume(false, &[1.0]));
         assert!(!graph.volume(STEREO).unwrap().hands_free);
+
+        // It disconnects, and another headset gets its device ID, already
+        // in call mode.
+        graph.remove(2);
+        graph.remove(40);
+        headset(&mut graph, 4, "bluez_output.other", "api.bluez5.sco.sink");
+        assert!(graph.named(STEREO).is_none());
     }
 
     #[test]

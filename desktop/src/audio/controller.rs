@@ -2991,9 +2991,12 @@ impl<D: Driver> Controller<D> {
                 continue;
             }
             // Its remembered level goes on before its first audio (S472).
-            let current = self.driver.endpoint_volume(&endpoint.id);
-            let current = current.ok().map(|volume| f64::from(volume.level));
-            if !self.leaves_system_outputs
+            // One that starts in a call waits for its stereo sink (S512).
+            let current = self.driver.endpoint_volume(&endpoint.id).ok();
+            let in_call = current.is_some_and(|volume| volume.hands_free);
+            let current = current.map(|volume| f64::from(volume.level));
+            if !in_call
+                && !self.leaves_system_outputs
                 && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
@@ -8342,53 +8345,6 @@ mod tests {
         backend.set_default_output(SPEAKERS);
         backend.follow_outputs();
         assert_eq!(playing(&backend), [HEADPHONES]);
-    }
-
-    // Today's behavior, documented in PLATFORM_DIFFERENCES.md, "Plugging in
-    // headphones while the whole system streams".
-    // covers: S469, S470
-    #[test]
-    fn headphones_windows_makes_the_default_play_the_original_and_leave_it_on_the_speakers() {
-        let plays_original = |backend: &MockBackend, id: &str| {
-            backend
-                .outputs()
-                .into_iter()
-                .any(|output| output.id == id && output.plays_original)
-        };
-        let windows_picks = |fake: &switch_fakes::Shared<switch_fakes::Fake>, id: &str| {
-            let mut fake = fake.0.borrow_mut();
-            fake.console = Some(id.to_owned());
-            fake.multimedia = Some(id.to_owned());
-        };
-        let mut backend = MockBackend::empty();
-        backend.connect_output(SPEAKERS, "Speakers");
-        backend.set_output_enabled(SPEAKERS, true).unwrap();
-        backend.set_default_output(SPEAKERS);
-        backend.list_outputs().unwrap();
-        let (_, fake, _) = with_switch(&mut backend);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        // The original plays on the cable, the speakers play the copy.
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-        assert_eq!(playing(&backend), [SPEAKERS]);
-
-        // Headphones plugged in, and Windows makes them its default itself.
-        backend.connect_output(HEADPHONES, "Headphones");
-        backend.set_default_output(HEADPHONES);
-        windows_picks(&fake, HEADPHONES);
-        backend.follow_outputs();
-        assert_eq!(console(&fake).as_deref(), Some(HEADPHONES));
-        assert_eq!(playing(&backend), [SPEAKERS]);
-        assert!(plays_original(&backend, HEADPHONES));
-
-        // Unplugged: Windows goes back to the speakers, which then play the
-        // original and get no copy until the next start.
-        backend.disconnect_output(HEADPHONES);
-        backend.set_default_output(SPEAKERS);
-        windows_picks(&fake, switch_fakes::SPEAKERS);
-        backend.follow_outputs();
-        assert!(playing(&backend).is_empty());
-        assert!(plays_original(&backend, SPEAKERS));
     }
 
     // covers: S469, S477

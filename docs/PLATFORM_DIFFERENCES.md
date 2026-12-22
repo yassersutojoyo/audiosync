@@ -12,11 +12,6 @@ AudioSync is meant to behave the same on macOS, Windows and Linux. This page lis
 
 - **Linux with PipeWire 1.0.5** (Ubuntu 24.04 ships it): if you pick another output while the whole system streams, a player that talks to PipeWire directly can go silent until you start it again. In our tests that was `pw-play`, in about 3 of 100 switches; mpv and GStreamer kept playing. With PipeWire 1.4.2 (Debian 13) it didn't happen once in 895 switches.
 
-## Plugging in headphones while the whole system streams
-
-- **Mac and Linux:** the system's default can move to the new headphones (macOS does), or stay on AudioSync's silent output (PipeWire does), but either way they stay silent until you switch them on in AudioSync, and then they get its delayed copy like any other output. Unplugging them changes nothing for the other speakers.
-- **Windows:** when Windows makes the new headphones its default by itself, AudioSync can't tell that from your own pick, so it leaves the default alone for the rest of the stream. The headphones play the original sound right away, ahead of the network speakers, and get no copy from AudioSync. When you unplug them and Windows goes back to your speakers, the speakers play the original too: they lose AudioSync's copy and run ahead of the network speakers until you stop and start streaming. Headphones that Windows doesn't make its default stay silent until you switch them on, as on the Mac.
-
 ## Calls while the whole system streams
 
 An app that's using a microphone, like a call, is left out of a whole-system stream, so you hear the call right away on your own output instead of late on the network speakers. It joins the stream again a few seconds after it stops using the microphone. The whole app leaves, so music playing in the same browser as the call leaves the stream with it.

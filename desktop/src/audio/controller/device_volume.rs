@@ -152,6 +152,7 @@ impl<D: Driver> Controller<D> {
             if self.stalls(&id, &read) {
                 continue;
             }
+            self.remember_level(&id, &read);
             let reading = device_volume(read);
             self.log.log(|| {
                 // Windows can set both parts whenever it can read them.
@@ -176,10 +177,17 @@ impl<D: Driver> Controller<D> {
                 self.pending
                     .push(BackendEvent::DeviceVolumeChanged { id: id.clone() });
             }
-            if let Some(level) = reading.volume {
-                self.local_volumes.reported(&id, level);
-            }
             self.device_volumes.readings.insert(id, reading);
+        }
+    }
+
+    /// Remembers the level `read` of output `id` while it plays (S472),
+    /// unless it is a headset's in call mode (S512).
+    fn remember_level(&mut self, id: &str, read: &Result<EndpointVolume, BackendError>) {
+        if let Ok(volume) = read
+            && !volume.hands_free
+        {
+            self.local_volumes.reported(id, f64::from(volume.level));
         }
     }
 
@@ -276,6 +284,7 @@ impl<D: Driver> Controller<D> {
         if self.stalls(&id, &read) {
             return;
         }
+        self.remember_level(&id, &read);
         let reading = device_volume(read);
         if let Some((from, to)) = decision_change(Some(before.decision()), reading.decision()) {
             self.log.log(|| {
@@ -285,9 +294,6 @@ impl<D: Driver> Controller<D> {
                     describe(reading)
                 )
             });
-        }
-        if let Some(level) = reading.volume {
-            self.local_volumes.reported(&id, level);
         }
         self.device_volumes.readings.insert(id.clone(), reading);
         if reading.hint() != before.hint() {
@@ -363,7 +369,8 @@ impl<D: Driver> Controller<D> {
     /// Puts back the found level of each output that stopped playing
     /// through AudioSync (switched off, or no session), once no output is
     /// fading out any more (S472); an output that isn't listed keeps it
-    /// until it is, and one already at that level isn't written.
+    /// until it is, a headset in call mode until its stereo sink is back
+    /// (S512), and one already at that level isn't written.
     pub(super) fn put_back_local_volumes(&mut self) {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
@@ -379,10 +386,13 @@ impl<D: Driver> Controller<D> {
             .cloned()
             .collect();
         for id in stopped {
+            let now = self.driver.endpoint_volume(&id).ok();
+            if now.is_some_and(|now| now.hands_free) {
+                continue;
+            }
             let Some(level) = self.local_volumes.switched_off(&id) else {
                 continue;
             };
-            let now = self.driver.endpoint_volume(&id).ok();
             if now.is_some_and(|now| (f64::from(now.level) - level).abs() < 0.001) {
                 continue;
             }
@@ -409,6 +419,7 @@ impl<D: Driver> Controller<D> {
         for id in left {
             if self.present.iter().any(|endpoint| endpoint.id == id)
                 && let Ok(volume) = self.driver.endpoint_volume(&id)
+                && !volume.hands_free
             {
                 current.insert(id, f64::from(volume.level));
             }
