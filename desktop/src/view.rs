@@ -26941,6 +26941,31 @@ pub(crate) mod tests {
         );
     }
 
+    /// The focus stays on a menu while the arrow keys move in it, so each row
+    /// they pick says its name itself, as VoiceOver reads the Mac's menus.
+    // covers: S519
+    #[test]
+    fn a_menu_says_the_row_the_arrow_keys_pick() {
+        use i_slint_backend_testing::{AccessibleLiveness, ElementHandle};
+        let app = main_window_over(MockBackend::new());
+        let strings = app.strings();
+        let window = app.main.window();
+        app.main.set_focus_speaker_part(RowPart::Options);
+        app.main.set_focus_speaker_id("local:desk".into());
+        draw_frames();
+        press(window, " ");
+        let said = |label: SharedString| {
+            ElementHandle::find_by_accessible_label(&app.main, &label)
+                .any(|e| e.accessible_live_region() == Some(AccessibleLiveness::Polite))
+        };
+        let (rename, connect) = (strings.get_rename_speaker(), strings.get_auto_connect());
+        assert!(!said(rename.clone()), "nothing is picked yet");
+        press(window, Key::DownArrow);
+        assert!(said(rename.clone()));
+        press(window, Key::DownArrow);
+        assert!(said(connect) && !said(rename), "the next row alone");
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a

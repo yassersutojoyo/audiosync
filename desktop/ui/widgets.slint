@@ -5671,8 +5671,14 @@ export component ZoneHeader inherits Rectangle {
         }
     }
     property <RowPart> focused-part: self.name-focused ? RowPart.name : self.options-focused ? RowPart.options : volume-slider.slider-focused ? RowPart.volume : self.badge-focused ? RowPart.toggle : self.arrow-focused ? RowPart.arrow : RowPart.none;
+    // The volume hides, and drops the focus, once the zone's last speaker is off.
+    property <bool> volume-held;
     changed focused-part => {
         root.focus-changed(self.focused-part);
+        if root.volume-held && self.focused-part == RowPart.none && root.item.on == 0 {
+            options.focus();
+        }
+        root.volume-held = self.focused-part == RowPart.volume;
     }
     // The options reveal as a speaker row's do (MainWindow.swift:2055).
     property <float> reveal: hover.has-hover || (MenuState.open != 0 && MenuState.open == root.menu-serial) || root.focused-part == RowPart.options ? 1 : 0;
