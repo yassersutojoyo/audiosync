@@ -107,6 +107,16 @@ now = time.perf_counter
 MUTED_AT_MOST = 2.4
 
 
+def dumped(text):
+    """pw-dump's objects. It prints one more list when the graph changes while it reads, and the last word on an ID counts."""
+    found, decoder = {}, json.JSONDecoder()
+    while text := text.lstrip():
+        objects, end = decoder.raw_decode(text)
+        found.update((o["id"], o) for o in objects)
+        text = text[end:]
+    return found.values()
+
+
 def until(seconds, step):
     """Whether `step` came to hold within so many seconds."""
     end = now() + seconds
@@ -788,7 +798,7 @@ class Linux(Host):
                 print(f"silent: {command[0]}: {error}", flush=True)
 
     def node_states(self, *names):
-        dump = json.loads(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
+        dump = dumped(subprocess.run(["pw-dump"], check=True, capture_output=True, text=True, timeout=20).stdout)
         found = {info.get("props", {}).get("node.name"): info.get("state") for info in (o.get("info") or {} for o in dump)}
         return [found.get(name) for name in names]
 
@@ -3621,6 +3631,9 @@ class Proof:
         wait("the receiver", 60, lambda: host.speaker(RECEIVER))
         found = self.settings_shown(keys)
         found |= on_while_streaming()
+        if not WINDOWS:
+            # The version before changes the quantum, and a player already there can go silent on PipeWire 1.0.5.
+            host.play_again()
         for what in shown:
             kept(what, shown[what], found[what])
         if not found["on-R"]:
