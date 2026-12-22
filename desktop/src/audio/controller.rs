@@ -8767,6 +8767,20 @@ mod tests {
         backend.stop();
     }
 
+    // covers: S487
+    #[test]
+    fn an_output_that_leaves_checks_for_calls_before_the_next_poll() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.poll();
+        backend.listen(CALL_PID, true);
+        backend.disconnect_output(HEADPHONES);
+        backend.follow_outputs();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
     // covers: S480, S485
     #[cfg(windows)]
     #[test]
