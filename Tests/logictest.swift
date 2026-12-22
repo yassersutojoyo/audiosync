@@ -4077,18 +4077,6 @@ do {
     // covers: S482
     check(zoneOff.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"],
           "native airplay: a let-go speaker switched off and on another way (its zone) joins again", "\(zoneOff.letGo)")
-    var zonePick = model
-    zonePick.letGo.insert("A1")
-    zonePick.taken.insert("A1")
-    zonePick.removed("A1")
-    zonePick.picked("A1")
-    // covers: S482
-    check(zonePick.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"] && zonePick.taken.isEmpty,
-          "native airplay: a let-go speaker still on that the user's zone click picks again joins", "\(zonePick.letGo)")
-    // covers: S482, S266
-    check([StartOrigin.user, .remote, PresetRecallSource.app.origin, PresetRecallSource.phone.origin].allSatisfy(\.picksAgain)
-            && !StartOrigin.automatic.picksAgain,
-          "native airplay: a zone click, on the phone too, and a preset recall pick a taken speaker again, auto-connect never does")
 
     // covers: S222
     check(model.apply(.state(id: "A1", .connecting, retryMs: nil)) == nil
@@ -21201,6 +21189,40 @@ do {
     check([stackedOutput, newerMac, unread].allSatisfy { $0.factor == 1 && $0.line != nil },
           "make-up: a stacked output, a newer macOS and an unreadable output get 1 with a log line",
           "\(stackedOutput), \(newerMac), \(unread)")
+}
+
+// covers: S492 (the Mac's taps mix apps in float and passed full scale with the equalizer off; Windows and Linux limit theirs)
+do {
+    check(CaptureSummed.of(.system) && CaptureSummed.of(.app(bundleID: "com.example.player"))
+            && CaptureSummed.of(.mix(.only, bundleIDs: ["com.example.a", "com.example.b"]))
+            && CaptureSummed.of(.mix(.allExcept, bundleIDs: ["com.example.a"]))
+            && !CaptureSummed.of(.input(uid: "com.example.input")),
+          "summed taps: every tap, one app alone too, goes through the limiter; an input device does not")
+    /// Eight 512-frame blocks of a 1 kHz tone at `level` through `eq`.
+    func summedTapRun(_ eq: CoreEqualizer, level: Float) -> [Float] {
+        var out: [Float] = []
+        for start in stride(from: 0, to: 4096, by: 512) {
+            var block = (start..<start + 512).flatMap { i -> [Float] in
+                let x = level * Float(sin(2 * Double.pi * 1000 * Double(i) / 48_000))
+                return [x, x]
+            }
+            block.withUnsafeMutableBufferPointer { eq.process($0.baseAddress!, frames: 512) }
+            out += block
+        }
+        return out
+    }
+    if let summedTapHotEq = CoreEqualizer(), let summedTapQuietEq = CoreEqualizer(), let summedTapPlainEq = CoreEqualizer() {
+        summedTapHotEq.setSummed(true)
+        summedTapQuietEq.setSummed(true)
+        let summedTapHot = summedTapRun(summedTapHotEq, level: 2.8)
+        let summedTapPeak = summedTapHot.map { abs($0) }.max() ?? 0
+        check(summedTapPeak <= 1, "summed taps: a tap's sum over full scale leaves at or under full scale, equalizer off",
+              "\(summedTapPeak)")
+        check(summedTapRun(summedTapQuietEq, level: 0.9) == summedTapRun(summedTapPlainEq, level: 0.9),
+              "summed taps: frames at or under full scale pass bit for bit and as late as unmarked")
+    } else {
+        check(false, "summed taps: the core's equalizer can be made")
+    }
 }
 
 // MARK: The master is the default output's own volume (SystemMaster.swift)

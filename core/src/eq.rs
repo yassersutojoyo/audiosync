@@ -556,6 +556,8 @@ struct Shared {
     reduction: AtomicU64,
     /// The make-up factor the host asked for, as f64 bits (S490).
     makeup: AtomicU64,
+    /// The host's capture hands over sums, set from the control side (S492).
+    summed: AtomicBool,
 }
 
 /// Creates an equalizer: the control half for the main thread and the processing
@@ -572,6 +574,7 @@ pub fn equalizer() -> (EqControl, EqProcessor) {
         nan_resets: AtomicU64::new(0),
         reduction: AtomicU64::new(0),
         makeup: AtomicU64::new(1f64.to_bits()),
+        summed: AtomicBool::new(false),
     });
     let control = EqControl {
         shared: Arc::clone(&shared),
@@ -686,6 +689,12 @@ impl EqControl {
             .store(factor.to_bits(), Ordering::Relaxed);
     }
 
+    /// Whether the capture hands over sums of several streams, from the next
+    /// block, as [`EqProcessor::set_summed`] says from the capture side (S492).
+    pub fn set_summed(&mut self, summed: bool) {
+        self.shared.summed.store(summed, Ordering::Relaxed);
+    }
+
     /// The limiter's deepest gain reduction in dB since the last call, for
     /// the debug log (S26). 0 when it left every frame alone.
     pub fn take_gain_reduction_db(&self) -> f64 {
@@ -793,7 +802,8 @@ impl EqProcessor {
         let block = &mut interleaved[..samples];
         let made_up = self.make_up(block);
         let wet = self.filter(block);
-        let touched = if made_up || self.summed {
+        let summed = self.summed || self.shared.summed.load(Ordering::Relaxed);
+        let touched = if made_up || summed {
             block.len() / 2
         } else {
             wet
@@ -1084,7 +1094,13 @@ impl Limiter {
             self.slot = (self.slot + 1) % span;
             for (sample, x) in frame.iter_mut().zip(out) {
                 *sample = if out_wet {
-                    (f64::from(x) * gain).clamp(-1.0, 1.0) as f32
+                    let y = f64::from(x) * gain;
+                    // f64::clamp keeps NaN, which a driver may play as a full-scale burst.
+                    if y.is_nan() {
+                        0.0
+                    } else {
+                        y.clamp(-1.0, 1.0) as f32
+                    }
                 } else if gain == 1.0 {
                     x
                 } else {
