@@ -267,6 +267,10 @@ pub enum Command {
     /// time from now on, its position telling the truth; 1.0 plays on at
     /// real time from where it got to, reading no faster than it plays.
     PlayAt(f64),
+    /// The device plays at this fraction of real time from now on, through
+    /// every later `LOAD`, while it reads the stream as fast as it comes, so
+    /// its own buffer grows; its position tells the truth (C143).
+    ClockAt(f64),
     /// The next `.1` answers to a media `GET_STATUS` give a position `.0` s
     /// lower than the device's own, which itself plays on (C143).
     Behind(f64, usize),
@@ -1122,6 +1126,14 @@ fn serve(
                         device.held_since = Some(Instant::now());
                     }
                     device.play_rate.store(rate.to_bits(), Ordering::SeqCst);
+                }
+                // A share under 1 makes each later LOAD restart the slow clock.
+                Ok(Command::ClockAt(rate)) => {
+                    if let Some(since) = device.held_since.take() {
+                        device.held += since.elapsed().mul_f64(device.held_share);
+                    }
+                    device.held_share = 1.0 - rate;
+                    device.held_since = Some(Instant::now());
                 }
                 Ok(Command::Behind(by, answers)) => device.behind = (by, answers),
                 Ok(Command::Buffering(on)) => device.buffering = on,
