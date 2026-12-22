@@ -1181,6 +1181,15 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
         let (default_unread, apps_unread) = self.audio.records_unread();
+        let fold = self.audio.fold_on_its_way();
+        let row = |id: &str, row: f64| match &fold {
+            Some(fold) if fold.output == id => fold.own.1,
+            _ => row,
+        };
+        let mut presets = self.presets.clone();
+        if let Some(fold) = &fold {
+            Self::fold_into(&mut presets, &self.zones, self.preset_fold.as_ref(), fold);
+        }
         let kept = self
             .audio
             .kept_output_settings()
@@ -1188,7 +1197,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .map(|(id, settings)| {
                 let speaker = SavedSpeaker {
                     enabled: settings.enabled,
-                    volume: settings.volume,
+                    volume: row(&id, settings.volume),
                     delay_ms: settings.delay_ms,
                 };
                 (id, speaker)
@@ -1198,7 +1207,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             kept.chain(self.audio.outputs().into_iter().map(|output| {
                 let speaker = SavedSpeaker {
                     enabled: output.enabled,
-                    volume: output.volume,
+                    volume: row(&output.id, output.volume),
                     delay_ms: output.delay_ms,
                 };
                 (output.id, speaker)
@@ -1297,10 +1306,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             zone_member_kinds: self.zone_member_kinds(),
             zone_member_products: self.zone_member_products(),
             speaker_zones_migrated: true,
-            speaker_presets: self
-                .presets
-                .iter()
-                .cloned()
+            speaker_presets: presets
+                .into_iter()
                 .map(|preset| SavedPreset {
                     reference_member: !self.presets_leaving_reference.contains(&preset.id),
                     ..SavedPreset::from(preset)
@@ -3458,38 +3465,44 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Takes the folds of S502 into the presets' rows of those outputs
-    /// (S516). A fold whose level a device showed later starts again from the
-    /// rows as they were, but for one saved since.
+    /// (S516).
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
-            if fold.arrival.loses_the_old_master(fold.read_back) {
-                for preset in &mut self.presets {
-                    preset.fold_master(0.0, None, &self.zones);
-                }
-            }
-            let key = speaker_key(&fold.output);
             let last = self.preset_fold.take();
-            let last = last.filter(|(last, _)| fold.repeats(last));
-            let mut before = BTreeMap::new();
-            for preset in &mut self.presets {
-                let mut members = preset.members.iter_mut();
-                let Some(member) = members.find(|member| member.key == key) else {
-                    continue;
-                };
-                let row = match (&last, member.volume) {
-                    (None, row) => row,
-                    (Some((last, rows)), now) => rows
-                        .get(&preset.id)
-                        .copied()
-                        .filter(|&row| Some(last.row(row)) == now),
-                };
-                if let Some(row) = row {
-                    member.volume = Some(fold.row(row));
-                    before.insert(preset.id.clone(), row);
-                }
-            }
+            let before = Self::fold_into(&mut self.presets, &self.zones, last.as_ref(), &fold);
             self.preset_fold = Some((fold, before));
         }
+    }
+
+    /// Takes `fold` into `presets`, and gives their rows from before it. One
+    /// whose level a device showed later is the `last` one again: it starts
+    /// from those rows, and from the row as it is where that was set since.
+    fn fold_into(
+        presets: &mut [Preset],
+        zones: &Zones,
+        last: Option<&(RowFold, BTreeMap<String, f64>)>,
+        fold: &RowFold,
+    ) -> BTreeMap<String, f64> {
+        let last = last.filter(|(last, _)| fold.repeats(last));
+        let mut before = last.map(|(_, rows)| rows.clone()).unwrap_or_default();
+        let key = speaker_key(&fold.output);
+        for preset in presets {
+            if fold.arrival.loses_the_old_master(fold.read_back) {
+                preset.fold_master(0.0, None, zones);
+            }
+            let mut members = preset.members.iter_mut();
+            let Some(member) = members.find(|member| member.key == key) else {
+                continue;
+            };
+            let Some(row) = member.volume else { continue };
+            member.volume = Some(if let Some((last, _)) = last {
+                fold.row_after(last, before.get(&preset.id).copied(), row)
+            } else {
+                before.insert(preset.id.clone(), row);
+                fold.row(row)
+            });
+        }
+        before
     }
 
     /// Takes in the outputs as last listed: remembers their names and kinds,

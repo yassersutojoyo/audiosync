@@ -756,7 +756,7 @@ impl<D: Driver> Controller<D> {
             written.ok()
         });
         let master = self
-            .settle_on(output, arrival, lowered)
+            .settle_on(output, arrival, lowered, None)
             .ok_or(BackendError::UnsupportedFormat)?;
         // Nothing is written to it when it stops (S494, S497).
         self.local_volumes.master_takes(output);
@@ -845,6 +845,7 @@ impl<D: Driver> Controller<D> {
             output: output.to_owned(),
             arrival: *arrival,
             read_back: Some(through.unwrap_or(lowered)),
+            own: (row, row),
         };
         if let Err(error) = saver(&stored, row, &fold) {
             self.log
@@ -865,7 +866,8 @@ impl<D: Driver> Controller<D> {
             }
             found.level
         };
-        let mut master = self.settle_on(&heard.output, fold.arrival, Some(level))?;
+        let last = Some(fold.settled_on);
+        let mut master = self.settle_on(&heard.output, fold.arrival, Some(level), last)?;
         master.muted = found.muted;
         self.local_volumes.master_takes(&heard.output);
         Some(Live {
@@ -886,11 +888,28 @@ impl<D: Driver> Controller<D> {
         if std::mem::replace(&mut fold.closed, true) || fold.settled_on == fold.target {
             return None;
         }
-        fold.settled_on = fold.target;
+        let last = std::mem::replace(&mut fold.settled_on, fold.target);
         let Fold {
             arrival, target, ..
         } = *fold;
-        self.settle_on(output, arrival, Some(target))
+        self.settle_on(output, arrival, Some(target), Some(last))
+    }
+
+    /// The fold still on its way, as it will be once the output shows it: a
+    /// save counts on that (S502).
+    pub(super) fn late_fold(&self) -> Option<RowFold> {
+        let state = &self.system_master;
+        let waits = |fold: &Fold| !fold.closed && fold.settled_on != fold.target;
+        let fold = state.fold.filter(waits)?;
+        let output = state.written_to.clone()?;
+        let row = self.policy.settings(&output).volume;
+        let through = fold.arrival.moved_row(row, fold.settled_on, fold.target);
+        Some(RowFold {
+            output,
+            arrival: fold.arrival,
+            read_back: Some(fold.target),
+            own: (row, through),
+        })
     }
 
     /// Another output is heard: what was written to the last one is done.
@@ -912,12 +931,14 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Takes `arrival` with the level read back after its write, if it has
-    /// one: again when a device shows the write only later.
+    /// one: again when a device shows the write only later, and then the row
+    /// moves from where it is since the level `last`.
     fn settle_on(
         &mut self,
         output: &str,
         arrival: Arrival,
         lowered: Option<Level>,
+        last: Option<Level>,
     ) -> Option<Master> {
         let old_number = match arrival.before {
             Before::Update { master } => master,
@@ -932,6 +953,11 @@ impl<D: Driver> Controller<D> {
             notice,
         } = arrival.settle(lowered)?;
         let level = lowered.unwrap_or(arrival.found);
+        let own = self.policy.settings(output).volume;
+        let row = match last {
+            Some(last) => Some(arrival.moved_row(own, last, level)),
+            None => row,
+        };
         stored.output = Some(output.to_owned());
         stored.port.clone_from(&self.system_master.port);
         stored.system_volume = true;
@@ -962,6 +988,7 @@ impl<D: Driver> Controller<D> {
                 output: output.to_owned(),
                 arrival,
                 read_back: lowered,
+                own: (own, row.unwrap_or(own)),
             });
         }
         if let Some(row) = row
@@ -1379,7 +1406,8 @@ impl<D: Driver> Controller<D> {
     fn fold_shows(&mut self, live: &mut Live, fold: Fold, reading: MasterReading) -> bool {
         let output = live.heard.output.clone();
         let MasterReading { level, muted, .. } = reading;
-        let Some(master) = self.settle_on(&output, fold.arrival, Some(level)) else {
+        let last = Some(fold.settled_on);
+        let Some(master) = self.settle_on(&output, fold.arrival, Some(level), last) else {
             return false;
         };
         live.master = Master {
@@ -1563,7 +1591,7 @@ impl<D: Driver> Controller<D> {
             folded: true,
             row: None,
         };
-        let Some(master) = self.settle_on(&output, arrival, None) else {
+        let Some(master) = self.settle_on(&output, arrival, None, None) else {
             return false;
         };
         live.master = master;

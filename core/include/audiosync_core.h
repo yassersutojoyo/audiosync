@@ -1440,6 +1440,10 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
+/* The output's row once its volume reads `now`, with the row at `row` and the volume at `last` until then (S502): one
+   the user set since moves by what the volume moved, so the output stays as loud. */
+double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
+
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
    output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);

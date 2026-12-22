@@ -217,18 +217,21 @@ struct PresetFolds {
     private var rows: [String: [String: (before: Double, after: Double)]] = [:]
 
     /// `presets` with `key`'s rows through `fold`. An output that shows the fold only later is settled
-    /// again: from the rows before it, but for one saved since.
-    mutating func folded(_ presets: [SpeakerPreset], _ key: String, _ fold: (Double) -> Double) -> [SpeakerPreset] {
+    /// again: from the rows before it, and through `moved` for one set since. `own`: the output's row now.
+    mutating func folded(_ presets: [SpeakerPreset], _ key: String, own: Double?, _ fold: (Double) -> Double,
+                         _ moved: (Double) -> Double) -> [SpeakerPreset] {
         let earlier = rows[key]
+        rows[key] = earlier ?? [:]
         var out = presets
         for preset in out.indices {
             guard let member = out[preset].members.firstIndex(where: { $0.key == key }),
                   let row = out[preset].members[member].volume else { continue }
             let last = earlier?[out[preset].id]
-            guard earlier == nil || last?.after == row else { continue }
+            let wasSet = earlier != nil && last?.after != row
             let before = last?.before ?? row
-            let after = fold(before)
-            rows[key, default: [:]][out[preset].id] = (before, after)
+            var after = wasSet ? moved(row) : fold(before)
+            if let own, abs(after - own) < 1e-9 { after = own }   // it goes on matching the output's (S253)
+            rows[key]?[out[preset].id] = wasSet ? nil : (before: before, after: after)
             out[preset].members[member].volume = after
         }
         return out
