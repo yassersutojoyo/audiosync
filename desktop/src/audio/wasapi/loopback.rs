@@ -166,8 +166,9 @@ impl CaptureHandle for LoopbackCapture {
             return;
         }
         let Some(route) = route else {
-            mix.players.store(0, Ordering::Release);
+            // In this order the endpoint, where a copy may play, isn't heard between.
             mix.selected.store(mix.own, Ordering::Release);
+            mix.players.store(0, Ordering::Release);
             return;
         };
         let mut held = mix
