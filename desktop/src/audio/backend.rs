@@ -21,7 +21,7 @@ use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
 use super::outputs::OutputSettings;
 use super::routing::DirectPath;
-use super::system_master::{MasterView, RowFold, StoredMaster};
+use super::system_master::{MasterView, StoredMaster};
 
 /// The standby marks and the names of their receivers, by receiver ID (P263).
 pub type StoredStandby = (BTreeMap<String, StandbyMarks>, BTreeMap<String, String>);
@@ -407,18 +407,6 @@ impl AirPlayProblem {
         matches!(
             self,
             AirPlayProblem::TooManyAirPlay2Speakers | AirPlayProblem::PtpOtherNetwork
-        )
-    }
-
-    /// Whether AudioSync keeps trying by itself; otherwise the speaker is
-    /// turned off.
-    pub fn retried(self) -> bool {
-        matches!(
-            self,
-            AirPlayProblem::NotResponding
-                | AirPlayProblem::ConnectionLost
-                | AirPlayProblem::Busy
-                | AirPlayProblem::Refused
         )
     }
 }
@@ -1089,10 +1077,6 @@ pub trait AudioBackend {
     /// from before the update.
     fn set_stored_master(&mut self, stored: Option<StoredMaster>);
 
-    /// The folds since the last call, for the presets' rows of their outputs
-    /// (S516).
-    fn take_row_folds(&mut self) -> Vec<RowFold>;
-
     /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
     /// that reads only once the app runs: the system's volume never moves.
     fn restore_in_app_master(&mut self, position: f64);
@@ -1393,14 +1377,6 @@ pub trait AudioBackend {
 
     /// The stored levels of [`AudioBackend::local_volumes`], at launch.
     fn set_local_volumes(&mut self, _stored: super::local_volume::LocalVolumes) {}
-
-    /// The keys of the speakers that aren't new (S503): those met, and those
-    /// with settings of their own. `None` on an install updated from before
-    /// they were kept, where none counts as new (S515).
-    fn met_speakers(&self) -> Option<BTreeSet<String>>;
-
-    /// The stored [`AudioBackend::met_speakers`].
-    fn restore_met_speakers(&mut self, stored: Option<BTreeSet<String>>);
 
     /// Puts Windows' default output back as Windows asks to end the
     /// session; a stream of the whole system runs on without the switch
