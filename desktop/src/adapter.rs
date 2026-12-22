@@ -2590,6 +2590,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         if on {
             self.notices.clear(&[NoticeSubject::Cast(id.to_owned())]);
+        } else {
+            self.clear_if(NoticeSubject::Cast(id.to_owned()), plays_anyway);
         }
         match self.audio.set_cast_enabled(id, on) {
             Err(problem) => self.cast_cant_play(id, problem),
@@ -2654,6 +2656,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             SpeakerKey::Cast(id) => {
                 if on {
                     self.notices.clear(&[NoticeSubject::Cast(id.clone())]);
+                } else {
+                    self.clear_if(NoticeSubject::Cast(id.clone()), plays_anyway);
                 }
                 match self.audio.set_cast_enabled(id, on) {
                     Err(problem) => self.cast_cant_play(id, problem),
@@ -4763,15 +4767,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             BackendEvent::CastIdentified { from, to } => self.cast_identified(&from, &to),
             BackendEvent::CastPlaying { id } => {
                 // The warning of C131 comes just before playing and shows once.
-                self.clear_if(NoticeSubject::Cast(id), |message| {
-                    !matches!(
-                        message,
-                        NoticeMessage::CastCantPlay {
-                            problem: ui_model::CastProblem::Unauthenticated,
-                            ..
-                        }
-                    )
-                });
+                self.clear_if(NoticeSubject::Cast(id), |message| !plays_anyway(message));
                 self.note_speakers();
             }
             BackendEvent::CastFailed { id, problem } => self.cast_cant_play(&id, problem),
@@ -6788,6 +6784,18 @@ fn speaker_subject(endpoint_id: &str) -> NoticeSubject {
 /// What a notice about one AirPlay speaker is about.
 fn airplay_subject(id: &str) -> NoticeSubject {
     NoticeSubject::Speaker(SpeakerKey::AirPlay(id.to_owned()))
+}
+
+/// Whether `message` warns that a Google Cast speaker didn't prove it's
+/// genuine and plays anyway (C131).
+fn plays_anyway(message: &NoticeMessage) -> bool {
+    matches!(
+        message,
+        NoticeMessage::CastCantPlay {
+            problem: ui_model::CastProblem::Unauthenticated,
+            ..
+        }
+    )
 }
 
 fn sender_subject(notice: SenderNotice) -> NoticeSubject {
@@ -14205,6 +14213,39 @@ mod tests {
         assert!(messages(&adapter).is_empty());
         assert!(adapter.snapshot().running, "streaming goes on");
         assert_eq!(captures(&adapter).len(), 2, "with no capture restart");
+    }
+
+    // covers: S163
+    #[test]
+    fn another_source_clears_the_notice_that_the_old_one_isnt_connected() {
+        let mut adapter = adapter();
+        adapter
+            .audio
+            .connect_input(MIC, "Microphone (USB Audio)", "USB");
+        adapter.refresh_sources();
+        adapter.select_source(&mic());
+        adapter.audio.disconnect_input(MIC);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_running(true);
+        assert!(!adapter.snapshot().running);
+        assert_eq!(
+            messages(&adapter),
+            [NoticeMessage::InputNotConnected {
+                source: "Microphone (USB Audio)".to_owned()
+            }]
+        );
+        adapter.select_source("system");
+        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
+    }
+
+    // covers: S163
+    #[test]
+    fn another_source_keeps_the_notice_that_no_speaker_is_on() {
+        let mut adapter = adapter();
+        assert!(!adapter.start_session(StartOrigin::AutoConnect));
+        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
+        adapter.select_source(&player());
+        assert_eq!(messages(&adapter), [NoticeMessage::NoSpeaker]);
     }
 
     // covers: S344
