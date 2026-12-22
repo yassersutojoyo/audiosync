@@ -50,8 +50,8 @@ rustls = { version = "0.23.31", default-features = false, features = ["ring", "s
 # An RSA key for the fake receiver's ECDHE-RSA suites (C20), made at test
 # time: ring signs with RSA but can't generate a key. Only generation and the
 # PKCS#8 export run here; ring does the signing.
-getrandom = { version = "0.4.3", features = ["sys_rng"] }
-rsa = { version = "0.10.0", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
+rand_core = { version = "0.6.4", default-features = false, features = ["getrandom"] }
+rsa = { version = "0.9.8", default-features = false, features = ["std", "u64_digit"] }
 
 # The test binaries' crash handler (tests/common/crash_dump.rs): a minidump
 # when one dies in the PC's repeated test loops. Test-only; MIT OR
@@ -68,5 +68,5 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 # RSA key generation runs for seconds unoptimized; this keeps the tests quick.
-[profile.dev.package.crypto-bigint]
+[profile.dev.package.num-bigint-dig]
 opt-level = 3

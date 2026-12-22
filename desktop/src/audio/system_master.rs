@@ -26,9 +26,6 @@ pub struct StoredMaster {
     pub gain_db: Option<f64>,
     /// 0 to 1.
     pub position: f64,
-    /// D(v) at that position, which tells levels above 100 % apart on Linux;
-    /// none in a file from before it was kept.
-    pub db: Option<f64>,
     pub silent: bool,
     /// Saved before the fold's write was read back, which a device may have
     /// rounded (S502).
@@ -38,10 +35,6 @@ pub struct StoredMaster {
     /// The one-time notice was shown (S507).
     pub notice_shown: bool,
     pub unmute: UnmuteLevels,
-    /// AudioSync's own master as this file has it, 0 to 100, where an older
-    /// version may play the other speakers: another value there at the next
-    /// start is an older version's (S516).
-    pub in_app: Option<f64>,
 }
 
 /// The system volume's last levels, 0 to 100, for unmuting at 0 (S493).
@@ -63,7 +56,6 @@ impl StoredMaster {
             },
             gain_db: self.gain_db.unwrap_or(f64::NEG_INFINITY),
             position: self.position,
-            db: self.db,
             silent: self.silent,
         }
     }
@@ -73,7 +65,6 @@ impl StoredMaster {
         self.anchor_db = saved.offset.anchor_db;
         self.gain_db = saved.gain_db.is_finite().then_some(saved.gain_db);
         self.position = saved.position;
-        self.db = saved.db;
         self.silent = saved.silent;
         self.fold_unread = false;
     }
@@ -85,7 +76,6 @@ impl StoredMaster {
             (self.k_db, self.anchor_db) = (0.0, 0.0);
         }
         self.gain_db = self.gain_db.filter(|gain| gain.is_finite());
-        self.db = self.db.filter(|db| db.is_finite());
         self.position = if self.position.is_finite() {
             self.position.clamp(0.0, 1.0)
         } else {
@@ -94,7 +84,6 @@ impl StoredMaster {
         let level = |level: &f64| (0.0..=100.0).contains(level);
         self.unmute.outputs.retain(|_, kept| level(kept));
         self.unmute.last = self.unmute.last.filter(level);
-        self.in_app = self.in_app.filter(level);
         self
     }
 }
@@ -192,7 +181,6 @@ mod tests {
                 },
                 gain_db,
                 position: 0.4,
-                db: Some(-23.9),
                 silent: true,
             };
             let mut stored = StoredMaster::default();

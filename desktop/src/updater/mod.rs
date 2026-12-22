@@ -822,15 +822,8 @@ pub fn for_this_exe(log: DebugLog) -> Option<Updater> {
     }
     let os = Os::own();
     let arch = Arch::own();
-    // A Linux copy updates the AppImage it was started from, in place. The
-    // exe's path has its links followed, so APPDIR's are too.
-    let appimage = appimage::own_appimage(
-        std::env::var_os("APPIMAGE"),
-        std::env::var_os("APPDIR")
-            .and_then(|dir| std::fs::canonicalize(dir).ok())
-            .as_deref(),
-        std::env::current_exe().ok().as_deref(),
-    );
+    // A Linux copy updates the AppImage it was started from, in place.
+    let appimage = appimage::appimage_path(std::env::var_os("APPIMAGE"));
     let not_appimage = os == Os::Linux && appimage.is_none();
     let (install_dir, exe_name) = match appimage {
         Some(found) if os == Os::Linux => found,

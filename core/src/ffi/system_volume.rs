@@ -92,7 +92,6 @@ pub struct AscMasterArrival {
     pub folded: bool,
     pub has_row: bool,
     pub row: f64,
-    pub fell_db: f64,
 }
 
 /// A volume for the host to write, when `writes`: slider position 0 when
@@ -162,7 +161,6 @@ impl From<AscSavedMaster> for SavedMaster {
             offset: saved.offset.into(),
             gain_db: saved.gain_db,
             position: saved.position,
-            db: None,
             silent: saved.silent,
         }
     }
@@ -219,7 +217,6 @@ fn arrival(from: AscMasterArrival) -> Option<Arrival> {
         lowest_db: from.lowest_db,
         folded: from.folded,
         row: from.has_row.then_some(from.row),
-        fell_db: from.fell_db,
     })
 }
 
@@ -263,12 +260,6 @@ pub extern "C" fn asc_master_position_db(position: f64) -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_for_gain(gain_db: f64) -> f64 {
     guard(0.0, || system_volume::master_for_gain(gain_db))
-}
-
-/// [`system_volume::turned_down`]
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_master_turned_down(began: AscMasterLevel, now: AscMasterLevel) -> f64 {
-    guard(0.0, || system_volume::turned_down(began.into(), now.into()))
 }
 
 /// [`Arrival::lower`]
@@ -348,18 +339,10 @@ pub extern "C" fn asc_master_loses_old(
     })
 }
 
-/// [`system_volume::others_position`]; a NaN `left` isn't known.
+/// [`system_volume::others_position`]
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_others_position(left: f64, last: AscSavedMaster) -> f64 {
-    guard(0.0, || system_volume::others_position(left, last.into()))
-}
-
-/// [`system_volume::master_for_older`]
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_master_for_older(last: AscSavedMaster, now: AscMaster, here: bool) -> f64 {
-    guard(0.0, || {
-        system_volume::master_for_older(last.into(), now.into(), here)
-    })
+pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
+    guard(0.0, || system_volume::others_position(last.into()))
 }
 
 /// [`system_volume::master_after_older`], NaN for none.
@@ -417,7 +400,6 @@ mod tests {
             folded: false,
             has_row: true,
             row: 60.0,
-            fell_db: 0.0,
         }
     }
 
@@ -506,15 +488,6 @@ mod tests {
         assert_eq!(asc_master_preset_row(fresh, false, level(0.0), 40.0), 40.0);
         let fresh = asc_master_settle(fresh, false, level(0.0));
         assert_eq!(fresh.offset, AscMasterOffset::default());
-
-        let fell_db = asc_master_turned_down(level(-5.33), level(-25.33));
-        assert_eq!(fell_db, -20.0);
-        let lower = AscMasterArrival {
-            fell_db,
-            ..update()
-        };
-        let lower = asc_master_settle(lower, true, level(-53.25));
-        assert!((lower.offset.k_db - settled.offset.k_db - fell_db).abs() < 1e-9);
     }
 
     // covers: S516
@@ -525,7 +498,7 @@ mod tests {
         let row = |row| asc_master_preset_row(update(), true, read_back, row);
         let settled = asc_master_settle(update(), true, read_back);
         assert!(settled.row > update().row);
-        assert_eq!(row(update().row), settled.row);
+        assert_eq!(row(update().row), update().row);
         assert_eq!(row(0.0), 0.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
@@ -533,7 +506,6 @@ mod tests {
             db: -65.25,
         };
         assert!(asc_master_loses_old(update(), true, zero));
-        assert_eq!(asc_master_preset_row(update(), true, zero, 30.0), 30.0);
     }
 
     // covers: S516
@@ -544,23 +516,9 @@ mod tests {
             position: 0.5,
             ..AscSavedMaster::default()
         };
-        assert_eq!(asc_master_others_position(20.0, kept), 20.0);
-        assert!((asc_master_others_position(f64::NAN, kept) - 30.0).abs() < 1e-9);
+        assert!((asc_master_others_position(kept) - 30.0).abs() < 1e-9);
         assert_eq!(asc_master_after_older(30.0, 10.0, kept), 10.0);
         assert!(asc_master_after_older(30.0, 30.0, kept).is_nan());
-        let now = AscMaster {
-            model: MASTER_SYSTEM_VOLUME,
-            level: level(-6.0),
-            offset: AscMasterOffset {
-                k_db: 0.0,
-                anchor_db: 0.0,
-            },
-            muted: false,
-            held: false,
-        };
-        let six_under = asc_master_for_gain(-6.0);
-        assert!((asc_master_for_older(kept, now, true) - six_under).abs() < 1e-9);
-        assert!((asc_master_for_older(kept, now, false) - 30.0).abs() < 1e-9);
     }
 
     // covers: S503, S505

@@ -29,8 +29,6 @@ struct AppSettings: Equatable {
         static let enabledCast = "enabledCastID"
         /// The master slider's position, 0…100.
         static let master = "masterVolume"
-        /// `master` as this version left it, which older versions don't write (S516), 0…100.
-        static let masterLeft = "masterVolumeLeft"
         /// The level the master's unmute brings back (S489), 0…100.
         static let masterUnmute = "masterUnmuteLevel"
         /// What the master as the system volume keeps between sessions (`MasterMemory`, S506).
@@ -174,8 +172,6 @@ struct AppSettings: Equatable {
     /// The Cast speaker to turn on once listed: the one saved as on, unless hidden (C112).
     var castOnAtLaunch: String? { enabledCast.flatMap { hiddenSpeakers.contains(CastID.app($0)) ? nil : $0 } }
     var master = AppSettings.defaultMaster
-    /// nil until this version saved it: another value than `master` is an older version's change (S516).
-    var masterLeft: Double?
     var masterUnmute: Double?
     /// nil before the first launch whose master can be the system volume.
     var masterMemory: MasterMemory?
@@ -230,28 +226,11 @@ struct AppSettings: Equatable {
     /// The migration to offsets ran (S179).
     var localDelaysMigrated = false
 
-    /// These settings, or once an older version changed the master those of the first start after the
-    /// update again, from there or from where the others play, whichever is lower (S516).
-    var afterOlderVersion: AppSettings {
-        guard let masterLeft, let memory = masterMemory, memory.last?.systemVolume ?? memory.fresh else { return self }
-        let again = asc_master_after_older(masterLeft, master, SystemMaster.saved(memory.last))
-        guard !again.isNaN else { return self }
-        var out = self
-        out.master = again
-        out.masterMemory = nil
-        return out
-    }
-
-    /// The presets with their masters from before the system volume was the master folded in (S516): all of
-    /// them at the first start after the update, else those an older version saved since.
+    /// The presets, folded once at the first start after the update (S516): their master goes in the
+    /// same write.
     var foldedPresets: [SpeakerPreset] {
-        guard let memory = masterMemory, memory.last != nil || memory.fresh else {
-            return presets.map { $0.foldingMaster(at: master, zones: zones) }
-        }
-        let last = memory.last.flatMap { $0.systemVolume ? $0 : nil }
-        let others = last.map { asc_master_others_position(masterLeft ?? .nan, SystemMaster.saved($0)) } ?? master
-        let output = last?.output.map { SpeakerKey.make(id: $0, kind: .local) }
-        return presets.map { $0.isFolded ? $0 : $0.foldingMaster(at: others, output: output, zones: zones) }
+        guard masterMemory == nil else { return presets }
+        return presets.map { $0.foldingMaster(at: master, zones: zones) }
     }
 
     /// The settings a launch starts from. `holdingSpeakersOff` (a debug launch
@@ -282,7 +261,6 @@ struct AppSettings: Equatable {
         s.speakerNames = SpeakerNames(stored: read(Keys.speakerNames))
         s.hiddenSpeakers = HiddenSpeakers(stored: read(Keys.hiddenSpeakers))
         s.master = read(Keys.master).flatMap(number).map(volume) ?? defaultMaster
-        s.masterLeft = read(Keys.masterLeft).flatMap(number).map(volume)
         s.masterUnmute = read(Keys.masterUnmute).flatMap(number).map(volume)
         s.masterMemory = (read(Keys.masterMemory) as? Data).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
         s.localVolumes = levels(read(Keys.localVolumes), volume)
@@ -577,12 +555,7 @@ struct SettingsStore {
 
     func save(levels: [String: Double], forKey key: String) { write(levels, key) }
 
-    func save(master: Double) {
-        write(master, Keys.master)
-        save(masterLeft: master)
-    }
-
-    func save(masterLeft: Double) { write(masterLeft, Keys.masterLeft) }
+    func save(master: Double) { write(master, Keys.master) }
 
     func save(masterUnmute: Double) { write(masterUnmute, Keys.masterUnmute) }
 
