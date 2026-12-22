@@ -127,6 +127,13 @@ if ($Drive) {
       $exe = Join-Path $dir 'audiosync.exe'
       Start-Process (Join-Path $Work '0.9.3.exe') -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER'
     }
+    if ($Drive -eq 'byhand') {
+      # What the app writes when Launch at Sign-In is switched on (launch_at_login.rs).
+      $run = 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Run'
+      if (-not (Test-Path $run)) { New-Item $run | Out-Null }
+      $atSignIn = "`"$exe`" --background"
+      New-ItemProperty $run 'AudioSync' -Value $atSignIn | Out-Null
+    }
     $env:AUDIOSYNC_DEBUG = '1'
     $script:app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
 
@@ -144,6 +151,10 @@ if ($Drive) {
       $runs = $script:app.MainModule.FileVersionInfo.ProductVersion
       Record ($shown -and $script:app.Path -eq $exe -and $runs -eq $new) "byhand: Setup $new opens $runs from $($script:app.Path), its window shows: $shown"
       Record-Install
+      $kept = (Get-ItemProperty $run).AudioSync
+      # Windows marks an entry it doesn't start by an odd first byte.
+      $mark = (Get-ItemProperty 'HKCU:\SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run' -ErrorAction SilentlyContinue).AudioSync
+      Record ($kept -eq $atSignIn -and -not ($mark -and ($mark[0] -band 1))) "byhand: Launch at Sign-In is as it was: $kept, now $((Get-Item $exe).VersionInfo.ProductVersion)"
       Exit-Drive
     }
 
@@ -248,29 +259,58 @@ function Watch-Question($Driver, [string] $Part) {
   $asks
 }
 
+Add-Type -Namespace Native -Name Setup -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string name, string title);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint process);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr hwnd);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr SendMessageTimeout(IntPtr hwnd, uint message, IntPtr w, System.Text.StringBuilder l, uint flags, uint ms, out IntPtr result);
+'@
+
+# The visible windows $Processes have on the desktop, each with everything visible inside it.
+function Get-Shown([int[]] $Processes, [IntPtr] $Parent = [IntPtr]::Zero) {
+  $none = [NullString]::Value
+  $hwnd = [IntPtr]::Zero
+  while (($hwnd = [Native.Setup]::FindWindowEx($Parent, $hwnd, $none, $none)) -ne [IntPtr]::Zero) {
+    $process = [uint32]0
+    [void][Native.Setup]::GetWindowThreadProcessId($hwnd, [ref]$process)
+    if ($process -notin $Processes -or -not [Native.Setup]::IsWindowVisible($hwnd)) { continue }
+    $text = New-Object System.Text.StringBuilder 400
+    $result = [IntPtr]::Zero
+    # 13 is WM_GETTEXT, 2 gives up on a window that hangs.
+    [void][Native.Setup]::SendMessageTimeout($hwnd, 13, [IntPtr]400, $text, 2, 1000, [ref]$result)
+    [pscustomobject]@{ Window = $hwnd; Text = ($text.ToString() -replace '&' -replace '\s+', ' ').Trim() }
+    Get-Shown $Processes $hwnd
+  }
+}
+
 # Presses the button each page of Setup's wizard proposes, and notes what the page says.
+# By window messages: UI Automation found no button on a page that showed Next.
 function Complete-Wizard($Driver) {
   $page = 0
   while (-not $Driver.HasExited) {
     Start-Sleep -Seconds 1
-    try {
-      $setups = @(Get-Process 'AudioSync-Setup*' -ErrorAction SilentlyContinue).Id
-      # A window that counts as off the screen can own the visible wizard, so none of Setup's is left out.
-      $parts = @($A::RootElement.FindAll($Scope::Children, $Any) | Where-Object { $_.Current.ProcessId -in $setups } |
-        ForEach-Object { $_.FindAll($Scope::Descendants, $Any) } | Where-Object { $_.Current.Name -and -not $_.Current.IsOffscreen })
-      $button = $parts | Where-Object { $_.Current.IsEnabled -and $_.Current.Name -match '^(Next|Install|Finish|OK|Yes|For everyone on this PC)\b' -and
-        $_.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button } | Select-Object -First 1
-      if (-not $button) { continue }
-      $page++
-      Save-Screen "byhand-$page-setup"
-      Add-Content $results "note | byhand: Setup's page $page, '$($button.Current.Name)' pressed: $((($parts.Current.Name | Select-Object -Unique) -join ' / ') -replace '\s+', ' ')"
-      $button.GetCurrentPattern($Invoke).Invoke()
-    } catch { "wizard: $($_.Exception.Message)" }
+    $setups = @(Get-Process 'AudioSync-Setup*' -ErrorAction SilentlyContinue | ForEach-Object Id)
+    if (-not $setups) { continue }
+    $shown = @(Get-Shown $setups)
+    $says = ($shown.Text | Where-Object { $_ } | Select-Object -Unique) -join ' / '
+    $button = $shown | Where-Object { $_.Text -in 'Next', 'Install', 'Finish', 'OK', 'Yes' -and [Native.Setup]::IsWindowEnabled($_.Window) } |
+      Select-Object -First 1
+    if (-not $button) { continue }
+    $page++
+    Save-Screen "byhand-$page-setup"
+    Add-Content $results "note | byhand: Setup's page $page, '$($button.Text)' pressed: $says"
+    # 0x111 is WM_COMMAND, which a button sends its parent when it is clicked: 0 for a click above the 16 bits of its id.
+    [void][Native.Setup]::PostMessage([Native.Setup]::GetParent($button.Window), 0x111,
+      [IntPtr]([Native.Setup]::GetDlgCtrlID($button.Window) -band 0xFFFF), $button.Window)
   }
-  if (-not $page) {
-    $seen = Wait-For { $A::RootElement.FindAll($Scope::Children, $Any) | ForEach-Object {
-        "$($_.Current.ProcessId) $($_.Current.ClassName) '$($_.Current.Name)', off the screen: $($_.Current.IsOffscreen)" } } 5
-    Add-Content $results "note | byhand: no button of Setup was found; its processes: $($setups -join ', '); all windows: $($seen -join '; ')"
+  if (Get-Process 'AudioSync-Setup*' -ErrorAction SilentlyContinue) {
+    Add-Content $results "note | byhand: Setup is still open and shows: $says"
+    Get-Process 'AudioSync-Setup*' | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
   }
 }
 
