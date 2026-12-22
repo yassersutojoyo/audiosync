@@ -1700,10 +1700,7 @@ impl<D: Driver> Controller<D> {
             || self
                 .app_checked
                 .is_none_or(|at| at.elapsed() >= ROUTING_INTERVAL);
-        let listed = |id: &str| self.present.iter().any(|endpoint| endpoint.id == id);
-        let plays = self.policy.enabled_ids().into_iter().any(listed)
-            || !self.enabled_airplay().is_empty()
-            || self.cast_enabled().is_some();
+        let plays = self.has_speaker();
         let root = self
             .session
             .as_ref()
@@ -2180,12 +2177,13 @@ impl<D: Driver> Controller<D> {
             || self.cast_enabled().is_some()
     }
 
-    /// A network speaker is switched on: if it is the stream's first speaker,
-    /// the fold runs and the default moves in one step (S469, S502).
+    /// A speaker is switched on: if it is the stream's first, the default
+    /// moves and the fold runs in one step (S469, S502). The move goes first,
+    /// since a default that can't move isn't folded.
     fn take_over_default(&mut self) {
         if let Some(source) = self.running_source() {
-            self.sync_master(true);
             self.sync_default_output(moves_default(Some(&source)));
+            self.sync_master(true);
         }
     }
 
@@ -5878,12 +5876,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let plays = self.session.is_some()
             && enabled
             && self.present.iter().any(|endpoint| endpoint.id == id);
-        if plays {
+        let first = enabled && !self.policy.has_settings(id);
+        if plays && first && self.heard_output().is_some_and(|(heard, _)| heard == id) {
             // Before it has settings, since one never heard has no row to fold (S502).
             self.sync_master(true);
-        }
-        if enabled && !self.policy.has_settings(id) {
-            self.give_first_row(id, false);
         }
         self.policy.set_enabled(id, enabled);
         // Switched off, a busy or stalled output no longer waits for its
@@ -5910,6 +5906,9 @@ impl<D: Driver> AudioBackend for Controller<D> {
                 .push(BackendEvent::OutputFree { id: id.to_owned() });
         }
         if self.session.is_none() {
+            if first {
+                self.give_first_row(id, false);
+            }
             self.follow_device_volumes();
             return Ok(());
         }
@@ -5917,7 +5916,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
             self.refresh_if_needed(false);
         }
         if plays {
-            self.sync_default_output(moves_default(self.running_source().as_ref()));
+            self.take_over_default();
+        }
+        if first {
+            self.give_first_row(id, false);
         }
         let mut result = Ok(());
         for (failed, error) in self.sync_outputs() {
@@ -8062,37 +8064,92 @@ mod tests {
 
     // covers: S469, S331
     #[test]
-    fn the_only_output_on_keeps_the_default_silent_until_its_row_goes_off() {
-        for refusal in [BackendError::DeviceBusy, BackendError::DeviceGone] {
-            let mut backend = backend();
-            backend.set_output_enabled(SPEAKERS, false).unwrap();
-            let (_, fake, _) = with_switch(&mut backend);
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.fail_output(HEADPHONES, Some(refusal.clone()));
-            backend.end_renderer(HEADPHONES);
-            let mut told = Vec::new();
-            for _ in 0..REFUSED_NOTICE_POLLS + 2 * BUSY_RETRY_POLLS {
-                told.extend(backend.poll());
-                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-            }
-            let id = HEADPHONES.to_owned();
-            let notice = match refusal {
-                BackendError::DeviceBusy => BackendEvent::OutputBusy { id },
-                _ => BackendEvent::OutputRefused { id },
-            };
-            assert!(told.contains(&notice), "{told:?}");
-            assert!(backend.policy().settings(HEADPHONES).enabled);
-            assert!(playing(&backend).is_empty());
+    fn the_only_output_on_gives_the_default_back_while_it_refuses_and_takes_it_once_it_plays() {
+        for refusal in [
+            BackendError::DeviceBusy,
+            BackendError::DeviceGone,
+            BackendError::NotResponding,
+        ] {
+            for mid_stream in [true, false] {
+                let mut backend = backend();
+                backend.set_output_enabled(SPEAKERS, false).unwrap();
+                let (calls, fake, _) = with_switch(&mut backend);
+                if mid_stream {
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+                    backend.fail_output(HEADPHONES, Some(refusal.clone()));
+                    backend.end_renderer(HEADPHONES);
+                    backend.poll();
+                    backend.poll();
+                } else {
+                    backend.fail_output(HEADPHONES, Some(refusal.clone()));
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                }
+                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
 
-            backend.set_output_enabled(HEADPHONES, false).unwrap();
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
+                // Its tries leave the default alone.
+                calls.borrow_mut().clear();
+                for _ in 0..REFUSED_NOTICE_POLLS + 2 * BUSY_RETRY_POLLS {
+                    backend.poll();
+                }
+                assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+                assert!(backend.policy().settings(HEADPHONES).enabled);
+                assert!(playing(&backend).is_empty());
+
+                backend.fail_output(HEADPHONES, None);
+                for _ in 0..=STALL_RETRY_POLLS {
+                    backend.poll();
+                }
+                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+                assert_eq!(playing(&backend), [HEADPHONES]);
+                // Silent until the default has moved, so nothing plays twice.
+                let started = backend.driver().start_gains().last().cloned();
+                assert_eq!(started, Some((HEADPHONES.to_owned(), 0.0)));
+                assert!(backend.playing_params(HEADPHONES).unwrap().gain > 0.0);
+            }
         }
     }
 
     // covers: S469
     #[test]
-    fn an_airplay_speaker_that_reconnects_keeps_the_default_silent_until_its_row_goes_off() {
+    fn a_cast_speaker_that_reconnects_gives_the_default_back_until_it_plays() {
+        use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+        use audiosync_cast::error::EndReason;
+        use audiosync_cast::host::{AttemptId, HostEvent};
+        use audiosync_cast::session::SessionEvent;
+
+        let mut backend = backend();
+        for id in [SPEAKERS, HEADPHONES] {
+            backend.set_output_enabled(id, false).unwrap();
+        }
+        let (_, switch, _) = with_switch(&mut backend);
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.set_cast_enabled(KITCHEN, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        for (event, default) in [
+            (SessionEvent::Playing, switch_fakes::CABLE),
+            (
+                SessionEvent::Recovering(EndReason::Silent),
+                switch_fakes::SPEAKERS,
+            ),
+            (SessionEvent::Playing, switch_fakes::CABLE),
+        ] {
+            cast.report(HostEvent::Session {
+                attempt: AttemptId(1),
+                device: id(KITCHEN),
+                event,
+            });
+            backend.poll();
+            assert_eq!(console(&switch).as_deref(), Some(default));
+        }
+    }
+
+    // covers: S469
+    #[test]
+    fn an_airplay_speaker_that_cant_be_heard_gives_the_default_back_until_it_plays() {
         let mut backend = backend();
         for id in [SPEAKERS, HEADPHONES] {
             backend.set_output_enabled(id, false).unwrap();
@@ -8106,8 +8163,23 @@ mod tests {
         backend.poll();
         backend.set_airplay_enabled(&id, true).unwrap();
         backend.start(&SourceId::WholeSystem).unwrap();
-        sender.lose(&kitchen, ErrorKind::Unreachable);
-        for _ in 0..REFUSED_NOTICE_POLLS {
+        sender.state(&kitchen, SpeakerState::Playing);
+        // One retry heals without a notice (S222).
+        sender.fail(&kitchen, ErrorKind::Unreachable);
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
+        for troubled in [true, false] {
+            if troubled {
+                sender.lose(&kitchen, ErrorKind::Unreachable);
+            } else {
+                sender.state(&kitchen, SpeakerState::Unannounced);
+            }
+            backend.poll();
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+            sender.state(&kitchen, SpeakerState::Connecting);
+            backend.poll();
+            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+            sender.state(&kitchen, SpeakerState::Playing);
             backend.poll();
             assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
         }
