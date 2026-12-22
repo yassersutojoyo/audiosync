@@ -473,9 +473,6 @@ pub struct MockDriver {
     active_sessions: BTreeMap<String, Vec<u32>>,
     /// The processes with an active stream from an input (S485).
     listening: Vec<u32>,
-    /// The sink each process's streams were last pointed at, as on Linux;
-    /// `None` on a driver that points none (S487).
-    pointed: Option<BTreeMap<u32, String>>,
     /// The mute and volume of the outputs set otherwise than unmuted at full
     /// volume; `None` when they can't be read.
     volumes: BTreeMap<String, Option<EndpointVolume>>,
@@ -563,7 +560,6 @@ impl MockDriver {
             renderers: Vec::new(),
             active_sessions: BTreeMap::new(),
             listening: Vec::new(),
-            pointed: None,
             volumes: BTreeMap::new(),
             device_volumes: DeviceVolumes::default(),
             endpoint_audio_error: None,
@@ -930,22 +926,6 @@ impl Driver for MockDriver {
 
     fn listening_pids(&mut self) -> Result<Vec<u32>, BackendError> {
         Ok(self.listening.clone())
-    }
-
-    fn targets_streams(&self) -> bool {
-        self.pointed.is_some()
-    }
-
-    fn target_streams(&mut self, pids: &[u32], sink: Option<&str>) {
-        let Some(pointed) = &mut self.pointed else {
-            return;
-        };
-        for &pid in pids {
-            match sink {
-                Some(sink) => pointed.insert(pid, sink.to_owned()),
-                None => pointed.remove(&pid),
-            };
-        }
     }
 
     fn endpoint_audio(&mut self) -> Result<Vec<EndpointAudio>, BackendError> {
@@ -1724,16 +1704,6 @@ impl Controller<MockDriver> {
         if !pids.contains(&pid) {
             pids.push(pid);
         }
-    }
-
-    /// Has the driver point apps' streams at a sink, as on Linux.
-    pub fn point_streams(&mut self) {
-        self.driver_mut().pointed = Some(BTreeMap::new());
-    }
-
-    /// The sink process `pid`'s streams were last pointed at.
-    pub fn pointed_at(&self, pid: u32) -> Option<String> {
-        self.driver().pointed.as_ref()?.get(&pid).cloned()
     }
 
     /// Process `pid` opens (`true`) or closes a stream from a microphone.

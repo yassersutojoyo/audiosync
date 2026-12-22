@@ -103,14 +103,6 @@ pub trait DefaultEndpoints: Send {
     fn set_default(&mut self, id: &str, role: Role) -> Result<(), String>;
     /// The active render endpoints.
     fn endpoints(&mut self) -> Result<Vec<Candidate>, String>;
-    /// Where a call goes once the recorded default left `listed`: the
-    /// endpoint holding Windows' communications role (S509).
-    fn call_output(&mut self, listed: &[Candidate]) -> Option<String> {
-        listed
-            .iter()
-            .find(|candidate| candidate.communications)
-            .map(|candidate| candidate.id.clone())
-    }
 }
 
 /// Where the restore record lives: the settings file.
@@ -146,6 +138,8 @@ pub struct DefaultSwitch {
     installing: bool,
     /// A silent endpoint the default has left, and the volume to put back.
     owed: Option<(String, StandInVolume)>,
+    /// The launch couldn't read the store, so a record may wait in it.
+    unread: bool,
 }
 
 /// The silent endpoint among `endpoints`: a virtual one that isn't among
@@ -228,6 +222,11 @@ impl DefaultSwitch {
         self.on_disk.as_ref()
     }
 
+    /// Whether the launch's restore couldn't read the store (S212).
+    pub fn unread(&self) -> bool {
+        self.unread
+    }
+
     /// Whether the default output gets no copy now (S470).
     pub fn holds_out_default(&self) -> bool {
         matches!(self.state, State::Fallback | State::AwaitsSilent(_))
@@ -305,7 +304,9 @@ impl DefaultSwitch {
         endpoints: &mut dyn DefaultEndpoints,
         store: &mut dyn RecordStore,
     ) -> Vec<String> {
-        match store.load() {
+        let loaded = store.load();
+        self.unread = loaded.is_err();
+        match loaded {
             Ok(None) => Vec::new(),
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());
@@ -527,31 +528,6 @@ impl DefaultSwitch {
         }
     }
 
-    /// Where an app left out for a call is pinned (S486, S509, S511): the
-    /// recorded default while it is among `listed`, the active endpoints, or
-    /// they can't be listed, else the endpoints' call output unless that is
-    /// the silent endpoint, else what a restore would take.
-    pub fn call_target(
-        &self,
-        endpoints: &mut dyn DefaultEndpoints,
-        listed: Option<&[Candidate]>,
-    ) -> Option<String> {
-        let record = self.record()?;
-        let Some(listed) = listed else {
-            return Some(record.console.clone());
-        };
-        if listed
-            .iter()
-            .any(|candidate| candidate.id == record.console)
-        {
-            return Some(record.console.clone());
-        }
-        endpoints
-            .call_output(listed)
-            .filter(|id| *id != record.silent)
-            .or_else(|| reference(listed))
-    }
-
     /// Sets each role still on the silent endpoint back to its recorded
     /// default (every role with `every_role`), the reference output (else
     /// the smallest real one) standing in for one that is no longer active,
@@ -565,7 +541,17 @@ impl DefaultSwitch {
     ) -> Vec<String> {
         let mut lines = Vec::new();
         let listed = endpoints.endpoints().ok();
-        let reference = listed.as_deref().and_then(reference);
+        let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
+            listed.as_ref().and_then(|listed| {
+                listed
+                    .iter()
+                    .filter(|candidate| kept(candidate.kind))
+                    .map(|candidate| candidate.id.clone())
+                    .min()
+            })
+        };
+        let reference = smallest(&|kind| kind == OutputKind::BuiltIn)
+            .or_else(|| smallest(&|kind| kind != OutputKind::Virtual));
         let mut failed = false;
         for role in ROLES {
             if !every_role {
@@ -628,20 +614,6 @@ impl DefaultSwitch {
     }
 }
 
-/// The output a restore takes for a recorded default no longer active: the
-/// smallest built-in one, else the smallest real one.
-fn reference(listed: &[Candidate]) -> Option<String> {
-    let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
-        listed
-            .iter()
-            .filter(|candidate| kept(candidate.kind))
-            .map(|candidate| candidate.id.clone())
-            .min()
-    };
-    smallest(&|kind| kind == OutputKind::BuiltIn)
-        .or_else(|| smallest(&|kind| kind != OutputKind::Virtual))
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -649,7 +621,7 @@ pub(crate) mod tests {
     use std::sync::Arc;
 
     pub(crate) const SPEAKERS: &str = "{0.0.0.00000000}.speakers";
-    pub(crate) const HEADSET: &str = "{0.0.0.00000000}.headset";
+    const HEADSET: &str = "{0.0.0.00000000}.headset";
     pub(crate) const CABLE: &str = "{0.0.0.00000000}.cable";
     const MIXER: &str = "{0.0.0.00000000}.mixer";
     const PHONE: &str = "{0.0.0.00000000}.phone";
@@ -668,8 +640,6 @@ pub(crate) mod tests {
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
-        /// How often the endpoints were listed.
-        pub(crate) listings: usize,
     }
 
     impl Fake {
@@ -691,7 +661,6 @@ pub(crate) mod tests {
                 refuse: None,
                 ignored: false,
                 broken: false,
-                listings: 0,
             }
         }
 
@@ -723,7 +692,6 @@ pub(crate) mod tests {
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
-            self.listings += 1;
             Ok(self.endpoints.clone())
         }
     }
@@ -732,6 +700,8 @@ pub(crate) mod tests {
         calls: Calls,
         pub(crate) record: Option<Record>,
         fails: bool,
+        /// Another program holds the file, so it can't be read.
+        pub(crate) held: bool,
     }
 
     impl Store {
@@ -740,12 +710,16 @@ pub(crate) mod tests {
                 calls: Arc::clone(calls),
                 record: None,
                 fails: false,
+                held: false,
             }
         }
     }
 
     impl RecordStore for Store {
         fn load(&mut self) -> Result<Option<Record>, String> {
+            if self.held {
+                return Err("another program holds it".to_owned());
+            }
             Ok(self.record.clone())
         }
 
@@ -874,27 +848,6 @@ pub(crate) mod tests {
         assert_eq!(*calls.borrow(), ["write record".to_owned()]);
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
         assert!(switch.holds_out_default());
-    }
-
-    // covers: S509
-    #[test]
-    fn a_call_goes_to_the_communications_output_once_the_original_left() {
-        let (_, mut fake, mut store) = world();
-        let switch = switched(&mut fake, &mut store);
-        let target = |fake: &mut Fake| {
-            let listed = fake.endpoints.clone();
-            switch.call_target(fake, Some(&listed))
-        };
-        assert_eq!(target(&mut fake).as_deref(), Some(SPEAKERS));
-        fake.endpoints.retain(|endpoint| endpoint.id != SPEAKERS);
-        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
-        fake.endpoints.push(candidate(PHONE, OutputKind::Bluetooth));
-        fake.endpoints[2].communications = true;
-        assert_eq!(target(&mut fake).as_deref(), Some(PHONE));
-        // A role on the silent endpoint names no output for the call.
-        fake.endpoints[2].communications = false;
-        fake.endpoints[1].communications = true;
-        assert_eq!(target(&mut fake).as_deref(), Some(HEADSET));
     }
 
     // covers: S469

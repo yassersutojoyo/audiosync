@@ -472,10 +472,6 @@ impl DefaultEndpoints for SinkDefaults {
         }
         Ok(candidates)
     }
-
-    fn call_output(&mut self, _listed: &[Candidate]) -> Option<String> {
-        self.graph().ok()?.call_sink()
-    }
 }
 
 /// The one global of a kind the thread binds, such as the `default`
