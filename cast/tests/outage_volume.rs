@@ -291,3 +291,49 @@ fn a_level_changed_on_the_device_after_ours_is_not_undone_by_an_outage() {
         player.stop();
     }
 }
+
+// covers: C81, C104
+#[test]
+fn a_louder_relaunch_is_set_back_before_its_load_and_never_reaches_the_host() {
+    let mut player = Player::start(Behavior::default());
+    let (seen, sent) = player.come_back(0.9, false, true);
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.5)),
+        "read as a change of the own level: {seen:?}"
+    );
+    assert_eq!(levels(&sent), [0.4], "{sent:?}");
+    let order: Vec<String> = player
+        .device
+        .types()
+        .into_iter()
+        .filter(|kind| ["LAUNCH", "SET_VOLUME", "LOAD"].contains(&kind.as_str()))
+        .collect();
+    assert_eq!(order, ["LAUNCH", "LOAD", "LAUNCH", "SET_VOLUME", "LOAD"]);
+    player.stop();
+}
+
+// covers: C81, C104
+#[test]
+fn a_second_drop_before_the_answer_keeps_the_level_and_the_mute_of_before_the_first() {
+    for restarted_again in [false, true] {
+        let mut player = Player::start(Behavior::default());
+        player.mute();
+        player.device.send(Command::DropOnVolume(restarted_again));
+        let (seen, sent) = player.come_back(0.9, false, true);
+        player.run(3_000);
+        assert!(
+            !seen.iter().any(
+                |event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.5)
+            ),
+            "read as a change of the own level: {seen:?}"
+        );
+        assert_eq!(
+            player.plays_at(),
+            (0.4, true),
+            "restarted again {restarted_again}: {sent:?}"
+        );
+        player.stop();
+    }
+}

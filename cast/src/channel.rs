@@ -234,6 +234,9 @@ pub struct Channel {
     /// The level the device reported before them, the answer to an older one
     /// included (C70).
     volume_before: Option<f64>,
+    /// The device reported a change that answers none of the levels waiting,
+    /// so it came from elsewhere and is the one in force (C70, C81).
+    volume_overtaken: bool,
     /// The volume the previous channel to the device knew, for a first
     /// status that leaves it out (C37).
     assumed_volume: Option<DeviceVolume>,
@@ -263,6 +266,7 @@ impl Channel {
             volume_queued: None,
             volume_unconfirmed: VecDeque::new(),
             volume_before: None,
+            volume_overtaken: false,
             assumed_volume: None,
             multizone: false,
         };
@@ -513,6 +517,7 @@ impl Channel {
             return Err(VolumeError::Invalid);
         }
         let level = level.clamp(0.0, 1.0);
+        self.volume_overtaken = false;
         match self.volume_sent {
             Some(sent) if now < sent + self.volume_interval => {
                 if let Some((ask, level)) = self.volume_queued.replace((ask, level)) {
@@ -590,7 +595,15 @@ impl Channel {
             level,
             earlier: earlier.map(|(_, ask, level)| (ask, level)).collect(),
             before: self.volume_before,
+            overtaken: self.volume_overtaken,
         })
+    }
+
+    /// Whether the last level asked for is in force and still waits for its
+    /// turn or its answer (C70).
+    pub fn volume_awaited(&self) -> bool {
+        let waiting = self.volume_queued.is_some() || !self.volume_unconfirmed.is_empty();
+        waiting && !self.volume_overtaken
     }
 
     fn volume_check(&self) -> Result<&ReceiverStatus, VolumeError> {
@@ -1090,8 +1103,12 @@ impl Channel {
             .iter()
             .position(|&(_, _, level)| answers_volume(level, &status.volume));
         let settled = by_id.max(by_level);
+        let known = self.status.as_ref().map(|status| &status.volume);
         if let Some(settled) = settled {
             self.volume_unconfirmed.drain(..=settled);
+            self.volume_overtaken = false;
+        } else if known.is_some_and(|known| known.has_level && known.level != status.volume.level) {
+            self.volume_overtaken = true;
         }
         if status.volume.has_level && (settled.is_some() || self.volume_unconfirmed.is_empty()) {
             self.volume_before = Some(status.volume.level);

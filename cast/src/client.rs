@@ -901,6 +901,11 @@ impl CastClient {
         self.channel.take_lost_volume()
     }
 
+    /// See [`Channel::volume_awaited`].
+    pub fn volume_awaited(&self) -> bool {
+        self.channel.volume_awaited()
+    }
+
     /// Reports `level` as one no status will answer (C70), after the events
     /// already waiting, so the host first reads the status that settled it.
     pub(crate) fn give_up_volume(&mut self, ask: u64, level: f64) {

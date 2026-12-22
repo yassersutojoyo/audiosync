@@ -731,8 +731,11 @@ impl CastSession {
     /// [`CastSession::set_volume`] under the host's `ask`, which a report
     /// that no status will answer it carries (C70).
     pub fn ask_volume(&mut self, ask: u64, level: f64) -> Result<(), VolumeError> {
-        self.ask_in_force(level);
         let result = self.client.set_volume(ask, level);
+        if !level.is_nan() {
+            let asked = result.is_err() || self.client.volume_awaited();
+            self.in_force = Some((level.clamp(0.0, 1.0), asked));
+        }
         if result.is_err() {
             self.report(SessionEvent::VolumeUnanswered { level, ask });
         }
@@ -754,16 +757,8 @@ impl CastSession {
 
     pub fn step_volume(&mut self, up: bool) -> Result<f64, VolumeError> {
         let level = self.client.step_volume(up)?;
-        self.ask_in_force(level);
+        self.in_force = Some((level, self.client.volume_awaited()));
         Ok(level)
-    }
-
-    fn ask_in_force(&mut self, level: f64) {
-        let answered = self
-            .last_volume
-            .as_ref()
-            .is_some_and(|volume| answers_volume(level, volume));
-        self.in_force = Some((level, !answered));
     }
 
     /// Keeps `metadata` for the next `LOAD` (a Resync); the playing stream
@@ -1269,13 +1264,7 @@ impl CastSession {
                 {
                     held = self.hold_relaunch_volume(&mut status.volume, check);
                 }
-                if status.volume.has_level
-                    && !held
-                    && self
-                        .last_volume
-                        .as_ref()
-                        .is_none_or(|volume| volume.level != status.volume.level)
-                {
+                if status.volume.has_level && !held && !self.client.volume_awaited() {
                     self.in_force = Some((status.volume.level, false));
                 }
                 // The host shows a mute at once, so the device's next status wins even
@@ -1520,8 +1509,9 @@ impl CastSession {
             };
             match result {
                 Ok(relaunched) => {
-                    if let Some(LostVolume { ask, level, .. }) = self.lost_volume.take()
-                        && self.client.set_volume(ask, level).is_err()
+                    if let Some(lost) = self.lost_volume.take()
+                        && let LostVolume { ask, level, .. } = lost
+                        && (lost.overtaken || self.client.set_volume(ask, level).is_err())
                     {
                         self.report(SessionEvent::VolumeUnanswered { level, ask });
                     }

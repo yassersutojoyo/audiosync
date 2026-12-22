@@ -132,13 +132,15 @@ pub struct LostVolume {
     pub earlier: Vec<(u64, f64)>,
     /// The level the device last reported before it.
     pub before: Option<f64>,
+    /// A level set elsewhere came in since and is the one in force instead.
+    pub overtaken: bool,
 }
 
 impl LostVolume {
     /// Whether what the device reports after the reconnect shows that the
     /// level never reached it (C70).
     pub fn never_arrived(&self, reported: &DeviceVolume) -> bool {
-        if answers_volume(self.level, reported) {
+        if self.overtaken || answers_volume(self.level, reported) {
             return false;
         }
         let Some(before) = self.before else {
