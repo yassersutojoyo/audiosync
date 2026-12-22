@@ -92,6 +92,10 @@ Every speaker row shows a short status, and the (i) next to it opens the rest. T
 - **Mac:** Bluetooth headphones or a Bluetooth speaker listed for the first time start with a delay worked out from the latency macOS reports for them, since on the two Bluetooth devices I measured macOS reports part of the delay the ear set, and the rest was about 80 ms on both. You can change it like any other delay, or use Calibrate.
 - **Windows and Linux:** they start at 0 ms. How well the latency Windows or PipeWire reports matches what you hear hasn't been measured yet, and a guessed delay in the audio path would do more harm than none, so set it by hand or with Calibrate.
 
+## A local output's own latency
+
+Only Linux takes the latency a local output reports off its delay: without that, a PC speaker on PipeWire was heard about one PipeWire quantum after the AirPlay speakers on a test run. The Mac and Windows leave it in, and that rests on measured numbers rather than an assumption: the Mac's are measured, and the Windows count is still pending.
+
 ## The bad-network test switch
 
 `AUDIOSYNC_BAD_NETWORK` makes AirPlay audio lose and delay some of its own packets, to reproduce a bad Wi-Fi day in a test run ([`DEVELOPMENT.md`](DEVELOPMENT.md)). It does the same thing everywhere; only the launches that read it differ.

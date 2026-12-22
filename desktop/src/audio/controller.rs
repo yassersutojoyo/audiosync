@@ -3918,6 +3918,7 @@ impl<D: Driver> Controller<D> {
             StallSign::FullPadding => "its buffer stayed full",
             StallSign::FrozenClock => "its device clock stood still",
             StallSign::Panicked => "its render loop panicked",
+            StallSign::NoPull => "PipeWire stopped asking it for frames",
         };
         let next = if again {
             "it stalled again within five seconds of its reopen, so it stays on and is opened \
