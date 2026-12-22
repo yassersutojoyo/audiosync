@@ -778,6 +778,7 @@ These run in the host application, not the audio engine core, but the logic suit
 - **S519** *Every control works from the keyboard and with a screen reader (Windows, Linux).* *Required* (Windows and Linux host; S228, S267, S359, S449; `desktop/ui/widgets.slint`, `MenuRow`; `desktop/ui/main.slint`, `PresetsCard`, `PresetListRow`; `desktop/ui/equalizer.slint`, `EqualizerWindow`; `desktop/ui/flyout.slint`, `TrayFlyout`).
   *A menu row that unfolds more rows* (Move to Zone, Several Apps) opens when a screen reader expands it (test `narrator_opens_move_to_zone_in_a_speakers_menu`): UI Automation offers no Invoke on a row with an expanded state, so an Expand that does nothing leaves Narrator no way in. Orca presses the row, and the Mac's menus open their submenus themselves.
   *A preset's name field*, for a new preset and for a rename, carries the hint a zone's name field has, that Enter applies and Escape cancels, as on the Mac (test `a_presets_name_field_says_what_enter_and_escape_do`).
+  *When the control that has the focus goes, the window or panel takes the focus back,* so Escape, Tab and the window's Ctrl keys go on working, as on the Mac: in the equalizer, a curve's name field that Enter or Escape ends (test `escape_closes_the_equalizer_once_its_name_field_went`).
 
 ## 18. Test map
 

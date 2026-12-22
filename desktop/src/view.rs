@@ -26702,6 +26702,28 @@ pub(crate) mod tests {
         assert!(hinted(), "the renamed preset's field gives the hint");
     }
 
+    /// Naming a curve, or dropping the name, leaves the equalizer's keys
+    /// working: Escape then closes the window, as on the Mac.
+    // covers: S519
+    #[test]
+    fn escape_closes_the_equalizer_once_its_name_field_went() {
+        let app = app_over(MockBackend::new());
+        let eq_window = &app.equalizer();
+        let window = eq_window.window();
+        for end in [Key::Return, Key::Escape] {
+            app.show_equalizer();
+            eq_window.invoke_save_curve();
+            draw_frames();
+            type_text(window, "Desk");
+            press(window, end);
+            assert!(!eq_window.get_naming_curve(), "the field went");
+            assert!(window.is_visible(), "the window stayed");
+            press(window, Key::Escape);
+            assert!(!window.is_visible(), "Escape closed the window");
+        }
+        assert_eq!(app.snapshot().equalizer_curves.len(), 1, "Return saved it");
+    }
+
     /// Narrator opens and closes a speaker's delay controls, the AirPlay
     /// delay's, the System volume panel and Presets with Invoke, as VoiceOver
     /// presses the Mac's buttons (MainWindow.swift:2754, 2791, 899-901): a
