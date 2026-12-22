@@ -695,10 +695,13 @@ struct CastModel {
         if enabled == old { enabled = new }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
+        // With no session for the address, a level the ID already has stays (S341).
+        if let level = levels.removeValue(forKey: old), attempt?.device == old || levels[new] == nil {
+            levels[new] = level
+        }
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
         if attempt?.device == old { attempt?.device = new }
         if let volume = volumes.removeValue(forKey: old), !reportedUnderNew { volumes[new] = volume }
-        if let level = levels.removeValue(forKey: old) { levels[new] = level }
         let playedZone = zoneLevels.removeValue(forKey: old)
         if let playedZone, zoneLevels[new] == nil { zoneLevels[new] = playedZone }
         if let wanted = requested, wanted.id == old { requested = (new, wanted.level) }
@@ -1119,10 +1122,8 @@ struct CastModel {
     /// level isn't known yet or its volume is fixed.
     mutating func setZones(_ positions: [String: Double]) -> Double? {
         var new: [String: Double] = [:]
-        for (id, position) in positions where position.isFinite {
-            let level = min(1, max(0, position / 100))
-            if level != 1 { new[id] = level }
-        }
+        // A zone at 100 counts too, or its ID would take over the zone of an address found to be it (S341).
+        for (id, position) in positions where position.isFinite { new[id] = min(1, max(0, position / 100)) }
         let live = attempt?.device
         let before = live.map { zone(of: $0) }
         if let held, new[held.id] != zoneLevels[held.id] { self.held = nil }

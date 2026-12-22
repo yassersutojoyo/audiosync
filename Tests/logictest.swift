@@ -17431,6 +17431,19 @@ do {
     var idle = rekeyedModel(zones: [manualID: 50, realID: 80], playing: false)
     check(idle.takeLevelDue() == nil && idle.zoneLevels == [realID: 0.8],
           "cast model: a speaker added by address that a browse finds with no session gets no level sent")
+    var idleOwn = CastModel()
+    idleOwn.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = idleOwn.setVolume(manualID, position: 80)
+    var idleBoth = idleOwn
+    _ = idleBoth.setVolume(realID, position: 30)
+    if let browsed {
+        idleOwn.apply(browsed)
+        idleBoth.apply(browsed)
+    }
+    // covers: S341
+    check(abs(idleOwn.volume(of: realID) - 80) < 1e-9 && abs(idleBoth.volume(of: realID) - 30) < 1e-9,
+          "cast model: a speaker added by address that a browse finds with no session brings its own level only to an "
+            + "id without one")
     // covers: S341
     var ownReport = CastModel()
     ownReport.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))

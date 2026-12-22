@@ -113,9 +113,6 @@ pub enum PlaybackEnd {
     Error(Option<IdleReason>),
     /// `IDLE` with `FINISHED`: the device saw the stream end.
     Finished,
-    /// The media `GET_STATUS` after a reconnect got an empty list or no
-    /// answer in time: the media ended while the channel was down (C81).
-    Gone,
 }
 
 /// Why an inbound message was dropped.
@@ -156,9 +153,7 @@ enum Request {
     Playing,
     /// Media `STOP`, the first teardown step (C87).
     MediaStop,
-    /// Media `GET_STATUS` after a reconnect (C81).
-    MediaStatus,
-    /// Media `GET_STATUS` of an app adopted after a cut-off launch (C81).
+    /// Media `GET_STATUS` of an app picked up after an outage (C81).
     MediaProbe,
 }
 
@@ -168,10 +163,7 @@ impl Request {
             Request::Launch => "LAUNCH",
             Request::Load | Request::Playing => "LOAD",
             Request::Stop | Request::MediaStop => "STOP",
-            Request::FirstStatus
-            | Request::AppCheck
-            | Request::MediaStatus
-            | Request::MediaProbe => "GET_STATUS",
+            Request::FirstStatus | Request::AppCheck | Request::MediaProbe => "GET_STATUS",
         }
     }
 
@@ -179,11 +171,7 @@ impl Request {
     fn is_media(self) -> bool {
         matches!(
             self,
-            Request::Load
-                | Request::Playing
-                | Request::MediaStop
-                | Request::MediaStatus
-                | Request::MediaProbe
+            Request::Load | Request::Playing | Request::MediaStop | Request::MediaProbe
         )
     }
 }
@@ -287,12 +275,8 @@ impl Channel {
     }
 
     /// Asks the app for the position of the sender's media (C143). Nothing
-    /// waits for the answer: it arrives as any `MEDIA_STATUS` does. None
-    /// goes while the `GET_STATUS` of a resume waits for its answer.
+    /// waits for the answer: it arrives as any `MEDIA_STATUS` does.
     pub fn request_media_status(&mut self) {
-        if self.pending_is(Request::MediaStatus) {
-            return;
-        }
         let (Some(app), Some(id), Phase::Running) = (
             &self.app,
             self.media.as_ref().and_then(|media| media.media_session_id),
@@ -401,18 +385,9 @@ impl Channel {
 
     /// After a reconnect (C81): when the status still lists the Default
     /// Media Receiver with `app`'s `sessionId`, opens its virtual connection
-    /// again, asks for the media status and carries on with
-    /// `media_session_id`. False when the app is gone and has to be
-    /// launched and loaded again. `rebuffering` carries a stall the old
-    /// channel saw begin, so the next `PLAYING` ends it (C79).
-    pub fn resume(
-        &mut self,
-        now: Instant,
-        app: &AppSession,
-        media_session_id: Option<i64>,
-        content_id: &str,
-        rebuffering: bool,
-    ) -> bool {
+    /// again, to ask for its media with [`Channel::probe_media`]. False when
+    /// the app is gone and has to be launched and loaded again.
+    pub fn resume(&mut self, app: &AppSession) -> bool {
         if self.phase != Phase::Ready {
             return false;
         }
@@ -425,25 +400,28 @@ impl Channel {
         let Some(found) = running else {
             return false;
         };
-        self.attach(found.clone(), true);
-        if let Some(id) = media_session_id {
-            self.media = Some(Media {
-                media_session_id: Some(id),
-                replaces: None,
-                content_id: content_id.to_owned(),
-                played: true,
-                rebuffering,
-            });
-            self.request(
-                now,
-                Request::MediaStatus,
-                STATUS_TIMEOUT,
-                &found.transport_id,
-                Namespace::Media,
-                json!({"type": "GET_STATUS", "mediaSessionId": id}),
-            );
-        }
+        self.attach(found, true);
         true
+    }
+
+    /// Carries on with the sender's `media_session_id` on a resumed app,
+    /// from the `statuses` it answered with (C81). `rebuffering` carries a
+    /// stall the old channel saw begin, so the next `PLAYING` ends it (C79).
+    pub fn carry_on(
+        &mut self,
+        media_session_id: i64,
+        content_id: &str,
+        rebuffering: bool,
+        statuses: Vec<MediaStatus>,
+    ) {
+        self.media = Some(Media {
+            media_session_id: Some(media_session_id),
+            replaces: None,
+            content_id: content_id.to_owned(),
+            played: true,
+            rebuffering,
+        });
+        self.on_media_entries(statuses);
     }
 
     /// Forgets the app, found to be another sender's (C43), so the teardown
@@ -485,10 +463,6 @@ impl Channel {
         if self.is_loading() {
             return Err(MediaError::LoadPending);
         }
-        // An answer to the GET_STATUS of a resume says nothing about this
-        // load.
-        self.pending
-            .retain(|pending| pending.request != Request::MediaStatus);
         let replaces = self.media.as_ref().and_then(|media| media.media_session_id);
         self.media = Some(Media {
             media_session_id: None,
@@ -859,10 +833,6 @@ impl Channel {
                         .push_back(Event::LoadFailed(MediaError::Timeout));
                 }
                 Request::MediaStop => self.stop_app(now),
-                Request::MediaStatus if self.media.is_some() => {
-                    self.playback_ended(PlaybackEnd::Gone)
-                }
-                Request::MediaStatus => {}
                 Request::MediaProbe => self.events.push_back(Event::MediaProbed(None)),
             }
         }
@@ -895,7 +865,7 @@ impl Channel {
             Some(pending)
                 if matches!(
                     pending.request,
-                    Request::Load | Request::MediaStop | Request::MediaStatus | Request::MediaProbe
+                    Request::Load | Request::MediaStop | Request::MediaProbe
                 ) =>
             {
                 self.take_pending(id)
@@ -918,9 +888,6 @@ impl Channel {
         let Some(media) = self.media.as_mut() else {
             return;
         };
-        if answered == Some(Request::MediaStatus) && statuses.is_empty() {
-            return self.playback_ended(PlaybackEnd::Gone);
-        }
         if answered == Some(Request::Load) {
             // A reply without a media session leaves it to the first status
             // that names one.
@@ -934,6 +901,10 @@ impl Channel {
                 deadline: now + LOAD_TIMEOUT,
             });
         }
+        self.on_media_entries(statuses);
+    }
+
+    fn on_media_entries(&mut self, statuses: Vec<MediaStatus>) {
         for status in statuses {
             if self.phase != Phase::Running {
                 return;

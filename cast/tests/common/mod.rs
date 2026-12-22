@@ -33,6 +33,8 @@ use serde_json::{Value, json};
 #[derive(Clone, Debug, PartialEq)]
 pub enum OnLaunch {
     Start,
+    /// A start this long after the `LAUNCH`.
+    StartAfter(Duration),
     Refuse(&'static str),
     /// `LAUNCH_ERROR` with `CANCELLED` once, then a start.
     CancelOnce,
@@ -751,6 +753,9 @@ impl Device {
                         json!({"type": "LAUNCH_ERROR", "requestId": id, "reason": reason}),
                     )
                 };
+                if let OnLaunch::StartAfter(wait) = self.behavior.on_launch {
+                    thread::sleep(wait);
+                }
                 match &self.behavior.on_launch {
                     OnLaunch::Ignore => Vec::new(),
                     OnLaunch::IgnoreOnce if self.launches == 1 => Vec::new(),
@@ -761,6 +766,7 @@ impl Device {
                     OnLaunch::CancelOnce
                     | OnLaunch::IgnoreOnce
                     | OnLaunch::RefuseOnce(_)
+                    | OnLaunch::StartAfter(_)
                     | OnLaunch::Start => {
                         let session = format!("session-{}", self.launches);
                         let transport = format!("transport-{}", self.launches);

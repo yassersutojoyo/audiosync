@@ -865,22 +865,22 @@ impl CastClient {
 
     /// Picks the app back up after a reconnect (C81); see
     /// [`Channel::resume`].
-    pub fn resume(
-        &mut self,
-        app: &AppSession,
-        media_session_id: Option<i64>,
-        content_id: &str,
-        rebuffering: bool,
-    ) -> bool {
-        let resumed = self.channel.resume(
-            Instant::now(),
-            app,
-            media_session_id,
-            content_id,
-            rebuffering,
-        );
+    pub fn resume(&mut self, app: &AppSession) -> bool {
+        let resumed = self.channel.resume(app);
         self.flush();
         resumed
+    }
+
+    /// See [`Channel::carry_on`].
+    pub fn carry_on(
+        &mut self,
+        media_session_id: i64,
+        content_id: &str,
+        rebuffering: bool,
+        statuses: Vec<MediaStatus>,
+    ) {
+        self.channel
+            .carry_on(media_session_id, content_id, rebuffering, statuses);
     }
 
     /// The app the channel talks to.
