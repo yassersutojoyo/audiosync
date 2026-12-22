@@ -6730,6 +6730,19 @@ do {
         check(list.items.map(\.subject) == [Notice.airplayPtp, Notice.airplaySender, tv],
               "EC5 source: picking the playing source again leaves the AirPlay pairing and sender notices")
     }
+    do {
+        let t = UIStrings()
+        let done = { (start: String) -> [String] in
+            var list = NoticeList()
+            list.post("Kitchen disconnected", subject: SpeakerKey.make(id: "kitchen", airplay: true))
+            list.post(start, subject: Notice.start)
+            return Notice.startDone(in: list, t)
+        }
+        check(done("Mic isn't connected") == [Notice.start],
+              "EC5 source: picking another source clears the notice of why the old one couldn't start")
+        check(done(t.chooseSpeakerBeforeStart).isEmpty && done(t.engineSetupFailed).isEmpty,
+              "EC5 source: picking another source keeps the notice that no speaker is on or that the engine couldn't be set up")
+    }
 
     // EC5: a switch while streaming keeps the speakers connected (S141, S14).
     let toMusic = CaptureSwitch.Change.source(from: .system, to: music)
@@ -14977,12 +14990,18 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
-    let castStoppedPost = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "postNotice(text.castSenderStopped(").dropFirst().first.map { String($0.prefix(200)) }
+    let castStoppedLabel = Notice.castStopped(speaker: "Kitchen", t).dismissLabel(t)
     // covers: S153, S401
-    check(castStoppedPost?.contains("shortName:") == true,
-          "cast: the sender's notice has a name for its close button, as Windows titles it",
-          castStoppedPost ?? "not posted")
+    check(castStoppedLabel == "Dismiss: Google Cast stopped",
+          "cast: the sender's notice has a name for its close button, as Windows titles it", castStoppedLabel)
+    var unproven = NoticeList()
+    unproven.post(t.castProblem(.busy, name: "Kitchen"), subject: Notice.cast(kitchen))
+    unproven.post(t.castProblem(.unauthenticated, name: "Den"), subject: Notice.castUnauthenticated(den))
+    // covers: C131
+    check(Notice.castWarningsDone(in: unproven, on: den).isEmpty
+            && Notice.castWarningsDone(in: unproven, on: nil) == [Notice.castUnauthenticated(den)]
+            && Notice.castWarningsDone(in: unproven, on: kitchen) == [Notice.castUnauthenticated(den)],
+          "cast: the warning that a speaker didn't prove it's genuine goes once that speaker isn't on, and only that notice")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")
@@ -17631,10 +17650,6 @@ do {
           && !hidden.hide(key: "lc:teams", name: "Renamed", kind: "Virtual")
           && hidden.entries.map(\.name) == ["Microsoft Teams Audio"],
           "hidden speakers: hiding twice keeps one entry with its first name")
-    let hideSource = ((try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+HiddenSpeakers.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "func unhideSpeaker")[0]
-    check(hideSource.contains("func hideSpeaker") && hideSource.contains("castUnauthenticated"),
-          "hidden speakers: hiding a Google Cast speaker also clears the warning that it didn't prove it's genuine")
     let split = hidden.partition(rows, key: rowKey)
     check(split.shown.map(\.id) == ["BuiltIn", "native:AA11BB22CC33", "cast:nest-1"] && split.hidden.map(\.id) == ["teams"],
           "hidden speakers: a hidden speaker leaves the rows, the others keep their order")

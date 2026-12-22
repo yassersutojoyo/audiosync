@@ -177,7 +177,10 @@ extension AppDelegate {
             castSender = nil
             // Its speakers left the list, so what was said about them no longer holds.
             clearNotices(Notice.castSubjects(in: appModel.notices))
-            if let name { postNotice(text.castSenderStopped(speaker: name), subject: Notice.castSender) }
+            if let name {
+                let notice = Notice.castStopped(speaker: name, text)
+                postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
+            }
         case .waiting(let id):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
                            + "started again after a sleep, else waiting for sound")
@@ -215,6 +218,7 @@ extension AppDelegate {
     /// Makes the sender's one session match the model: it runs while the
     /// device that is on is listed and streaming is on.
     func syncCast() {
+        clearNotices(Notice.castWarningsDone(in: appModel.notices, on: castModel.enabled))
         guard let sender = castSender else { return }
         nameCastSelection(to: sender)
         switch castModel.plan(streaming: engine.isRunning) {
