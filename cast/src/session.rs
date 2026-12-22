@@ -396,8 +396,9 @@ pub struct CastSession {
     /// would otherwise wait in `events` until the recovery is over.
     recovery_sink: Option<EventSink>,
     recovering: bool,
-    /// A `LOAD` went out and its reply never came: the device may play a
-    /// media session of it whose id the sender never learned (C81).
+    /// The next recovery loads again: a `LOAD` went out and its reply never
+    /// came, so the device may play a media session whose id the sender never
+    /// learned (C81), or what it plays comes from the old local address (C55).
     load_unanswered: bool,
     /// The level in force: the later of the last one the host sent, true
     /// while no status has answered it, and the last one reported (C81).
@@ -1509,8 +1510,9 @@ impl CastSession {
             // The stream URL names the local address of the channel (C55); one
             // on the old address may be out of reach, so the stream loads again.
             let local_ip = self.client.local_address().ip();
-            let rebound = local_ip != self.server.address().ip();
-            if rebound {
+            if local_ip != self.server.address().ip() {
+                // Due until a LOAD goes through, however often the channel drops first.
+                self.load_unanswered = true;
                 if let Err(error) = self.server.rebind(local_ip) {
                     return self.end(SessionEnd::Failed(error.into()));
                 }
@@ -1521,7 +1523,7 @@ impl CastSession {
                     self.load.metadata.images = vec![url];
                 }
             }
-            let reload = reload || rebound || self.load_unanswered;
+            let reload = reload || self.load_unanswered;
             // The Default Media Receiver running after our own LAUNCH went
             // unanswered is the app that LAUNCH started (C81).
             let own_launch = launch_unanswered
