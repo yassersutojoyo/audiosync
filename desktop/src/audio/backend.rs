@@ -861,8 +861,9 @@ pub enum BackendError {
     /// Windows audio didn't answer in time: opening a device hung (after a
     /// wake, say). Worth another try a little later.
     NotResponding,
-    /// The system's audio service (PipeWire on Linux) isn't running, so
-    /// nothing can be captured until the user starts it: not retried.
+    /// The system's audio service (PipeWire on Linux) isn't running. A
+    /// start fails with it; a session it ends mid-stream is retried, since a
+    /// restart brings it back within seconds (S329, S331).
     #[cfg_attr(
         all(windows, not(test)),
         expect(dead_code, reason = "only the Linux backend reports it")

@@ -120,8 +120,8 @@ enum OutputLoss: Equatable {
 }
 
 /// Local outputs whose device went while they played (S68): each gets the
-/// disconnected notice at the next sync that no longer lists its device, so
-/// one listed again at once (a Core Audio restart) gets none. An output
+/// disconnected notice at the first sync that no longer lists its device,
+/// unless it started again before (a Core Audio restart). An output
 /// refused for 30 s (S331) gets it too; a busy one's notice is kept here so
 /// that a switch-off or a stop ends it. Main queue only.
 struct OutputGoneNotices {
@@ -147,6 +147,7 @@ struct OutputGoneNotices {
 
     /// Output `uid` started, or its busy device left the list, and the sync clears its notice.
     mutating func started(_ uid: String) {
+        gone.remove(uid)
         shown.remove(uid)
     }
 
@@ -155,7 +156,7 @@ struct OutputGoneNotices {
     mutating func settle(enabled: Set<String>, listed: Set<String>) -> (post: Set<String>, clear: Set<String>) {
         let post = gone.intersection(enabled).subtracting(listed)
         let clear = shown.subtracting(enabled)
-        gone = []
+        gone = gone.intersection(enabled).intersection(listed)
         shown = shown.intersection(enabled).union(post)
         return (post, clear)
     }
@@ -423,7 +424,9 @@ struct OutputRefusalRetry {
         return unlistedBusy
     }
 
-    mutating func reset() {
-        entries = [:]
+    /// A new session tries every output anew. Returns the busy ones: their
+    /// busy notice ends, and comes back where the device is still held.
+    mutating func reset() -> Set<String> {
+        settle(enabled: [], listed: [])
     }
 }

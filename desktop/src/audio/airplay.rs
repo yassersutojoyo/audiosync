@@ -153,10 +153,6 @@ pub trait AirPlayLink: Send {
     /// Stops a speaker: TEARDOWN, then its connection closes.
     fn remove_speaker(&mut self, key: &DeviceKey);
 
-    /// Starts a speaker whose receiver closed again, its target's other
-    /// members left alone (P181).
-    fn retry_closed(&mut self, key: &DeviceKey);
-
     /// Plays a stereo pair or home theater group with one delay and one
     /// volume, those of `options`; `members` holds each member's own
     /// password and credentials (P177). Returns the members' counters when
@@ -390,10 +386,6 @@ impl AirPlayLink for SenderLink {
 
     fn remove_speaker(&mut self, key: &DeviceKey) {
         self.sender.remove_speaker(key);
-    }
-
-    fn retry_closed(&mut self, key: &DeviceKey) {
-        self.sender.retry_closed(key);
     }
 
     fn add_target(
@@ -1221,9 +1213,6 @@ pub struct AirPlaySpeakers {
     /// What the sender reported about receivers closing our sessions, for
     /// the host's yield rule (P249, S482).
     takeovers: Vec<(String, String, TakeoverReport)>,
-    /// The key of each receiver that closed, by speaker ID, for a retry of
-    /// that member alone (P181).
-    closed_keys: BTreeMap<String, DeviceKey>,
     /// Rows whose receiver answered since the last call (S482).
     answered: Vec<(String, String)>,
     /// How the last AirPlay 1 attempt of a speaker ended when that moved it
@@ -1346,7 +1335,6 @@ impl AirPlaySpeakers {
             let_go: BTreeSet::new(),
             take_back: BTreeSet::new(),
             takeovers: Vec::new(),
-            closed_keys: BTreeMap::new(),
             answered: Vec::new(),
             airplay1_outcome: BTreeMap::new(),
             session_paths: BTreeMap::new(),
@@ -3533,16 +3521,6 @@ impl AirPlaySpeakers {
         }
     }
 
-    /// Starts the member `id` of a pair or group again after its close; the
-    /// others play on (P181, S482).
-    pub fn retry_member(&mut self, id: &str) {
-        if let Some(key) = self.closed_keys.remove(id) {
-            self.log
-                .log(|| format!("AirPlay speaker {} started again", self.label(id)));
-            self.link.retry_closed(&key);
-        }
-    }
-
     /// The sender's takeover reports since the last call, by row and the
     /// receiver that closed: a pair's member or the row itself (P249).
     pub fn take_takeovers(&mut self) -> Vec<(String, String, TakeoverReport)> {
@@ -3858,8 +3836,6 @@ impl AirPlaySpeakers {
                     let id = speaker_id(&key);
                     if let SpeakerEvent::HomeKitPaired(_) = event {
                         self.homekit_keys.insert(id.clone(), key);
-                    } else if let SpeakerEvent::Takeover(TakeoverReport::ClosedByReceiver) = event {
-                        self.closed_keys.insert(id.clone(), key);
                     }
                     changed |= self.speaker_event(&id, event, &mut events);
                 }
@@ -5243,7 +5219,6 @@ pub mod tests {
             delay: Duration,
         },
         Remove(String),
-        RetryClosed(String),
         Volume(String, Volume),
         KeepVolume(String, Volume),
         /// The stream's linear gain (S413).
@@ -5552,13 +5527,6 @@ pub mod tests {
                 .borrow_mut()
                 .calls
                 .push(Call::Remove(speaker_id(key)));
-        }
-
-        fn retry_closed(&mut self, key: &DeviceKey) {
-            self.0
-                .borrow_mut()
-                .calls
-                .push(Call::RetryClosed(speaker_id(key)));
         }
 
         fn add_target(

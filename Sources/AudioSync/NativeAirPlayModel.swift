@@ -595,8 +595,8 @@ struct NativeAirPlayModel {
     /// listed, or the speaker itself.
     func sessions(of row: String) -> [String] {
         guard NativeTarget.kind(row) != nil else { return [row] }
-        let played = members(of: row)
-        return played.isEmpty ? [row] : played
+        let members = memberOf.filter { $0.value == row }.map(\.key).sorted()
+        return members.isEmpty ? [row] : members
     }
 
     /// The rows in the sender by ID and the sessions each plays, which Lf and
@@ -616,9 +616,6 @@ struct NativeAirPlayModel {
     /// target is listed or in the sender, so a gone member is named missing
     /// and a gone target that still plays holds its members.
     private(set) var memberOf: [String: String] = [:]
-    /// The target in the sender that plays each member listed in another one
-    /// since: a new grouping never touches a running session (P176).
-    private var regrouped: [String: String] = [:]
     /// The receivers last listed as reached over AirPlay 2, kept while they
     /// are gone, so a row off the network keeps its kind.
     private(set) var reachedOverAirPlay2Before: Set<String> = []
@@ -643,12 +640,7 @@ struct NativeAirPlayModel {
                 receivers.removeValue(forKey: receiver.id)
             } else {
                 receivers[receiver.id] = receiver
-                if !receiver.target.isEmpty {
-                    if let old = memberOf[receiver.id], old != receiver.target, states[old] != nil {
-                        regrouped[receiver.id] = old
-                    }
-                    memberOf[receiver.id] = receiver.target
-                }
+                if !receiver.target.isEmpty { memberOf[receiver.id] = receiver.target }
                 if receiver.overAirPlay2 {
                     reachedOverAirPlay2Before.insert(receiver.id)
                 } else {
@@ -668,7 +660,7 @@ struct NativeAirPlayModel {
         case .gone(let id, _):
             receivers.removeValue(forKey: id)
             cantPlayAppeared.remove(id)
-            if states[id] == nil, playingTarget(id) == nil { receiverLatency.forget(id) }
+            if states[id] == nil, memberOf[id].map({ states[$0] != nil }) != true { receiverLatency.forget(id) }
         }
         pruneMembers()
     }
@@ -679,17 +671,11 @@ struct NativeAirPlayModel {
             if let receiver = receivers[member] { return receiver.target == target }
             return receivers[target] != nil
         }
-        regrouped = regrouped.filter { states[$0.value] != nil }
     }
 
     /// The members of the target `id`, in view or not (receiver IDs).
     func members(of id: String) -> [String] {
-        Set((Array(memberOf) + Array(regrouped)).filter { $0.value == id }.map(\.key)).sorted()
-    }
-
-    /// The target in the sender that the member `id` plays in (P176).
-    private func playingTarget(_ id: String) -> String? {
-        [regrouped[id], memberOf[id]].compactMap { $0 }.first { states[$0] != nil }
+        memberOf.filter { $0.value == id }.map(\.key).sorted()
     }
 
     /// The target that holds the member `id` (P176): one in the sender, or
@@ -698,8 +684,8 @@ struct NativeAirPlayModel {
     /// lists the members just before their target, so a member that names
     /// its target is held already.
     func holdingTarget(_ id: String, on: Bool) -> String? {
-        if let target = playingTarget(id) { return target }
         guard let target = memberOf[id] else { return nil }
+        if states[target] != nil { return target }
         return !on && (receivers[target] != nil || receivers[id]?.target == target) ? target : nil
     }
 
@@ -1154,7 +1140,7 @@ struct NativeAirPlayModel {
     /// goes off naming it, and asks for it when turned on again (P176).
     private mutating func memberError(_ id: String, _ problem: NativeSpeakerEvent.Problem) -> NativeAirPlayOutcome? {
         guard problem == .passwordRequired || problem == .wrongPassword || problem == .pairingRequired && asksPasswordOnly(id),
-              let target = playingTarget(id) else { return nil }
+              let target = memberOf[id], states[target] != nil else { return nil }
         // Its stored pairing turned down, it pairs again with the password it holds, as a speaker does (P235).
         if problem == .pairingRequired && keepsCredentials(id) && attempts.contains(target) && !pairedInAttempt.contains(id) {
             promptTargets[id] = target
