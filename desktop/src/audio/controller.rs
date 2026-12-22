@@ -1180,8 +1180,8 @@ pub struct Controller<D: Driver> {
     calls_refused: Vec<String>,
     /// Apps the user moved off their pin during the call (S509).
     calls_released: Vec<String>,
-    /// Whether a call left out was sent to an output, and the default as first
-    /// read after its return, beside which it stays there (S486, S487).
+    /// Whether a call left out was sent to an output, and the default beside
+    /// which it stays there once the switch ends (S486, S487).
     calls_sent: bool,
     calls_default: Option<String>,
     /// When each app left out was first found listening, by executable, on
@@ -2135,9 +2135,6 @@ impl<D: Driver> Controller<D> {
             }
             _ => None,
         };
-        if !returned || self.calls_default.is_none() {
-            self.calls_default.clone_from(&default);
-        }
         // As without AudioSync, a call then follows the default.
         let picked_another = default.is_some() && default != self.calls_default;
         // A pin the rule no longer holds (an earlier run's, or one whose app
@@ -2257,6 +2254,7 @@ impl<D: Driver> Controller<D> {
             return;
         }
         self.calls_sent |= target.is_some();
+        self.calls_default = self.default_switch.returns_to(listed);
         let audible: Option<Vec<String>> = listed.map(|listed| {
             let heard = listed
                 .iter()

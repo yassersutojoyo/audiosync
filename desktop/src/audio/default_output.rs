@@ -596,6 +596,16 @@ impl DefaultSwitch {
             .or_else(|| reference(listed))
     }
 
+    /// The default once the switch ends by itself, as [`Self::put_back`] sets
+    /// it; another one then is the user's pick (S486, S487).
+    pub fn returns_to(&self, listed: Option<&[Candidate]>) -> Option<String> {
+        let console = &self.record()?.console;
+        match listed {
+            Some(listed) if !listed.iter().any(|output| output.id == *console) => reference(listed),
+            _ => Some(console.clone()),
+        }
+    }
+
     /// Sets each role still on the silent endpoint back to its recorded
     /// default (every role with `every_role`), the reference output (else
     /// the smallest real one) standing in for one that is no longer active,
@@ -724,6 +734,9 @@ pub(crate) mod tests {
         /// The communications default, which nothing may change.
         communications: String,
         pub(crate) refuse: Option<Role>,
+        /// As on Linux with no configured default: the output the system
+        /// takes by itself.
+        pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
@@ -748,6 +761,7 @@ pub(crate) mod tests {
                 multimedia: Some(SPEAKERS.to_owned()),
                 communications: HEADSET.to_owned(),
                 refuse: None,
+                by_itself: None,
                 ignored: false,
                 broken: false,
                 listings: 0,
@@ -778,6 +792,16 @@ pub(crate) mod tests {
             if !self.ignored {
                 *self.slot(role) = Some(id.to_owned());
             }
+            Ok(())
+        }
+
+        fn is_configured(&mut self) -> Option<bool> {
+            self.by_itself.is_some().then_some(false)
+        }
+
+        fn clear_default(&mut self) -> Result<(), String> {
+            self.console.clone_from(&self.by_itself);
+            self.multimedia.clone_from(&self.by_itself);
             Ok(())
         }
 
@@ -852,6 +876,14 @@ pub(crate) mod tests {
 
         fn set_default(&mut self, id: &str, role: Role) -> Result<(), String> {
             self.0.borrow_mut().set_default(id, role)
+        }
+
+        fn is_configured(&mut self) -> Option<bool> {
+            self.0.borrow_mut().is_configured()
+        }
+
+        fn clear_default(&mut self) -> Result<(), String> {
+            self.0.borrow_mut().clear_default()
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {

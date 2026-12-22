@@ -805,6 +805,42 @@ fn a_pinned_call_follows_the_output_the_user_picks_instead_of_the_silent_one() {
     world.call_is_left_out(&apps, "");
 }
 
+/// The computer's speakers left in the call, so another output is the default
+/// once the only speaker dropped out: nobody picked that one.
+// covers: S162, S486, S509
+#[test]
+fn a_call_on_the_communications_output_stays_there_as_the_default_comes_back() {
+    let (mut world, apps) = in_a_pinned_call();
+    {
+        let mut fake = world.default.0.borrow_mut();
+        fake.endpoints[0].id = DESK.to_owned();
+        fake.endpoints[1].communications = true;
+    }
+    world.backend.disconnect_output(SPEAKERS);
+    world.backend.play_on(CALL_PID, CABLE);
+    world.backend.follow_outputs();
+    world.call_is_left_out(&apps, &render_interface(HEADSET));
+    world.den_is(SpeakerState::Unannounced);
+    assert_eq!(world.console().as_deref(), Some(DESK));
+    world.call_is_left_out(&apps, &render_interface(HEADSET));
+}
+
+/// One listing misses the silent endpoint and the speakers, so the headset
+/// stands in as the default: nobody picked it.
+// covers: S469, S486, S509
+#[test]
+fn a_pinned_call_stays_on_its_output_when_one_listing_misses_it() {
+    let (mut world, apps) = in_a_pinned_call();
+    let headset = world.default.0.borrow().endpoints[1..2].to_vec();
+    let listed = std::mem::replace(&mut world.default.0.borrow_mut().endpoints, headset);
+    world.backend.default_checked = None;
+    world.backend.follow_outputs();
+    assert_eq!(world.console().as_deref(), Some(HEADSET));
+    world.default.0.borrow_mut().endpoints = listed;
+    world.backend.follow_outputs();
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+}
+
 // covers: S480, S486
 #[cfg(windows)]
 #[test]
@@ -827,6 +863,7 @@ fn a_call_on_its_way_to_the_output_the_user_picks_is_never_captured() {
 /// AudioSync's own sink.
 fn in_a_pointed_call() -> World {
     let mut world = World::new();
+    world.default.0.borrow_mut().by_itself = Some(SPEAKERS.to_owned());
     world.backend.point_streams();
     world.backend.connect_output(HEADSET, "Headset");
     world.backend.add_app(CALL_PID, "call");
@@ -859,4 +896,23 @@ fn on_linux_a_call_follows_the_output_the_user_picks_instead_of_the_silent_one()
     world.picks_the_headset();
     assert_eq!(world.backend.pointed_at(CALL_PID), None);
     assert_eq!(world.backend.driver().capture_left_out(), [CALL_PID]);
+}
+
+/// Nothing is configured, so the system takes the headset plugged in during
+/// the call once the only speaker dropped out: nobody picked it.
+// covers: S162, S477, S487
+#[test]
+fn on_linux_a_call_stays_on_its_output_as_the_system_takes_a_new_one() {
+    let mut world = in_a_pointed_call();
+    world.default.0.borrow_mut().by_itself = Some(HEADSET.to_owned());
+    world.den_is(SpeakerState::Unannounced);
+    world.backend.set_default_output(HEADSET);
+    world.backend.follow_outputs();
+    assert_eq!(world.console().as_deref(), Some(HEADSET));
+    let speakers = Some(SPEAKERS.to_owned());
+    assert_eq!(world.backend.pointed_at(CALL_PID), speakers);
+    world.default.0.borrow_mut().console = Some(DESK.to_owned());
+    world.backend.set_default_output(DESK);
+    world.backend.follow_outputs();
+    assert_eq!(world.backend.pointed_at(CALL_PID), None);
 }
