@@ -301,10 +301,11 @@ pub struct SystemRoute {
 /// sound. While one of `left_out` but a relay plays on that endpoint, the other
 /// processes there are taken by process loopback too, when their trees are
 /// apart from every other one taken, from AudioSync's and from `left_out`'s.
-/// `None`, process loopback without AudioSync's tree, when that endpoint isn't
-/// listed, one of `local_outputs` (AudioSync's own copies) is on it, a tree
-/// captured on its own also plays there or holds AudioSync, or the trees
-/// would not fit one mix.
+/// While one of `local_outputs` (AudioSync's own copies) is on it and an app is
+/// left out, every process is heard on its own, and the caller captures another
+/// endpoint. `None`, process loopback without AudioSync's tree, when that endpoint
+/// isn't listed, such a copy is on it with no app left out, a tree captured on its
+/// own also plays there or holds AudioSync, or the trees would not fit one mix.
 pub fn system_route(
     audio: &[EndpointAudio],
     own_pid: u32,
@@ -323,8 +324,27 @@ pub fn system_route(
         Some(named) => endpoint.id == named || endpoint.name == named,
         None => endpoint.is_default,
     })?;
+    let apart = |heard: &[u32], pid: u32| {
+        let others = heard.iter().chain(left_out).chain([&own_pid]);
+        others
+            .filter(|&&other| other != pid)
+            .all(|&other| !processes.in_tree(other, pid) && !processes.in_tree(pid, other))
+    };
     if local_outputs.contains(&endpoint.id) {
-        return None;
+        let mut heard: Vec<u32> = audio.iter().flat_map(&players).collect();
+        heard.retain(|pid| !left_out.contains(pid));
+        heard.sort_unstable();
+        heard.dedup();
+        let fits = heard.len() + 2 <= MAX_MIX_APPS
+            && processes.contains(own_pid)
+            && heard.iter().all(|&pid| apart(&heard, pid));
+        // Process loopback alone would carry the call.
+        let call = left_out.iter().any(|pid| !relays.contains(pid));
+        return (call && fits).then(|| SystemRoute {
+            endpoint: endpoint.id.clone(),
+            apps: Vec::new(),
+            players: Some(heard),
+        });
     }
     let there = players(endpoint);
     let mut apps: Vec<u32> = Vec::new();
@@ -352,12 +372,7 @@ pub fn system_route(
         .filter(|pid| !left_out.contains(pid))
         .collect();
     let heard: Vec<u32> = apps.iter().chain(&players).copied().collect();
-    let apart = players.iter().all(|&player| {
-        let others = heard.iter().chain(left_out).chain([&own_pid]);
-        others
-            .filter(|&&other| other != player)
-            .all(|&other| !processes.in_tree(other, player) && !processes.in_tree(player, other))
-    });
+    let apart = players.iter().all(|&player| apart(&heard, player));
     let players = (call_there && apart && heard.len() + 2 <= MAX_MIX_APPS).then_some(players);
     (apps.len() + 2 <= MAX_MIX_APPS).then(|| SystemRoute {
         endpoint: endpoint.id.clone(),
