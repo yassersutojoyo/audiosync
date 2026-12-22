@@ -4113,6 +4113,47 @@ mod tests {
         destroy(handle);
     }
 
+    /// A browser that holds a removal back for as many more looks, as the
+    /// live one does for ten seconds (C134).
+    struct HoldsBack(Option<BrowseEvent>, u32);
+
+    impl Browse for HoldsBack {
+        fn poll_event(&mut self) -> Option<BrowseEvent> {
+            if self.1 == 0 {
+                return self.0.take();
+            }
+            self.1 -= 1;
+            None
+        }
+
+        fn is_dead(&self) -> bool {
+            false
+        }
+    }
+
+    // A device that said goodbye goes, also when discovery starts again
+    // while its removal is held back.
+    // covers: S352, C134
+    #[test]
+    fn starting_discovery_again_keeps_a_removal_the_old_browser_held_back() {
+        let handle = create_with("", None, den_only);
+        let kitchen = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        let fullname = kitchen.fullname.clone();
+        browse(handle, vec![BrowseEvent::Resolved(kitchen)], false);
+        assert_eq!(devices(handle).len(), 1);
+        let left = BrowseEvent::Removed { fullname };
+        inside(handle).browser = Some(Box::new(HoldsBack(Some(left), 3)));
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_start_discovery(handle) });
+        let mut seen = Vec::new();
+        for _ in 0..10 {
+            seen.extend(devices(handle).into_iter().map(|c| (c.event, c.id)));
+        }
+        assert!(seen.contains(&(CAST_APPEARED, DEN.to_owned())), "{seen:?}");
+        assert!(seen.contains(&(CAST_GONE, KITCHEN.to_owned())), "{seen:?}");
+        destroy(handle);
+    }
+
     // CAST_SPEC: C88
     #[test]
     fn destroy_returns_within_3_s_while_a_start_retries() {

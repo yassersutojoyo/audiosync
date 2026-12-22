@@ -201,36 +201,6 @@ fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() 
     near(backend.master_volume(), 45.0);
 }
 
-// covers: S469, S497
-#[test]
-fn the_last_output_on_going_off_gives_the_speaker_back_at_the_level_in_force() {
-    let (mut backend, fake, store) = started();
-    backend.set_output_enabled(SPEAKERS, false).unwrap();
-    backend.fail_output(DESK, Some(BackendError::DeviceBusy));
-    backend.end_renderer(DESK);
-    backend.poll();
-    backend.set_output_level(CABLE, 0.45);
-    backend.follow_volumes();
-    for _ in 0..60 {
-        backend.poll();
-    }
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(CABLE));
-    near(level(&mut backend, SPEAKERS), 0.45);
-    let before = backend.volume_record().writes().len();
-    backend.set_output_enabled(DESK, false).unwrap();
-    backend.poll();
-    assert_eq!(fake.0.borrow().console.as_deref(), Some(SPEAKERS));
-    assert_eq!(store.0.borrow().record, None);
-    near(level(&mut backend, SPEAKERS), 0.45);
-    near(level(&mut backend, CABLE), 0.33);
-    let writes = backend.volume_record().writes().split_off(before);
-    assert!(
-        writes.iter().all(|write| !matches!(write,
-            VolumeWrite::Level { id, level } if id == SPEAKERS && *level > 0.451)),
-        "{writes:?}"
-    );
-}
-
 // covers: S497
 #[test]
 fn a_record_a_crash_left_puts_the_stand_ins_level_back_at_the_next_launch() {
@@ -340,23 +310,6 @@ fn a_first_start_found_muted_or_at_0_is_silent_and_says_so_until_the_first_move_
     }
 }
 
-// covers: S507
-#[test]
-fn the_notice_that_the_computer_is_muted_goes_once_it_is_unmuted_at_0() {
-    let mut backend = updated(50.0);
-    let _fakes = with_stand_in(&mut backend);
-    backend.set_output_level(SPEAKERS, 0.0);
-    backend.mute_output(SPEAKERS, true);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    assert_eq!(backend.master_view().notice, Some(MasterNotice::Muted));
-    backend.mute_output(CABLE, false);
-    backend.follow_volumes();
-    let view = backend.master_view();
-    assert_eq!(view.silence, MasterSilence::Zero);
-    assert_ne!(view.notice, Some(MasterNotice::Muted));
-}
-
 // covers: S506
 #[test]
 fn headphones_first_met_while_streaming_are_not_written_and_move_no_other_speaker() {
@@ -387,53 +340,6 @@ fn headphones_first_met_while_streaming_are_not_written_and_move_no_other_speake
     follow_default(&mut backend);
     near(backend.master_volume(), 50.0);
     near(gain_db(&backend, DESK), heard);
-}
-
-/// A headset's call mode on Linux has a level of its own: a row folded into
-/// it would leave the stereo sink at full row after the call.
-// covers: S512, S502
-#[test]
-fn a_default_headset_met_in_a_call_is_folded_at_the_next_start_after_it() {
-    let (mut backend, fake, _) = started();
-    backend.set_master_volume(50.0);
-    let desk = gain_db(&backend, DESK);
-    backend.stop();
-    backend.connect_output(HEADSET, "Headset");
-    backend.poll();
-    backend.set_output_enabled(HEADSET, true).unwrap();
-    backend.set_output_volume(HEADSET, 40.0);
-    backend.enter_call_mode(HEADSET, 0.9);
-    backend.set_default_output(HEADSET);
-    {
-        let mut fake = fake.0.borrow_mut();
-        fake.console = Some(HEADSET.to_owned());
-        fake.multimedia = Some(HEADSET.to_owned());
-    }
-    follow_default(&mut backend);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(level(&mut backend, HEADSET), 0.9);
-    near(gain_db(&backend, DESK), desk);
-
-    // As loud after the call as at row 40 with the master at 50.
-    backend.leave_call_mode(HEADSET, 0.6);
-    backend.poll();
-    near(level(&mut backend, HEADSET), 0.6);
-    near(gain_db(&backend, HEADSET), row_db(40.0, position_db(50.0)));
-    near(gain_db(&backend, DESK), desk);
-
-    backend.stop();
-    backend.poll();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    assert_eq!(backend.policy.settings(HEADSET).volume, 100.0);
-    let before = position_db(60.0) + row_db(40.0, position_db(50.0));
-    let now = position_db(level(&mut backend, HEADSET) * 100.0) + gain_db(&backend, HEADSET);
-    assert!(
-        now <= before + 0.01 && now > before - 0.76,
-        "{now} {before}"
-    );
-    near(gain_db(&backend, DESK), desk);
 }
 
 // covers: S506
@@ -504,58 +410,6 @@ fn a_speaker_that_refuses_the_write_gets_the_stand_ins_slider_as_a_gain_on_every
         assert_eq!(gain_of(&backend, id), Some(0.0));
     }
     assert_eq!(backend.master_view().output, None);
-}
-
-// covers: S503, S505
-#[test]
-fn an_output_first_met_under_the_stand_ins_gain_starts_at_row_60_as_on_the_mac() {
-    let mut backend = updated(50.0);
-    let _fakes = with_stand_in(&mut backend);
-    backend.hide_output_volume(SPEAKERS);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(backend.master_volume(), 50.0);
-    backend.connect_output(HEADSET, "Headset");
-    backend.poll();
-    backend.set_output_enabled(HEADSET, true).unwrap();
-    near(backend.policy.settings(HEADSET).volume, 60.0);
-    near(gain_db(&backend, HEADSET), row_db(60.0, position_db(50.0)));
-}
-
-// covers: S503, S505
-#[test]
-fn an_output_first_met_under_a_silent_stand_in_or_without_one_starts_at_row_60() {
-    // (stand-in, silenced muted or at 0)
-    for (stand_in, silenced) in [(true, Some(false)), (true, Some(true)), (false, None)] {
-        let case = format!("stand-in {stand_in}, silenced {silenced:?}");
-        let mut backend = updated(50.0);
-        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-        backend.hide_output_volume(SPEAKERS);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        if let Some(muted) = silenced {
-            silence(&mut backend, CABLE, muted);
-        }
-        backend.connect_output(HEADSET, "Headset");
-        backend.poll();
-        backend.set_output_enabled(HEADSET, true).unwrap();
-        let row = backend.policy.settings(HEADSET).volume;
-        assert!((row - 60.0).abs() < 0.02, "{case}: {row}");
-    }
-}
-
-// covers: S503, S505
-#[test]
-fn a_fresh_installs_first_default_output_without_a_readable_volume_keeps_row_60() {
-    for stand_in in [true, false] {
-        let mut backend = backend(false);
-        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-        backend.hide_output_volume(SPEAKERS);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        let row = backend.policy.settings(SPEAKERS).volume;
-        assert!((row - 60.0).abs() < 0.02, "stand-in {stand_in}: {row}");
-    }
 }
 
 /// The computer as the user leaves it on its slider: muted, or at 0.
@@ -841,54 +695,6 @@ fn a_default_changed_between_sessions_keeps_the_others_at_their_last_gain() {
     backend.poll();
     near(level(&mut backend, HEADSET), 0.8);
     near(gain_db(&backend, DESK), heard);
-}
-
-// covers: S384, S502
-#[test]
-fn a_folded_default_output_listed_under_a_new_id_is_not_folded_again() {
-    const MOVED: &str = "{0.0.0.00000000}.speakers-in-another-port";
-    let mut backend = updated(50.0);
-    let (fake, _store) = with_stand_in(&mut backend);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    let heard = gain_db(&backend, DESK);
-    backend.stop();
-    backend.poll();
-    // The same device plugged into another port, whose own level is 100.
-    backend.disconnect_output(SPEAKERS);
-    backend.connect_output_as(MOVED, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(MOVED, 1.0);
-    backend.set_default_output(MOVED);
-    {
-        let mut fake = fake.0.borrow_mut();
-        let mut moved = fake.endpoints[0].clone();
-        moved.id = MOVED.to_owned();
-        fake.endpoints.retain(|candidate| candidate.id != SPEAKERS);
-        fake.endpoints.push(moved);
-        fake.console = Some(MOVED.to_owned());
-        fake.multimedia = Some(MOVED.to_owned());
-    }
-    backend.list_outputs().unwrap();
-    backend.move_output_settings(SPEAKERS, MOVED).unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(level(&mut backend, MOVED), 1.0);
-    near(gain_db(&backend, DESK), heard);
-}
-
-// covers: S384, S506
-#[test]
-fn a_default_output_left_at_0_and_back_at_100_under_a_new_id_keeps_the_others_silent() {
-    const MOVED: &str = "{0.0.0.00000000}.speakers-in-another-port";
-    let mut backend = stopped_at_0();
-    backend.disconnect_output(SPEAKERS);
-    follow_default(&mut backend);
-    backend.connect_output_as(MOVED, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(MOVED, 1.0);
-    backend.set_default_output(MOVED);
-    backend.list_outputs().unwrap();
-    backend.move_output_settings(SPEAKERS, MOVED).unwrap();
-    assert_eq!(others_after_a_start(backend), 0.0);
 }
 
 // covers: S475
@@ -2947,28 +2753,4 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     }
     eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
-}
-
-// covers: S502, S384
-#[test]
-fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_second_time() {
-    const AGAIN: &str = "{0.0.0.00000000}.again";
-    let mut backend = updated(27.0);
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    let folded = level(&mut backend, SPEAKERS);
-    let others = gain_db(&backend, DESK);
-    backend.stop();
-    backend.poll();
-    // The same speakers in another port: Windows lists them under a new ID.
-    backend.disconnect_output(SPEAKERS);
-    backend.connect_output_as(AGAIN, "Speakers", OutputKind::BuiltIn);
-    backend.set_output_level(AGAIN, folded as f32);
-    backend.set_default_output(AGAIN);
-    backend.list_outputs().unwrap();
-    backend.move_output_settings(SPEAKERS, AGAIN).unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    near(level(&mut backend, AGAIN), folded);
-    near(gain_db(&backend, DESK), others);
 }

@@ -4600,6 +4600,49 @@ mod tests {
         );
     }
 
+    // A receiver with one service that left the network with a goodbye and
+    // is announced again before the 30 s wait is over: that is discovery
+    // listing it again, not the same records once more.
+    // covers: P142, P215
+    #[test]
+    fn a_speaker_that_left_and_came_back_while_waiting_to_retry_starts_at_once() {
+        use crate::discovery::ServiceKind;
+        let now = Instant::now();
+        let (mut driver, key) = kitchen_driver(now);
+        let leave = |driver: &mut Driver, kind: ServiceKind, instance: &str| {
+            let changes = driver.directory.apply(BrowseEvent::Removed {
+                kind,
+                instance: instance.to_owned(),
+            });
+            driver.report_changes(changes);
+        };
+        leave(&mut driver, ServiceKind::AirPlay, "Kitchen");
+        let mut failed_at = now;
+        for _ in 0..5 {
+            driver.on_failed(&key, SessionError::new(ErrorKind::Unreachable), failed_at);
+            let Phase::Waiting(at) = driver.speakers[&key].phase else {
+                panic!("not retried");
+            };
+            driver.run_timers(at);
+            assert_eq!(driver.next_output(&key), Some(connect_kitchen(5000)));
+            failed_at = at;
+        }
+        driver.on_failed(&key, SessionError::new(ErrorKind::Unreachable), failed_at);
+        let long_wait = failed_at + Duration::from_secs(30);
+        assert!(matches!(driver.speakers[&key].phase, Phase::Waiting(at) if at == long_wait));
+
+        leave(&mut driver, ServiceKind::Raop, "0123456789AB@Kitchen");
+        assert!(driver.directory.device(&key).is_none(), "it left");
+        assert_eq!(driver.next_output(&key), None);
+
+        let soon = failed_at + Duration::from_secs(5);
+        assert_eq!(
+            relist_kitchen(&mut driver, &key, 5000, soon),
+            Some(connect_kitchen(5000)),
+            "it is back"
+        );
+    }
+
     // A wait the receiver asked for holds even when discovery lists it on
     // new records.
     // covers: P142, P154

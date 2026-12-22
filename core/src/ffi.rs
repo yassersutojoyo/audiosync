@@ -282,14 +282,6 @@ pub extern "C" fn asc_airplay_device_level(own_position: f64, zone_position: f64
     guard(0.0, || volume::device_level(own_position, zone_position))
 }
 
-/// [`volume::own_joining`]: the own volume, 0 to 100, of a speaker heard at
-/// `heard` once it is in a zone at `zone_position` (100 for none), never
-/// louder than `heard` there; `heard` itself in a zone at 0 (S521).
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_zone_own_joining(heard: f64, zone_position: f64) -> f64 {
-    guard(0.0, || volume::own_joining(heard, zone_position))
-}
-
 /// [`volume::row_level`]: the whole number an AirPlay row shows for a
 /// device level (S290).
 #[unsafe(no_mangle)]
@@ -618,25 +610,6 @@ pub unsafe extern "C" fn asc_eq_set_makeup_gain(eq: *mut AscEqualizer, factor: f
         // SAFETY: the handle is live; control calls run on one thread at a time and
         // borrow only the `control` field, which the capture thread never touches.
         unsafe { &mut (*eq).control }.set_makeup_gain(factor);
-    })
-}
-
-/// Control thread: whether the capture hands over sums of several streams,
-/// every frame of which the limiter then covers, from the next block (S492).
-///
-/// # Safety
-///
-/// `eq` is null or a live handle, called under the threading contract (a
-/// control call).
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn asc_eq_set_summed(eq: *mut AscEqualizer, summed: bool) {
-    guard((), || {
-        if eq.is_null() {
-            return;
-        }
-        // SAFETY: the handle is live; control calls run on one thread at a time and
-        // borrow only the `control` field, which the capture thread never touches.
-        unsafe { &mut (*eq).control }.set_summed(summed);
     })
 }
 
@@ -2108,31 +2081,6 @@ mod tests {
             asc_eq_set_makeup_gain(std::ptr::null_mut(), 2.0);
             asc_eq_destroy(eq);
         }
-    }
-
-    // covers: S492, S26
-    #[test]
-    fn the_c_interface_marks_a_capture_of_sums_for_the_limiter() {
-        let run = |summed: bool, level: f32| {
-            let eq = asc_eq_create(48_000.0);
-            let mut block = vec![level; 2 * 1024];
-            // SAFETY: `eq` is live and the block holds 1024 stereo frames; it is
-            // destroyed once.
-            unsafe {
-                asc_eq_set_summed(eq, summed);
-                asc_eq_process(eq, block.as_mut_ptr(), 1024);
-                asc_eq_destroy(eq);
-            }
-            block
-        };
-        assert!(run(true, 2.0).iter().all(|x| x.abs() <= 1.0));
-        assert!(
-            run(false, 2.0).contains(&2.0),
-            "unmarked, the equalizer off"
-        );
-        assert_eq!(run(true, 0.75), run(false, 0.75));
-        // SAFETY: a null handle is allowed.
-        unsafe { asc_eq_set_summed(std::ptr::null_mut(), true) };
     }
 
     // covers: S29, S131

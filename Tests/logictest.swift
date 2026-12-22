@@ -149,7 +149,7 @@ do {
             check(ops.count == 1, "\(label): one op, as the core runner applies only one", "\(ops.sorted())")
             var sent = true
             if let value = step["own"] as? Double {
-                // A preset's own volume (AppDelegate.setZones).
+                // A preset's own volume (setNativeAirPlayOwnVolume).
                 own = value
                 held = nil
             }
@@ -895,8 +895,6 @@ do {
     let edited = [SpeakerPreset(id: "p1", name: "Evening",
                                 members: [.init(key: "lc:usb:out", volume: 35.5), .init(key: "cc:Group-7", volume: nil)],
                                 zones: [.init(id: "z1", volume: 40)], master: 70, gains: [3, -2.5, 0, 0, 0, 0, 0, 0, 1, 12])]
-    store.save(zones: [SpeakerZone(id: "z1", name: "Kitchen", members: ["cc:x", "ap:c"], volume: 100),
-                       SpeakerZone(id: "z2", name: "Den", members: [], volume: 100)])
     store.save(presets: edited)
     check(store.load().presets == edited, "presets: presets round-trip through the user defaults, a fixed Cast volume included")
     let messy = [SpeakerPreset(id: "p1", name: "A",
@@ -943,7 +941,7 @@ do {
     stored.values[Keys.presets] = Data(#"{"id":"p1"}"#.utf8)
     check(store.load().presets.isEmpty, "presets: stored presets that aren't a list read as none")
 
-    // covers: S245, S521 (the Mac host: a deleted zone leaves the presets)
+    // covers: S245 (the Mac host: a preset keeps a deleted zone's ID and volume)
     let twoZones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["lc:usb:out"], volume: 60),
                     SpeakerZone(id: "z2", name: "Den", members: ["cc:Group-7"], volume: 80)]
     let bothRooms = SpeakerPreset(id: "p5", name: "Both rooms",
@@ -953,12 +951,8 @@ do {
     store.save(presets: [bothRooms])
     store.save(zones: twoZones.filter { $0.id != "z1" })   // what Delete Zone stores (`deleteZone`)
     let afterDelete = store.load()
-    let denOnly = SpeakerPreset(id: "p5", name: "Both rooms",
-                                members: [.init(key: "lc:usb:out", volume: 20), .init(key: "cc:Group-7", volume: nil)],
-                                zones: [.init(id: "z2", volume: 70)], master: 90, gains: flat)
-    check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [denOnly]
-            && AppSettings.decodePresets(stored.values[Keys.presets] as? Data) == [denOnly] && store.load().presets == [denOnly],
-          "presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good", "\(afterDelete.presets)")
+    check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [bothRooms],
+          "presets: a preset keeps a deleted zone's ID and volume across a save and reload (the stored side of S245)", "\(afterDelete.presets)")
 }
 
 // MARK: Output devices — virtual ones hidden unless asked for or chosen
@@ -1003,21 +997,6 @@ do {
     sessionList.forget()
     check(uids(sessionList.list(all, showVirtual: false, keep: [])) == ["builtin", "usb"],
           "devices: Show Virtual Devices changing forgets the virtual devices listed this session")
-    do {
-        let den = SpeakerZone(id: "z1", name: "Den", members: ["lc:meeting", "ap:auto"], volume: 100)
-        let evening = SpeakerPreset(id: "p1", name: "Evening",
-                                    members: [.init(key: "lc:loopback", volume: 40), .init(key: "ap:auto", volume: 60)],
-                                    zones: [], master: nil, gains: Array(repeating: 0, count: 10))
-        // covers: S151
-        check(SpeakerKey.chosenOutputs(on: ["usb"], autoConnect: ["lc:multi", "ap:auto"], zones: [den], presets: [])
-                == ["usb", "multi", "meeting"],
-              "devices: an output that is on, set to auto-connect or in a zone counts as chosen")
-        let presetOnly = SpeakerKey.chosenOutputs(on: [], autoConnect: [], zones: [], presets: [evening])
-        // covers: S151
-        check(uids(AudioDevices.listed(all, showVirtual: false, keep: presetOnly)) == ["builtin", "loopback", "usb"],
-              "devices: a virtual output only a preset holds is listed after a relaunch, and one nobody chose stays hidden",
-              "\(presetOnly)")
-    }
     check(AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 1)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceIsPrivateKey: NSNumber(value: 0)])
           && !AudioDevices.isPrivateAggregate(composition: [kAudioAggregateDeviceNameKey: "Multi-Output Device"]),
@@ -4098,18 +4077,6 @@ do {
     // covers: S482
     check(zoneOff.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"],
           "native airplay: a let-go speaker switched off and on another way (its zone) joins again", "\(zoneOff.letGo)")
-    var zonePick = model
-    zonePick.letGo.insert("A1")
-    zonePick.taken.insert("A1")
-    zonePick.removed("A1")
-    zonePick.picked("A1")
-    // covers: S482
-    check(zonePick.plan(streaming: true, enabled: ["native:A1"]).add == ["A1"] && zonePick.taken.isEmpty,
-          "native airplay: a let-go speaker still on that the user's zone click picks again joins", "\(zonePick.letGo)")
-    // covers: S482, S266
-    check([StartOrigin.user, .remote, PresetRecallSource.app.origin, PresetRecallSource.phone.origin].allSatisfy(\.picksAgain)
-            && !StartOrigin.automatic.picksAgain,
-          "native airplay: a zone click, on the phone too, and a preset recall pick a taken speaker again, auto-connect never does")
 
     // covers: S222
     check(model.apply(.state(id: "A1", .connecting, retryMs: nil)) == nil
@@ -6498,7 +6465,6 @@ do {
         goneNotices.deviceGone("hdmi")
         goneNotices.deviceGone("bt")
         let goneDue = goneNotices.settle(enabled: ["usb", "hdmi"], listed: ["hdmi", "builtin"])
-        goneNotices.started("hdmi")
         let goneAgain = goneNotices.settle(enabled: ["usb", "hdmi"], listed: [])
         check(goneDue.post == ["usb"] && goneAgain.post.isEmpty,
               "EC1 unplug: a speaker whose device left the list gets the disconnected notice once; one listed again or switched off gets none",
@@ -6532,7 +6498,6 @@ do {
         lossRetry.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"], nowS: 10.1)
         let lossLeft = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossRetry.started("hdmi", nowS: 10.5)
-        lossNotices.started("hdmi")
         let lossStayed = lossNotices.settle(enabled: ["bt", "usb", "hdmi"], listed: ["hdmi"])
         lossNotices.lost("hdmi", .formatChanged(old: OutputDeviceFormat(rate: 48000, channels: 2),
                                                 new: OutputDeviceFormat(rate: 44100, channels: 2)))
@@ -6541,20 +6506,6 @@ do {
                 && lossStep == .reopenNow && lossRetry.tracked == ["hdmi"],
               "EC2 Bluetooth: a stall or a runaway whose device leaves the list gets the disconnected notice; one still listed is reopened with none",
               "\(lossLeft) \(lossStayed) \(lossFormat) \(lossStep) \(lossRetry.tracked)")
-    }
-    // covers: S68, S331, S334 (a speaker that never started again before its device left the list, as on Windows)
-    do {
-        var leftNotices = OutputGoneNotices()
-        var leftRetry = OutputStallRetry()
-        leftNotices.lost("den", .stalled(quietS: 2, sign: .none))
-        _ = leftRetry.stalled("den", nowS: 10)
-        let leftStill = leftNotices.settle(enabled: ["den"], listed: ["den"])
-        _ = leftRetry.refused("den", nowS: 10.4)
-        leftRetry.settle(enabled: ["den"], listed: [], nowS: 14)
-        let leftGone = leftNotices.settle(enabled: ["den"], listed: [])
-        check(leftStill.post.isEmpty && leftGone.post == ["den"],
-              "EC2 Bluetooth: a speaker whose listed device refuses to open again and then leaves the list gets the disconnected notice",
-              "\(leftStill) \(leftGone)")
     }
     check(LocalOutputSync.plan(enabled: ["usb"], active: [], available: ["usb", "builtin"]) == P(attach: ["usb"], detach: []),
           "EC1 replug: the speaker is attached again once its device is listed")
@@ -6799,19 +6750,6 @@ do {
         list.clear(SourceSwitch.noticesCleared(by: repick, streaming: true))
         check(list.items.map(\.subject) == [Notice.airplayPtp, Notice.airplaySender, tv],
               "EC5 source: picking the playing source again leaves the AirPlay pairing and sender notices")
-    }
-    do {
-        let t = UIStrings()
-        let done = { (start: String) -> [String] in
-            var list = NoticeList()
-            list.post("Kitchen disconnected", subject: SpeakerKey.make(id: "kitchen", airplay: true))
-            list.post(start, subject: Notice.start)
-            return Notice.startDone(in: list, t)
-        }
-        check(done("Mic isn't connected") == [Notice.start],
-              "EC5 source: picking another source clears the notice of why the old one couldn't start")
-        check(done(t.chooseSpeakerBeforeStart).isEmpty && done(t.engineSetupFailed).isEmpty,
-              "EC5 source: picking another source keeps the notice that no speaker is on or that the engine couldn't be set up")
     }
 
     // EC5: a switch while streaming keeps the speakers connected (S141, S14).
@@ -8934,20 +8872,6 @@ do {
     // covers: S245
     check(added.map(\.members) == [["ap:native:den"], [], ["lc:usb", "cc:kitchen"]] && added[2].volume == 100,
           "zones: a new zone takes its speakers from their zones, once each, at full volume")
-    var namedRoom = living
-    namedRoom.memberNames = ["lc:usb": "Desk", "ap:native:den": "Den"]
-    // covers: S286
-    check(ZoneEdit.adding(id: "z3", name: "Desk", members: ["lc:usb"], to: [namedRoom, kitchen]).map(\.memberNames)
-            == [["ap:native:den": "Den"], nil, ["lc:usb": "Desk"]],
-          "zones: a member that isn't found keeps its name in a new zone")
-    var iconRoom = living
-    iconRoom.memberIcons = ["lc:usb": "headphones", "ap:native:den": "tv"]
-    // covers: S286
-    check(ZoneEdit.moving("lc:usb", to: "z2", in: [iconRoom, kitchen]).map(\.memberIcons)
-            == [["ap:native:den": "tv"], ["lc:usb": "headphones"]]
-            && ZoneEdit.adding(id: "z3", name: "Desk", members: ["lc:usb"], to: [iconRoom, kitchen]).map(\.memberIcons)
-            == [["ap:native:den": "tv"], nil, ["lc:usb": "headphones"]],
-          "zones: a member that isn't found keeps its kind's glyph in another zone")
     // covers: S245
     check(NewZoneFromActive.run(onKeys: { ["lc:usb", "ap:native:den"] }) == .create(members: ["lc:usb", "ap:native:den"]),
           "zones: New Zone from Active Speakers takes the speakers that are on")
@@ -9267,14 +9191,6 @@ do {
                 && PresetInUse.resolve(chosen: "e", presets: editedThenPlayed, scene: evening) == .exact("e")
                 && chosenBeforeNothing,
               "presets in use: recalling a preset the room already plays makes it the one in use, though the recall changes nothing")
-        // covers: S252
-        check(recallBody.contains("setZones(") && !recallBody.contains("uted(") && !recallBody.contains("nmute"),
-              "presets: a recall mutes and unmutes no speaker")
-        let recallSteps = ["on: false", "stopSwitchedOff()", "setMasterVolume(", "setZones(zoned, own: own)", "on: true"]
-            .compactMap { recallBody.range(of: $0)?.lowerBound }
-        // covers: S252, S521
-        check(recallSteps.count == 5 && recallSteps == recallSteps.sorted() && !recallBody.contains("OwnVolume("),
-              "presets: a recall stops the speakers it leaves out before a level moves, then sets the zones and own volumes in one step")
 
         let renamedInUse = PresetCore.rows(PresetEdit.renaming("e", to: "Dinner", in: inUseList), louder, chosen: "e",
                                            picked: "e")
@@ -12352,12 +12268,6 @@ do {
             && generic.hasPrefix("USB DAC couldn't start, so it's off.")
             && strings.outputCouldNotStart(names: ["USB DAC", "Den"]).contains("so they're off"),
           "S36 start failure: the text names the capture rate, the 192 kHz limit and Audio MIDI Setup", rateText)
-    let passwordOff = strings.airPlayTurnedOff(name: "Den", reason: .needsPassword)
-    // covers: S69, S222
-    check(generic == "USB DAC couldn't start, so it's off.\nClose any app using it, then turn it on again."
-            && passwordOff == "Den asks for a password, so it's off.\nTurn it on again to enter it.",
-          "notices: a speaker that couldn't start or asks for a password is off in Windows' words",
-          generic + " / " + passwordOff)
     let threeFailed = strings.outputCouldNotStart(names: ["Kitchen", "Den", "Office"])
     check(threeFailed.hasPrefix("Kitchen, Den and Office couldn't start, so they're off."),
           "S36 start failure: the alert lists the speakers as the rest of the app does", threeFailed)
@@ -13270,37 +13180,6 @@ do {
     signalFirst.post(name: NSApplication.willTerminateNotification, object: nil)
     check(signalRuns == 1, "quit: a session that ends after an exit signal ran the quit steps doesn't run them twice (S351)",
           "\(signalRuns)")
-}
-
-// A second local output playing at its remembered level gets the level it was found at back before AudioSync ends.
-// covers: S456
-do {
-    for asked in ["Quit, a logout or a restart", "an exit signal"] {
-        let quitCenter = NotificationCenter()
-        var quitLevels = LocalVolumeMemory(remembered: ["second": 0.8], found: [:], left: ["second": 0.3])
-        let quitRaised = quitLevels.switchedOn("second", current: 0.3)
-        var quitLevel = quitRaised
-        let quitAsked = QuitSteps(center: quitCenter) { quitLevel = quitLevels.switchedOff("second") }
-        if asked == "an exit signal" {
-            quitAsked.run()
-        } else {
-            quitCenter.post(name: NSApplication.willTerminateNotification, object: nil)
-        }
-        check(quitRaised == 0.8 && quitLevel == 0.3,
-              "quit: \(asked) puts back the level a second local output was found at",
-              "\(String(describing: quitRaised)), then \(String(describing: quitLevel))")
-    }
-    func quitText(_ file: String, _ head: String) -> String {
-        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
-            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
-    }
-    let quitSource = quitText("AppDelegate.swift", "func performQuitSteps() {")
-    let quitVolumes = ["stopEngine(.quitting)", "engine.finishStopping()",
-                       "putBackLocalVolumes(localVolumeMemory.playing)", "nativeAirPlay?.shutdown()"]
-        .compactMap { quitSource.range(of: $0)?.lowerBound }
-    check(quitVolumes.count == 4 && quitVolumes == quitVolumes.sorted()
-            && quitText("AppDelegate+Engine.swift", "func stopEngine(").contains("self.putBackLocalVolumes(self.localVolumeMemory.playing)"),
-          "quit: the found levels go back once the outputs faded, before the senders' teardown can take its time")
 }
 
 // MARK: Microphone calibration — what the estimate does to an offset (CalibrationFlow.swift, S232-S234)
@@ -14476,47 +14355,6 @@ do {
             && CalibrateAllFlow.quietSeconds((plan?.speakers ?? []) + silenced) >= CalibrateAllFlow.playOutSeconds(silenced[0]),
           "calibrate zone: the run waits until the speakers silenced on a sweep's path have played it out (S255)")
 
-    // Headphones that sit out still play the music, here 5 s behind the ring.
-    var withPhones = inputs
-    withPhones.localOutputs.append((id: "phones", name: "Headphones"))
-    withPhones.holdBacks["phones"] = 5000
-    withPhones.leftOut = ["phones": .headphones]
-    let besidePhones = try? CalibrateAllFlow.zonePlan(withPhones, zone: scope).get()
-    let keptQuiet = besidePhones?.silenced ?? []
-    // covers: S255
-    check(keptQuiet.contains { $0.id == "phones" }
-            && usb.map { CalibrateAllFlow.settleSeconds($0, silenced: keptQuiet) >= 5 } == true,
-          "calibrate zone: headphones that sit out are waited for too before they are heard again (S255)",
-          "\(keptQuiet.map(\.id))")
-
-    let allBeside = try? CalibrateAllFlow.wholePlan(withPhones).get()
-    let playingBeside = (allBeside?.speakers ?? []) + (allBeside?.silenced ?? [])
-    // covers: S235, S239
-    check(allBeside?.silenced.map(\.id) == ["phones"] && allBeside?.taking.contains("phones") == false
-            && CalibrateAllFlow.quietSeconds(playingBeside) == 5.5
-            && CalibrateAllFlow.againSilenced(playingBeside, taking: ["mac", "usb"]).contains { $0.id == "phones" },
-          "calibrate all: headphones that sit out play the music out before the first sweep, also of a Measure Again (S235)",
-          "\(playingBeside.map(\.id))")
-
-    // A USB speaker 5 s behind the reference still plays the reference's sweep
-    // 6.25 s after it was sent: 5 s, the 0.5 s allowance and the 0.75 s sweep.
-    var farDesk = inputs
-    farDesk.holdBacks = ["mac": 0, "usb": 5000]
-    let farRows = (try? CalibrateAllFlow.wholePlan(farDesk).get())?.speakers ?? []
-    func sweepClearS(_ id: String, holdBacks: [String: Double]) -> Double {
-        guard let speaker = farRows.first(where: { $0.id == id }) else { return -1 }
-        let clear = CalibrateAllFlow.clearNs(sentNs: 1_000_000_000, speaker: speaker, others: [], holdBacks: holdBacks)
-        return Double(clear) / 1e9 - 1
-    }
-    let farClear = ["mac", "usb", "cast:tv"].map { sweepClearS($0, holdBacks: farDesk.holdBacks) }
-    // covers: S235
-    check(farClear == [6.25, 6.25, farRows.first { $0.id == "cast:tv" }.map { CalibrateAllFlow.settleSeconds($0) } ?? 0],
-          "calibrate all: the next sweep and the outputs' return wait until every local output played the last "
-            + "sweep out (S235)", "\(farClear)")
-    // covers: S240
-    check(sweepClearS("mac", holdBacks: ["mac": 0, "attic": 5000]) == 6.25,
-          "calibrate all: a local output switched on during a sweep keeps silent until it played the sweep out (S240)")
-
     let zones = [SpeakerZone(id: "z1", name: "Upstairs", members: ["ap:native:b", "lc:usb"], volume: 100),
                  SpeakerZone(id: "z2", name: "Kitchen", members: ["ap:native:a"], volume: 100),
                  SpeakerZone(id: "z3", name: "Desk", members: ["lc:desk"], volume: 100),
@@ -14709,20 +14547,6 @@ do {
             && refusedLevel.apply(.commandFailed(attempt: 3, error: .volume)) == nil
             && refusedLevel.volumes[kitchen]?.muted == true,
           "cast: a level the device refuses after a mute leaves the mute shown")
-    for (ours, name) in [(false, "cast: a preset's level keeps a mute set on the device"),
-                         (true, "cast: a preset's level keeps a mute set in AudioSync")] {
-        var recalled = m   // muted on the device
-        if ours {
-            _ = recalled.apply(.volume(attempt: 3, CastVolume(level: 0.4, muted: false, fixed: false)))
-            _ = recalled.setMuted(kitchen, true)
-        }
-        let sent = recalled.setVolume(kitchen, position: 70)
-        let kept = recalled.volumes[kitchen]?.muted == true
-        _ = recalled.apply(.volume(attempt: 3, CastVolume(level: 0.7, muted: true, fixed: false)))
-        // covers: S252
-        check(sent == 0.7 && kept && recalled.volumes[kitchen]?.muted == true
-                && approx(recalled.volume(of: kitchen), 70, 1e-9), name)
-    }
     var ignoredMute = m
     _ = ignoredMute.apply(.volume(attempt: 3, CastVolume(level: 0.4, muted: false, fixed: false)))
     // covers: C70
@@ -15168,18 +14992,6 @@ do {
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
     check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
-    let castStoppedLabel = Notice.castStopped(speaker: "Kitchen", t).dismissLabel(t)
-    // covers: S153, S401
-    check(castStoppedLabel == "Dismiss: Google Cast stopped",
-          "cast: the sender's notice has a name for its close button, as Windows titles it", castStoppedLabel)
-    var unproven = NoticeList()
-    unproven.post(t.castProblem(.busy, name: "Kitchen"), subject: Notice.cast(kitchen))
-    unproven.post(t.castProblem(.unauthenticated, name: "Den"), subject: Notice.castUnauthenticated(den))
-    // covers: C131
-    check(Notice.castWarningsDone(in: unproven, on: den).isEmpty
-            && Notice.castWarningsDone(in: unproven, on: nil) == [Notice.castUnauthenticated(den)]
-            && Notice.castWarningsDone(in: unproven, on: kitchen) == [Notice.castUnauthenticated(den)],
-          "cast: the warning that a speaker didn't prove it's genuine goes once that speaker isn't on, and only that notice")
     var named = CastModel()
     named.apply(.appeared(CastDevice(id: "kitchen", name: "Kitchen"), offsetMs: nil))
     _ = named.turnOn("kitchen")
@@ -15857,130 +15669,6 @@ do {
           "zones: a Cast session's first status divides by the zone (C105)")
 }
 
-// MARK: Leaving a zone keeps the level heard (Zones.swift, Presets.swift, CastModel.swift, S521)
-do {
-    typealias Keys = AppSettings.Keys
-    let downstairs = SpeakerZone(id: "z1", name: "Downstairs", members: ["lc:desk", "ap:kitchen"], volume: 10)
-    let upstairs = SpeakerZone(id: "z2", name: "Upstairs", members: ["cc:den"], volume: 50)
-    let rooms = [downstairs, upstairs]
-    func moves(_ edited: [SpeakerZone]) -> [String] {
-        SpeakerZone.moved(rooms, edited).map { "\($0.key) \($0.from?.id ?? "none") to \($0.to?.id ?? "none")" }
-    }
-    var turnedDown = rooms
-    turnedDown[0].volume = 5
-    // covers: S521
-    check(moves(ZoneEdit.removing("ap:kitchen", from: rooms)) == ["ap:kitchen z1 to none"]
-            && moves(ZoneEdit.moving("lc:desk", to: "z2", in: rooms)) == ["lc:desk z1 to z2"]
-            && moves(ZoneEdit.adding(id: "z3", name: "New", members: ["cc:den"], to: rooms)) == ["cc:den z2 to z3"]
-            && moves([upstairs]) == ["lc:desk z1 to none", "ap:kitchen z1 to none"]
-            && moves(ZoneEdit.moving("ap:attic", to: "z2", in: rooms)) == ["ap:attic none to z2"]
-            && moves(turnedDown).isEmpty,
-          "zones: an edit tells which speakers went from which zone to which")
-    // covers: S521
-    check(SpeakerZone.own("ap:kitchen", heard: 50, joining: 100) == 50 && SpeakerZone.own("lc:desk", heard: 5, joining: 10) == 50
-            && SpeakerZone.own("lc:desk", heard: 50, joining: 10) == 100 && SpeakerZone.own("lc:desk", heard: 50, joining: 0) == 50,
-          "zones: a speaker that leaves or joins a zone keeps the level heard, up to an own volume of 100")
-    var louder: [String] = [], lost: [String] = []
-    for zone in [0.0, 10, 50, 100] {
-        for row in [0.0, 5, 50, 100] {
-            for key in ["lc:desk", "ap:kitchen", "cc:den"] {
-                let before = asc_airplay_device_level(row, zone)
-                let out = SpeakerZone.own(key, heard: before, joining: 100)
-                let back = SpeakerZone.own(key, heard: asc_airplay_device_level(out, 100), joining: zone)
-                let levels = [asc_airplay_device_level(out, 100), asc_airplay_device_level(back, zone)]
-                if levels.contains(where: { $0 > before + 1e-9 }) { louder.append("\(key) \(row) in \(zone): \(levels)") }
-                if zone > 0, abs(back - row) > 1e-6 { lost.append("\(key) \(row) in \(zone): \(back)") }
-            }
-        }
-    }
-    // covers: S521
-    check(louder.isEmpty && lost.isEmpty,
-          "zones: a speaker taken out of its zone and put back has its row back and is never louder", "\(louder) \(lost)")
-
-    let noGains = [Double](repeating: 0, count: Equalizer.frequencies.count)
-    func evening(_ kitchen: Double, _ desk: Double, _ den: Double?) -> SpeakerPreset {
-        SpeakerPreset(id: "p1", name: "Evening",
-                      members: [.init(key: "ap:kitchen", volume: kitchen), .init(key: "lc:desk", volume: desk),
-                                .init(key: "cc:den", volume: den)],
-                      zones: [.init(id: "z1", volume: 50), .init(id: "z2", volume: 20)], master: nil, gains: noGains)
-    }
-    // covers: S521
-    check(evening(160, 40, nil).changingZone("ap:kitchen", from: "z1", to: nil) == evening(80, 40, nil)
-            && evening(80, 40, nil).changingZone("lc:desk", from: nil, to: "z1") == evening(80, 80, nil)
-            && evening(20, 40, nil).changingZone("ap:kitchen", from: "z1", to: "z2") == evening(50, 40, nil)
-            && evening(160, 40, nil).changingZone("ap:kitchen", from: "z1", to: "z2") == evening(100, 40, nil)
-            && evening(160, 40, nil).changingZone("cc:den", from: "z2", to: nil) == evening(160, 40, nil)
-            && evening(160, 40, nil).changingZone("ap:kitchen", from: "z9", to: nil) == evening(160, 40, nil),
-          "presets: a preset plays a speaker that left or joined a zone as loud as before, or quieter")
-
-    final class SavedValues { var values: [String: Any] = [Keys.zonesMigrated: true, Keys.presetsMigrated: true] }
-    let kept = SavedValues()
-    let settings = SettingsStore(read: { kept.values[$0] }, write: { value, key in kept.values[key] = value })
-    settings.save(presets: [evening(300, 40, 100)])
-    settings.save(zones: rooms)
-    let zoneHolds = settings.load().presets
-    settings.save(zones: ZoneEdit.removing("ap:kitchen", from: rooms))
-    let kitchenOut = settings.load().presets
-    // covers: S251, S521
-    check(zoneHolds == [evening(300, 40, 100)] && kitchenOut == [evening(60, 40, 100)],
-          "presets: an older preset's own volume above 100 is read at its lowest zone volume once no stored zone holds the speaker",
-          "\(zoneHolds) \(kitchenOut)")
-    settings.save(presets: [evening(300, 40, 100)])
-    settings.save(zones: [upstairs])
-    let zoneGone = settings.load().presets
-    settings.save(zones: ZoneEdit.moving("lc:desk", to: "z2", in: [upstairs]))
-    var upstairsOnly = evening(100, 20, 100)
-    upstairsOnly.zones.removeFirst()
-    // covers: S251, S521
-    check(zoneGone == [upstairsOnly] && settings.load().presets == [upstairsOnly],
-          "presets: a deleted zone goes into the own volumes of the speakers no other stored zone holds, whatever zone they join later",
-          "\(zoneGone)")
-
-    let tv = "tv1"
-    func listed(zone: Double) -> CastModel {
-        var m = CastModel()
-        m.apply(.appeared(CastDevice(id: tv, name: "Living room TV"), offsetMs: nil))
-        _ = m.setZones([tv: zone])
-        return m
-    }
-    func playing(zone: Double, row: Double) -> CastModel {
-        var m = listed(zone: zone)
-        _ = m.turnOn(tv)
-        m.startSent(tv)
-        _ = m.started(tv, attempt: 1, refusal: ASC_CAST_REFUSED_NONE)
-        _ = m.moveRow(tv, row: row)
-        return m
-    }
-    var taken = playing(zone: 10, row: 50)
-    let heard = taken.levelHeard(tv, zone: 10) ?? -1
-    let levelSent = taken.setZones([:], own: [tv: heard])
-    // covers: S521
-    check(approx(heard, 50, 1e-9) && levelSent == nil && approx(taken.volume(of: tv), 50, 1e-9) && taken.rowVolume(of: tv) == 50,
-          "zones: a playing Cast speaker that leaves its zone keeps its level and is sent none",
-          "heard \(heard), sent \(String(describing: levelSent)), own \(taken.volume(of: tv))")
-    var idle = listed(zone: 10)
-    _ = idle.setVolume(tv, position: 500)
-    let idleHeard = idle.levelHeard(tv, zone: 10) ?? -1
-    let idleSent = idle.setZones([:], own: [tv: idleHeard])
-    // covers: S521
-    check(approx(idleHeard, 50, 1e-9) && idleSent == nil && approx(idle.volume(of: tv), 50, 1e-9)
-            && listed(zone: 10).levelHeard(tv, zone: 10) == nil,
-          "zones: a Cast speaker that is off leaves its zone at the level heard, and one whose own level isn't known has none")
-    var joining = playing(zone: 100, row: 20)
-    let joined = SpeakerZone.own(CastID.key(tv), heard: joining.levelHeard(tv, zone: 100) ?? -1, joining: 50)
-    let joinSent = joining.setZones([tv: 50], own: [tv: joined])
-    // covers: S521
-    check(joinSent == nil && approx(joining.volume(of: tv), 40, 1e-9) && joining.rowVolume(of: tv) == 20,
-          "zones: a playing Cast speaker that joins a zone keeps its level and is sent none",
-          "sent \(String(describing: joinSent)), own \(joining.volume(of: tv))")
-    var recalled = playing(zone: 10, row: 20)
-    let oneLevel = recalled.setZones([tv: 50], own: [tv: 80]) ?? -1
-    // covers: S252, S521
-    check(approx(oneLevel, 0.4, 1e-9) && recalled.setZones([tv: 50], own: [tv: 80]) == nil
-            && approx(recalled.volume(of: tv), 80, 1e-9),
-          "presets: a recall gives a playing Cast speaker one level, its zone's and its own in one step")
-}
-
 // MARK: Google Cast track info and volume steps (C53, C54, C69)
 do {
     let tv = "00112233445566778899aabbccddeeff"
@@ -16612,24 +16300,6 @@ do {
           pairs.filter { !$0.1.hasPrefix($0.0) }.map { $0.1 }.joined(separator: ", "))
 }
 
-// Windows lists such a group as Unsupported or PairingNotYet, which its page shows without a switch-on.
-do {
-    let cantPlayText = UIStrings()
-    let cantPlayPairOff = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: false,
-                                                    volume: 50, isAirPlay: true,
-                                                    availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    let cantPlayPairOn = RemoteRow(RemoteRow.Facts(id: "pair", name: "Living Room", kind: "AirPlay", on: true,
-                                                   volume: 50, isAirPlay: true,
-                                                   availability: .cantPlay(.needsPairing)), text: cantPlayText)
-    // covers: S257, S376
-    check(!cantPlayPairOff.available
-            && RemoteAction.plan(.speaker(id: "pair", on: true, volume: nil, delayMs: nil), rows: [cantPlayPairOff]).isEmpty
-            && cantPlayPairOn.available
-            && RemoteAction.plan(.speaker(id: "pair", on: false, volume: nil, delayMs: nil), rows: [cantPlayPairOn])
-            == [.setEnabled(id: "pair", on: false)],
-          "web remote: a group no member of which can play can't be switched on from the phone, as on Windows, but can be switched off")
-}
-
 // MARK: Web remote: the snapshot the page gets, and what a phone's change does
 do {
     let t = UIStrings()
@@ -17098,17 +16768,6 @@ do {
     check(RemotePort.parse(" 8080 ") == 8080 && RemotePort.parse("80") == nil && RemotePort.parse("70000") == nil
             && RemotePort.parse("abc") == nil && RemotePort.stored(1e30) == nil && RemotePort.stored(7655.5) == nil,
           "web remote: a port from 1024 to 65535 is taken")
-    // covers: S379
-    check(RemotePort.toUse("8080", current: 8080, failed: false) == nil && RemotePort.toUse("8080", current: 8080, failed: true) == 8080
-            && RemotePort.toUse(" 8081 ", current: 8080, failed: false) == 8081 && RemotePort.toUse("80", current: 8080, failed: true) == nil,
-          "web remote: Use Port takes a port other than the one in use, or that one again after its start failed")
-    // covers: S379 (the Mac's port field: Enter submits past the disabled Use Port button)
-    let portSection = ((try? String(contentsOfFile: "Sources/AudioSync/WebRemoteWindow.swift", encoding: .utf8)) ?? "")
-        .components(separatedBy: "func portSection(").dropFirst().first ?? ""
-    let enteredPort = portSection.components(separatedBy: ".onSubmit { if let ").dropFirst().first?
-        .components(separatedBy: " ").first ?? ""
-    check(!enteredPort.isEmpty && portSection.contains(".disabled(\(enteredPort) == nil)"),
-          "web remote: Enter in the port field takes only a port the Use Port button takes, so the port in use never starts it again")
     check(RemoteDevicesFile.canForget(count: 0, failed: true) && RemoteDevicesFile.canForget(count: 2, failed: false)
             && !RemoteDevicesFile.canForget(count: 0, failed: false),
           "web remote: Forget All stays available after a failed save, when no device is left in memory")
@@ -17147,14 +16806,6 @@ do {
             == ["http://kitchen.local:7655", "http://192.0.2.20:7655"]
             && RemoteAddresses(localHostName: nil, ipv4: "198.51.100.2").urls(port: 8000) == ["http://198.51.100.2:8000"],
           "web remote: the .local address comes first, the IP address second")
-    // covers: S428 (the Mac)
-    check(RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("en1", "192.0.2.21"), ("en0", "192.0.2.20")]) == "192.0.2.20"
-            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2"), ("bridge100", "192.0.2.30"), ("en5", "192.0.2.21")]) == "192.0.2.21"
-            && RemoteAddresses.homeIPv4([("utun4", "198.51.100.2")]) == nil,
-          "web remote: the IP address is Wi-Fi's or Ethernet's, never a VPN tunnel's or a bridge's")
-    check(RemoteAddresses.homeIPv4([("en0", "\(RemoteAddresses.selfAssigned)7.7"), ("en1", "192.0.2.21")]) == "192.0.2.21"
-            && RemoteAddresses.homeIPv4([("en0", "\(RemoteAddresses.selfAssigned)7.7")]) == nil,
-          "web remote: an address the Mac gave itself without a router isn't shown")
     check(t.webRemoteCodeLabel("042917") == "Pairing code 0 4 2 9 1 7",
           "web remote: VoiceOver reads the code digit by digit")
     // covers: S368 (the Mac host)
@@ -17201,12 +16852,6 @@ do {
     let floatTimes = ["\(idle).0", "1.792224e9"].map { seenFile("[\(recent),\($0)]") }
     check(floatVersions == [0, 0] && floatTimes == [2, 2],
           "web remote: a version or time written as a float doesn't read, as in the core")
-    // covers: S371 (the Mac's count while the remote is off)
-    let pairedAYearAgo = Int(seenNow.timeIntervalSince1970 - 365 * day), pairedDayLess = Int(seenNow.timeIntervalSince1970 - 364 * day)
-    let countByPairing = RemoteDevicesFile.count(devicesJSON("{\"version\":1,\"devices\":[\"\(hashA)\",\"\(hashB)\"],"
-        + "\"seen\":[\(recent),\(recent)],\"paired\":[\(pairedAYearAgo),\(pairedDayLess)]}"), now: seenNow)
-    check(countByPairing == 1,
-          "web remote: a device paired 365 days ago isn't counted, however recently it was seen")
 
     let sixIdle = Array(repeating: String(idle), count: 6).joined(separator: ",")
     let sixHashes = Array(repeating: "\"\(hashA)\"", count: 6).joined(separator: ",")
@@ -18482,97 +18127,6 @@ do {
     let texts = Permission.allCases.flatMap { [words.permissionTitle($0), words.permissionReason($0)] }
     check(texts.allSatisfy { !$0.isEmpty && !$0.contains("\u{2014}") } && Set(texts).count == texts.count,
           "permissions: every explanation has its own title and reason, without em dashes")
-}
-
-// MARK: The Mac's own output while streaming (OwnOutput, SpeakerState.swift)
-do {
-    /// What is heard each 1/128 s: the Mac's own output, and a speaker that is on, starts playing at
-    /// `joinsS`, is heard `latencyS` later and is off the device list during `goneS`.
-    func ownOutputRun(hasSpeaker: Bool, endS: Double, joinsS: Double? = nil, latencyS: Double = 0,
-                      goneS: Range<Double>? = nil) -> (own: [Bool], speaker: [Bool]) {
-        var output = OwnOutput()
-        output.started(hasSpeaker: hasSpeaker)
-        var own: [Bool] = [], speaker: [Bool] = []
-        for step in 0..<Int(endS * 128) {
-            let now = Double(step) / 128
-            let back = goneS.flatMap { now >= $0.upperBound ? $0.upperBound : nil }
-            let startedS = back ?? joinsS
-            let plays = startedS.map { now >= $0 } == true && goneS?.contains(now) != true
-            output.update(present: plays, heardAfterS: plays ? latencyS : nil, now: 1000 + now)
-            own.append(!output.silent)
-            speaker.append(plays && now >= (startedS ?? 0) + latencyS)
-        }
-        return (own, speaker)
-    }
-
-    // covers: S162
-    let ownAllOff = ownOutputRun(hasSpeaker: false, endS: 30)
-    check(ownAllOff.own.allSatisfy { $0 },
-          "own output: a start with every speaker off leaves the Mac's own output playing")
-    // covers: S162
-    for (kind, latencyS) in [("a local speaker", 0.0), ("an AirPlay speaker, heard 2 s after it starts", 2.0)] {
-        let ownTaken = ownOutputRun(hasSpeaker: false, endS: 8, joinsS: 1, latencyS: latencyS)
-        check(ownTaken.speaker.contains(true) && zip(ownTaken.own, ownTaken.speaker).allSatisfy { $0 != $1 },
-              "own output: the first speaker switched on, \(kind), takes it over: never both, never neither")
-    }
-    // covers: S162
-    var ownRefused = OwnOutput()
-    ownRefused.started(hasSpeaker: false)
-    for second in 0..<60 { ownRefused.update(present: true, heardAfterS: nil, now: Double(second)) }
-    check(!ownRefused.silent, "own output: a first speaker that never plays, such as one asking for a code, leaves it playing")
-    // covers: S162
-    var ownNetwork = OwnOutput()
-    ownNetwork.started(hasSpeaker: true)
-    let ownFromStart = ownNetwork.silent
-    for second in 0..<60 { ownNetwork.update(present: true, heardAfterS: nil, now: Double(second)) }
-    check(ownFromStart && ownNetwork.silent,
-          "own output: silent from the start with a speaker on, and while an AirPlay speaker that is on reconnects")
-
-    // covers: S328
-    let ownBlink = ownOutputRun(hasSpeaker: true, endS: 20, joinsS: 0, goneS: 3..<(3 + LocalBriefLoss.holdSeconds - 1))
-    check(ownBlink.own.allSatisfy { !$0 },
-          "own output: the only speaker off the device list for less than 10 s, as on a wake, never brings it back")
-    // covers: S328
-    let ownGone = ownOutputRun(hasSpeaker: true, endS: 30, joinsS: 0, goneS: 3..<20)
-    let ownBackAt = ownGone.own.firstIndex(of: true).map { Double($0) / 128 }
-    check(ownBackAt == 3 + LocalBriefLoss.holdSeconds,
-          "own output: the only speaker unplugged for longer brings it back after those 10 s", "\(String(describing: ownBackAt))")
-    check(zip(ownGone.own, ownGone.speaker).dropFirst(Int((3 + LocalBriefLoss.holdSeconds) * 128)).allSatisfy { $0 != $1 },
-          "own output: the speaker plugged in again takes it over: never both, never neither")
-
-    // covers: S13
-    let ownTap = CATapDescription(stereoGlobalTapButExcludeProcesses: [])
-    SourceCapture.configureTap(ownTap, silent: false)
-    let ownTapAudible = ownTap.muteBehavior == .unmuted && ownTap.isPrivate
-    SourceCapture.configureTap(ownTap, silent: true)
-    check(ownTapAudible && ownTap.muteBehavior == .muted,
-          "own output: the tap lets through what it captures while the own output plays, and mutes it while it is silent")
-}
-
-// The app follows OwnOutput. AppDelegate and the live tap aren't in this suite, so their text is read.
-do {
-    func ownBody(_ file: String, _ head: String) -> String {
-        ((try? String(contentsOfFile: "Sources/AudioSync/\(file)", encoding: .utf8)) ?? "")
-            .components(separatedBy: head).dropFirst().first?.components(separatedBy: "\n    }\n").first ?? ""
-    }
-    let ownStart = ownBody("AppDelegate+Engine.swift", "func startEngine(")
-    let ownStartSteps = ["if !continuing { ownOutput.started(hasSpeaker: hasSpeaker) }",
-                         "engine.silencesSource = ownOutput.silent", "try engine.start(source:"]
-        .compactMap { ownStart.range(of: $0)?.lowerBound }
-    // covers: S162
-    check(ownStartSteps.count == 3 && ownStartSteps == ownStartSteps.sorted(),
-          "own output: a session's tap is made silent or not before it opens, and a rebuild or source switch keeps what it was")
-    // covers: S162, S328
-    check(ownBody("AppDelegate+Windows.swift", "func pushModel() {").contains("followOwnOutput()")
-            && ownBody("AppDelegate+Outputs.swift", "func syncLocalOutputs(").contains("followOwnOutput()"),
-          "own output: every change of what is on, listed or playing is looked at")
-    let ownTapChange = ownBody("ProcessTapCapture.swift", "var silencesSource = true {")
-    // covers: S13
-    check(ownTapChange.contains("inPlace: false") && !ownTapChange.contains("updateTap("),
-          "own output: a running tap is built again to change whether it mutes, since macOS may take the change and ignore it")
-    // covers: S13
-    check(ownBody("ProcessTapCapture.swift", "private func updateTap(").contains("silent: silencesSource"),
-          "own output: a tap moved to other processes stays as silent as it was")
 }
 
 // MARK: Streaming with no speaker on, This Mac on at first install
@@ -20855,13 +20409,6 @@ do {
     lvmChosen.chosen("e", level: 0.5)
     check(lvmChosen.switchedOn("e", current: 0.5) == nil && lvmChosen.remembered["e"] == 0.5,
           "macOS volume: a level the user sets on the slider while the output is off is the one it plays at")
-    // covers: S456
-    var lvmIdle = LocalVolumeMemory(remembered: ["i": 0.6], found: [:], left: ["i": 0.18])
-    lvmIdle.chosen("i", level: 0.3, reads: 0.3)
-    let lvmIdleOn = lvmIdle.switchedOn("i", current: 0.18)
-    check(lvmIdleOn == nil && lvmIdle.remembered["i"] == 0.18,
-          "macOS volume: a level changed in macOS after a slider move while the output is off wins, even one back where it was left",
-          "\(String(describing: lvmIdleOn)) \(lvmIdle)")
 
     var lvmBefore = LocalVolumeMemory(remembered: ["a": 0.8, "d": 0.6], found: [:], left: ["a": 0.2, "d": 0.1])
     _ = lvmBefore.switchedOn("a", current: 0.2)
@@ -21272,7 +20819,7 @@ do {
     let tapOpenBody = tapOpenPart(tapOpenSource, "private func openTap(")
     check(tapOpenBody.contains("CaptureOpen.run(") && tapOpenBody.contains("offMain: { Self.teardown.async(execute: $0) }"),
           "capture start off main: a session's tap is made and started on the queue that destroys taps, so a switch's old tap still goes after the new one is made")
-    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription, silent: Bool) throws {").dropFirst().first?
+    let tapObjectsInit = tapOpenSource.components(separatedBy: "init(_ setup: CATapDescription) throws {").dropFirst().first?
         .components(separatedBy: "\n        }\n").first ?? ""
     check(!tapObjectsInit.isEmpty && !tapObjectsInit.contains("teardown.sync") && !tapObjectsInit.contains("MainBlock.timed("),
           "capture start off main: making a tap neither waits on the teardown queue, which would deadlock on it, nor times itself as main-thread work")
@@ -21342,16 +20889,6 @@ do {
             "hadSpeaker: CaptureOpen.hadSpeaker(starting: engine.isStarting, startHad: startHadSpeaker,")
             && tapOpenPart(tapOpenAppEngine, "func startEngine(").contains("startHadSpeaker = hasSpeaker"),
           "capture start off main: the last speaker switched off while a start opens stops it, judged by the speakers that start had")
-    let refusedFirstStart = tapOpenPart(tapOpenOutputs, "private func outputRefused(")
-        .components(separatedBy: "case .refused?:").dropFirst().first?
-        .components(separatedBy: "case .lost?:").first ?? ""
-    // covers: S68, S331
-    check(refusedFirstStart.contains("goneNotices.deviceGone(uid)"),
-          "S331 refused start: a speaker that never started gets the disconnected notice once its device leaves the list, as on Windows")
-    let rebuiltStartLines = tapOpenPart(tapOpenAppEngine, "func startEngine(").components(separatedBy: "\n")
-    // covers: S331
-    check(rebuiltStartLines.contains { $0.contains("clearNotices(") && $0.contains("refusalRetry.") },
-          "S331 refused start: a new session ends the busy notice of the last one, so none stays up once the device refuses for another reason or leaves the list")
     let tapOpenInputBody = tapOpenPart(tapOpenSource, "private func startInput(_ uid: String) throws {")
     let tapOpenSettleAt = tapOpenInputBody.range(of: "settleCancelled()")
     let tapOpenInputIOAt = tapOpenInputBody.range(of: "IOLink(device: device, sink: sink)")
@@ -21466,29 +21003,6 @@ do {
     check(callExcluded == [7, 31, 32],
           "calls: the tap excludes AudioSync and every process of each app left out, once each",
           "\(callExcluded)")
-    // covers: S514
-    var callInputFlags: [(object: AudioObjectID, selector: AudioObjectPropertySelector, changed: () -> Void)] = []
-    var callWakes = 0
-    CallListenerWatch.wakeOnInputs(listed: [12, 7, 12, 30], own: 7,
-                                   listen: { callInputFlags.append((object: $0, selector: $1, changed: $2)) },
-                                   wake: { callWakes += 1 })
-    let callInputs = callInputFlags.map { $0.object }
-    check(callInputs == [12, 30] && !callInputFlags.contains { $0.selector != kAudioProcessPropertyIsRunningInput },
-          "calls: every audio process but AudioSync's own is listened to for a microphone that opens", "\(callInputs)")
-    callInputFlags.last?.changed()
-    // covers: S514
-    check(callWakes == 1, "calls: a process's running-input flag that changes wakes the check at once", "\(callWakes)")
-    // A capture needs a tap, which this suite can't open, so its source is read for the listeners it adds.
-    let callCapture = (try? String(contentsOfFile: "Sources/AudioSync/ProcessTapCapture.swift", encoding: .utf8)) ?? ""
-    let callWatching = callCapture.components(separatedBy: "private func watchCalls() {").last?
-        .components(separatedBy: "private func pollCalls() {").first ?? ""
-    // covers: S514
-    check(callWatching.components(separatedBy: " watchCallInputs(mark)").count == 2
-            && callWatching.contains("self.watchCallInputs(mark)\n            self.pollCalls()")
-            && callWatching.contains("CallListenerWatch.wakeOnInputs(")
-            && callWatching.contains("listen: { callInputListeners.add($0, $1, $2) }")
-            && callWatching.components(separatedBy: "self.pollCalls()").count == 4,
-          "calls: the capture polls at once when a running-input flag or the list of audio processes changes")
     struct CallTapFailed: Error {}
     var callTapLog: [String] = []
     var callTapSteps: [String] = []
@@ -21696,53 +21210,6 @@ do {
     check([stackedOutput, newerMac, unread].allSatisfy { $0.factor == 1 && $0.line != nil },
           "make-up: a stacked output, a newer macOS and an unreadable output get 1 with a log line",
           "\(stackedOutput), \(newerMac), \(unread)")
-}
-
-// covers: S492 (the Mac's taps mix apps in float and passed full scale with the equalizer off; Windows and Linux limit theirs)
-do {
-    check(CaptureSummed.of(.system) && CaptureSummed.of(.app(bundleID: "com.example.player"))
-            && CaptureSummed.of(.mix(.only, bundleIDs: ["com.example.a", "com.example.b"]))
-            && CaptureSummed.of(.mix(.allExcept, bundleIDs: ["com.example.a"]))
-            && !CaptureSummed.of(.input(uid: "com.example.input")),
-          "summed taps: every tap, one app alone too, goes through the limiter; an input device does not")
-    /// Eight 512-frame blocks of a 1 kHz tone at `level` through `eq`.
-    func summedTapRun(_ eq: CoreEqualizer, level: Float) -> [Float] {
-        var out: [Float] = []
-        for start in stride(from: 0, to: 4096, by: 512) {
-            var block = (start..<start + 512).flatMap { i -> [Float] in
-                let x = level * Float(sin(2 * Double.pi * 1000 * Double(i) / 48_000))
-                return [x, x]
-            }
-            block.withUnsafeMutableBufferPointer { eq.process($0.baseAddress!, frames: 512) }
-            out += block
-        }
-        return out
-    }
-    if let summedTapHotEq = CoreEqualizer(), let summedTapQuietEq = CoreEqualizer(), let summedTapPlainEq = CoreEqualizer() {
-        summedTapHotEq.setSummed(true)
-        summedTapQuietEq.setSummed(true)
-        let summedTapHot = summedTapRun(summedTapHotEq, level: 2.8)
-        let summedTapPeak = summedTapHot.map { abs($0) }.max() ?? 0
-        check(summedTapPeak <= 1, "summed taps: a tap's sum over full scale leaves at or under full scale, equalizer off",
-              "\(summedTapPeak)")
-        check(summedTapRun(summedTapQuietEq, level: 0.9) == summedTapRun(summedTapPlainEq, level: 0.9),
-              "summed taps: frames at or under full scale pass bit for bit and as late as unmarked")
-    } else {
-        check(false, "summed taps: the core's equalizer can be made")
-    }
-    // Neither start opens anything: the app doesn't run and the input isn't there.
-    if let summedTapParts = EngineParts.make() {
-        let summedTapCapture = SourceCapture()
-        try? summedTapCapture.start(source: .app(bundleID: "com.example.not-running"), parts: summedTapParts)
-        let summedTapApp = summedTapRun(summedTapParts.equalizer, level: 2.8).map { abs($0) }.max() ?? 0
-        try? summedTapCapture.start(source: .input(uid: "com.example.not-there"), parts: summedTapParts)
-        let summedTapInput = summedTapRun(summedTapParts.equalizer, level: 2.8).map { abs($0) }.max() ?? 0
-        check(summedTapApp > 0 && summedTapApp <= 1 && summedTapInput > 1,
-              "summed taps: a capture's start marks its equalizer, for a tap and not for an input",
-              "\(summedTapApp), \(summedTapInput)")
-    } else {
-        check(false, "summed taps: a session's parts can be made")
-    }
 }
 
 // MARK: The master is the default output's own volume (SystemMaster.swift)
@@ -22303,27 +21770,6 @@ do {
         }
         app.master.follow(jack)
         check(app.others == 0, "system master: headphones in the jack of a muted Mac leave the others silent, \(order)", "\(app.others)")
-    }
-
-    // covers: S384, S506 (the default output plugged into another port between sessions, whose own level is 100)
-    for silent in [false, true] {
-        let mac = macWith(0.9)
-        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 27)
-        app.master.start(speakers)
-        let before = app.others
-        if silent { mac.change(41) { $0.muted = true } }
-        app.master.stop()
-        mac.outputs[41] = nil
-        app.master.follow(headphones)
-        mac.outputs[74] = .init(position: 1)
-        let ported = SystemMaster.Output(uid: "built-in-port-2", device: 74)
-        app.master.moved("built-in", to: "built-in-port-2")
-        app.rows["built-in-port-2"] = app.rows["built-in"]
-        app.master.follow(ported)
-        app.master.start(ported)
-        check(near(app.others, silent ? 0 : before) && mac.outputs[74]?.position == 1,
-              "system master: a default output plugged into another port at 100 raises no other speaker, \(silent ? "muted" : "playing") before",
-              "\(app.others) \(before)")
     }
 
     // covers: S502 (killed before the lower volume shows)
@@ -23374,16 +22820,6 @@ do {
     check(smSet == 0.8 && smBack == nil && smAgain == nil,
           "macOS volume: an output that became the default gets no level put back, and none set when it plays as another again",
           "\(String(describing: smBack)) \(String(describing: smAgain))")
-
-    // covers: S503, S505 (no first row under the in-app master: a new speaker keeps the default row 60)
-    for firstRowInApp in [50.0, 0] {
-        let firstRowApp = FakeApp(macWith(0.5), inApp: firstRowInApp, kept: MasterMemory(fresh: true))
-        firstRowApp.master.start(hdmi)
-        check(firstRowApp.master.firstRow(of: "usb") == nil && firstRowApp.master.firstRow(of: nil) == nil
-                && firstRowApp.rows["hdmi"] == nil && AppSettings.defaultVolume == 60,
-              "system master: under the in-app master at \(Int(firstRowInApp)) a new local or AirPlay speaker gets no first row and a fresh install's default output keeps row 60",
-              "\(firstRowApp.rows)")
-    }
 }
 
 print(failedChecks == 0 ? "\nALL LOGIC TESTS PASSED" : "\n\(failedChecks) FAILURE(S)")

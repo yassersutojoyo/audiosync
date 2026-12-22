@@ -73,11 +73,6 @@ final class StreamEngine {
     var isStarting: Bool { starting }
 
     private let capture = SourceCapture()
-    /// Whether the capture keeps its source off the Mac's own output
-    /// (`OwnOutput`): a running session follows at once, the next starts so.
-    var silencesSource = true {
-        didSet { if isRunning { capture.silencesSource = silencesSource } }
-    }
     /// The running session's parts; nil while stopped or stopping.
     private var parts: EngineParts?
     /// Writes silence while the capture gives nothing, for the whole session,
@@ -244,7 +239,6 @@ final class StreamEngine {
             DebugTrace.log("[AudioSync] session not started: \(StartError.coreUnavailable)")
             throw StartError.coreUnavailable
         }
-        capture.silencesSource = silencesSource
         guard let started else {
             starting = false   // the capture's start below halts a pending one
             try MainBlock.timed("the capture's start") {

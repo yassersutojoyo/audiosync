@@ -266,7 +266,7 @@ struct AppSettings: Equatable {
         s.groups = decodeGroups(read(Keys.groups) as? Data)
         s.zones = decodeZones(read(Keys.zones) as? Data)
         s.zonesNoticeDue = read(Keys.zonesNoticeDue) as? Bool ?? false
-        s.presets = decodePresets(read(Keys.presets) as? Data).map { $0.readingLeftZones(s.zones) }
+        s.presets = decodePresets(read(Keys.presets) as? Data)
         s.presetsListOpen = read(Keys.presetsListOpen) as? Bool ?? false
         s.showVirtualDevices = read(Keys.showVirtualDevices) as? Bool ?? false
         s.volumeKeys = read(Keys.volumeKeys) as? Bool ?? true

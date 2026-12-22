@@ -1,14 +1,12 @@
 #!/usr/bin/env bash
 # Packs a Linux build of the desktop app into a .deb for the machine it runs on
-# (amd64 or arm64), with the same files as the AppImage. Its one maintainer
-# script asks a running copy to quit before a removal; dpkg's triggers refresh
-# the menu and icon caches.
+# (amd64 or arm64), with the same files as the AppImage and no maintainer
+# scripts: dpkg's triggers refresh the menu and icon caches.
 #
 #   scripts/build_deb.sh <audiosync> <THIRD-PARTY-NOTICES.txt> <version> <output>
 #
 # Libraries come from the system, as for the AppImage; Depends names the ones
-# the binary links, then the X11 ones winit loads by name. The package root is
-# built next to <output> and removed.
+# the binary links. The package root is built next to <output> and removed.
 set -euo pipefail
 
 if [ $# -ne 4 ]; then
@@ -25,7 +23,6 @@ rm -rf "$root"
 mkdir -p "$root/DEBIAN" "$root/usr/bin" "$root/usr/share/applications" \
   "$root/usr/share/icons/hicolor/256x256/apps" "$root/usr/share/metainfo" \
   "$root/usr/share/doc/audiosync"
-install -m 755 "$linux/before-removal.sh" "$root/DEBIAN/prerm"
 install -m 755 "$binary" "$root/usr/bin/audiosync"
 install -m 644 "$linux/$id.desktop" "$root/usr/share/applications/$id.desktop"
 install -m 644 "$linux/$id.metainfo.xml" "$root/usr/share/metainfo/$id.metainfo.xml"
@@ -52,8 +49,7 @@ Version: $version
 Architecture: $(dpkg --print-architecture)
 Maintainer: yassersutojoyo <https://github.com/yassersutojoyo/audiosync/issues>
 Installed-Size: $(du -sk --exclude=DEBIAN "$root" | cut -f1)
-Depends: libc6 (>= 2.39), libfontconfig1, libssl3t64 | libssl3, libpipewire-0.3-0t64 | libpipewire-0.3-0, libx11-xcb1, libxcursor1, libxi6, libxkbcommon-x11-0, libxrandr2
-Recommends: pipewire, wireplumber, libnotify-bin
+Depends: libc6 (>= 2.39), libfontconfig1, libssl3t64 | libssl3, libpipewire-0.3-0t64 | libpipewire-0.3-0
 Section: sound
 Priority: optional
 Homepage: https://github.com/yassersutojoyo/audiosync

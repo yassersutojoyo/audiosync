@@ -69,19 +69,16 @@ use audiosync_core::policy::source::AudioSource;
 use audiosync_core::policy::source_quit::{
     SourceQuitAction, SourceQuitWatch, Streaming, WhenSourceQuits,
 };
-use audiosync_core::policy::speakers::SpeakerKey;
 use audiosync_core::policy::system_volume::{Level, Lower};
 use audiosync_core::policy::wake_resume::{self, Pending, Verdict};
 use audiosync_core::reader::{Reader, ReaderCounters};
 use audiosync_core::render::{RendererControl, STOP_FADE_CAP};
 use audiosync_core::ring::{Ring, RingWriter};
-use audiosync_core::volume::{NO_ZONE_POSITION, SharedGain, sanitize_position};
+use audiosync_core::volume::{SharedGain, sanitize_position};
 
 use super::SESSION_RATE;
 use super::airplay::{AirPlayLink, AirPlaySpeakers, FeedSlot, SenderStarter, StartedSender};
-use super::app_output::{
-    AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Process, render_interface,
-};
+use super::app_output::{AppEndpoints, AppRecord, AppRecordStore, AppRedirect, Process};
 use super::backend::{
     AirPlayInfo, AirPlayPasswordPrompt, AirPlayPinPrompt, AirPlayProblem, AudioBackend,
     BackendError, BackendEvent, CastDiscovery, CastInfo, CastProblem, InTarget, OutputInfo,
@@ -97,9 +94,7 @@ use super::capture::{
 use super::cast::{CastLink, CastSpeakers, CastTrack};
 use super::cast_address::CastAddress;
 use super::clock_probe::{ClockQueue, describe_clock_queue};
-use super::default_output::{
-    Candidate, DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role,
-};
+use super::default_output::{DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role};
 use super::local_volume::{LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource,
@@ -295,8 +290,7 @@ pub trait CaptureHandle {
 
     /// Captures the whole system through `route`, or by process loopback
     /// without AudioSync's tree with `None`, moving between them without a
-    /// gap (S480). Any process loopback that failed to open again is tried
-    /// once more, also a captured app's; else it does nothing for those.
+    /// gap (S480). Does nothing for any other capture.
     fn route(&mut self, _route: Option<&SystemRoute>) {}
 
     /// Keeps the streams of processes `pids` out of a whole-system capture
@@ -308,12 +302,6 @@ pub trait CaptureHandle {
     /// converted for the old one is opened again (S480). Does nothing for
     /// any other.
     fn format_changed(&mut self) {}
-
-    /// Windows' default output is another one now, which gives no notice of
-    /// a format: a stream converted for other channels is opened again (S480).
-    fn default_moved(&mut self) {
-        self.format_changed();
-    }
 
     /// Whether no endpoint loopback is heard any more since `route(None)`;
     /// true for any other capture.
@@ -744,9 +732,6 @@ struct PowerState {
     /// pass over the outputs, ended: starts that don't answer hold those for
     /// seconds, which mustn't look like a sleep.
     awake: Option<(SystemTime, Duration)>,
-    /// `Instant` and the awake clock at launch or the last wake: what the
-    /// first ran beyond the second since was sleep, and no clock correction.
-    ran_from: Option<(Instant, Duration)>,
     /// Polls left in the resume window; 0 outside one.
     window: u32,
 }
@@ -994,9 +979,6 @@ struct RoutingState {
     left_out: Vec<u32>,
 }
 
-/// Where apps' own outputs are moved, and where their restore record is kept (S471).
-pub type AppOutput = (Box<dyn AppEndpoints>, Box<dyn AppRecordStore>);
-
 /// The audio backend over a driver. See the module documentation.
 pub struct Controller<D: Driver> {
     driver: D,
@@ -1149,22 +1131,13 @@ pub struct Controller<D: Driver> {
     /// Where one captured app's own output is moved to the silent endpoint,
     /// and where its restore record is kept (S471); `None` where it isn't.
     app_output: Option<(Box<dyn AppEndpoints>, Box<dyn AppRecordStore>)>,
-    /// Probes the per-app interface again after it failed at launch (S486).
-    app_output_retry: Option<Box<dyn FnMut() -> Option<AppOutput> + Send>>,
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
-    /// (S485), on the clock `calls_clock` starts, those that stayed on the
-    /// silent endpoint, those whose pin Windows refuses or that have no
-    /// output to pin to (S510).
+    /// (S485), on the clock `calls_clock` starts, and those that stayed on
+    /// the silent endpoint.
     call_listeners: CallListeners,
     calls_clock: Instant,
     calls_stayed: Vec<String>,
-    calls_refused: Vec<String>,
-    /// Apps the user moved off their pin during the call (S509).
-    calls_released: Vec<String>,
-    /// The endpoints as listed for a running call, until the outputs change
-    /// (S509).
-    call_outputs: Option<Vec<Candidate>>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
     app_said: Vec<&'static str>,
@@ -1350,10 +1323,6 @@ impl<D: Driver> Controller<D> {
     /// A stopped backend over `driver`, with no output set, the equalizer
     /// off and the debug log off.
     pub fn with_driver(driver: D) -> Controller<D> {
-        let power = PowerState {
-            ran_from: Some((Instant::now(), driver.awake_clock())),
-            ..PowerState::default()
-        };
         Controller {
             driver,
             policy: OutputPolicy::new(AirPlay::Unavailable),
@@ -1415,14 +1384,10 @@ impl<D: Driver> Controller<D> {
             leaves_system_outputs: false,
             system_endpoint: None,
             app_output: None,
-            app_output_retry: None,
             app_redirect: AppRedirect::default(),
             call_listeners: CallListeners::default(),
             calls_clock: Instant::now(),
             calls_stayed: Vec::new(),
-            calls_refused: Vec::new(),
-            calls_released: Vec::new(),
-            call_outputs: None,
             app_checked: None,
             app_said: Vec::new(),
             restore_guard: None,
@@ -1434,7 +1399,7 @@ impl<D: Driver> Controller<D> {
             appeared: BTreeMap::new(),
             relinked: BTreeMap::new(),
             fresh_restarts: BTreeMap::new(),
-            power,
+            power: PowerState::default(),
             resume_after_sleep: false,
             wake_resume: None,
             on_demand: OnDemand::new(0.0),
@@ -1585,28 +1550,19 @@ impl<D: Driver> Controller<D> {
     /// what a record an earlier run left says (S469).
     pub fn set_default_switch(
         &mut self,
-        endpoints: Box<dyn DefaultEndpoints>,
-        store: Box<dyn RecordStore>,
+        mut endpoints: Box<dyn DefaultEndpoints>,
+        mut store: Box<dyn RecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
-        self.default_output = Some((endpoints, store));
-        self.restore_default_at_launch();
-    }
-
-    /// What a record an earlier run left says, put back before streaming (S469).
-    fn restore_default_at_launch(&mut self) {
-        let Some((endpoints, store)) = self.default_output.as_mut() else {
-            return;
-        };
         let lines = self
             .default_switch
             .restore_at_launch(endpoints.as_mut(), store.as_mut());
-        self.system_master.check_soon();
         for line in lines {
             self.log.log(|| line);
         }
+        self.default_output = Some((endpoints, store));
         self.put_back_stand_in();
     }
 
@@ -1646,21 +1602,12 @@ impl<D: Driver> Controller<D> {
     /// record an earlier run left says (S471).
     pub fn set_app_output(
         &mut self,
-        endpoints: Box<dyn AppEndpoints>,
-        store: Box<dyn AppRecordStore>,
+        mut endpoints: Box<dyn AppEndpoints>,
+        mut store: Box<dyn AppRecordStore>,
     ) {
         if self.leaves_system_outputs {
             return;
         }
-        self.app_output = Some((endpoints, store));
-        self.restore_apps_at_launch();
-    }
-
-    /// What a record an earlier run left says, put back before streaming (S471).
-    fn restore_apps_at_launch(&mut self) {
-        let Some((mut endpoints, mut store)) = self.app_output.take() else {
-            return;
-        };
         let running = match store.load() {
             Ok(Some(record)) => self.recorded_running(&record),
             _ => Vec::new(),
@@ -1672,12 +1619,6 @@ impl<D: Driver> Controller<D> {
             self.log.log(|| line);
         }
         self.app_output = Some((endpoints, store));
-    }
-
-    /// Has `probe` tried at each poll while S469's switch holds and an app
-    /// listens to a microphone, until it gives the per-app seam (S486).
-    pub fn set_app_output_retry(&mut self, probe: Box<dyn FnMut() -> Option<AppOutput> + Send>) {
-        self.app_output_retry = Some(probe);
     }
 
     /// Calls `keep` on every poll while a restore record of S469 or S471 is
@@ -2021,22 +1962,9 @@ impl<D: Driver> Controller<D> {
     /// alone leaves it out, and puts it back when the core says it rejoins
     /// (S485, S486).
     fn sync_call_listeners(&mut self) {
-        if self.app_output.is_none()
-            && self.default_switch.switched()
-            && let Some(probe) = self.app_output_retry.as_mut()
-            && self
-                .driver
-                .listening_pids()
-                .is_ok_and(|pids| !pids.is_empty())
-            && let Some((endpoints, store)) = probe()
-        {
-            self.app_output_retry = None;
-            self.set_app_output(endpoints, store);
-        }
-        // Under S470 nothing is pinned, so no per-app interface is needed.
-        let whole_system = self.default_switch.holds_out_default()
-            || (self.default_switch.switched()
-                && (self.app_output.is_some() || self.driver.targets_streams()));
+        let whole_system = (self.default_switch.switched()
+            || self.default_switch.holds_out_default())
+            && (self.app_output.is_some() || self.driver.targets_streams());
         let pinned = self
             .app_redirect
             .record()
@@ -2116,6 +2044,10 @@ impl<D: Driver> Controller<D> {
             running
         };
         let pids = |exe: &str| -> Vec<u32> { table.running(exe).collect() };
+        let original = self
+            .default_switch
+            .record()
+            .map(|record| record.console.clone());
         let mut lines = Vec::new();
         for action in actions {
             match action {
@@ -2131,8 +2063,6 @@ impl<D: Driver> Controller<D> {
                 }
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
-                    self.calls_refused.retain(|refused| *refused != exe);
-                    self.calls_released.retain(|released| *released != exe);
                     // Not checked in this pass: its stream is still moving
                     // back and would be captured twice.
                     self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
@@ -2165,134 +2095,44 @@ impl<D: Driver> Controller<D> {
                 }
             }
         }
-        // Listed again once a device change woke the poll, so a call follows
-        // its output out of the active list (S509, S511).
-        if self.call_listeners.left_out().next().is_none() {
-            self.call_outputs = None;
-        } else if self.call_outputs.is_none()
-            && let Some((endpoints, _)) = self.default_output.as_mut()
-        {
-            self.call_outputs = endpoints.endpoints().ok();
-        }
-        let listed = self.call_outputs.as_deref();
-        let target = match self.default_output.as_mut() {
-            _ if self.call_listeners.left_out().next().is_none() => None,
-            Some((endpoints, _)) => self.default_switch.call_target(endpoints.as_mut(), listed),
-            None => self
-                .default_switch
-                .record()
-                .map(|record| record.console.clone()),
-        };
-        if self.default_switch.record().is_none() {
+        let Some(original) = original else {
             for line in lines {
                 self.log.log(|| line);
             }
             return;
-        }
-        let audible: Option<Vec<String>> = listed.map(|listed| {
-            let heard = listed
-                .iter()
-                .filter(|output| Some(&output.id) != silent.as_ref());
-            heard.map(|output| render_interface(&output.id)).collect()
-        });
+        };
         let mut acted = Vec::new();
-        let mut refused = Vec::new();
-        let in_stream = self.calls_refused.clone();
         for exe in self.call_listeners.left_out() {
-            let done = |list: &[String]| list.iter().any(|app| app == exe);
-            if done(&self.calls_stayed) {
+            if self.calls_stayed.iter().any(|stayed| stayed == exe) {
                 continue;
             }
-            // Windows refuses an app with no audio session, so the pin
-            // waits until the app plays.
-            let process = || {
-                running(exe)
-                    .into_iter()
-                    .find(|process| sessions.contains(&process.pid))
-            };
-            let lost = done(&on_silent)
-                && match (self.app_output.as_mut(), &audible, process()) {
-                    (Some((endpoints, _)), Some(audible), Some(process)) => {
-                        self.app_redirect
-                            .lost(endpoints.as_mut(), &process, audible)
-                    }
-                    _ => false,
-                };
-            if lost {
-                self.calls_released.retain(|released| released != exe);
-            } else if done(&self.calls_released) {
-                continue;
-            }
-            let Some(target) = target.as_deref() else {
-                // The pinned output left and none can take its place, so
-                // the call is heard in the stream until one is active.
-                refused.push((
-                    exe.to_owned(),
-                    Vec::new(),
-                    format!("call: no output is active to pin {exe} to, so it stays in the stream"),
-                ));
-                continue;
-            };
             let Some((endpoints, store)) = self.app_output.as_mut() else {
                 // The driver skips the streams it already moved.
-                self.driver.target_streams(&pids(exe), Some(target));
-                self.calls_refused.retain(|refused| refused != exe);
+                self.driver
+                    .target_streams(&pids(exe), Some(original.as_str()));
                 continue;
             };
-            let Some(process) = process() else {
-                continue;
-            };
-            if self.app_redirect.pinned_to(exe, target) {
-                self.calls_refused.retain(|refused| refused != exe);
-                continue;
-            }
-            if let Some(said) = self.app_redirect.release(
-                endpoints.as_mut(),
-                store.as_mut(),
-                &process,
-                silent.as_deref().unwrap_or_default(),
-            ) {
-                lines.extend(said);
-                self.calls_refused.retain(|refused| refused != exe);
-                self.calls_released.push(exe.to_owned());
-                continue;
-            }
-            let said = self.app_redirect.pin(
-                endpoints.as_mut(),
-                store.as_mut(),
-                target,
-                std::slice::from_ref(&process),
-            );
-            if self.app_redirect.pinned_to(exe, target) {
-                lines.extend(said);
-                self.calls_refused.retain(|refused| refused != exe);
-                acted.push(exe.to_owned());
-            } else {
-                // Not stayed: the call is heard in the stream while the pin
-                // is tried again at each poll (S510).
-                refused.push((
-                    exe.to_owned(),
-                    said,
-                    format!(
-                        "call: {exe}'s pin was refused, so it stays in the stream and the pin \
-                         is tried again at each poll"
-                    ),
+            // Windows refuses an app with no audio session, so the pin
+            // waits until the app plays.
+            let process = running(exe)
+                .into_iter()
+                .find(|process| sessions.contains(&process.pid));
+            if let Some(process) = process
+                && !self.app_redirect.pinned_to(exe, &original)
+            {
+                lines.extend(self.app_redirect.pin(
+                    endpoints.as_mut(),
+                    store.as_mut(),
+                    &original,
+                    std::slice::from_ref(&process),
                 ));
+                if self.app_redirect.pinned(exe) {
+                    acted.push(exe.to_owned());
+                }
             }
         }
         for exe in acted {
             self.call_listeners.acted(&exe, now);
-        }
-        for (exe, said, why) in refused {
-            if !self.calls_refused.contains(&exe) {
-                lines.extend(said);
-                lines.push(why);
-                self.calls_refused.push(exe.clone());
-            }
-            self.call_listeners.refused(&exe);
-        }
-        if self.calls_refused != in_stream {
-            self.leave_out_of_capture(&self.left_out_pids(&table));
         }
         for line in lines {
             self.log.log(|| line);
@@ -2300,12 +2140,11 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The processes of the apps a call leaves out of the stream, without
-    /// those that stayed in it (S485) or whose pin is refused (S510).
+    /// those that stayed in it (S485).
     fn left_out_pids(&self, table: &ProcessTable) -> Vec<u32> {
         self.call_listeners
             .left_out()
             .filter(|exe| !self.calls_stayed.iter().any(|stayed| stayed == exe))
-            .filter(|exe| !self.calls_refused.iter().any(|refused| refused == exe))
             .flat_map(|exe| table.running(exe))
             .collect()
     }
@@ -2847,16 +2686,6 @@ impl<D: Driver> Controller<D> {
                     self.appeared.insert(endpoint.id.clone(), self.polls);
                 }
             }
-            let was = self.present.iter().find(|endpoint| endpoint.is_default);
-            let is = listed.iter().find(|endpoint| endpoint.is_default);
-            if was.map(|endpoint| &endpoint.id) != is.map(|endpoint| &endpoint.id)
-                && let Some(capture) = self
-                    .session
-                    .as_mut()
-                    .and_then(|session| session.capture.as_mut())
-            {
-                capture.default_moved();
-            }
         }
         // One that left is fresh again once it's back.
         self.appeared
@@ -2905,7 +2734,6 @@ impl<D: Driver> Controller<D> {
             }
         }
         if force || notified || !self.listing_ok {
-            self.call_outputs = None;
             let (changed, listed) = self.refresh_outputs();
             if changed && !self.pending.contains(&BackendEvent::OutputsChanged) {
                 self.pending.push(BackendEvent::OutputsChanged);
@@ -3170,12 +2998,9 @@ impl<D: Driver> Controller<D> {
                 continue;
             }
             // Its remembered level goes on before its first audio (S472).
-            // One that starts in a call waits for its stereo sink (S512).
-            let current = self.driver.endpoint_volume(&endpoint.id).ok();
-            let in_call = current.is_some_and(|volume| volume.hands_free);
-            let current = current.map(|volume| f64::from(volume.level));
-            if !in_call
-                && !self.leaves_system_outputs
+            let current = self.driver.endpoint_volume(&endpoint.id);
+            let current = current.ok().map(|volume| f64::from(volume.level));
+            if !self.leaves_system_outputs
                 && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
@@ -3203,12 +3028,6 @@ impl<D: Driver> Controller<D> {
             let started =
                 self.driver
                     .start_renderer(&endpoint, reader, control.clone(), Arc::clone(&gain));
-            // PipeWire restarting takes its outputs along, as a Windows audio
-            // restart does: they stay on and open again (S331).
-            let started = match started {
-                Err(BackendError::ServiceNotRunning) => Err(BackendError::DeviceGone),
-                started => started,
-            };
             // A device that now refuses or doesn't answer is no longer held
             // by another app, so the busy notice would mislead.
             if let Err(BackendError::DeviceGone | BackendError::NotResponding) = started
@@ -3383,8 +3202,6 @@ impl<D: Driver> Controller<D> {
                 // on, as the user chose, and plays once that app lets go.
                 // Told once; the next tries, every few seconds, are quiet.
                 Err(BackendError::DeviceBusy) => {
-                    // A refusal after it gets its 30 s and its notice again.
-                    self.refused.remove(&endpoint.id);
                     let first = self
                         .busy
                         .insert(endpoint.id.clone(), BUSY_RETRY_POLLS)
@@ -3435,20 +3252,6 @@ impl<D: Driver> Controller<D> {
                 }
                 failures.push((endpoint.id, error));
             }
-        }
-        // The capture couldn't leave a call out of the default output while
-        // AudioSync's copy played there (S480).
-        if !self.routing.left_out.is_empty()
-            && plan.detach.iter().any(|id| held_out.contains(id))
-            && self.driver.endpoint_audio().is_ok_and(|endpoints| {
-                let mut there = endpoints
-                    .iter()
-                    .filter(|endpoint| endpoint.is_default)
-                    .flat_map(|endpoint| &endpoint.active_pids);
-                there.any(|pid| self.routing.left_out.contains(pid))
-            })
-        {
-            self.check_routing_as(Instant::now(), false);
         }
         self.power.awake = Some((self.driver.wall_clock(), self.driver.awake_clock()));
         failures
@@ -4122,7 +3925,6 @@ impl<D: Driver> Controller<D> {
             StallSign::FullPadding => "its buffer stayed full",
             StallSign::FrozenClock => "its device clock stood still",
             StallSign::Panicked => "its render loop panicked",
-            StallSign::NoPull => "PipeWire stopped asking it for frames",
         };
         let next = if again {
             "it stalled again within five seconds of its reopen, so it stays on and is opened \
@@ -4473,14 +4275,8 @@ impl<D: Driver> Controller<D> {
         }
         // A sleep whose suspend notice went missing cancels them here.
         self.cancel_fresh_restarts_for_sleep();
-        let (at, awake) = (Instant::now(), self.driver.awake_clock());
-        let from = self.power.ran_from.replace((at, awake));
-        let slept = from.map(|(since, awake_then)| {
-            let ran = at.saturating_duration_since(since);
-            ran.saturating_sub(awake.saturating_sub(awake_then))
-        });
         if let Some(airplay) = self.airplay.as_mut() {
-            airplay.woke(slept.unwrap_or_default());
+            airplay.woke();
         }
         if let Some(cast) = self.cast.as_mut() {
             cast.set_asleep(false);
@@ -4537,7 +4333,7 @@ impl<D: Driver> Controller<D> {
 
     /// At each poll from the wake until the verdict (S465): the outputs are
     /// back once streaming runs with its capture open again (S332) and, with
-    /// an AirPlay speaker switched on, listed or not, one plays that did not play at the sleep, was
+    /// an AirPlay speaker chosen, one plays that did not play at the sleep, was
     /// seen not playing since, or plays on 12 s after the capture is back; a
     /// reading after that may decide.
     fn wake_resume_tick(&mut self) {
@@ -4557,7 +4353,7 @@ impl<D: Driver> Controller<D> {
         let airplay = self
             .airplay
             .as_ref()
-            .map(|airplay| (!airplay.enabled_ids().is_empty(), airplay.playing()));
+            .map(|airplay| (airplay.chosen(), airplay.playing()));
         let latest = self.track_info.latest();
         let Some(pending) = self.wake_resume.as_mut() else {
             return;
@@ -5679,14 +5475,6 @@ impl<D: Driver> Controller<D> {
         if !report {
             return;
         }
-        if matches!(captured, Captured::Only(_))
-            && let Some(capture) = self
-                .session
-                .as_mut()
-                .and_then(|session| session.capture.as_mut())
-        {
-            capture.route(None);
-        }
         let answer = routing::check(&captured, &endpoints, &rendered, &self.routing.played_on);
         let changed = answer.paths != self.routing.reported;
         if changed {
@@ -6016,15 +5804,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.local_volumes.replace(stored);
     }
 
-    fn restore_after_late_read(&mut self) {
-        if self.default_switch.unread() {
-            self.restore_default_at_launch();
-        }
-        if self.app_redirect.unread() {
-            self.restore_apps_at_launch();
-        }
-    }
-
     fn restore_default_output(&mut self) {
         let streaming = moves_default(self.running_source().as_ref());
         let Some((endpoints, store)) = self.default_output.as_mut() else {
@@ -6176,7 +5955,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let current = self.driver.endpoint_volume(to).ok();
         let current = current.map(|volume| f64::from(volume.level));
         self.local_volumes.moved(from, to, current);
-        self.system_master.moved(from, to);
         self.log.log(|| {
             format!(
                 "output {} takes over the settings of {}, which is forgotten",
@@ -6246,49 +6024,21 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.settle_late_writes();
     }
 
-    fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]) {
-        if zones == self.zone_volumes && own.is_empty() {
+    fn set_zone_volumes(&mut self, zones: ZoneVolumes) {
+        if zones == self.zone_volumes {
             return;
         }
-        if zones != self.zone_volumes {
-            self.volume_moves.insert(VolumeMove::Zones, Instant::now());
-        }
-        let changed = self.policy.set_zones(zones.outputs.clone());
-        let mut airplay_own = BTreeMap::new();
-        let mut cast_own = BTreeMap::new();
-        for (key, volume) in own {
-            match key {
-                SpeakerKey::Local(id) => self.set_output_volume(id, *volume),
-                SpeakerKey::AirPlay(id) => {
-                    airplay_own.insert(id.clone(), *volume);
-                }
-                SpeakerKey::Cast(id) => {
-                    cast_own.insert(id.clone(), *volume);
-                }
-            }
-        }
-        for id in changed {
+        self.volume_moves.insert(VolumeMove::Zones, Instant::now());
+        for id in self.policy.set_zones(zones.outputs.clone()) {
             self.apply_gain(&id);
         }
         if let Some(airplay) = self.airplay.as_mut() {
-            airplay.set_levels(zones.airplay.clone(), &airplay_own);
+            airplay.set_zones(zones.airplay.clone());
         }
         if let Some(cast) = self.cast.as_mut() {
-            cast.set_levels(zones.cast.clone(), &cast_own);
+            cast.set_zones(zones.cast.clone());
         }
         self.zone_volumes = zones;
-    }
-
-    fn level_heard(&self, key: &SpeakerKey) -> Option<f64> {
-        match key {
-            SpeakerKey::Local(id) => Some(self.policy.level_heard(id)),
-            SpeakerKey::AirPlay(id) => Some(self.airplay.as_ref()?.device_level_of(id)),
-            SpeakerKey::Cast(id) => {
-                let zone = self.zone_volumes.cast.get(id).copied();
-                let zone = zone.unwrap_or(NO_ZONE_POSITION);
-                self.cast.as_ref()?.level_heard(id, zone)
-            }
-        }
     }
 
     fn master_volume(&self) -> f64 {
@@ -6366,10 +6116,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
             airplay.set_let_go(id, false);
-        } else if result.is_ok() {
-            // A pick, of one already on too, is the user's switch, as on the Mac.
-            airplay.picked(id);
-            self.on_demand.switched_on(id.to_owned());
         }
         self.sync_airplay_rule();
         result
@@ -6579,11 +6325,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         // An off and on inside one poll still reaches the policy (S482).
         if !enabled {
             self.on_demand.switched_off(&id.to_owned());
-        } else if result.is_ok()
-            && let Some(on) = cast.enabled_id()
-        {
-            // A pick, of the one already on too, is the user's switch, as on the Mac.
-            self.on_demand.switched_on(on);
         }
         self.sync_cast_rule();
         result
@@ -6598,6 +6339,12 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn cast_on_to_save(&self) -> Option<String> {
         self.cast.as_ref().and_then(CastSpeakers::on_to_save)
+    }
+
+    fn set_cast_volume(&mut self, id: &str, position: f64) {
+        if let Some(cast) = self.cast.as_mut() {
+            cast.set_volume(id, position);
+        }
     }
 
     fn move_cast_row(&mut self, id: &str, row: f64) {
@@ -6774,8 +6521,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
-        // A microphone that just opened leaves its call out now (S486, S514).
-        self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
@@ -6856,10 +6601,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
                     session.trial_polls = session.trial_polls.saturating_sub(1);
                     None
                 }
-                // An input unplugged again within the trial is waited for too.
                 Some(CaptureState::Failed(BackendError::DeviceGone))
-                    if session.trial_polls == 0
-                        || input_left(&mut self.driver, &session.source) =>
+                    if session.trial_polls == 0 =>
                 {
                     lost = true;
                     None
@@ -7107,20 +6850,8 @@ fn listed_inputs(readings: &[EndpointReading]) -> Vec<(String, String, OutputKin
         .collect()
 }
 
-/// Whether `source` is an input device that is no longer listed.
-fn input_left(driver: &mut impl Driver, source: &SourceId) -> bool {
-    let SourceId::Input { endpoint_id } = source else {
-        return false;
-    };
-    driver.inputs().is_ok_and(|readings| {
-        !listed_inputs(&readings)
-            .iter()
-            .any(|(id, ..)| id == endpoint_id)
-    })
-}
-
 /// Whether a capture that couldn't start again after a loss may start at a
-/// later try: Windows audio or PipeWire isn't back yet, the device is held or failed for
+/// later try: Windows audio isn't back yet, the device is held or failed for
 /// now, or a running capture's input device went inactive while a sleep is
 /// near (a reopen waits for its listing instead, S329). An app that quit, or a source that
 /// can't be captured, stays so.
@@ -7129,10 +6860,7 @@ fn input_left(driver: &mut impl Driver, source: &SourceId) -> bool {
 /// one held the UI thread for the whole wait.
 fn may_start_later(error: &BackendError) -> bool {
     match error {
-        BackendError::DeviceGone
-        | BackendError::DeviceBusy
-        | BackendError::InputGone
-        | BackendError::ServiceNotRunning => true,
+        BackendError::DeviceGone | BackendError::DeviceBusy | BackendError::InputGone => true,
         BackendError::System { code, .. } => *code != TIMED_OUT,
         _ => false,
     }
@@ -7832,8 +7560,8 @@ mod tests {
 
     use super::*;
     use crate::audio::airplay::tests::{Call, FakeAirPlay, OPEN_TXT, device, device_at, id_of};
-    use crate::audio::app_output::Previous;
     use crate::audio::app_output::tests as app_fakes;
+    use crate::audio::app_output::{Previous, render_interface};
     use crate::audio::backend::OutputKind;
     use crate::audio::capture::Activation;
     use crate::audio::default_output::tests as switch_fakes;
@@ -7920,43 +7648,6 @@ mod tests {
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
         assert_eq!(store.0.borrow().record, None);
         assert_eq!(backend.default_output_record(), None);
-    }
-
-    // covers: S212, S469
-    #[test]
-    fn a_record_read_while_the_whole_system_streams_never_plays_it_twice() {
-        // The default a crash left on the cable, and one back on the
-        // speakers, which the stream moves itself.
-        for left_on in [switch_fakes::CABLE, switch_fakes::SPEAKERS] {
-            let mut backend = backend();
-            let calls = switch_fakes::Calls::default();
-            let mut fake = switch_fakes::Fake::new(&calls);
-            fake.console = Some(left_on.to_owned());
-            fake.multimedia = Some(left_on.to_owned());
-            let fake = switch_fakes::Shared(Arc::new(SyncRefCell::new(fake)));
-            let mut store = switch_fakes::Store::new(&calls);
-            store.record = Some(switch_fakes::the_record());
-            store.held = true;
-            let store = switch_fakes::Shared(Arc::new(SyncRefCell::new(store)));
-            backend.set_default_switch(Box::new(fake.clone()), Box::new(store.clone()));
-            store.0.borrow_mut().held = false;
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.restore_after_late_read();
-            assert_eq!(
-                console(&fake).as_deref(),
-                Some(switch_fakes::CABLE),
-                "the speakers play it and the copy, left on {left_on}"
-            );
-            backend.default_checked = None;
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-            assert!(backend.default_switch.switched());
-            let record = Some(switch_fakes::the_record());
-            assert_eq!(backend.default_output_record(), record);
-            backend.stop();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
-            assert_eq!(store.0.borrow().record, None);
-        }
     }
 
     /// The switch fake, noting the output-level writes made before each default move.
@@ -8318,66 +8009,6 @@ mod tests {
         backend.disconnect_output(SPEAKERS);
         backend.poll();
         assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
-    }
-
-    // covers: S469, S331
-    #[test]
-    fn the_only_output_on_keeps_the_default_silent_until_its_row_goes_off() {
-        for refusal in [BackendError::DeviceBusy, BackendError::DeviceGone] {
-            let mut backend = backend();
-            backend.set_output_enabled(SPEAKERS, false).unwrap();
-            let (_, fake, _) = with_switch(&mut backend);
-            backend.start(&SourceId::WholeSystem).unwrap();
-            backend.fail_output(HEADPHONES, Some(refusal.clone()));
-            backend.end_renderer(HEADPHONES);
-            let mut told = Vec::new();
-            for _ in 0..REFUSED_NOTICE_POLLS + 2 * BUSY_RETRY_POLLS {
-                told.extend(backend.poll());
-                assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-            }
-            let id = HEADPHONES.to_owned();
-            let notice = match refusal {
-                BackendError::DeviceBusy => BackendEvent::OutputBusy { id },
-                _ => BackendEvent::OutputRefused { id },
-            };
-            assert!(told.contains(&notice), "{told:?}");
-            assert!(backend.policy().settings(HEADPHONES).enabled);
-            assert!(playing(&backend).is_empty());
-
-            backend.set_output_enabled(HEADPHONES, false).unwrap();
-            backend.poll();
-            assert_eq!(console(&fake).as_deref(), Some(switch_fakes::SPEAKERS));
-        }
-    }
-
-    // covers: S469
-    #[test]
-    fn an_airplay_speaker_that_reconnects_keeps_the_default_silent_until_its_row_goes_off() {
-        let mut backend = backend();
-        for id in [SPEAKERS, HEADPHONES] {
-            backend.set_output_enabled(id, false).unwrap();
-        }
-        let (_, switch, _) = with_switch(&mut backend);
-        let sender = FakeAirPlay::new();
-        backend.set_airplay(sender.link(), None);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        let id = id_of(&kitchen);
-        sender.appear(&kitchen);
-        backend.poll();
-        backend.set_airplay_enabled(&id, true).unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        sender.lose(&kitchen, ErrorKind::Unreachable);
-        for _ in 0..REFUSED_NOTICE_POLLS {
-            backend.poll();
-            assert_eq!(console(&switch).as_deref(), Some(switch_fakes::CABLE));
-        }
-        assert_eq!(backend.enabled_airplay(), [id]);
-
-        sender.fail(&kitchen, ErrorKind::PasswordRequired);
-        backend.poll();
-        backend.poll();
-        assert!(backend.enabled_airplay().is_empty());
-        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
     }
 
     // covers: S469, S470
@@ -9034,74 +8665,6 @@ mod tests {
         backend.stop();
     }
 
-    // Under S470 nothing is pinned, so leaving the call out of the capture
-    // needs no per-app interface (a failed probe, S486).
-    // covers: S485, S486
-    #[test]
-    fn a_call_is_left_out_without_the_switch_when_the_per_app_interface_is_missing() {
-        let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        let (_, switch, _) = with_switch(&mut backend);
-        switch.0.borrow_mut().endpoints[2].relayed = true;
-        backend.start(&SourceId::WholeSystem).unwrap();
-        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
-        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.stop();
-    }
-
-    // covers: S486
-    #[test]
-    fn a_failed_per_app_probe_is_tried_again_while_a_call_listens() {
-        let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        with_switch(&mut backend);
-        let calls = app_fakes::Calls::default();
-        let known = [app_fakes::process(CALL_PID, "call.exe")];
-        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-            &calls, &known,
-        ))));
-        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-            calls,
-            record: None,
-            failing: false,
-        })));
-        let (seam, seam_store) = (apps.clone(), store);
-        let mut probes = 0;
-        backend.set_app_output_retry(Box::new(move || {
-            probes += 1;
-            (probes > 1)
-                .then(|| -> AppOutput { (Box::new(seam.clone()), Box::new(seam_store.clone())) })
-        }));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.poll();
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(call_output(&apps), "");
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
-        backend.stop();
-    }
-
-    // covers: S486, S514
-    #[test]
-    fn a_call_is_left_out_at_the_notice_of_a_new_session_not_at_the_next_poll() {
-        let mut backend = backend();
-        let _fakes = with_a_call_app(&mut backend);
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.poll();
-        backend.listen(CALL_PID, true);
-        backend.open_session(CALL_PID, switch_fakes::CABLE);
-        backend.follow_new_sessions();
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.stop();
-    }
-
     // covers: S480, S485
     #[cfg(windows)]
     #[test]
@@ -9124,60 +8687,6 @@ mod tests {
         backend.poll();
         // Not at the next check of where apps play, seconds later.
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
-        backend.stop();
-    }
-
-    /// AudioSync's copy plays on the original output when a call recording
-    /// the cable gives it the default back; the call plays on `call_output`.
-    #[cfg(windows)]
-    fn with_the_default_back_on_an_output_that_plays(backend: &mut MockBackend, call_output: &str) {
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.connect_output(switch_fakes::SPEAKERS, "Original");
-        backend
-            .set_output_enabled(switch_fakes::SPEAKERS, true)
-            .unwrap();
-        backend.add_app(CALL_PID, "call.exe");
-        let (_, switch, _) = with_switch(backend);
-        with_app_outputs(backend, None);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.set_default_output(switch_fakes::CABLE);
-        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
-        backend.poll();
-        assert!(backend.is_playing(switch_fakes::SPEAKERS));
-        switch.0.borrow_mut().endpoints[2].relayed = true;
-        backend.set_default_output(switch_fakes::SPEAKERS);
-        backend.move_session(PLAYER_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
-        backend.listen(CALL_PID, true);
-        backend.open_session(CALL_PID, call_output);
-        backend.follow_new_sessions();
-        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
-    }
-
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn a_call_leaves_the_capture_as_soon_as_the_copy_on_its_output_stops() {
-        let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS);
-        backend.poll();
-        assert!(!backend.is_playing(switch_fakes::SPEAKERS));
-        // Process loopback alone holds the call; the next check of where apps
-        // play comes up to 500 ms later.
-        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
-        backend.stop();
-    }
-
-    // covers: S480, S485
-    #[cfg(windows)]
-    #[test]
-    fn a_call_on_another_output_moves_no_capture_as_the_copy_stops() {
-        let mut backend = backend();
-        with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES);
-        let routes = backend.driver().capture_routes();
-        backend.poll();
-        assert!(!backend.is_playing(switch_fakes::SPEAKERS));
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        assert_eq!(backend.driver().capture_routes(), routes);
         backend.stop();
     }
 
@@ -9317,369 +8826,6 @@ mod tests {
             assert!(backend.calls_stayed.is_empty());
             backend.stop();
         }
-    }
-
-    // covers: S485, S510
-    #[test]
-    fn a_call_whose_first_pin_is_refused_is_pinned_at_the_next_poll() {
-        let mut backend = backend();
-        let (apps, _) = with_a_call_app(&mut backend);
-        // Windows refuses the first pin once, as for a session just opened.
-        apps.0.borrow_mut().sessionless.push(CALL_PID);
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(call_output(&apps), "");
-        assert_eq!(
-            backend.driver().capture_left_out(),
-            Vec::<u32>::new(),
-            "a refused pin keeps the call in the stream"
-        );
-        apps.0.borrow_mut().sessionless.clear();
-        backend.calls_clock -= Duration::from_millis(500);
-        backend.poll();
-        assert_eq!(
-            call_output(&apps),
-            render_interface(switch_fakes::SPEAKERS),
-            "one refused pin keeps the call on the network speakers for the whole call"
-        );
-        assert!(backend.calls_stayed.is_empty());
-        backend.stop();
-    }
-
-    /// A call app pinned to the original output, the speakers, with the
-    /// default-output seam's fake shared with the test (S486).
-    fn with_a_pinned_call(
-        backend: &mut MockBackend,
-    ) -> (
-        app_fakes::Shared<app_fakes::Fake>,
-        app_fakes::Shared<app_fakes::Store>,
-        switch_fakes::Shared<switch_fakes::Fake>,
-    ) {
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        let (_, switch, _) = with_switch(backend);
-        let calls = app_fakes::Calls::default();
-        let known = [app_fakes::process(CALL_PID, "call.exe")];
-        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-            &calls, &known,
-        ))));
-        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-            calls,
-            record: None,
-            failing: false,
-        })));
-        backend.set_app_output(Box::new(apps.clone()), Box::new(store.clone()));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
-        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
-        (apps, store, switch)
-    }
-
-    /// The speakers leave the active list, as the original output does when
-    /// a headset goes hands-free, and Windows sends the call to the default.
-    fn original_leaves(
-        backend: &mut MockBackend,
-        switch: &switch_fakes::Shared<switch_fakes::Fake>,
-    ) {
-        switch
-            .0
-            .borrow_mut()
-            .endpoints
-            .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
-        backend.disconnect_output(switch_fakes::SPEAKERS);
-        backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
-    }
-
-    const CHOSEN: &str = "{0.0.0.00000000}.chosen";
-
-    /// The user moves the call to an output of their own in Windows' volume
-    /// mixer, which is what the app reads from then on.
-    fn user_moves_the_call(
-        apps: &app_fakes::Shared<app_fakes::Fake>,
-        switch: &switch_fakes::Shared<switch_fakes::Fake>,
-    ) -> String {
-        let mut fake = switch.0.borrow_mut();
-        let mut output = fake.endpoints[1].clone();
-        output.id = CHOSEN.to_owned();
-        fake.endpoints.push(output);
-        let chosen = render_interface(CHOSEN);
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("call.exe", role, &chosen);
-        }
-        chosen
-    }
-
-    // covers: S486, S509
-    #[test]
-    fn a_call_whose_output_the_user_chose_left_is_pinned_again_where_it_is_heard() {
-        for (original_left, heard) in [
-            (false, switch_fakes::SPEAKERS),
-            (true, switch_fakes::HEADSET),
-        ] {
-            let mut backend = backend();
-            let (apps, _, switch) = with_a_pinned_call(&mut backend);
-            let chosen = user_moves_the_call(&apps, &switch);
-            backend.connect_output(CHOSEN, "Chosen");
-            backend.move_session(CALL_PID, switch_fakes::SPEAKERS, CHOSEN);
-            if original_left {
-                let left = |output: &Candidate| output.id != switch_fakes::SPEAKERS;
-                switch.0.borrow_mut().endpoints.retain(left);
-                backend.disconnect_output(switch_fakes::SPEAKERS);
-            }
-            backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
-            backend.poll();
-            assert_eq!(call_output(&apps), chosen, "the user's choice stands");
-            // That output leaves, and Windows sends the call to the default.
-            let left = |output: &Candidate| output.id != CHOSEN;
-            switch.0.borrow_mut().endpoints.retain(left);
-            backend.disconnect_output(CHOSEN);
-            backend.move_session(CALL_PID, CHOSEN, switch_fakes::CABLE);
-            backend.poll();
-            assert_eq!(
-                call_output(&apps),
-                render_interface(heard),
-                "nobody hears the call, original left {original_left}"
-            );
-            assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-            assert!(backend.calls_stayed.is_empty());
-            backend.stop();
-        }
-    }
-
-    // covers: S509
-    #[test]
-    fn a_running_call_lists_the_outputs_only_once_they_changed() {
-        let mut backend = backend();
-        let (_, _, switch) = with_a_pinned_call(&mut backend);
-        // The switch's own check lists them on its own clock.
-        backend.default_checked = Some(Instant::now() + Duration::from_secs(60));
-        let listings = || switch.0.borrow().listings;
-        backend.poll();
-        let before = listings();
-        for _ in 0..3 {
-            backend.poll();
-        }
-        assert_eq!(listings(), before, "listed again with nothing changed");
-        backend.stop();
-    }
-
-    // covers: S486, S509
-    #[test]
-    fn a_call_the_user_moved_keeps_that_output_when_its_pinned_output_leaves() {
-        let mut backend = backend();
-        let (apps, store, switch) = with_a_pinned_call(&mut backend);
-        let chosen = user_moves_the_call(&apps, &switch);
-        original_leaves(&mut backend, &switch);
-        backend.poll();
-        backend.poll();
-        assert_eq!(call_output(&apps), chosen);
-        assert_eq!(apps.0.borrow().output("call.exe", Role::Multimedia), chosen);
-        assert_eq!(store.0.borrow().record, None);
-        backend.stop();
-        assert_eq!(call_output(&apps), chosen);
-    }
-
-    // covers: S486, S509
-    #[test]
-    fn a_call_that_reads_the_default_once_its_output_left_is_pinned_again() {
-        let mut backend = backend();
-        let (apps, _, switch) = with_a_pinned_call(&mut backend);
-        // Windows dropped the app's own choice with the endpoint: it reads
-        // "Default" now, which is no choice of the user's.
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("call.exe", role, "");
-        }
-        original_leaves(&mut backend, &switch);
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.stop();
-    }
-
-    // covers: S509, S510
-    #[test]
-    fn a_call_whose_output_left_with_none_to_take_its_place_stays_in_the_stream() {
-        let mut backend = backend();
-        let (apps, _, switch) = with_a_pinned_call(&mut backend);
-        let headset = switch
-            .0
-            .borrow()
-            .endpoints
-            .iter()
-            .find(|endpoint| endpoint.id == switch_fakes::HEADSET)
-            .cloned()
-            .unwrap();
-        switch
-            .0
-            .borrow_mut()
-            .endpoints
-            .retain(|endpoint| endpoint.id != switch_fakes::HEADSET);
-        original_leaves(&mut backend, &switch);
-        backend.poll();
-        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
-        backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
-        backend.poll();
-        assert!(backend.calls_stayed.is_empty());
-        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
-        switch.0.borrow_mut().endpoints.push(headset);
-        backend.connect_output(switch_fakes::HEADSET, "Headset");
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.stop();
-    }
-
-    /// Takes every real output out of the fake, as when the only headset is
-    /// between two profiles, and gives them back for later.
-    fn outputs_leave(
-        switch: &switch_fakes::Shared<switch_fakes::Fake>,
-    ) -> Vec<crate::audio::default_output::Candidate> {
-        let mut fake = switch.0.borrow_mut();
-        let (silent, real) = std::mem::take(&mut fake.endpoints)
-            .into_iter()
-            .partition(|endpoint| endpoint.id == switch_fakes::CABLE);
-        fake.endpoints = silent;
-        real
-    }
-
-    // covers: S510, S511
-    #[test]
-    fn on_linux_a_call_pointed_at_a_sink_that_returned_leaves_the_stream_again() {
-        let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Silent");
-        backend.add_app(CALL_PID, "call");
-        backend.point_streams();
-        let (_, switch, _) = with_switch(&mut backend);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        let speakers = Some(switch_fakes::SPEAKERS.to_owned());
-        assert_eq!(backend.pointed_at(CALL_PID), speakers);
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        let real = outputs_leave(&switch);
-        backend.disconnect_output(switch_fakes::SPEAKERS);
-        backend.poll();
-        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
-        switch.0.borrow_mut().endpoints.extend(real);
-        backend.connect_output(switch_fakes::SPEAKERS, "Speakers");
-        backend.poll();
-        assert_eq!(backend.pointed_at(CALL_PID), speakers);
-        assert_eq!(
-            backend.driver().capture_left_out(),
-            [CALL_PID],
-            "the call plays on the sink and in the stream"
-        );
-        backend.stop();
-    }
-
-    // covers: S509, S510
-    #[test]
-    fn a_call_the_user_moves_once_an_output_is_back_leaves_the_stream_again() {
-        let mut backend = backend();
-        let (apps, _, switch) = with_a_pinned_call(&mut backend);
-        let real = outputs_leave(&switch);
-        original_leaves(&mut backend, &switch);
-        backend.poll();
-        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
-        // The headset comes back, and the user picks it for the call first.
-        let headset = real
-            .into_iter()
-            .filter(|output| output.id == switch_fakes::HEADSET);
-        switch.0.borrow_mut().endpoints.extend(headset);
-        backend.connect_output(switch_fakes::HEADSET, "Headset");
-        let chosen = render_interface(switch_fakes::HEADSET);
-        for role in [Role::Console, Role::Multimedia] {
-            apps.0.borrow_mut().put("call.exe", role, &chosen);
-        }
-        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::HEADSET);
-        backend.poll();
-        assert_eq!(call_output(&apps), chosen);
-        assert_eq!(
-            backend.driver().capture_left_out(),
-            [CALL_PID],
-            "the call plays on the user's output and in the stream"
-        );
-        backend.stop();
-    }
-
-    // covers: S510
-    #[test]
-    fn a_pin_refused_again_and_again_writes_the_record_once() {
-        let mut backend = backend();
-        let (apps, store) = with_a_call_app(&mut backend);
-        apps.0.borrow_mut().failing = Some(Role::Console);
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        let saves = || {
-            let store = store.0.borrow();
-            let calls = store.calls.borrow();
-            calls.iter().filter(|call| call.starts_with("save")).count()
-        };
-        backend.poll();
-        let first = saves();
-        for _ in 0..5 {
-            backend.calls_clock -= Duration::from_millis(500);
-            backend.poll();
-        }
-        assert_eq!(
-            saves(),
-            first,
-            "a repeated refusal writes the settings file again"
-        );
-        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
-        apps.0.borrow_mut().failing = None;
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        assert!(backend.calls_stayed.is_empty());
-        backend.stop();
-    }
-
-    // covers: S486, S509
-    #[test]
-    fn a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active() {
-        let mut backend = backend();
-        let (apps, store, switch) = with_a_pinned_call(&mut backend);
-        // The original (a Bluetooth headset's stereo endpoint, say) leaves as
-        // the headset enters its hands-free profile, whose endpoint holds the
-        // communications role; Windows sends the call to the default.
-        {
-            let mut fake = switch.0.borrow_mut();
-            fake.endpoints
-                .retain(|endpoint| endpoint.id != switch_fakes::SPEAKERS);
-            for endpoint in &mut fake.endpoints {
-                endpoint.communications = endpoint.id == switch_fakes::HEADSET;
-            }
-        }
-        backend.disconnect_output(switch_fakes::SPEAKERS);
-        backend.move_session(CALL_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
-        backend.poll();
-        let hands_free = render_interface(switch_fakes::HEADSET);
-        assert_eq!(
-            call_output(&apps),
-            hands_free,
-            "the call is pinned to an output that is gone"
-        );
-        assert_eq!(
-            store
-                .0
-                .borrow()
-                .record
-                .as_ref()
-                .map(|record| record.calls[0].target.clone()),
-            Some(hands_free.clone())
-        );
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::HEADSET);
-        backend.calls_clock -= Duration::from_secs_f64(STAYED_AFTER);
-        backend.poll();
-        assert!(backend.calls_stayed.is_empty());
-        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
-        backend.stop();
     }
 
     // covers: S475
@@ -11776,35 +10922,6 @@ mod tests {
 
     // covers: S331
     #[test]
-    fn an_audio_service_that_restarts_mid_stream_leaves_every_output_on() {
-        let mut backend = backend();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.fail_listing(Some(BackendError::ServiceNotRunning));
-        for id in [HEADPHONES, SPEAKERS] {
-            backend.fail_output(id, Some(BackendError::ServiceNotRunning));
-            backend.end_renderer(id);
-        }
-        let events = backend.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::OutputFailed { .. })),
-            "{events:?}"
-        );
-        assert!(backend.policy().settings(HEADPHONES).enabled);
-        assert!(backend.policy().settings(SPEAKERS).enabled);
-        backend.fail_listing(None);
-        for id in [HEADPHONES, SPEAKERS] {
-            backend.fail_output(id, None);
-        }
-        for _ in 0..BUSY_RETRY_POLLS {
-            backend.poll();
-        }
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-    }
-
-    // covers: S331
-    #[test]
     fn an_output_taken_over_by_another_app_while_playing_waits_for_it() {
         let mut backend = backend();
         backend.start(&SourceId::WholeSystem).unwrap();
@@ -12149,32 +11266,6 @@ mod tests {
         );
         poll_quietly(&mut backend, 3 * BUSY_RETRY_POLLS);
         assert_eq!(backend.driver().renderer_attempts(HEADPHONES), tries);
-    }
-
-    // covers: S331
-    #[test]
-    fn a_refused_output_another_app_held_meanwhile_gets_its_30_s_and_its_notice_again() {
-        let mut backend = backend();
-        refuse_for_30_s(&mut backend);
-        let id = HEADPHONES.to_owned();
-        let polled = |backend: &mut MockBackend, polls: u32| -> Vec<BackendEvent> {
-            (0..polls).flat_map(|_| backend.poll()).collect()
-        };
-        backend.fail_output(HEADPHONES, Some(BackendError::DeviceBusy));
-        assert_eq!(
-            polled(&mut backend, BUSY_RETRY_POLLS),
-            [BackendEvent::OutputBusy { id: id.clone() }]
-        );
-        // The other app let go, but the device refuses to open again.
-        backend.fail_output(HEADPHONES, Some(BackendError::DeviceGone));
-        assert_eq!(
-            polled(&mut backend, BUSY_RETRY_POLLS),
-            [BackendEvent::OutputFree { id: id.clone() }]
-        );
-        assert_eq!(
-            polled(&mut backend, REFUSED_NOTICE_POLLS),
-            [BackendEvent::OutputRefused { id }]
-        );
     }
 
     // covers: S331
@@ -13218,66 +12309,6 @@ mod tests {
         assert_eq!(reader.take_sent(), [Transport::Play]);
     }
 
-    // A speaker switched on whose record lapsed over the sleep stays in the
-    // sender (P215) and is still waited for, as the Mac waits for every
-    // switched-on AirPlay speaker (`playableAirPlay`), listed or not.
-    // covers: S465
-    #[test]
-    fn the_wake_waits_for_a_switched_on_airplay_speaker_not_listed_yet() {
-        let (mut backend, reader, _log, _dir) =
-            streaming_with_spotify("controller-wake-resume-unlisted", true);
-        let fake = FakeAirPlay::new();
-        backend.set_airplay(fake.link(), None);
-        let kitchen = device(1, "Kitchen", OPEN_TXT);
-        fake.appear(&kitchen);
-        backend.poll();
-        backend.set_airplay_enabled(&id_of(&kitchen), true).unwrap();
-        fake.state(&kitchen, SpeakerState::Playing);
-        backend.poll();
-        backend.notify_power(PowerNotice::Suspend);
-        backend.poll();
-        backend.pass_wall_time(Duration::from_secs(3600));
-        backend.notify_power(PowerNotice::Resume);
-        fake.gone(&kitchen);
-        fake.state(&kitchen, SpeakerState::Unannounced);
-        wake_with_spotify_paused(&mut backend, &reader);
-        assert!(
-            reader.take_sent().is_empty(),
-            "the switched-on speaker has not played since the wake"
-        );
-        fake.appear(&kitchen);
-        fake.state(&kitchen, SpeakerState::Playing);
-        wake_with_spotify_paused(&mut backend, &reader);
-        assert_eq!(reader.take_sent(), [Transport::Play]);
-    }
-
-    // The jump reads as a wake (S332), but `Instant` ran no hour.
-    // covers: P262
-    #[test]
-    fn a_clock_set_an_hour_forward_takes_no_time_from_the_standby_run() {
-        use crate::audio::airplay::tests::{denon_receiver, unanswered};
-
-        let mut backend = backend();
-        let fake = FakeAirPlay::new();
-        backend.set_airplay(fake.link(), None);
-        let den = denon_receiver();
-        fake.appear(&den);
-        backend.poll();
-        backend.set_airplay_enabled(&id_of(&den), true).unwrap();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        fake.state(&den, SpeakerState::Playing);
-        backend.poll();
-        unanswered(&fake, &den);
-        backend.poll();
-        backend.pass_wall_time(Duration::from_secs(3600));
-        backend.poll();
-        let airplay = backend.airplay.as_mut().unwrap();
-        assert!(
-            airplay.update_standby(Instant::now() + Duration::from_secs(40)),
-            "the hint shows 40 s into the run"
-        );
-    }
-
     // covers: S465
     #[test]
     fn a_wake_the_clock_shows_sends_play_without_a_suspend_notice() {
@@ -13664,61 +12695,6 @@ mod tests {
         backend.notify_output_format("an output that plays the original");
         poll_quietly(&mut backend, 2);
         assert_eq!(backend.driver().capture_format_changes(), 1);
-    }
-
-    /// The speakers are stereo, the TV 7.1. The apps' process loopbacks were
-    /// opened on the speakers, so Windows converts them for two channels until
-    /// they are opened again.
-    // covers: S480, S492
-    #[cfg(windows)]
-    #[test]
-    fn a_default_output_moved_to_one_with_other_channels_reaches_the_capture_of_an_app() {
-        let told = |backend: &MockBackend| {
-            let driver = backend.driver();
-            (driver.capture_format_changes(), driver.capture_attempts())
-        };
-        let mut backend = backend();
-        backend.connect_output_as(TV, "TV", OutputKind::Hdmi);
-        backend.change_output_format(
-            TV,
-            RenderFormat {
-                channels: 8,
-                channel_mask: 0x63f,
-                ..crate::audio::mock::MOCK_STREAM.format
-            },
-        );
-        backend.set_default_output(SPEAKERS);
-        backend
-            .start(&SourceId::Apps {
-                root_pids: vec![PLAYER_PID],
-                executables: vec!["player.exe".to_owned()],
-            })
-            .unwrap();
-        for _ in 0..3 {
-            backend.poll();
-        }
-        let before = told(&backend);
-        backend.set_default_output(TV);
-        for _ in 0..3 {
-            backend.poll();
-        }
-        assert_ne!(
-            told(&backend),
-            before,
-            "the capture is neither told of the TV's channels nor started again"
-        );
-    }
-
-    /// So a loopback that failed to open again is tried once more, also that
-    /// of a single app, whose mix nothing else checks.
-    // covers: S480
-    #[cfg(windows)]
-    #[test]
-    fn the_regular_check_of_where_apps_play_reaches_the_capture_of_an_app() {
-        let mut backend = backend();
-        start_player(&mut backend, false);
-        backend.check_routing_now();
-        assert_eq!(backend.driver().capture_routes(), [None::<String>]);
     }
 
     // covers: S330
@@ -14639,29 +13615,6 @@ mod tests {
 
     // covers: S329
     #[test]
-    fn an_input_device_that_leaves_again_right_after_it_came_back_is_waited_for() {
-        let mut backend = input_away();
-        backend.connect_input("mic", "Microphone (USB Audio)", "USB");
-        for _ in 0..RESTART_DELAY_POLLS {
-            backend.poll();
-        }
-        assert!(backend.driver().capture_running());
-        backend.disconnect_input("mic");
-        let events: Vec<BackendEvent> = (0..2 * RESTART_DELAY_POLLS)
-            .flat_map(|_| backend.poll())
-            .collect();
-        assert_eq!(events, [BackendEvent::InputAway]);
-        assert_eq!(
-            backend.running_source(),
-            Some(SourceId::Input {
-                endpoint_id: "mic".to_owned(),
-            })
-        );
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-    }
-
-    // covers: S329
-    #[test]
     fn an_input_device_away_follows_the_same_device_listed_under_a_new_id() {
         let mut backend = input_away();
         backend.connect_input("mic-port-2", "Microphone (2- USB Audio)", "USB");
@@ -14825,22 +13778,6 @@ mod tests {
         );
         assert_eq!(backend.driver().capture_attempts(), 1 + 1);
         assert_eq!(backend.running_source(), None);
-    }
-
-    // covers: S329
-    #[test]
-    fn a_capture_lost_to_an_audio_service_not_back_yet_gets_the_usual_tries() {
-        let mut backend = backend();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.fail_capture(BackendError::DeviceGone);
-        backend.refuse_captures(Some(BackendError::ServiceNotRunning));
-        poll_quietly(&mut backend, 1 + 2 * RESTART_DELAY_POLLS);
-        assert_eq!(backend.driver().capture_attempts(), 1 + 2);
-        assert_eq!(backend.running_source(), Some(SourceId::WholeSystem));
-        backend.refuse_captures(None);
-        poll_quietly(&mut backend, RESTART_DELAY_POLLS);
-        assert!(backend.driver().capture_running());
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
     // covers: S329
@@ -15744,12 +14681,11 @@ mod tests {
     fn a_zone_drag_is_logged_once_after_its_last_step_with_its_value() {
         let (mut backend, log, dir) = logged_backend("controller-zone-drag");
         for volume in [70.0, 75.0, 80.0] {
-            let zones = ZoneVolumes {
+            backend.set_zone_volumes(ZoneVolumes {
                 outputs: BTreeMap::from([(HEADPHONES.to_owned(), volume)]),
                 names: vec![("Upstairs".to_owned(), volume)],
                 ..ZoneVolumes::default()
-            };
-            backend.set_zone_volumes(zones, &[]);
+            });
         }
         let now = Instant::now();
         backend.log_rested_volumes(now);
@@ -16950,8 +15886,7 @@ mod tests {
         backend.poll();
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.set_cast_enabled(KITCHEN, true).unwrap();
-        let own = [(SpeakerKey::Cast(KITCHEN.to_owned()), 80.0)];
-        backend.set_zone_volumes(ZoneVolumes::default(), &own);
+        backend.set_cast_volume(KITCHEN, 80.0);
         assert_eq!(cast.state().volumes, [0.8]);
         backend.set_master_volume(0.0);
         assert_eq!(cast.state().volumes, [0.8]);

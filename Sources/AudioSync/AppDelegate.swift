@@ -337,8 +337,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var userStopped = false
     /// A speaker was on at some point in this session (`StreamingPolicy.isIdle`).
     var sessionHadSpeaker = false
-    /// Whether the Mac's own output is silent while streaming (`followOwnOutput`).
-    var ownOutput = OwnOutput()
     /// Counts the user's starts, failed ones included, so a switch waiting to
     /// start the whole system sees one happened meanwhile (S227 g).
     var userStarts = 0

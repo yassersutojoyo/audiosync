@@ -26,37 +26,12 @@ extension AppDelegate {
     /// the Cast device in a session.
     func applyZoneVolumes() {
         reapplyLocalGains()
-        nativeAirPlay?.setZones(nativeZoneVolumes(zones))
+        nativeAirPlay?.setZones(nativeZoneVolumes())
         if let level = castModel.setZones(SpeakerZone.volumes(zones, kind: .cast)) { sendCastVolume(level) }
     }
 
-    /// The zones and the own volumes in `own`, by speaker key, in one step:
-    /// a speaker that plays gets one level, the final one (S252, S521).
-    func setZones(_ edited: [SpeakerZone], own: [String: Double]) {
-        var native: [String: Double] = [:]
-        var cast: [String: Double] = [:]
-        for (key, volume) in own {
-            guard let (id, kind) = SpeakerKey.parseAny(key) else { continue }
-            switch kind {
-            case .local:
-                localVolume[id] = volume
-            case .airplay:
-                airplayVolume[id] = volume
-                airplayHeldLevel[id] = nil
-                if let receiver = NativeAirPlayID.receiver(id) { native[receiver] = volume }
-            case .cast:
-                cast[id] = volume
-            }
-        }
-        // Ahead of `zones`' didSet, which sends zone moves alone and then finds none.
-        nativeAirPlay?.setZones(nativeZoneVolumes(edited), own: native)
-        if let level = castModel.setZones(SpeakerZone.volumes(edited, kind: .cast), own: cast) { sendCastVolume(level) }
-        zones = edited
-        reapplyLocalGains()
-    }
-
-    /// The volume in `zones` of every AirPlay speaker in one, by receiver ID.
-    func nativeZoneVolumes(_ zones: [SpeakerZone]) -> [String: Double] {
+    /// The zone volume of every AirPlay speaker in a zone, by receiver ID.
+    func nativeZoneVolumes() -> [String: Double] {
         var out: [String: Double] = [:]
         for (appID, volume) in SpeakerZone.volumes(zones, kind: .airplay) {
             if let receiver = NativeAirPlayID.receiver(appID) { out[receiver] = volume }
@@ -108,22 +83,6 @@ extension AppDelegate {
         if StreamingPolicy.countsForSession(switchedOn: switchedOn, playing: !calibratePlayingIDs().isEmpty) {
             sessionHadSpeaker = true
         }
-    }
-
-    /// The Mac's own output follows the speakers that are on (`OwnOutput`),
-    /// and is looked at again when it is due to change.
-    func followOwnOutput() {
-        guard engine.isRunning else { return }
-        let present = !playableAirPlay.union(castSwitchedOn).isEmpty || !enabledLocal.isDisjoint(with: localListed)
-        let playing = calibratePlayingIDs()
-        var heardAfterS: Double? = playing.isEmpty ? nil : 0
-        // An AirPlay speaker is heard only L after it starts playing.
-        if !playing.isEmpty, playing == calibratePlayingAirPlay() { heardAfterS = (networkWaitMs ?? 0) / 1000 }
-        let now = ProcessInfo.processInfo.systemUptime, dueBefore = ownOutput.dueAt
-        ownOutput.update(present: present, heardAfterS: heardAfterS, now: now)
-        engine.silencesSource = ownOutput.silent
-        guard let due = ownOutput.dueAt, due != dueBefore else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (due - now) + 0.01) { [weak self] in self?.followOwnOutput() }
     }
 
     func setLocalVolume(_ uid: String, _ position: Double) {
@@ -434,7 +393,6 @@ extension AppDelegate {
             microphoneRequest.repicked(source: source, pair: currentInputPair)
             return
         }
-        clearNotices(Notice.startDone(in: appModel.notices, text))
         microphoneRequest.supersedeSwitch()   // a switch still waiting on the prompt is out of date
         let old = audioSource
         lastMix = LastMix.kept(lastMix, leaving: old, for: source)
@@ -490,8 +448,12 @@ extension AppDelegate {
         }
         migrateLocalDelays(listed: outputs)   // once, before auto-connect below (S179)
         if let uid = store.speakerOnAtInstall(listed: outputs, firstInstall: freshInstall) { enabledLocal.insert(uid) }
-        // Virtual devices are hidden unless asked for, or the user chose them.
-        let chosen = SpeakerKey.chosenOutputs(on: enabledLocal, autoConnect: autoConnect, zones: zones, presets: presets)
+        // Virtual devices are hidden unless asked for, or the user chose them:
+        // on, auto-connect, or in a zone.
+        var chosen = enabledLocal
+        for key in autoConnect.union(zones.flatMap(\.members)) {
+            if let (id, airplay) = SpeakerKey.parse(key), !airplay { chosen.insert(id) }
+        }
         if !keepListed { listedThisSession.forget() }
         let available = listedThisSession.list(outputs, showVirtual: showVirtualDevices, keep: chosen)
         followMovedOutputs(available.filter { !localOrder.contains($0.uid) }, listed: Set(outputs.map(\.uid)))
@@ -678,7 +640,6 @@ extension AppDelegate {
         let report = LocalOutputSync.report(failures, enabled: enabledLocal, origin: origin)
         if let report { enabledLocal = report.enabled }
         retimeLocalOutputs()   // a joined, left or failed output can move the others' hold-back (S177)
-        followOwnOutput()
         if !applied.restarted.isEmpty { checkBriefLosses() }   // their held start leads go once due (S328)
 
         guard let report else { return }
@@ -748,7 +709,6 @@ extension AppDelegate {
                 goneNotices.started(uid)
                 clearNotices([SpeakerKey.make(id: uid, airplay: false)])
             }
-            goneNotices.deviceGone(uid)   // for the notice, should its device leave the list
             DebugTrace.log("[AudioSync] output \(number) refused by its device (\(refusal)); "
                 + "trying again every \(Int(OutputRefusalRetry.retryEveryS)) s")
         case .lost?:
