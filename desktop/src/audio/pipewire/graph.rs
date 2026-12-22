@@ -1487,27 +1487,63 @@ mod tests {
         graph.nodes.get_mut(&1).unwrap().props =
             props(&[("media.class", SINK_CLASS), ("node.name", OWN_SINK)]);
         graph.default_sink = Some(OWN_SINK.to_owned());
-        let capture = |graph: &Graph| -> BTreeSet<u32> {
-            graph
-                .capture_links_leaving_out(
-                    90,
-                    true,
-                    |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes),
-                    &[60],
-                    &processes,
-                )
-                .into_iter()
-                .map(|link| link.output_node)
-                .collect()
-        };
-        // Not moved yet: the rest of the default output keeps its route.
-        assert_eq!(capture(&graph), BTreeSet::from([1]));
-        for link in graph.links.values_mut() {
-            if link.output_node == 22 {
-                link.input_node = 2;
-            }
-        }
-        assert_eq!(capture(&graph), BTreeSet::from([1]));
+        // Not moved yet: the monitor would carry the call.
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        call_targets(&mut graph, "as-b");
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        call_moved_to_another_output(&mut graph);
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // The session manager moves a stream that names no output to each new
+    // default, whose monitor would carry it until the capture noticed.
+    // covers: S479, S487
+    #[test]
+    fn a_call_that_names_no_output_is_never_captured_from_a_new_defaults_monitor() {
+        let (mut graph, processes) = monitored_graph();
+        // The user picked another default, and only the call hasn't moved yet.
+        call_moved_to_another_output(&mut graph);
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        // Nor does one keep the call away that has left.
+        call_targets(&mut graph, "as-gone");
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        call_targets(&mut graph, "as-b");
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
+    // covers: S487, S514
+    #[test]
+    fn a_call_app_that_plays_nowhere_yet_takes_the_capture_off_the_monitor() {
+        let (graph, _) = monitored_graph();
+        let processes = ProcessTable::new([
+            process(50, 1, "audiosync"),
+            process(51, 50, "pw-play"),
+            process(60, 1, "app"),
+            process(61, 60, "app"),
+            process(70, 1, "call"),
+        ]);
+        assert_eq!(
+            captured_without(&graph, &[70], &processes),
+            BTreeSet::from([22, 23])
+        );
     }
 
     // S473: the default stayed a real sink (the move to AudioSync's own sink
@@ -1540,7 +1576,7 @@ mod tests {
         graph.default_sink = Some(OWN_SINK.to_owned());
         assert_eq!(
             captured_without_the_call(&graph, &processes),
-            BTreeSet::from([1])
+            BTreeSet::from([23])
         );
     }
 
@@ -1584,15 +1620,29 @@ mod tests {
         }
     }
 
+    /// Has the call (app 60) name output `name` as its own, as S487's key does.
+    fn call_targets(graph: &mut Graph, name: &str) {
+        let call = &mut graph.nodes.get_mut(&22).unwrap().props;
+        call.insert("target.object".to_owned(), name.to_owned());
+    }
+
     /// The sources of [`monitored_graph`]'s whole-system capture with app 60
     /// left out.
     fn captured_without_the_call(graph: &Graph, processes: &ProcessTable) -> BTreeSet<u32> {
+        captured_without(graph, &[60], processes)
+    }
+
+    fn captured_without(
+        graph: &Graph,
+        left_out: &[u32],
+        processes: &ProcessTable,
+    ) -> BTreeSet<u32> {
         graph
             .capture_links_leaving_out(
                 90,
                 true,
                 |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
-                &[60],
+                left_out,
                 processes,
             )
             .iter()
@@ -1628,6 +1678,7 @@ mod tests {
             ]
         };
         sink(&mut graph, 3, &half("proof-eq", "89"));
+        call_targets(&mut graph, "proof-eq");
         played_into(&mut graph, 30, 2, &half("proof-eq-output", "90"));
         for id in [3, 30] {
             info(
@@ -1642,6 +1693,7 @@ mod tests {
         );
         let (mut graph, processes) = equalizer();
         sink(&mut graph, 3, &[("node.name", "eq")]);
+        call_targets(&mut graph, "eq");
         played_into(&mut graph, 30, 2, &[]);
         for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
             let (monitor, input) = (380 + index as u32, 390 + index as u32);
@@ -1709,6 +1761,7 @@ mod tests {
             ]
         };
         sink(&mut graph, 3, &announced("proof-eq", "Equalizer"));
+        call_targets(&mut graph, "proof-eq");
         played_into(
             &mut graph,
             30,
@@ -1740,6 +1793,7 @@ mod tests {
     fn a_loopback_beside_a_sink_of_the_same_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
         call_moved_to_another_output(&mut graph);
+        call_targets(&mut graph, "as-b");
         graph.add(130, Kind::Client, props(&[("pipewire.sec.pid", "7")]));
         sink(
             &mut graph,
@@ -1785,6 +1839,7 @@ mod tests {
     fn a_stream_of_the_session_managers_client_is_captured() {
         let (mut graph, processes) = monitored_graph();
         call_moved_to_another_output(&mut graph);
+        call_targets(&mut graph, "as-b");
         graph.add(140, Kind::Client, props(&[("pipewire.sec.pid", "8")]));
         graph
             .nodes
