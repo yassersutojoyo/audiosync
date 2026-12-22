@@ -581,16 +581,11 @@ impl<S: LaneStream> MixLanes<S> {
 
     /// Takes `opened` into the mix from `now` on, in a free lane that has
     /// handed on everything of the app that last held it; gives it back
-    /// when no lane is free, or its app is in the mix already. The stream
-    /// [`MixLanes::select`] names, or with none selected any app's, opened
-    /// again, takes the place of the one in the mix, which is given back
-    /// instead.
+    /// when no lane is free. A stream opened again takes the place of its
+    /// app's in the mix, which is given back instead.
     pub fn adopt(&mut self, opened: Box<Opened<S>>, now: u64) -> Result<(), Box<Opened<S>>> {
         let again = |slot: &&mut Slot<S>| slot.opened.pid == opened.pid;
         if let Some(slot) = self.slots.iter_mut().flatten().find(again) {
-            if self.selected.is_some_and(|(pid, _)| pid != opened.pid) {
-                return Err(opened);
-            }
             slot.gaps = slot.gaps.taken_over(opened.rate, now);
             return Err(std::mem::replace(&mut slot.opened, opened));
         }
@@ -1440,20 +1435,20 @@ mod tests {
     // covers: S480
     #[test]
     fn a_process_loopback_opened_again_takes_over_with_no_gap_and_nothing_twice() {
-        // The whole system's own stream, selected, and an app of a mix of apps.
-        for selected in [true, false] {
+        // The whole system's own stream, selected, an app's beside it, and an app of a mix of apps.
+        for selected in [Some((1, true)), Some((9, false)), None] {
             opened_again_takes_over(selected);
         }
     }
 
-    fn opened_again_takes_over(selected: bool) {
+    fn opened_again_takes_over(selected: Option<(u32, bool)>) {
         let scripts: Vec<Rc<RefCell<Script>>> = (0..2)
             .map(|_| Rc::new(RefCell::new(Script::default())))
             .collect();
         let mut lanes = MixLanes::new(0);
         assert!(lanes.adopt(opened(1, &scripts[0]), 0).is_ok());
-        if selected {
-            lanes.select(1, true, 0, 0);
+        if let Some((pid, alone)) = selected {
+            lanes.select(pid, alone, 0, 0);
         }
         let mut mixed: Vec<f32> = Vec::new();
         for tick in 1..=100 {

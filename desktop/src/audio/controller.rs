@@ -294,7 +294,8 @@ pub trait CaptureHandle {
 
     /// Captures the whole system through `route`, or by process loopback
     /// without AudioSync's tree with `None`, moving between them without a
-    /// gap (S480). Does nothing for any other capture.
+    /// gap (S480). Any process loopback that failed to open again is tried
+    /// once more, also a captured app's; else it does nothing for those.
     fn route(&mut self, _route: Option<&SystemRoute>) {}
 
     /// Keeps the streams of processes `pids` out of a whole-system capture
@@ -306,6 +307,12 @@ pub trait CaptureHandle {
     /// converted for the old one is opened again (S480). Does nothing for
     /// any other.
     fn format_changed(&mut self) {}
+
+    /// Windows' default output is another one now, which gives no notice of
+    /// a format: a stream converted for other channels is opened again (S480).
+    fn default_moved(&mut self) {
+        self.format_changed();
+    }
 
     /// Whether no endpoint loopback is heard any more since `route(None)`;
     /// true for any other capture.
@@ -2831,6 +2838,16 @@ impl<D: Driver> Controller<D> {
                 if !self.present.iter().any(|known| known.id == endpoint.id) {
                     self.appeared.insert(endpoint.id.clone(), self.polls);
                 }
+            }
+            let was = self.present.iter().find(|endpoint| endpoint.is_default);
+            let is = listed.iter().find(|endpoint| endpoint.is_default);
+            if was.map(|endpoint| &endpoint.id) != is.map(|endpoint| &endpoint.id)
+                && let Some(capture) = self
+                    .session
+                    .as_mut()
+                    .and_then(|session| session.capture.as_mut())
+            {
+                capture.default_moved();
             }
         }
         // One that left is fresh again once it's back.
@@ -5628,6 +5645,14 @@ impl<D: Driver> Controller<D> {
         }
         if !report {
             return;
+        }
+        if matches!(captured, Captured::Only(_))
+            && let Some(capture) = self
+                .session
+                .as_mut()
+                .and_then(|session| session.capture.as_mut())
+        {
+            capture.route(None);
         }
         let answer = routing::check(&captured, &endpoints, &rendered, &self.routing.played_on);
         let changed = answer.paths != self.routing.reported;
@@ -13445,6 +13470,61 @@ mod tests {
         backend.notify_output_format("an output that plays the original");
         poll_quietly(&mut backend, 2);
         assert_eq!(backend.driver().capture_format_changes(), 1);
+    }
+
+    /// The speakers are stereo, the TV 7.1. The apps' process loopbacks were
+    /// opened on the speakers, so Windows converts them for two channels until
+    /// they are opened again.
+    // covers: S480, S492
+    #[cfg(windows)]
+    #[test]
+    fn a_default_output_moved_to_one_with_other_channels_reaches_the_capture_of_an_app() {
+        let told = |backend: &MockBackend| {
+            let driver = backend.driver();
+            (driver.capture_format_changes(), driver.capture_attempts())
+        };
+        let mut backend = backend();
+        backend.connect_output_as(TV, "TV", OutputKind::Hdmi);
+        backend.change_output_format(
+            TV,
+            RenderFormat {
+                channels: 8,
+                channel_mask: 0x63f,
+                ..crate::audio::mock::MOCK_STREAM.format
+            },
+        );
+        backend.set_default_output(SPEAKERS);
+        backend
+            .start(&SourceId::Apps {
+                root_pids: vec![PLAYER_PID],
+                executables: vec!["player.exe".to_owned()],
+            })
+            .unwrap();
+        for _ in 0..3 {
+            backend.poll();
+        }
+        let before = told(&backend);
+        backend.set_default_output(TV);
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_ne!(
+            told(&backend),
+            before,
+            "the capture is neither told of the TV's channels nor started again"
+        );
+    }
+
+    /// So a loopback that failed to open again is tried once more, also that
+    /// of a single app, whose mix nothing else checks.
+    // covers: S480
+    #[cfg(windows)]
+    #[test]
+    fn the_regular_check_of_where_apps_play_reaches_the_capture_of_an_app() {
+        let mut backend = backend();
+        start_player(&mut backend, false);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_routes(), [None::<String>]);
     }
 
     // covers: S330
