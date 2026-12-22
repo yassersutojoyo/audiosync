@@ -262,6 +262,12 @@ impl SystemMaster {
             && (!stored.silent || live.master.held || !live.is_silent())
         {
             stored.position = live.master.level.position;
+            stored.db = live
+                .master
+                .level
+                .db
+                .is_finite()
+                .then_some(live.master.level.db);
             stored.fold_unread = false;
         }
     }
