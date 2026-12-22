@@ -2195,6 +2195,27 @@ do {
               "device volume: after Core Audio's service restart a followed output with the same ID is listened to again",
               "listens \(host.access.listens), held \(host.access.listeners.count)")
     }
+
+    // covers: S197 (the System slider on a muted output never plays the old level on the way)
+    do {
+        let sliderHost = Host()
+        sliderHost.access.set(7, .volume, 0.8)
+        sliderHost.access.set(7, .mute, 1)
+        let sliderTaken = sliderHost.volumes.setLevelUnmuting(7, 0.1)
+        let sliderParts = sliderHost.access.writes.map(\.control.part)
+        check(sliderTaken && sliderParts == [.volume, .mute] && !sliderHost.volumes.muted(7),
+              "device volume: the System slider on a muted output writes the level before the unmute",
+              "taken \(sliderTaken), writes \(sliderParts)")
+        let sliderRefused = Host()
+        sliderRefused.access.set(7, .volume, 0.8)
+        sliderRefused.access.set(7, .mute, 1)
+        sliderRefused.access.writeMode = .refuse
+        let refusedTaken = sliderRefused.volumes.setLevelUnmuting(7, 0.1)
+        let refusedParts = sliderRefused.access.writes.map(\.control.part)
+        check(!refusedTaken && refusedParts == [.volume],
+              "device volume: a System slider level the muted output refuses leaves it muted",
+              "taken \(refusedTaken), writes \(refusedParts)")
+    }
 }
 
 // MARK: This Mac's own AirPlay Receiver — never listed (S222)

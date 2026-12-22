@@ -57,8 +57,7 @@ extension AppDelegate {
     func setSystemVolume(_ uid: String, _ level: Double, save: Bool = true) -> Bool {
         let level = min(1, max(0, level))
         guard let device = localDevices[uid] else { return false }
-        if deviceVolumes.muted(device.id) { deviceVolumes.unmute(device.id) }
-        guard deviceVolumes.setLevel(device.id, level) else { return false }
+        guard deviceVolumes.setLevelUnmuting(device.id, level) else { return false }
         localVolumeMemory.chosen(uid, level: level)
         if save { saveLocalVolumes() }
         return true
