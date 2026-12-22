@@ -30,6 +30,10 @@ pub const MAX_LAG_FRAMES: usize = SESSION_RATE as usize * 60 / 1000;
 /// What a lead past [`MAX_LAG_FRAMES`] is cut back to.
 const TARGET_LAG_FRAMES: usize = MAX_LAG_FRAMES / 2;
 
+/// How much more data than it plays a lane drops before it is let back in, 100 ms:
+/// the whole buffer of a loopback, all that one wake can bring late (S386).
+const LET_BACK_FRAMES: usize = SESSION_RATE as usize / 10;
+
 /// How long before the last read a stream that joins may start, 50 ms in 100 ns
 /// units: the lag bound less the packet that follows its first fill whole (S386).
 const JOIN_LAG_HNS: u64 = 500_000;
@@ -66,6 +70,8 @@ struct Lane {
     /// was behind: as many of its next frames are dropped, so a late stream
     /// keeps its place in time instead of adding delay.
     owed: usize,
+    /// Frames of data dropped for what it owed, less those kept since.
+    missed: usize,
     /// Whether its stream is in the mix. A closed lane still hands on what
     /// it holds, but no longer sets the pace.
     open: bool,
@@ -88,6 +94,7 @@ impl Lane {
             start: 0,
             len: 0,
             owed: 0,
+            missed: 0,
             open: true,
             gain: 1.0,
             target: 1.0,
@@ -120,6 +127,9 @@ impl Lane {
     fn append(&mut self, stereo: &[f32], filled: bool) {
         let frames = stereo.as_chunks::<2>().0;
         let paid = self.pay(frames.len());
+        if !filled {
+            self.missed = (self.missed + paid).saturating_sub(frames.len() - paid);
+        }
         for frame in &frames[paid..] {
             let at = (self.start + self.len) % LANE_FRAMES;
             self.samples[at * 2..at * 2 + 2].copy_from_slice(frame);
@@ -231,6 +241,7 @@ impl StreamMixer {
         joining.start = 0;
         joining.len = 0;
         joining.owed = 0;
+        joining.missed = 0;
         joining.open = true;
         joining.comp = [1.0, 1.0];
         joining.comp_target = [1.0, 1.0];
@@ -282,6 +293,13 @@ impl StreamMixer {
             .unwrap_or(0);
         if lead > MAX_LAG_FRAMES {
             self.emit(lead - TARGET_LAG_FRAMES, sink);
+            // A lane this keeps silent gives up its place in time to be heard again.
+            for lane in self.lanes.iter_mut() {
+                if lane.missed >= LET_BACK_FRAMES {
+                    lane.owed = 0;
+                    lane.missed = 0;
+                }
+            }
         }
     }
 
