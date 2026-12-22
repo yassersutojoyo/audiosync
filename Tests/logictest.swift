@@ -15829,15 +15829,55 @@ do {
     quiet.stopSent()
     quiet.startSent(tv)
     _ = quiet.started(tv, attempt: 6, refusal: ASC_CAST_REFUSED_NONE)
-    // covers: C105
-    check(quiet.apply(.volume(attempt: 6, reported(0.1))) == .setVolume(0.8) && approx(quiet.volume(of: tv), 80, 1e-9),
-          "cast master: a session starts at the own level when the device is quieter, not read back (C105)")
+    // covers: C105 (the TV took the 0.8 its start was handed, then its remote turned it down)
+    check(quiet.apply(.volume(attempt: 6, reported(0.1))) == .changed && approx(quiet.volume(of: tv), 10, 1e-9)
+            && near(quiet.levelSet(of: tv), 0.1),
+          "cast master: a speaker turned down while it starts stays there and is remembered at that level")
     quiet.stopSent()
+    _ = quiet.setVolume(tv, position: 80)
     quiet.startSent(tv)
     _ = quiet.started(tv, attempt: 7, refusal: ASC_CAST_REFUSED_NONE)
     // covers: C68, C105
     check(quiet.apply(.volume(attempt: 7, reported(0.1, fixed: true))) != .setVolume(0.8),
           "cast master: a fixed volume is not set at the start (C68)")
+
+    var handedOver = appeared()
+    // covers: C105
+    check(handedOver.levelSet(of: tv) == nil, "cast master: a speaker with no level kept is handed none with its start")
+    _ = handedOver.setVolume(tv, position: 80)
+    _ = handedOver.setZones([tv: 50])
+    // covers: C105
+    check(near(handedOver.levelSet(of: tv), 0.4),
+          "cast master: a speaker kept at 80 in a zone at 50 is handed level 0.4 with its start")
+
+    var mutedStart = appeared()
+    _ = mutedStart.setVolume(tv, position: 40)
+    mutedStart = session(attempt: 17, from: mutedStart)
+    let mutedDown = CastVolume(level: 0.2, muted: true, fixed: false)
+    // covers: C105
+    check(mutedStart.apply(.volume(attempt: 17, mutedDown, answersMute: true)) == .changed
+            && approx(mutedStart.volume(of: tv), 20, 1e-9) && mutedStart.volumes[tv]?.muted == true,
+          "cast master: a speaker turned down and muted while it starts is sent nothing")
+
+    // Reports from before the TV took the level it was sent; `moved` is the slider's move during the start.
+    let slowStarts: [(name: String, moved: Double?, zone: Double?, reports: [Double], endsAt: Double)] = [
+        ("cast master: a slow TV ends at the level its start was handed", nil, nil, [0.1, 0.4], 40),
+        ("cast master: a slow TV ends at a slider moved up while it starts", 60, nil, [0.4, 0.6], 60),
+        ("cast master: a TV that wakes louder ends at a slider moved up meanwhile", 60, nil, [1, 0.6], 60),
+        ("cast master: a slow TV ends at a slider moved down while it starts", 20, nil, [0.4, 0.2], 20),
+        ("cast master: a slow TV ends at the own level when its zone goes while it starts", nil, 50, [0.2, 0.4], 40),
+    ]
+    for slow in slowStarts {
+        var slowTV = appeared()
+        _ = slowTV.setVolume(tv, position: 40)
+        if let zone = slow.zone { _ = slowTV.setZones([tv: zone]) }
+        slowTV = session(attempt: 18, from: slowTV)
+        if let moved = slow.moved { ask(&slowTV, moved) }
+        if slow.zone != nil { _ = slowTV.setZones([:]) }
+        for level in slow.reports { _ = slowTV.apply(.volume(attempt: 18, reported(level))) }
+        // covers: C104, C105
+        check(approx(slowTV.volume(of: tv), slow.endsAt, 1e-9), slow.name, "\(slowTV.volume(of: tv))")
+    }
 
     var presetFixed = appeared()
     _ = presetFixed.setVolume(tv, position: 50)

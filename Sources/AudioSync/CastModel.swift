@@ -675,8 +675,9 @@ struct CastModel {
         return levelSet(of: id) ?? volumes[id]?.level ?? 1
     }
 
-    /// A level held at zone 0, else zone × own; nil while the own level isn't known.
-    private func levelSet(of id: String) -> Double? {
+    /// A level held at zone 0, else zone × own, which a session starts at
+    /// (C105); nil while the own level isn't known.
+    func levelSet(of id: String) -> Double? {
         if let held, held.id == id { return held.level }
         return ownLevel(of: id).map { asc_cast_zone_level(zone(of: id), $0) }
     }
@@ -1219,19 +1220,25 @@ struct CastModel {
 
     /// A status's volume (C70, C104, C105): the answer to a level sent keeps
     /// the own level and any other level moves it by the zone, or is held for
-    /// the row at zone 0 (S415), except the session's first, which is set to
-    /// zone × own level instead.
+    /// the row at zone 0 (S415), except the session's first when it is louder,
+    /// which is set to zone × own level instead.
     private mutating func volumeReported(_ id: String, _ volume: CastVolume, answersMute: Bool) -> CastOutcome? {
         let shown = ownLevel(of: id)
         let zone = self.zone(of: id)
         let level = volume.level
-        let first = attempt?.heardVolume == false
+        let opening = attempt?.heardVolume == false
         attempt?.heardVolume = true
+        let handed = asc_cast_zone_level(zone, shown ?? 0)
+        // Below the level its start was handed, the device was turned down before it played, or has yet to take
+        // that level (C105).
+        let quieter = opening && !volume.fixed && shown != nil && level < handed
+            && !asc_cast_volume_answers(handed, level, volume.step)
+        let first = opening && !quieter
         let answered = unanswered.firstIndex { asc_cast_volume_answers($0.level, level, volume.step) }
         let answeredSent = answered.map { unanswered[$0].level }
         if let answered { unanswered.removeFirst(answered + 1) }
         // The answer to a mute repeating the known level is no change from elsewhere: a level still awaited stays.
-        let elsewhere = answered == nil && !(answersMute && volumes[id]?.level == level)
+        let elsewhere = answered == nil && (quieter || !(answersMute && volumes[id]?.level == level))
         let own: Double
         if first {
             own = asc_cast_zone_start_own_level(zone, shown != nil, shown ?? 0, level)
@@ -1248,8 +1255,8 @@ struct CastModel {
         }
         if requested?.id == id, elsewhere || unanswered.isEmpty {
             requested = nil
-            if elsewhere, !unanswered.isEmpty { outrun = id }
         }
+        if elsewhere, !unanswered.isEmpty { outrun = id }
         if unanswered.isEmpty, outrun == id { outrun = nil }
         levels[id] = own
         let changed = volumes[id] != volume || ownLevel(of: id) != shown

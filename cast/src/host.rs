@@ -924,6 +924,8 @@ impl Worker {
                 (selected, announced, asked),
             ),
             Command::Stop => self.stop_running(),
+            // The start or session it was meant for reported its own end (C105).
+            Command::SetVolume(..) if self.running.is_none() => {}
             Command::SetVolume(level, ask) => self.with_session(|session| {
                 session.ask_volume(ask, level).map_err(CommandError::Volume)
             }),
@@ -1031,6 +1033,7 @@ impl Worker {
             reader,
             Arc::clone(&selected),
             quitting,
+            asked,
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {
@@ -1045,7 +1048,6 @@ impl Worker {
             Ok(mut session) => {
                 session.set_recovery_sink(self.recovery_sink(attempt, device));
                 session.set_announcements(announced);
-                session.set_asked_volume(asked);
                 session.set_quiet(Arc::clone(&self.shared.quiet));
                 let format = session.format();
                 if lock(&self.shared.memory).remember_format(device, format.codec()) {

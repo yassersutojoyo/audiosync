@@ -9,6 +9,7 @@
 
 mod crash_dump;
 pub mod http;
+pub mod waking_tv;
 
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -66,6 +67,8 @@ pub enum OnLoad {
     NoFetch,
     /// The reply and the fetch, but never `PLAYING`.
     NeverPlay,
+    /// As [`OnLoad::NeverPlay`], its reply this much later.
+    ReplyLate(Duration),
     /// The reply, then `IDLE` with this reason before any `PLAYING`.
     IdleBeforePlaying(&'static str),
     /// The reply, `IDLE` without an `idleReason`, then the fetch and
@@ -283,6 +286,9 @@ pub enum Command {
     /// started on the device while the sender is cut off. Asked for another
     /// media session by its id, it finds none.
     AppMedia(Option<String>),
+    /// The device gave up on its fetch of the stream: until the next `LOAD`
+    /// a media `GET_STATUS` finds its media session `IDLE` with `ERROR`.
+    FetchDied,
     /// Replace the running apps without telling anyone, as an app opened
     /// on the device while the sender is cut off.
     SetApps(Vec<Value>),
@@ -431,6 +437,7 @@ impl FakeDevice {
             media_session: 0,
             content: None,
             app_media: None,
+            fetch_died: false,
             commands: commands.clone(),
             fetches: Arc::clone(&fetches),
             loads: Arc::clone(&loads),
@@ -664,6 +671,7 @@ struct Device {
     content: Option<Value>,
     /// Set by [`Command::AppMedia`].
     app_media: Option<Option<String>>,
+    fetch_died: bool,
     commands: mpsc::Sender<Command>,
     fetches: Arc<Mutex<Vec<Fetch>>>,
     loads: Arc<Mutex<Vec<Instant>>>,
@@ -874,7 +882,10 @@ impl Device {
                         NS_MEDIA,
                         json!({"type": "MEDIA_STATUS", "requestId": id, "status": [{
                             "mediaSessionId": self.media_session,
-                            "playerState": if self.behavior.on_media_status == OnMediaStatus::Paused {
+                            "idleReason": self.fetch_died.then_some("ERROR"),
+                            "playerState": if self.fetch_died {
+                                "IDLE"
+                            } else if self.behavior.on_media_status == OnMediaStatus::Paused {
                                 "PAUSED"
                             } else if self.buffering {
                                 "BUFFERING"
@@ -915,6 +926,7 @@ impl Device {
 
     fn load(&mut self, message: &CastMessage, payload: &Value, id: u64) -> Vec<CastMessage> {
         self.app_media = None;
+        self.fetch_died = false;
         let transport = message.destination_id.clone();
         let content_type = payload["media"]["contentType"].as_str().unwrap_or("");
         let on_load = match &self.behavior.on_load_of {
@@ -959,6 +971,13 @@ impl Device {
         self.content = Some(payload["media"]["contentId"].clone());
         let session = self.media_session;
         let mut replies = vec![media_status(&transport, id, session, "BUFFERING", None)];
+        if let OnLoad::ReplyLate(delay) = on_load {
+            let (commands, reply) = (self.commands.clone(), replies.remove(0));
+            thread::spawn(move || {
+                thread::sleep(delay);
+                let _ = commands.send(Command::Send(reply));
+            });
+        }
         match on_load {
             OnLoad::IdleBeforePlaying(reason) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
@@ -966,7 +985,7 @@ impl Device {
             OnLoad::LoadedOver(reason, _) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
             }
-            OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
+            OnLoad::Play | OnLoad::NeverPlay | OnLoad::ReplyLate(_) | OnLoad::IdleThenPlay => {
                 if on_load == OnLoad::IdleThenPlay {
                     replies.push(media_status(&transport, 0, session, "IDLE", None));
                 }
@@ -974,7 +993,7 @@ impl Device {
                     .as_str()
                     .unwrap_or("")
                     .to_owned();
-                let play = on_load != OnLoad::NeverPlay;
+                let play = !matches!(on_load, OnLoad::NeverPlay | OnLoad::ReplyLate(_));
                 if play {
                     self.loaded_at = Some(Instant::now());
                     self.loads.lock().expect("loads").extend(self.loaded_at);
@@ -1205,6 +1224,7 @@ fn serve(
                     device.behavior.volume["controlType"] = json!("fixed");
                 }
                 Ok(Command::AppMedia(media)) => device.app_media = Some(media),
+                Ok(Command::FetchDied) => device.fetch_died = true,
                 Ok(Command::SetVolume(level, muted)) => {
                     device.behavior.volume["level"] = json!(level);
                     device.behavior.volume["muted"] = json!(muted);

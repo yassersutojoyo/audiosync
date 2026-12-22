@@ -359,11 +359,14 @@ impl CastFeed {
 
 /// The Cast sender, as [`CastSpeakers`] uses it.
 pub trait CastLink: Send {
+    /// `level` is the one the device's first sound comes at, when the host
+    /// has one (C105).
     fn start(
         &mut self,
         target: CastTarget,
         rate: u32,
         track: CastTrack,
+        level: Option<f64>,
         reader: AudioReader,
     ) -> Result<AttemptId, StartRefused>;
     fn stop(&mut self);
@@ -435,6 +438,16 @@ impl HostLink {
         };
         Ok((HostLink { host, browser }, error))
     }
+
+    /// The sender alone, for a test that adds its device by address.
+    #[cfg(all(test, target_os = "linux"))]
+    pub fn without_discovery() -> io::Result<HostLink> {
+        let host = CastHost::new(DeviceMemory::default())?;
+        Ok(HostLink {
+            host,
+            browser: None,
+        })
+    }
 }
 
 impl CastLink for HostLink {
@@ -443,11 +456,17 @@ impl CastLink for HostLink {
         target: CastTarget,
         rate: u32,
         track: CastTrack,
+        level: Option<f64>,
         reader: AudioReader,
     ) -> Result<AttemptId, StartRefused> {
         let artwork = track.artwork.map(|bytes| bytes.to_vec());
-        self.host
-            .start_with_artwork(target, rate, track.metadata, artwork, reader)
+        let attempt =
+            self.host
+                .start_with_artwork(target, rate, track.metadata, artwork, reader)?;
+        if let Some(level) = level {
+            self.host.set_volume(level);
+        }
+        Ok(attempt)
     }
 
     fn stop(&mut self) {
@@ -1476,13 +1495,14 @@ impl CastSpeakers {
         if let Some(records) = &records {
             self.list.follow(self.key_of(id), records);
         }
+        let level = self.level_of(id);
         let Some(link) = self.link.as_mut() else {
             return;
         };
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
-        match link.start(target, SESSION_RATE, track.clone(), reader) {
+        match link.start(target, SESSION_RATE, track.clone(), level, reader) {
             Ok(attempt) => {
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
@@ -1561,8 +1581,8 @@ impl CastSpeakers {
 
     /// The device's own level, at least 0 and possibly above 100, sent
     /// times the zone (C69, C104); shown until the device's next status
-    /// answers it. Without a session it is kept, and the next session's
-    /// first status sets it (C105).
+    /// answers it. Without a session it is kept, and the next session
+    /// starts at it (C105).
     pub fn set_volume(&mut self, id: &str, position: f64) {
         let Some(device) = DeviceId::parse(id) else {
             return;
@@ -1735,8 +1755,8 @@ impl CastSpeakers {
 
     /// A status's volume (C70, C104, C105): the answer to a level sent keeps
     /// the own level and any other level moves it by the zone, or is held
-    /// for the row at zone 0 (S415), except the session's first, which is
-    /// set to zone × own level instead.
+    /// for the row at zone 0 (S415), except the session's first when it is
+    /// louder, which is set to zone × own level instead.
     fn volume_reported(&mut self, device: DeviceId, volume: DeviceVolume, answers_mute: bool) {
         let shown = self.own_of(device);
         let zone = self.zone_of(device);
@@ -1745,6 +1765,15 @@ impl CastSpeakers {
             .attempt
             .as_mut()
             .is_some_and(|attempt| !std::mem::replace(&mut attempt.heard_volume, true));
+        // Below the level its start was handed, the device was turned down
+        // before it played, or has yet to take that level (C105).
+        let quieter = first
+            && volume.control_type != ControlType::Fixed
+            && shown.is_some_and(|own| {
+                let handed = device_level(zone, own);
+                level < handed && !answers_volume(handed, &volume)
+            });
+        let first = first && !quieter;
         // Answers come back in send order, so the oldest copy of a level a
         // drag passed twice is the one this answers.
         let answered = self
@@ -1758,11 +1787,12 @@ impl CastSpeakers {
         // The answer to a mute repeating the known level is no change from
         // elsewhere: a level still awaited stays (C70).
         let elsewhere = answered.is_none()
-            && !(answers_mute
-                && self
-                    .volumes
-                    .get(&device)
-                    .is_some_and(|known| known.has_level && known.level == level));
+            && (quieter
+                || !(answers_mute
+                    && self
+                        .volumes
+                        .get(&device)
+                        .is_some_and(|known| known.has_level && known.level == level)));
         let own = match (first, elsewhere) {
             (true, _) => start_own_level(zone, shown, level),
             // A change from elsewhere took the slider's request: an answer
@@ -1784,9 +1814,9 @@ impl CastSpeakers {
             && (elsewhere || self.unanswered.is_empty())
         {
             self.requested = None;
-            if elsewhere && !self.unanswered.is_empty() {
-                self.outrun = Some(device);
-            }
+        }
+        if elsewhere && !self.unanswered.is_empty() {
+            self.outrun = Some(device);
         }
         if self.unanswered.is_empty() && self.outrun == Some(device) {
             self.outrun = None;
@@ -2392,6 +2422,8 @@ pub mod tests {
         pub mutes: Vec<bool>,
         /// The track each start was given.
         pub start_tracks: Vec<CastTrack>,
+        /// The level each start was given.
+        pub start_levels: Vec<Option<f64>>,
         /// Tracks given to a session in progress.
         pub tracks: Vec<CastTrack>,
         pub resyncs: usize,
@@ -2471,6 +2503,7 @@ pub mod tests {
             target: CastTarget,
             _rate: u32,
             track: CastTrack,
+            level: Option<f64>,
             reader: AudioReader,
         ) -> Result<AttemptId, StartRefused> {
             let mut state = self.state();
@@ -2478,6 +2511,7 @@ pub mod tests {
                 return Err(refused);
             }
             state.start_tracks.push(track);
+            state.start_levels.push(level);
             state.started.push(target.id);
             state.targets.push(target.addresses);
             state.groups.push(target.group);
@@ -5949,34 +5983,131 @@ pub mod tests {
         );
     }
 
-    // covers: C105
-    #[test]
-    fn a_session_starts_at_the_own_level_even_when_the_device_is_quieter() {
+    /// The TV's level when it slept, its slider set to `own` since, and its
+    /// session started: the second, so its reports carry attempt 2.
+    fn started_again(slept: f64, own: f64, zone: f64) -> (FakeCast, CastSpeakers) {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(KITCHEN, true).unwrap();
-        report(&fake, &mut cast, 0.5);
-        cast.set_volume(KITCHEN, 80.0);
-        report(&fake, &mut cast, 0.8);
-        assert_eq!(sent(&fake), [0.8]);
-
+        report(&fake, &mut cast, slept);
         cast.set_enabled(KITCHEN, false).unwrap();
+        cast.set_zones(BTreeMap::from([(KITCHEN.to_owned(), zone)]));
+        cast.set_volume(KITCHEN, own);
         cast.set_enabled(KITCHEN, true).unwrap();
+        (fake, cast)
+    }
+
+    fn report_again(fake: &FakeCast, cast: &mut CastSpeakers, level: f64, muted: bool, ours: bool) {
         fake.report(HostEvent::Session {
             attempt: AttemptId(2),
             device: id(KITCHEN),
             event: SessionEvent::Volume(
                 DeviceVolume {
-                    level: 0.1,
+                    level,
+                    muted,
                     has_level: true,
                     ..DeviceVolume::default()
                 },
-                false,
+                ours,
             ),
         });
         cast.poll();
-        assert_eq!(sent(&fake), [0.8, 0.8], "quieter than the own level: set");
-        assert_eq!(shown(&cast, KITCHEN), 80.0, "not read back");
+    }
+
+    // covers: C105 (the TV took 40, then its remote turned it down or muted it, all before it played)
+    #[test]
+    fn a_tv_turned_down_while_it_starts_stays_there() {
+        for (muted, answers_mute) in [(false, false), (true, false), (true, true), (false, true)] {
+            for (zone, own) in [(100.0, 40.0), (50.0, 80.0)] {
+                let case = format!("{muted}, {answers_mute}, zone {zone}");
+                let (fake, mut cast) = started_again(0.2, own, zone);
+                report_again(&fake, &mut cast, 0.2, muted, answers_mute);
+                assert!(sent(&fake).is_empty(), "{case}: {:?}", sent(&fake));
+                assert!((row(&cast) - 20.0).abs() < 1e-9, "{case}: {}", row(&cast));
+                assert_eq!(cast.speakers()[1].muted, muted, "{case}");
+                cast.set_enabled(KITCHEN, false).unwrap();
+                cast.set_enabled(KITCHEN, true).unwrap();
+                let handed = fake.state().start_levels[1..].to_vec();
+                assert_eq!(handed, [Some(0.4), Some(0.2)], "{case}: remembered");
+            }
+        }
+    }
+
+    // covers: C104, C105 (reports from before the TV took the level it was sent)
+    #[test]
+    fn a_tv_slow_to_take_a_level_while_it_starts_ends_at_the_sliders() {
+        type Act = fn(&mut CastSpeakers);
+        let nothing: Act = |_| {};
+        let up: Act = |cast| cast.set_volume(KITCHEN, 60.0);
+        let down: Act = |cast| cast.set_volume(KITCHEN, 20.0);
+        let out_of_the_zone: Act = |cast| cast.set_zones(BTreeMap::new());
+        for (name, zone, own, act, reports, ends_at, sends) in [
+            ("handed", 100.0, 40.0, nothing, [0.1, 0.4], 0.4, vec![]),
+            ("moved up", 100.0, 40.0, up, [0.4, 0.6], 0.6, vec![0.6]),
+            (
+                "moved up, woke louder",
+                100.0,
+                40.0,
+                up,
+                [1.0, 0.6],
+                0.6,
+                vec![0.6, 0.6],
+            ),
+            (
+                "moved down",
+                100.0,
+                40.0,
+                down,
+                [0.4, 0.2],
+                0.2,
+                vec![0.2, 0.2],
+            ),
+            (
+                "moved up, then the remote",
+                100.0,
+                40.0,
+                up,
+                [0.3, 0.3],
+                0.3,
+                vec![0.6],
+            ),
+            (
+                "zone gone",
+                50.0,
+                40.0,
+                out_of_the_zone,
+                [0.2, 0.4],
+                0.4,
+                vec![0.4],
+            ),
+        ] {
+            let (fake, mut cast) = started_again(0.1, own, zone);
+            act(&mut cast);
+            for level in reports {
+                report_again(&fake, &mut cast, level, false, false);
+            }
+            assert_eq!(sent(&fake), sends, "{name}");
+            let slider = shown(&cast, KITCHEN);
+            assert!((slider - ends_at * 100.0).abs() < 1e-9, "{name}: {slider}");
+        }
+    }
+
+    // covers: C105
+    #[test]
+    fn a_session_is_handed_its_zone_times_the_own_level_with_the_start() {
+        let (fake, mut cast) = listed();
+        cast.set_zones(BTreeMap::from([(KITCHEN.to_owned(), 50.0)]));
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_enabled(KITCHEN, false).unwrap();
+        cast.set_volume(KITCHEN, 80.0);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        assert_eq!(
+            fake.state().start_levels,
+            [None, Some(0.4)],
+            "none before one is known"
+        );
+        assert!(sent(&fake).is_empty());
     }
 
     // covers: C68, C100, C104

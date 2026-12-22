@@ -831,8 +831,7 @@ impl CastClient {
     /// (C46, C49, C50). `PLAYING` is reported later as [`Event::Playing`].
     pub fn load(&mut self, request: &LoadRequest) -> Result<i64, MediaError> {
         let since = self.next_event;
-        let sent = self.channel.load(Instant::now(), request);
-        sent.map_err(|error| self.end_or(error))?;
+        self.send_load(request)?;
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Loaded { .. } | Event::LoadFailed(_))
@@ -852,6 +851,13 @@ impl CastClient {
             }
             self.step(READ_SLICE);
         }
+    }
+
+    /// [`CastClient::load`] without the wait: the reply arrives as
+    /// [`Event::Loaded`] or [`Event::LoadFailed`].
+    pub(crate) fn send_load(&mut self, request: &LoadRequest) -> Result<(), MediaError> {
+        let sent = self.channel.load(Instant::now(), request);
+        sent.map_err(|error| self.end_or(error))
     }
 
     /// The end of the channel, which one that ended since the launch reports
