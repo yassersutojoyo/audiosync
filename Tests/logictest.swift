@@ -2216,6 +2216,27 @@ do {
               "device volume: after Core Audio's service restart a followed output with the same ID is listened to again",
               "listens \(host.access.listens), held \(host.access.listeners.count)")
     }
+
+    // covers: S197 (the System slider on a muted output never plays the old level on the way)
+    do {
+        let sliderHost = Host()
+        sliderHost.access.set(7, .volume, 0.8)
+        sliderHost.access.set(7, .mute, 1)
+        let sliderTaken = sliderHost.volumes.setLevelUnmuting(7, 0.1)
+        let sliderParts = sliderHost.access.writes.map(\.control.part)
+        check(sliderTaken && sliderParts == [.volume, .mute] && !sliderHost.volumes.muted(7),
+              "device volume: the System slider on a muted output writes the level before the unmute",
+              "taken \(sliderTaken), writes \(sliderParts)")
+        let sliderRefused = Host()
+        sliderRefused.access.set(7, .volume, 0.8)
+        sliderRefused.access.set(7, .mute, 1)
+        sliderRefused.access.writeMode = .refuse
+        let refusedTaken = sliderRefused.volumes.setLevelUnmuting(7, 0.1)
+        let refusedParts = sliderRefused.access.writes.map(\.control.part)
+        check(!refusedTaken && refusedParts == [.volume],
+              "device volume: a System slider level the muted output refuses leaves it muted",
+              "taken \(refusedTaken), writes \(refusedParts)")
+    }
 }
 
 // MARK: This Mac's own AirPlay Receiver — never listed (S222)
@@ -24089,6 +24110,25 @@ do {
                 == "Master is the macOS volume of MacBook Pro Speakers, so the volume keys change it without Accessibility access."
                 && words.volumeKeysWithoutVolume == "On an output without its own volume, such as HDMI, this switch lets AudioSync take the keys.",
               "volume keys: Settings says why the switch has nothing to do on an output with its own volume")
+    }
+
+    // covers: S493 (a muted output moved down in AudioSync never plays its old level on the way)
+    do {
+        let mutedMac = macWith(0.8, muted: true)
+        let mutedApp = FakeApp(mutedMac, rows: ["built-in": 100])
+        mutedApp.master.follow(speakers)
+        mutedMac.late = true
+        _ = mutedApp.master.set(10, by: .slider)
+        mutedMac.deliver(1)
+        let firstWrite = mutedMac.outputs[41]!
+        check(firstWrite.muted || firstWrite.position < 0.11,
+              "system master: a move of a muted output writes the level before the unmute, so the old level never plays",
+              "first write left it at \(firstWrite.position), muted \(firstWrite.muted)")
+        mutedMac.deliver()
+        let afterMove = mutedMac.outputs[41]!
+        check(!afterMove.muted && abs(afterMove.position - 0.1) < 0.011,
+              "system master: a move of a muted output ends unmuted at the new level",
+              "left at \(afterMove.position), muted \(afterMove.muted)")
     }
 
     // covers: S494 (S456's remembered level leaves the default output alone)

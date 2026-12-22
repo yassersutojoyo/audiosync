@@ -12465,7 +12465,7 @@ pub(crate) mod tests {
     }
 
     /// A System slider move on a muted This PC row reaches the backend's
-    /// `set_device_volume`, which unmutes the output and then sets the level;
+    /// `set_device_volume`, which sets the level and then unmutes the output;
     /// the Stranger runner checks that function against a real endpoint.
     // covers: S197
     #[test]
@@ -12493,15 +12493,9 @@ pub(crate) mod tests {
         app.main
             .invoke_system_volume_requested(id.as_str().into(), 23.0);
         let writes = record.writes();
-        assert_eq!(
-            writes.first(),
-            Some(&VolumeWrite::Unmute {
-                id: "speakers".to_owned()
-            }),
-            "{writes:?}"
-        );
         assert!(
-            matches!(&writes[1..], [VolumeWrite::Level { id, level }] if id == "speakers" && (level - 0.23).abs() < 0.005),
+            matches!(&writes[..], [VolumeWrite::Level { id, level }, VolumeWrite::Unmute { id: unmuted }]
+                if id == "speakers" && (level - 0.23).abs() < 0.005 && unmuted == "speakers"),
             "{writes:?}"
         );
     }
