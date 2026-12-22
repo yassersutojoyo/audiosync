@@ -27,13 +27,6 @@ pub const RETRY_INTERVAL: Duration = Duration::from_secs(30);
 /// The longest wait after a failure of our own network (P142).
 pub const OWN_NETWORK_RETRY: Duration = Duration::from_secs(5);
 
-/// How long after a receiver closed a session that hadn't played a refused
-/// connect means it is still starting again (P268).
-pub const RESTART_WINDOW: Duration = Duration::from_secs(40);
-
-/// The longest wait for the next connect in [`RESTART_WINDOW`] (P268).
-pub const RESTART_RETRY: Duration = Duration::from_secs(5);
-
 /// The longest back-off a receiver's pair-verify answer can impose before
 /// a retry (P154).
 pub const MAX_BACK_OFF: Duration = Duration::from_secs(600);
@@ -57,8 +50,6 @@ pub struct Backoff {
     /// The last failure was our own network's: the next other outcome
     /// starts the schedule over.
     own_network: bool,
-    /// When the receiver last closed a session that hadn't played (P268).
-    closed_in_setup: Option<Instant>,
 }
 
 impl Default for Backoff {
@@ -79,7 +70,6 @@ impl Backoff {
             failures: 0,
             unit,
             own_network: false,
-            closed_in_setup: None,
         }
     }
 
@@ -119,22 +109,6 @@ impl Backoff {
         now + self.delay().min(most)
     }
 
-    /// The receiver closed a session that hadn't played at `now` (P268).
-    pub fn on_closed_in_setup(&mut self, now: Instant) {
-        self.closed_in_setup = Some(now);
-    }
-
-    /// A connect was refused at `now`: while the receiver may be starting
-    /// again after such a close, the time the next session starts, with the
-    /// schedule left where it is (P268); `None` at any other time.
-    pub fn on_refused_connect(&mut self, now: Instant) -> Option<Instant> {
-        let unit = self.unit.as_secs_f64();
-        let starting = self.closed_in_setup.is_some_and(|closed| {
-            now.saturating_duration_since(closed) < RESTART_WINDOW.mul_f64(unit)
-        });
-        starting.then(|| now + self.delay().min(RESTART_RETRY.mul_f64(unit)))
-    }
-
     fn after_own_network(&mut self) {
         if std::mem::take(&mut self.own_network) {
             self.failures = 0;
@@ -146,7 +120,6 @@ impl Backoff {
     pub fn on_playing(&mut self) {
         self.failures = 0;
         self.own_network = false;
-        self.closed_in_setup = None;
     }
 
     /// Failed sessions since the speaker last played.

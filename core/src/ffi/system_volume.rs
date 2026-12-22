@@ -161,7 +161,6 @@ impl From<AscSavedMaster> for SavedMaster {
             offset: saved.offset.into(),
             gain_db: saved.gain_db,
             position: saved.position,
-            db: None,
             silent: saved.silent,
         }
     }
@@ -312,21 +311,6 @@ pub extern "C" fn asc_master_settle(
     })
 }
 
-/// [`Arrival::moved_row`].
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_master_moved_row(
-    from: AscMasterArrival,
-    row: f64,
-    last: AscMasterLevel,
-    now: AscMasterLevel,
-) -> f64 {
-    guard(row, || {
-        arrival(from).map_or(row, |arrival| {
-            arrival.moved_row(row, last.into(), now.into())
-        })
-    })
-}
-
 /// [`Arrival::preset_row`]; `wrote` as in [`asc_master_settle`].
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_preset_row(
@@ -355,10 +339,10 @@ pub extern "C" fn asc_master_loses_old(
     })
 }
 
-/// [`system_volume::others_position`]; a NaN `left` isn't known.
+/// [`system_volume::others_position`]
 #[unsafe(no_mangle)]
-pub extern "C" fn asc_master_others_position(left: f64, last: AscSavedMaster) -> f64 {
-    guard(0.0, || system_volume::others_position(left, last.into()))
+pub extern "C" fn asc_master_others_position(last: AscSavedMaster) -> f64 {
+    guard(0.0, || system_volume::others_position(last.into()))
 }
 
 /// [`system_volume::master_for_older`]
@@ -524,11 +508,6 @@ mod tests {
         assert!(settled.row > update().row);
         assert_eq!(row(update().row), settled.row);
         assert_eq!(row(0.0), 0.0);
-        let found = update().found;
-        let given = asc_master_settle(update(), true, found).row;
-        let moved = |row| asc_master_moved_row(update(), row, found, read_back);
-        assert_eq!(moved(given), settled.row);
-        assert!(moved(given / 2.0) > given / 2.0);
         assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
             position: 0.0,

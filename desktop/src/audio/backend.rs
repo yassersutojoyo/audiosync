@@ -16,7 +16,6 @@ use audiosync_core::eq::EqSettings;
 use audiosync_core::policy::airplay_standby::StandbyMarks;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::source_quit::WhenSourceQuits;
-use audiosync_core::policy::speakers::SpeakerKey;
 
 use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
@@ -408,6 +407,18 @@ impl AirPlayProblem {
         matches!(
             self,
             AirPlayProblem::TooManyAirPlay2Speakers | AirPlayProblem::PtpOtherNetwork
+        )
+    }
+
+    /// Whether AudioSync keeps trying by itself; otherwise the speaker is
+    /// turned off.
+    pub fn retried(self) -> bool {
+        matches!(
+            self,
+            AirPlayProblem::NotResponding
+                | AirPlayProblem::ConnectionLost
+                | AirPlayProblem::Busy
+                | AirPlayProblem::Refused
         )
     }
 }
@@ -862,9 +873,8 @@ pub enum BackendError {
     /// Windows audio didn't answer in time: opening a device hung (after a
     /// wake, say). Worth another try a little later.
     NotResponding,
-    /// The system's audio service (PipeWire on Linux) isn't running. A
-    /// start fails with it; a session it ends mid-stream is retried, since a
-    /// restart brings it back within seconds (S329, S331).
+    /// The system's audio service (PipeWire on Linux) isn't running, so
+    /// nothing can be captured until the user starts it: not retried.
     #[cfg_attr(
         all(windows, not(test)),
         expect(dead_code, reason = "only the Linux backend reports it")
@@ -1051,15 +1061,8 @@ pub trait AudioBackend {
 
     /// Sets every zone volume (spec S249): playing members get their new
     /// gain or level at once, as a master change gives them, and a member
-    /// started later starts at it. The own volumes in `own` are set in the
-    /// same step, so a speaker gets one level, the final one, and none when
-    /// its level stays (spec S252, S521).
-    fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]);
-
-    /// The level speaker `key`, on or off, is heard at through its zone, 0
-    /// to 100, which it keeps in another zone or none (spec S521). `None`
-    /// when it isn't known here.
-    fn level_heard(&self, key: &SpeakerKey) -> Option<f64>;
+    /// started later starts at it.
+    fn set_zone_volumes(&mut self, zones: ZoneVolumes);
 
     /// The master volume slider position: the default output's own volume
     /// where it is the master (S493).
@@ -1079,12 +1082,8 @@ pub trait AudioBackend {
     /// readable volume uses (S505), to save it.
     fn in_app_master(&self) -> f64;
 
-    /// What to save of the master as the system volume (S506), with a fold
-    /// still on its way counted as through (S502).
+    /// What to save of the master as the system volume (S506).
     fn stored_master(&self) -> Option<StoredMaster>;
-
-    /// That fold, for the rows to save with it.
-    fn fold_on_its_way(&self) -> Option<RowFold>;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
@@ -1308,6 +1307,9 @@ pub trait AudioBackend {
         None
     }
 
+    /// Sets a Cast speaker's own volume, at least 0 (spec S415).
+    fn set_cast_volume(&mut self, _id: &str, _position: f64) {}
+
     /// A Cast speaker's row moved to `row`, its device level (spec S415).
     fn move_cast_row(&mut self, _id: &str, _row: f64) {}
 
@@ -1383,12 +1385,6 @@ pub trait AudioBackend {
         None
     }
 
-    /// Whether the default output's and the apps' restore records are still
-    /// unread, so the adapter's saves keep what the file holds (S469, S471).
-    fn records_unread(&self) -> (bool, bool) {
-        (false, false)
-    }
-
     /// The local outputs' remembered and found Windows levels (S472), which
     /// the adapter's own saves keep.
     fn local_volumes(&self) -> super::local_volume::LocalVolumes {
@@ -1410,10 +1406,6 @@ pub trait AudioBackend {
     /// session; a stream of the whole system runs on without the switch
     /// (S469, S470).
     fn restore_default_output(&mut self) {}
-
-    /// Puts back what a restore record says when the launch's restore
-    /// couldn't read the settings file and it reads now (S212, S469, S471).
-    fn restore_after_late_read(&mut self) {}
 
     /// What a microphone calibration depends on: the session, the outputs
     /// that play, the reference and their hold-backs.

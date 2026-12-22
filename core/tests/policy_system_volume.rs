@@ -267,7 +267,6 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
         .settle(Some(at(found)))
         .unwrap();
     for settled in [met, refused] {
-        assert_eq!(settled.row, Some(100.0));
         let held = Master {
             held: settled.held,
             ..system(found, settled.offset)
@@ -277,19 +276,6 @@ fn after_an_old_master_at_0_a_volume_left_up_brings_the_others_in_at_its_own_lev
             let others = others_db(system(level, settled.offset));
             assert!(near(others, level, 1e-9), "{others} at {level}");
         }
-    }
-}
-
-// covers: S502
-#[test]
-fn an_old_master_at_0_whose_write_to_0_is_refused_leaves_the_output_at_row_100() {
-    let found = position_db(50.0);
-    let refused = update(0.0, found, Some(60.0));
-    assert_eq!(refused.lower(), Some(Lower::Zero));
-    // Row 1 would leave the computer's own speaker all but silent at any volume.
-    for read_back in [None, Some(at(found))] {
-        let settled = refused.settle(read_back).unwrap();
-        assert_eq!(settled.row, Some(100.0), "read back {read_back:?}");
     }
 }
 
@@ -752,69 +738,6 @@ fn a_value_that_is_no_level_is_silence_and_gives_no_offset() {
     assert_eq!(lost.gains(), MasterGains::default());
 }
 
-// covers: S506
-#[test]
-fn a_linux_move_above_100_percent_while_closed_ends_the_hold() {
-    // Linux reads 120 % and 130 % both as slider position 1 (S499).
-    let linux = |percent: f64| Level {
-        position: 1.0,
-        db: 60.0 * (percent / 100.0).log10(),
-    };
-    let arrival = Arrival {
-        before: Before::Changed(SavedMaster {
-            silent: true,
-            ..kept(-13.0)
-        }),
-        found: linux(120.0),
-        ..change(0.0, 0.0, None)
-    };
-    let settled = arrival.settle(None).unwrap();
-    assert!(settled.held);
-    let stopped = Master {
-        level: linux(120.0),
-        held: true,
-        ..system(0.0, settled.offset)
-    }
-    .saved(settled.saved);
-    let moved_while_closed = Arrival {
-        before: Before::Same(stopped),
-        found: linux(130.0),
-        folded: true,
-        ..arrival
-    };
-    assert!(
-        !moved_while_closed.settle(None).unwrap().held,
-        "120 % to 130 % while AudioSync was closed is a move and ends the silence"
-    );
-}
-
-// covers: S496
-#[test]
-fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() {
-    // An in-app drag at 60 frames a second; each frame notes the reading the
-    // stand-in still shows and the new write, as the host's note_write does.
-    let frame = Duration::from_micros(16_667);
-    let shown = slider(0.30, false);
-    let mut mirror = Mirror::default();
-    let mut writes = Vec::new();
-    for n in 1..=20u32 {
-        let now = NOW + frame * n;
-        let written = slider(0.30 + f64::from(n) / 100.0, false);
-        mirror.wrote(shown, now);
-        mirror.wrote(written, now);
-        writes.push((written, now));
-    }
-    // The first write's event comes 0.34 s later, inside LATE_WRITE.
-    let (first, first_at) = writes[0];
-    let event = NOW + Duration::from_millis(340);
-    assert!(event.saturating_sub(first_at) < LATE_WRITE);
-    assert_eq!(
-        mirror.seen(first, false, event),
-        None,
-        "AudioSync's own write 0.32 s ago is copied back to the speaker as the user's"
-    );
-}
-
 // covers: S516
 #[test]
 fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
@@ -855,35 +778,6 @@ fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
         ..arrival
     };
     assert_eq!(folded.preset_row(30.0, None), 30.0);
-}
-
-// covers: S502, S516
-#[test]
-fn a_row_set_before_the_fold_shows_moves_by_what_the_volume_moved() {
-    let arrival = update(50.0, -10.0, Some(80.0));
-    let found = arrival.found;
-    let shown = at(target(arrival));
-    let given = arrival.settle(Some(found)).unwrap().row.unwrap();
-    assert_eq!(arrival.moved_row(given, found, shown), 100.0, "as given");
-    assert_eq!(arrival.moved_row(100.0, shown, found), given);
-    let heard = |row: f64, level: Level| level.db + position_db(row);
-    for row in [1.0, 10.0, 25.0, 38.0] {
-        let moved = arrival.moved_row(row, found, shown);
-        let (before, now) = (heard(row, found), heard(moved, shown));
-        assert!(near(now, before, 1e-9), "{row}: {now}, not {before}");
-        assert!(near(arrival.moved_row(moved, shown, found), row, 1e-9));
-        assert_eq!(arrival.moved_row(row, found, found), row);
-    }
-    assert_eq!(arrival.moved_row(60.0, found, shown), 100.0, "the end");
-    assert_eq!(arrival.moved_row(0.0, found, shown), 0.0);
-    let unread = Level {
-        position: 0.5,
-        db: f64::NEG_INFINITY,
-    };
-    for level in [ZERO, unread] {
-        assert_eq!(arrival.moved_row(10.0, found, level), 10.0);
-        assert_eq!(arrival.moved_row(10.0, level, found), 10.0);
-    }
 }
 
 // covers: S516

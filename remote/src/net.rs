@@ -37,19 +37,6 @@ pub fn local_nets() -> Vec<LocalNet> {
         .collect()
 }
 
-/// The IPv4 addresses of the interfaces that are up, each with its interface's name.
-pub fn up_ipv4() -> Vec<(String, Ipv4Addr)> {
-    if_addrs::get_if_addrs()
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|interface| interface.is_oper_up())
-        .filter_map(|interface| match interface.ip() {
-            IpAddr::V4(address) => Some((interface.name, address)),
-            IpAddr::V6(_) => None,
-        })
-        .collect()
-}
-
 /// Whether a connection from `peer` to this machine's `local` address is
 /// let in: a loopback peer, a peer on the subnet of one of `nets`, or a
 /// tailnet peer (100.64/10 or fc00::/7) that reached a tailnet address of
@@ -215,17 +202,6 @@ mod tests {
 
     fn ula(subnet: u16, host: u16) -> IpAddr {
         IpAddr::V6(Ipv6Addr::new(0xfd00, subnet, 0, 0, 0, 0, 0, host))
-    }
-
-    // covers: S428
-    #[test]
-    fn the_interfaces_that_are_up_are_listed_by_name() {
-        let up = up_ipv4();
-        assert!(
-            up.iter()
-                .any(|(name, address)| address.is_loopback() && !name.is_empty()),
-            "{up:?}"
-        );
     }
 
     // covers: S338 (a private peer outside every local subnet)

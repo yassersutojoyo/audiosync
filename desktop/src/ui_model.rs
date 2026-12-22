@@ -529,8 +529,8 @@ impl Speaker {
     /// Whether the speaker lists show it. A virtual output (a loopback
     /// driver, a voice changer, a meeting app's device) is listed only while
     /// Show Virtual Devices is on or while it is turned on. The main window
-    /// also lists one set to auto-connect, in a zone or in a preset, and keeps
-    /// one listed once it was shown (`ListedVirtual` in
+    /// also lists one set to auto-connect or in a zone, and keeps one listed
+    /// once it was shown (`ListedVirtual` in
     /// src/view.rs), so turning it off doesn't remove its row.
     pub fn is_listed(&self, show_virtual: bool) -> bool {
         show_virtual || self.enabled || self.kind != SpeakerKind::Virtual
@@ -1612,17 +1612,6 @@ impl AppState {
         // A stable sort keeps the order of equal names.
         connected.sort_by(|a, b| compare_names(&a.name, &b.name));
         (this_pc, connected)
-    }
-
-    /// The IDs of the speakers that are on, in [`AppState::layout`]'s order.
-    pub fn on_in_order(&self) -> Vec<String> {
-        let (this_pc, connected) = self.layout();
-        this_pc
-            .into_iter()
-            .chain(connected)
-            .filter(|s| s.enabled)
-            .map(|s| s.id.clone())
-            .collect()
     }
 
     /// A section's speakers split into its full rows and, after them, the
@@ -3150,7 +3139,13 @@ impl Backend for MockBackend {
     }
 
     fn new_zone(&mut self, name: &str) -> Result<(), ZoneError> {
-        let members = self.state.on_in_order();
+        let members: Vec<String> = self
+            .state
+            .speakers
+            .iter()
+            .filter(|s| s.enabled)
+            .map(|s| s.id.clone())
+            .collect();
         if members.is_empty() {
             return Err(ZoneError::NoActiveSpeakers);
         }

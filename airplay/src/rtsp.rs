@@ -113,14 +113,6 @@ impl Headers {
             .map(|(key, value)| (key.as_str(), value.as_str()))
     }
 
-    /// The names alone, for a log that must not hold the values.
-    pub(crate) fn names(&self) -> String {
-        self.iter()
-            .map(|(name, _)| name)
-            .collect::<Vec<_>>()
-            .join(", ")
-    }
-
     pub fn len(&self) -> usize {
         self.0.len()
     }

@@ -30,7 +30,6 @@ use crate::alac;
 use crate::ap2::audio::{PacketSealer, SEALED_OVERHEAD, StreamKey};
 use crate::audio::{self, FRAMES_PER_PACKET, PACKET_FRAMES, PCM_PAYLOAD_BYTES, PacketFrames};
 use crate::clock::SenderClock;
-use crate::encrypted::{AudioKey, PayloadCipher};
 use crate::input::{self, InputReader, InputWriter, TimelineMove};
 use crate::latency::{self, LatencySources, ReportedLatency};
 use crate::rate::{MAX_MARGIN, Margin, NOMINAL_RATE, RateModel};
@@ -182,8 +181,6 @@ pub struct SpeakerConfig {
     /// What the receiver reported of its own latency, reported back and
     /// never folded into Lf or the timeline (P110, P199).
     pub reported_latency: ReportedLatency,
-    /// `Some` for the encrypted form of AirPlay 1 (P59).
-    pub encryption: Option<AudioKey>,
     /// `Some` for an AirPlay 2 session: its packets are sealed (P155).
     pub airplay2: Option<Ap2Audio>,
 }
@@ -218,7 +215,6 @@ impl SpeakerConfig {
             software_mute: false,
             muted: false,
             reported_latency: ReportedLatency::default(),
-            encryption: None,
             airplay2: None,
         }
     }
@@ -744,8 +740,6 @@ struct Speaker {
     shortfall_told: bool,
     first_sound: f64,
     counters: Arc<SpeakerCounters>,
-    /// The encrypted form of AirPlay 1: its payloads go out encrypted (P59).
-    encryption: Option<PayloadCipher>,
     /// An AirPlay 2 session's sealed packets (P155).
     sealed: Option<SealedStore>,
     /// Under PTP timing: time-announce packets in place of sync (P166).
@@ -879,9 +873,6 @@ fn send(
                 let mut bytes = Vec::with_capacity(HEADER_BYTES + payload.len());
                 bytes.extend_from_slice(&header);
                 bytes.extend_from_slice(payload);
-                if let Some(cipher) = &speaker.encryption {
-                    cipher.encrypt(&mut bytes[HEADER_BYTES..]);
-                }
                 bytes
             }
         };
@@ -1813,7 +1804,6 @@ impl Stream {
             shortfall_told: false,
             first_sound: t,
             counters,
-            encryption: config.encryption.as_ref().map(PayloadCipher::new),
             sealed: config
                 .airplay2
                 .as_ref()
@@ -2314,9 +2304,6 @@ impl Stream {
                         bytes.extend_from_slice(&rtp::resend_prefix(seq));
                         bytes.extend_from_slice(&header.encode());
                         bytes.extend_from_slice(payload);
-                        if let Some(cipher) = &speaker.encryption {
-                            cipher.encrypt(&mut bytes[RESEND_PREFIX_BYTES + HEADER_BYTES..]);
-                        }
                         bytes
                     }),
             };

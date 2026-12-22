@@ -54,8 +54,7 @@ TV pairing, RustCrypto's `sha1`, `sha2`, `aes`, `aes-gcm`, `ctr` and
 `crypto-bigint` with `aead`, `cipher`, `ghash`, `polyval`, `universal-hash`,
 `inout`, `cpufeatures`, `cpubits`, `cmov`, `ctutils` and `rand_core`;
 for HomeKit pairing, RustCrypto's `chacha20poly1305` and `hkdf` with
-`chacha20`, `poly1305` and `hmac`; for the encrypted form of AirPlay 1,
-RustCrypto's `rsa` with `crypto-primes` and `const-oid`, and `cbc`;
+`chacha20`, `poly1305` and `hmac`;
 `ed25519-dalek`, `x25519-dalek` and `curve25519-dalek` (BSD-3-Clause) with
 `ed25519` and `signature` (Apache-2.0 OR MIT) and `subtle` (BSD-3-Clause);
 `zeroize`; and `plist` (MIT) for the pairing's property lists, with `quick-xml` (MIT), `time`,
@@ -67,12 +66,6 @@ with `cargo deny check licenses` against `core/deny.toml`, and
 license and notice texts to `licenses/rust/crates.txt`, from `core/Cargo.lock`
 (`scripts/core_notices.py`). This sender is how the app plays to AirPlay
 speakers.
-
-The public RSA key of the sender's encrypted AirPlay 1 form (P59 in
-`docs/AIRPLAY_SPEC.md`) is taken as data from PipeWire's AirPlay sender,
-[`src/modules/module-raop-sink.c`](https://github.com/PipeWire/pipewire/blob/745762467d4a13fdd643ba09d4e9a4207505a767/src/modules/module-raop-sink.c)
-at commit 745762467d4a (MIT, © 2021 Wim Taymans; license text
-[below](#pipewire)). Only the key is taken, none of that file's code.
 
 ### Sparkle
 
@@ -250,37 +243,6 @@ OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
 OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
-### PipeWire
-
-The license lines of `src/modules/module-raop-sink.c` at commit 745762467d4a, and
-the license in PipeWire's `COPYING` file at the same commit:
-
-```text
-SPDX-FileCopyrightText: Copyright © 2021 Wim Taymans
-SPDX-License-Identifier: MIT
-
-Copyright © 2018 Wim Taymans
-
-Permission is hereby granted, free of charge, to any person obtaining a
-copy of this software and associated documentation files (the "Software"),
-to deal in the Software without restriction, including without limitation
-the rights to use, copy, modify, merge, publish, distribute, sublicense,
-and/or sell copies of the Software, and to permit persons to whom the
-Software is furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice (including the next
-paragraph) shall be included in all copies or substantial portions of the
-Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
-THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
-FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
-DEALINGS IN THE SOFTWARE.
-```
-
 ## Fonts
 
 | Component | License |
@@ -330,9 +292,7 @@ For Apple TV pairing the sender also brings in RustCrypto's `sha1`, `sha2`,
 (`aead`, `cipher`, `ghash`, `polyval`, `universal-hash`, `inout`,
 `cpufeatures`, `cpubits`, `cmov`, `ctutils`, `rand_core`), and for HomeKit
 pairing RustCrypto's `chacha20poly1305` and `hkdf` with `chacha20`,
-`poly1305` and `hmac`, all MIT OR Apache-2.0; for the encrypted form of
-AirPlay 1 RustCrypto's `rsa` with `crypto-primes` and `const-oid`, and `cbc`
-(MIT OR Apache-2.0); `ed25519-dalek`,
+`poly1305` and `hmac`, all MIT OR Apache-2.0; `ed25519-dalek`,
 `x25519-dalek` and `curve25519-dalek` (BSD-3-Clause) with `ed25519` and `signature` (Apache-2.0 OR MIT) and
 `subtle` (BSD-3-Clause); `zeroize` (Apache-2.0 OR MIT); and `plist` (MIT) for
 the pairing's property lists, with `quick-xml` (MIT) and `time`,
@@ -485,10 +445,12 @@ tests also use `claxon` (Apache-2.0) to decode that FLAC stream, and `rcgen`,
 `rustls` (Apache-2.0 OR ISC OR
 MIT) and `rustls-webpki` (ISC) for a fake device's TLS server and its test
 certificates, with `rustls-pki-types`, `yasna`, `subtle` (BSD-3-Clause) and
-`zeroize` (MIT OR Apache-2.0), and `rsa` to make that server an RSA key,
-with `pkcs1`, `pkcs8`, `spki`, `der`, `pem-rfc7468` and `base64ct` (MIT OR
-Apache-2.0) next to the crates the AirPlay sender takes it with; this sender
-puts none of those in a build that ships. CI
+`zeroize` (MIT OR Apache-2.0), and `rsa` and
+`rand_core` to make that server an RSA key, with `num-bigint-dig`,
+`num-iter`, `pkcs1`, `pkcs8`, `spki`, `der`, `const-oid`, `base64ct`,
+`signature`, `smallvec`, `rand`, `rand_chacha`, `ppv-lite86` (MIT OR
+Apache-2.0), `zerocopy` and `zerocopy-derive` (BSD-2-Clause OR Apache-2.0 OR
+MIT) and `libm` (MIT); those are never part of a build that ships. CI
 checks every crate of `cast/`, development dependencies included, with `cargo
 deny check licenses` against `cast/deny.toml`.
 

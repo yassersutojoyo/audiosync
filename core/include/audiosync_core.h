@@ -489,11 +489,6 @@ double asc_zone_output_gain(double local_position, double zone_position, double 
  * it (S413). The own volume is stored unrounded and may pass 100 (S290). */
 double asc_airplay_device_level(double own_position, double zone_position);
 
-/* The own volume of a speaker heard at level `heard` once it is in a zone at
- * zone_position (100 for none): heard / k, at most 100 and never louder than
- * heard there; heard itself in a zone at 0 (S521). */
-double asc_zone_own_joining(double heard, double zone_position);
-
 /* The whole number an AirPlay row shows for device level D: D rounded down. */
 double asc_airplay_row_level(double device_level);
 
@@ -577,12 +572,6 @@ double asc_eq_take_gain_reduction_db(const AscEqualizer *eq);
  * more than two channels, from the next block (S490). Below 1 counts as 1.
  */
 void asc_eq_set_makeup_gain(AscEqualizer *eq, double factor);
-
-/*
- * Control thread: whether the capture hands over sums of several streams,
- * every frame of which the limiter then covers, from the next block (S492).
- */
-void asc_eq_set_summed(AscEqualizer *eq, bool summed);
 
 /*
  * The make-up factor for a tap, given the channels of the default output's
@@ -1440,10 +1429,6 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
-/* The output's row once its volume reads `now`, with the row at `row` and the volume at `last` until then (S502): one
-   the user set since moves by what the volume moved, so the output stays as loud. */
-double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
-
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
    output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
@@ -1451,9 +1436,8 @@ double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel r
 /* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
 bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
-/* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
-   as stored, or `last`'s where that is 0 or NaN; 100 while they are silent. */
-double asc_master_others_position(double left, AscSavedMaster last);
+/* The in-app master position the other speakers play at, 0 to 100; 100 while they are silent. */
+double asc_master_others_position(AscSavedMaster last);
 
 /* The in-app master position to store for older versions (S516): where the other speakers are heard under the master
    `now`, 0 while they are silent. `here`: `last` is of the same output. Under IN_APP, with no volume to read, never
@@ -2184,15 +2168,6 @@ bool asc_airplay_set_silenced(AscAirPlay *airplay, const char *id, bool silenced
  * nothing, when the handle or id is NULL or zone isn't finite.
  */
 bool asc_airplay_set_zone_volume(AscAirPlay *airplay, const char *id, double zone);
-
-/*
- * Sets the zone position of speaker `id`, as asc_airplay_set_zone_volume
- * does, and its own position in the same step: live, it gets one level, the
- * final one, and none when it has that level already. Returns false,
- * changing nothing, when the handle or id is NULL or a value isn't finite.
- */
-bool asc_airplay_set_zone_and_own_volume(AscAirPlay *airplay, const char *id, double zone,
-                                         double own_position);
 
 /*
  * Asks every speaker added for its own volume, which someone may have changed

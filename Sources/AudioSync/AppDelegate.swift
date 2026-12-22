@@ -342,8 +342,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var userStopped = false
     /// A speaker was on at some point in this session (`StreamingPolicy.isIdle`).
     var sessionHadSpeaker = false
-    /// Whether the Mac's own output is silent while streaming (`followOwnOutput`).
-    var ownOutput = OwnOutput()
     /// Counts the user's starts, failed ones included, so a switch waiting to
     /// start the whole system sees one happened meanwhile (S227 g).
     var userStarts = 0
@@ -563,8 +561,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             self.checkBriefLosses()   // its start lead counts for 10 s at most (S328)
         }
-        engine.onOutputStarted = { [weak self] in self?.followOwnOutput() }
-        engine.onSourceSilenced = { [weak self] in self?.systemMaster.silences(true) }
         engine.onOutputRunaway = { [weak self] uid, percent in
             self?.outputRanAway(uid, percent: percent)
         }

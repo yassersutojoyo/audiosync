@@ -672,20 +672,8 @@ struct CastModel {
     private func deviceLevel(of id: String) -> Double {
         // Nothing reaches a fixed volume (C68), so zone × own would be a guess.
         if let reported = volumes[id], reported.fixed { return reported.level }
-        return levelSet(of: id) ?? volumes[id]?.level ?? 1
-    }
-
-    /// A level held at zone 0, else zone × own; nil while the own level isn't known.
-    private func levelSet(of id: String) -> Double? {
         if let held, held.id == id { return held.level }
-        return ownLevel(of: id).map { asc_cast_zone_level(zone(of: id), $0) }
-    }
-
-    /// The level `id` is heard at through its zone at `zone`, both 0 to 100
-    /// (S521); nil while its own level isn't known.
-    func levelHeard(_ id: String, zone: Double) -> Double? {
-        if let held, held.id == id { return held.level * 100 }
-        return ownLevel(of: id).map { asc_airplay_device_level($0 * 100, zone) }
+        return ownLevel(of: id).map { asc_cast_zone_level(zone(of: id), $0) } ?? volumes[id]?.level ?? 1
     }
 
     func offset(of id: String) -> Double { offsets[id] ?? 0 }
@@ -886,9 +874,6 @@ struct CastModel {
         for text in texts { foundIDs[text] = nil }
         return texts
     }
-
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -1128,12 +1113,10 @@ struct CastModel {
     }
 
     /// The zone position, 0 to 100, of every device ID in a zone, the rest
-    /// being in no zone (S249), with the own positions in `own`, as
-    /// `setVolume` takes them, set in the same step. Returns the level to send
-    /// to the device in a session: its final one, when its zone changed or
-    /// `own` gives it another level than it has (S252, S521); nil when none
-    /// runs, the device's own level isn't known yet or its volume is fixed.
-    mutating func setZones(_ positions: [String: Double], own: [String: Double] = [:]) -> Double? {
+    /// being in no zone (S249). Returns the level to send to the device in a
+    /// session when its zone changed; nil when none runs, the device's own
+    /// level isn't known yet or its volume is fixed.
+    mutating func setZones(_ positions: [String: Double]) -> Double? {
         var new: [String: Double] = [:]
         for (id, position) in positions where position.isFinite {
             let level = min(1, max(0, position / 100))
@@ -1141,33 +1124,10 @@ struct CastModel {
         }
         let live = attempt?.device
         let before = live.map { zone(of: $0) }
-        var had: [String: Double] = [:]
-        for id in own.keys { had[id] = levelSet(of: id) }
         if let held, new[held.id] != zoneLevels[held.id] { self.held = nil }
         zoneLevels = new
-        var send: Double?
-        for (id, position) in own where position.isFinite {
-            let mine = max(0, position / 100)
-            if let level = had[id], abs(asc_cast_zone_level(zone(of: id), mine) - level) < Self.sameLevel {
-                keepLevel(id, own: mine)
-            } else if let level = setVolume(id, position: position) {
-                send = level
-            }
-        }
-        if let id = live, own[id] == nil, before != zone(of: id), let mine = ownLevel(of: id) {
-            send = levelToSend(id, own: mine)
-        }
-        return send
-    }
-
-    /// Two levels closer than this are one: only the arithmetic differs.
-    private static let sameLevel = 1e-9
-
-    /// `own` is the own level behind the level the device already has, or
-    /// was sent and hasn't answered yet.
-    private mutating func keepLevel(_ id: String, own: Double) {
-        if held?.id == id { held = nil }
-        if requested?.id == id { requested = (id, own) } else { levels[id] = own }
+        guard let id = live, before != zone(of: id), let own = ownLevel(of: id) else { return nil }
+        return levelToSend(id, own: own)
     }
 
     /// The zone level of `id`, 1 when it is in no zone.

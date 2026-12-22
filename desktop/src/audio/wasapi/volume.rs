@@ -123,11 +123,7 @@ impl VolumeControl for IAudioEndpointVolume {
 fn read_control(control: &impl VolumeControl) -> Result<EndpointVolume, BackendError> {
     let muted = control.muted()?;
     let level = control.level()?;
-    Ok(EndpointVolume {
-        muted,
-        level,
-        hands_free: false,
-    })
+    Ok(EndpointVolume { muted, level })
 }
 
 /// The control's level and range in dB beside its position and mute (S499),
@@ -149,7 +145,6 @@ fn read_master(control: &impl VolumeControl) -> Result<MasterReading, BackendErr
         mute_known: muted.is_ok(),
         muted: muted.unwrap_or_default(),
         lowest_db: lowest,
-        hands_free: false,
     })
 }
 
@@ -775,7 +770,6 @@ mod tests {
     const FAKE_VOLUME: EndpointVolume = EndpointVolume {
         muted: false,
         level: 0.5,
-        hands_free: false,
     };
 
     /// Fake endpoints whose every call waits for a word on `gate`, as a
@@ -1117,8 +1111,7 @@ mod tests {
             read,
             Ok(EndpointVolume {
                 muted: true,
-                level: 0.0,
-                hands_free: false
+                level: 0.0
             })
         );
     }
