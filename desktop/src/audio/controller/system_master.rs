@@ -1730,14 +1730,19 @@ impl<D: Driver> Controller<D> {
         if live.master.model != MasterModel::SystemVolume || self.system_master.drives(id) {
             return;
         }
-        // At 0 the last gain the others were heard with counts (S506).
+        // At 0 and in a call (S512) the last gain the others were heard with
+        // counts (S506).
         let last = self
             .system_master
             .stored
             .clone()
             .unwrap_or_default()
             .saved();
-        let gain = live.master.saved(last).gain_db;
+        let gain = if self.system_master.rests_in_call {
+            last.gain_db
+        } else {
+            live.master.saved(last).gain_db
+        };
         if network {
             if let Some(airplay) = self.airplay.as_mut() {
                 airplay.set_volume(id, first_network_row(gain));

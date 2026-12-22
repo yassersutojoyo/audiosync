@@ -814,6 +814,51 @@ fn an_output_first_met_in_a_call_gets_its_row_from_the_others_last_gain() {
     near(backend.policy.settings("kitchen").volume, 60.0);
 }
 
+/// The call was turned down in the system, which the master doesn't follow.
+// covers: S512, S499
+#[test]
+fn a_mute_in_a_call_leaves_the_calls_level_as_it_is() {
+    for stand_in in [false, true] {
+        for streams in [true, false] {
+            let case = format!("stand-in {stand_in}, streams {streams}");
+            let mut backend = streamed_on_a_headset(stand_in);
+            backend.enter_call_mode(HEADSET, 1.0);
+            backend.follow_volumes();
+            if !streams {
+                backend.stop();
+                backend.poll();
+            }
+            backend.set_output_level(HEADSET, 0.1);
+            backend.follow_volumes();
+            for muted in [true, false] {
+                backend.mute_master(muted);
+                backend.follow_volumes();
+                assert_eq!(volume(&mut backend, HEADSET), (0.1, muted), "{case}");
+            }
+        }
+    }
+}
+
+/// The mute was asked of the call's sink, at the call's level, and that sink
+/// is gone before the write had its time.
+// covers: S512, S493
+#[test]
+fn a_mute_right_before_a_call_ends_leaves_no_level_of_the_call_to_unmute_to() {
+    let mut backend = streamed_on_a_headset(false);
+    silence(&mut backend, HEADSET, false);
+    backend.enter_call_mode(HEADSET, 1.0);
+    backend.follow_volumes();
+    backend.stop();
+    backend.poll();
+    backend.mute_master(true);
+    backend.leave_call_mode(HEADSET, 0.0);
+    backend.follow_volumes();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    backend.mute_master(false);
+    near(level(&mut backend, HEADSET), 0.3);
+}
+
 // covers: S506
 #[test]
 fn leaving_an_output_at_0_holds_the_others_silent_until_the_next_move() {
