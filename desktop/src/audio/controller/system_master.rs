@@ -1607,7 +1607,7 @@ impl<D: Driver> Controller<D> {
         let Some(live) = &self.system_master.live else {
             return;
         };
-        if live.master.model == MasterModel::InAppMaster || self.system_master.drives(id) {
+        if live.master.model != MasterModel::SystemVolume || self.system_master.drives(id) {
             return;
         }
         // At 0 the last gain the others were heard with counts (S506).

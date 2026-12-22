@@ -412,6 +412,58 @@ fn a_speaker_that_refuses_the_write_gets_the_stand_ins_slider_as_a_gain_on_every
     assert_eq!(backend.master_view().output, None);
 }
 
+// covers: S503, S505
+#[test]
+fn an_output_first_met_under_the_stand_ins_gain_starts_at_row_60_as_on_the_mac() {
+    let mut backend = updated(50.0);
+    let _fakes = with_stand_in(&mut backend);
+    backend.hide_output_volume(SPEAKERS);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    near(backend.master_volume(), 50.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.poll();
+    backend.set_output_enabled(HEADSET, true).unwrap();
+    near(backend.policy.settings(HEADSET).volume, 60.0);
+    near(gain_db(&backend, HEADSET), row_db(60.0, position_db(50.0)));
+}
+
+// covers: S503, S505
+#[test]
+fn an_output_first_met_under_a_silent_stand_in_or_without_one_starts_at_row_60() {
+    // (stand-in, silenced muted or at 0)
+    for (stand_in, silenced) in [(true, Some(false)), (true, Some(true)), (false, None)] {
+        let case = format!("stand-in {stand_in}, silenced {silenced:?}");
+        let mut backend = updated(50.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.hide_output_volume(SPEAKERS);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        if let Some(muted) = silenced {
+            silence(&mut backend, CABLE, muted);
+        }
+        backend.connect_output(HEADSET, "Headset");
+        backend.poll();
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        let row = backend.policy.settings(HEADSET).volume;
+        assert!((row - 60.0).abs() < 0.02, "{case}: {row}");
+    }
+}
+
+// covers: S503, S505
+#[test]
+fn a_fresh_installs_first_default_output_without_a_readable_volume_keeps_row_60() {
+    for stand_in in [true, false] {
+        let mut backend = backend(false);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.hide_output_volume(SPEAKERS);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let row = backend.policy.settings(SPEAKERS).volume;
+        assert!((row - 60.0).abs() < 0.02, "stand-in {stand_in}: {row}");
+    }
+}
+
 /// The computer as the user leaves it on its slider: muted, or at 0.
 fn silence(backend: &mut MockBackend, id: &str, muted: bool) {
     if muted {
