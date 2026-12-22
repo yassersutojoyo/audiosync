@@ -29,7 +29,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ### Fixed
 
-- On the Mac, streaming with every speaker off no longer silences the computer: its own output keeps playing until a speaker you turn on is heard.
+- On the Mac, Windows and Linux, when you turn the first speaker on while AudioSync streams, the computer's own output keeps playing until you hear that speaker. On the Mac, streaming with every speaker off no longer silences the computer either.
 - On the Mac, Windows and Linux, the computer plays on by itself as soon as no speaker that's on can be heard, because the only one is unplugged, used by another app or reconnecting, until one plays again.
 - On Linux, when a call starts while the whole system streams, the music keeps playing on every speaker; it used to drop out for a moment as the call moved to your own output, mostly with a noise filter on the microphone.
 - On Linux, when your default output is an equalizer such as EasyEffects, streaming the whole system no longer plays every sound a second time, quieter, on the other speakers, and a call left out of the stream stays out.
@@ -74,10 +74,6 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back, and a window you closed to the tray stays closed after a screen lock.
 - On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
 - On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
-- On Windows, when AudioSync is installed for everyone on the PC, Install Update asks for an administrator once and installs the new version, instead of only offering the release page. Versions 0.9.3 and 0.9.4 can't do that yet, so install this one from the release page by hand.
-- On Windows, uninstalling AudioSync while it streams asks it to quit first, so every output gets its own volume back, also an output other than the default one and also when someone else's administrator password starts the uninstall. A folder name with a curly apostrophe no longer keeps the uninstaller from stopping the running copy. If the installer of 0.9.4 or older set up your AudioSync, run the new installer once to get this, since Install Update leaves the old uninstaller in place.
-- On Windows, uninstalling AudioSync takes its Launch at Sign-In entry along, and no longer waits up to 10 minutes when a VB-CABLE install ended early.
-- On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
 
 ### Security
 

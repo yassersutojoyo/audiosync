@@ -1524,6 +1524,26 @@ mod tests {
         );
     }
 
+    // Until the first speaker is heard the default output is a real one, and
+    // a call plays on it.
+    // covers: S162, S479, S487
+    #[test]
+    fn a_call_in_the_default_output_is_not_in_its_monitor() {
+        let (mut graph, processes) = monitored_graph();
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([23])
+        );
+        // AudioSync's own output, which the call is on its way out of.
+        let own = &mut graph.nodes.get_mut(&1).unwrap().props;
+        own.insert("node.name".to_owned(), OWN_SINK.to_owned());
+        graph.default_sink = Some(OWN_SINK.to_owned());
+        assert_eq!(
+            captured_without_the_call(&graph, &processes),
+            BTreeSet::from([1])
+        );
+    }
+
     /// Adds playback stream `stream`, with `extra` properties, linked into
     /// sink `into`.
     fn played_into(graph: &mut Graph, stream: u32, into: u32, extra: &[(&str, &str)]) {

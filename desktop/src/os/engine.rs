@@ -36,7 +36,7 @@ pub fn backend<D: Driver + 'static>(
     #[cfg(windows)]
     std::thread::spawn({
         let log = log.clone();
-        move || audio::wasapi::restore_kept(true, &log)
+        move || audio::wasapi::restore_kept(&log)
     });
     #[cfg(windows)]
     audio.set_restore_guard(crate::restore_guard::keeper());

@@ -2147,7 +2147,8 @@ mod tests {
     }
 
     /// A lane of the whole system's mix: 10 ms at the level it was last
-    /// given at each wake, and the levels of the endpoint it hears.
+    /// given at each wake, and the levels of the endpoint it hears. A level
+    /// that is no number is a stream that failed.
     struct FakeLane {
         level: Rc<Cell<f32>>,
         wake: u64,
@@ -2160,6 +2161,9 @@ mod tests {
             gaps: &mut GapFill,
             deliver: &mut dyn FnMut(&[u8], usize, bool),
         ) -> Result<usize, i32> {
+            if self.level.get().is_nan() {
+                return Err(-1);
+            }
             gaps.packet(self.wake * WAKE_HNS, WAKE_FRAMES, false);
             self.wake += 1;
             let samples = [self.level.get(); WAKE_FRAMES * 2];
@@ -2831,6 +2835,173 @@ mod tests {
         );
         assert!(mixed[180 * WAKE_FRAMES..].iter().all(|&v| v > 0.749));
         assert!(!held);
+    }
+
+    /// The whole system's mix while music plays at 0.5 and a call left out
+    /// at 0.25, which AudioSync's process loopback carries both.
+    struct CallMix {
+        share: MixShare<FakeLane>,
+        lanes: MixLanes<FakeLane>,
+        planned: [u32; MAX_MIX_APPS],
+        wanted: usize,
+        seen: u64,
+        on_players: bool,
+        wake: u64,
+    }
+
+    impl CallMix {
+        const OWN: u32 = 7;
+        const OLD: u32 = ENDPOINT_KEY | 1;
+        const NEW: u32 = ENDPOINT_KEY | 2;
+        const PLAYER: u32 = PLAYER_KEY | 202;
+
+        /// Heard from the old default output's loopback, or from the
+        /// player's own stream while the call plays on that output.
+        fn new(call_there: bool) -> CallMix {
+            let mut mix = CallMix {
+                share: MixShare::new(Self::OWN).expect("a share"),
+                lanes: MixLanes::new(0),
+                planned: [0; MAX_MIX_APPS],
+                wanted: 0,
+                seen: 0,
+                on_players: false,
+                wake: 0,
+            };
+            mix.share.selected.store(ALL_BUT_OWN, Ordering::Release);
+            mix.share.app_left_out.store(true, Ordering::Relaxed);
+            mix.opens(Self::OWN, 0.75);
+            if call_there {
+                mix.opens(Self::OLD, 0.75);
+                mix.opens(Self::PLAYER, 0.5);
+                mix.plans(&[Self::OWN, Self::OLD, Self::PLAYER], true);
+            } else {
+                mix.opens(Self::OLD, 0.5);
+                mix.plans(&[Self::OWN, Self::OLD], false);
+            }
+            mix.mixes(30);
+            mix
+        }
+
+        fn opens(&mut self, key: u32, level: f32) -> Rc<Cell<f32>> {
+            let (mut lane, sound) = fake_lane(key, None);
+            lane.stream.wake = self.wake;
+            sound.set(level);
+            assert!(self.lanes.adopt(lane, self.wake * WAKE_HNS).is_ok());
+            sound
+        }
+
+        /// Plans `keys` as [`LoopbackCapture::route`] does, heard from the
+        /// players' own streams or not.
+        fn plans(&mut self, keys: &[u32], players: bool) {
+            let share = &self.share;
+            if !players {
+                share.players.store(0, Ordering::Release);
+            }
+            share.plan.set(keys);
+            if players {
+                let version = share.plan.version();
+                share.players.store(version, Ordering::Release);
+            }
+        }
+
+        /// The loudest sample of each of the next `wakes`, and how many of
+        /// their samples are below the music's 0.5.
+        fn mixes(&mut self, wakes: usize) -> (Vec<f32>, usize) {
+            let (mut loudest, mut below) = (Vec::new(), 0);
+            for _ in 0..wakes {
+                if let Some((apps, version)) = self.share.plan.read(self.seen, &mut self.planned) {
+                    (self.seen, self.wanted) = (version, apps);
+                }
+                select_side(
+                    &mut self.lanes,
+                    &self.share,
+                    (ALL_BUT_OWN, false),
+                    (&self.planned[..self.wanted], self.seen),
+                    &mut self.on_players,
+                    &mut drop,
+                );
+                self.wake += 1;
+                let mut peak = f32::MIN;
+                let mut sink = |out: &[f32], frames: usize, _: &[bool]| {
+                    for &sample in &out[..frames * 2] {
+                        peak = peak.max(sample);
+                    }
+                    let left = out[..frames * 2].iter().step_by(2);
+                    below += left.filter(|&&sample| sample < 0.499).count();
+                };
+                let now = self.wake * WAKE_HNS;
+                self.lanes.read(now, &mut sink, &mut drop).unwrap();
+                loudest.push(peak);
+            }
+            (loudest, below)
+        }
+    }
+
+    fn no_call(loudest: &[f32]) -> bool {
+        loudest.iter().all(|&sample| sample < 0.501)
+    }
+
+    // covers: S480, S485
+    #[test]
+    fn a_call_stays_out_while_the_loopback_of_a_new_default_output_opens() {
+        for call_there in [true, false] {
+            let mut mix = CallMix::new(call_there);
+            mix.plans(&[CallMix::OWN, CallMix::NEW], false);
+            let (opening, below) = mix.mixes(10);
+            assert!(no_call(&opening), "{call_there}: {opening:?}");
+            assert_eq!(below, 0, "{call_there}: the music plays on");
+            mix.opens(CallMix::NEW, 0.5);
+            let (open, below) = mix.mixes(40);
+            assert!(no_call(&open), "{call_there}: {open:?}");
+            assert!(below <= 3 * WAKE_FRAMES / 2, "{call_there}: {below}");
+            assert!(!mix.lanes.holds(CallMix::OLD) && !mix.lanes.holds(CallMix::PLAYER));
+        }
+    }
+
+    // covers: S480, S485
+    #[test]
+    fn a_call_on_the_new_default_output_stays_out_while_the_players_own_streams_open() {
+        let mut mix = CallMix::new(false);
+        mix.plans(&[CallMix::OWN, CallMix::NEW, CallMix::PLAYER], true);
+        let (mut loudest, _) = mix.mixes(3);
+        mix.opens(CallMix::NEW, 0.75);
+        loudest.extend(mix.mixes(3).0);
+        mix.opens(CallMix::PLAYER, 0.5);
+        loudest.extend(mix.mixes(40).0);
+        assert!(no_call(&loudest), "{loudest:?}");
+        assert_eq!(mix.mixes(10).1, 0, "the player's own");
+    }
+
+    // covers: S480, S485
+    #[test]
+    fn an_output_that_fails_before_the_new_one_is_open_leaves_silence_and_no_call() {
+        let mut mix = CallMix::new(false);
+        let old = mix.lanes.find(|key| key == CallMix::OLD).unwrap().1;
+        old.level.set(f32::NAN);
+        mix.plans(&[CallMix::OWN, CallMix::NEW], false);
+        let (opening, _) = mix.mixes(10);
+        assert!(no_call(&opening), "{opening:?}");
+        mix.opens(CallMix::NEW, 0.5);
+        assert!(no_call(&mix.mixes(10).0));
+        assert_eq!(mix.mixes(10).1, 0, "the new output's loopback");
+    }
+
+    /// With no app left out, process loopback alone is heard while the new
+    /// loopback opens; then a call begins.
+    // covers: S480, S485
+    #[test]
+    fn a_call_that_begins_while_a_loopback_opens_fades_out_at_once() {
+        let mut mix = CallMix::new(false);
+        mix.share.app_left_out.store(false, Ordering::Relaxed);
+        mix.plans(&[CallMix::OWN, CallMix::NEW], false);
+        mix.mixes(5);
+        mix.share.app_left_out.store(true, Ordering::Relaxed);
+        mix.mixes(1);
+        let (mut loudest, _) = mix.mixes(3);
+        mix.opens(CallMix::NEW, 0.5);
+        loudest.extend(mix.mixes(10).0);
+        assert!(no_call(&loudest), "{loudest:?}");
+        assert_eq!(mix.mixes(10).1, 0, "the new output's loopback");
     }
 
     /// What the whole system's mix hands on per wake over 2 s, as the

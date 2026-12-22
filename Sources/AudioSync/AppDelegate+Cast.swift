@@ -284,6 +284,14 @@ extension AppDelegate {
         pushModel()
     }
 
+    /// The device's own level, as a preset keeps it; the device gets it
+    /// times the zone (C104, S415).
+    func setCastOwnVolume(_ appID: String, _ position: Double) {
+        guard let id = CastID.device(appID) else { return }
+        if let level = castModel.setVolume(id, position: position) { sendCastVolume(level) }
+        pushModel()
+    }
+
     /// Sends the level the model handed out last and tells the model the
     /// sender's ask id for it, which a report that no status answers names (C70).
     func sendCastVolume(_ level: Double) {
@@ -374,7 +382,7 @@ extension AppDelegate {
         guard let address = castModel.removeManual(id) else { return }
         castSender?.clearDeviceKeys([id] + manualIDs)
         for manualID in manualIDs { castSender?.removeDevice(manualID) }
-        changeZones(ZoneEdit.removingCast(id, offList: unfound, from: zones))
+        zones = ZoneEdit.removingCast(id, offList: unfound, from: zones)
         DebugTrace.log("[AudioSync] Cast: \(address.text) removed")
         var list = store.castManualList
         list.remove(address)

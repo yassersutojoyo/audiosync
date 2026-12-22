@@ -489,11 +489,6 @@ double asc_zone_output_gain(double local_position, double zone_position, double 
  * it (S413). The own volume is stored unrounded and may pass 100 (S290). */
 double asc_airplay_device_level(double own_position, double zone_position);
 
-/* The own volume of a speaker heard at level `heard` once it is in a zone at
- * zone_position (100 for none): heard / k, at most 100 and never louder than
- * heard there; heard itself in a zone at 0 (S521). */
-double asc_zone_own_joining(double heard, double zone_position);
-
 /* The whole number an AirPlay row shows for device level D: D rounded down. */
 double asc_airplay_row_level(double device_level);
 
@@ -1396,6 +1391,7 @@ typedef struct AscMasterArrival {
     bool folded;           /* the output was settled before */
     bool has_row;          /* it was ever heard through its own row; false when first met or only played direct */
     double row;            /* that row, 0 to 100 */
+    double fell_db;        /* from asc_master_turned_down while the fold waited, else 0: the others come in that much lower */
 } AscMasterArrival;
 
 /* A volume for the host to write, when `writes`. */
@@ -1431,6 +1427,10 @@ double asc_master_position_db(double position);
 /* The master position, 0 to 100, that gives min(0, gain_db), for a change away from SYSTEM_VOLUME. */
 double asc_master_for_gain(double gain_db);
 
+/* How far the user turned the output down, in dB at or below 0, from `began`, its level as a fold began to
+   wait for the first speaker; 0 at position 0 and for a raise. */
+double asc_master_turned_down(AscMasterLevel began, AscMasterLevel now);
+
 /* What to lower the arriving output to before asc_master_settle. Never raises it. */
 AscMasterWrite asc_master_lower(AscMasterArrival from);
 
@@ -1439,10 +1439,6 @@ AscMasterWrite asc_master_fold_step_down(double target_db, double read_back_db, 
 
 /* The offset, the row and the notice. `wrote` says read_back was read after a write. */
 AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
-
-/* The output's row once its volume reads `now`, with the row at `row` and the volume at `last` until then (S502): one
-   the user set since moves by what the volume moved, so the output stays as loud. */
-double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
 
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
    output's volume as read back, and `row` itself at volume 0. */
@@ -2184,15 +2180,6 @@ bool asc_airplay_set_silenced(AscAirPlay *airplay, const char *id, bool silenced
  * nothing, when the handle or id is NULL or zone isn't finite.
  */
 bool asc_airplay_set_zone_volume(AscAirPlay *airplay, const char *id, double zone);
-
-/*
- * Sets the zone position of speaker `id`, as asc_airplay_set_zone_volume
- * does, and its own position in the same step: live, it gets one level, the
- * final one, and none when it has that level already. Returns false,
- * changing nothing, when the handle or id is NULL or a value isn't finite.
- */
-bool asc_airplay_set_zone_and_own_volume(AscAirPlay *airplay, const char *id, double zone,
-                                         double own_position);
 
 /*
  * Asks every speaker added for its own volume, which someone may have changed
