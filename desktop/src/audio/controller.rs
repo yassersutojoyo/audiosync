@@ -166,6 +166,10 @@ pub(super) const LISTENS_ONLY_AFTER: f64 = 60.0;
 /// that is heard again: longer than its old stream sounds on (S480).
 const CALL_GONE_AFTER: f64 = 0.25;
 
+/// Seconds an app heard from its own stream may play on no endpoint and keep
+/// it: longer than its stream takes to move to a new default (S480).
+const PLAYER_MOVES_WITHIN: f64 = 0.25;
+
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
 const MIX_FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
@@ -1005,6 +1009,9 @@ struct RoutingState {
     /// The endpoints apps played on, with their processes, when process
     /// loopback was last kept for them, for the log.
     players: Vec<String>,
+    /// Since when each app the route hears from its own stream has played on
+    /// no endpoint, in seconds of `calls_clock` (S480).
+    players_moving: BTreeMap<u32, f64>,
     /// The processes the capture was last told to leave out.
     left_out: Vec<u32>,
 }
@@ -5871,6 +5878,9 @@ impl<D: Driver> Controller<D> {
             let default = endpoints.iter().any(|endpoint| endpoint.is_default);
             let stays = !left_out.is_empty() && !default;
             let route = route.or_else(|| self.routing.route.clone().filter(|_| stays));
+            let moving = self.moving_players(&endpoints, &processes);
+            let others = [left_out.as_slice(), &[activation.target_pid]].concat();
+            let route = route.map(|route| route.keeping(&moving, &others, &processes));
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
                     .map(|endpoint| format!("{} {:?}", endpoint.name, endpoint.active_pids))
@@ -5955,6 +5965,21 @@ impl<D: Driver> Controller<D> {
         }
         self.routing.played_on = answer.played_on;
         self.hold_at_start_briefly();
+    }
+
+    /// The processes the route hears from their own streams that Windows lists
+    /// on no endpoint, as it does while a stream moves to a new default. One
+    /// let go would take tens of ms to open again (S480).
+    fn moving_players(&mut self, audio: &[EndpointAudio], processes: &ProcessTable) -> Vec<u32> {
+        let now = self.calls_clock.elapsed().as_secs_f64();
+        let route = self.routing.route.clone();
+        let mut moving = route.and_then(|route| route.players).unwrap_or_default();
+        let plays = |pid: &u32| audio.iter().any(|on| on.active_pids.contains(pid));
+        moving.retain(|pid| processes.contains(*pid) && !plays(pid));
+        let since = &mut self.routing.players_moving;
+        since.retain(|pid, _| moving.contains(pid));
+        moving.retain(|pid| now - *since.entry(*pid).or_insert(now) < PLAYER_MOVES_WITHIN);
+        moving
     }
 
     /// The processes heard from their own streams once `left_out`, which
@@ -9463,6 +9488,32 @@ mod tests {
         backend.move_session(PLAYER_PID, TV, SPEAKERS);
         backend.check_routing_now();
         assert_eq!(backend.driver().capture_players(), None);
+    }
+
+    /// One whose stream is on its way to a new default output and one that
+    /// stopped look the same at first.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn an_app_that_plays_nowhere_in_a_call_keeps_its_own_stream_for_a_moment() {
+        let mut backend = in_a_call_on_the_default();
+        backend.pause_on(PLAYER_PID, SPEAKERS);
+        for _ in 0..2 {
+            backend.check_routing_now();
+            assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        }
+        backend.calls_clock -= Duration::from_millis(250);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(Vec::new()));
+        backend.play_on(PLAYER_PID, SPEAKERS);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        // Never one that calls itself.
+        backend.pause_on(PLAYER_PID, SPEAKERS);
+        backend.listen(PLAYER_PID, true);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(Vec::new()));
     }
 
     // covers: S480, S486

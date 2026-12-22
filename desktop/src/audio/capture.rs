@@ -294,6 +294,24 @@ pub struct SystemRoute {
     pub players: Option<Vec<u32>>,
 }
 
+impl SystemRoute {
+    /// With `moving` heard beside its `players`, those whose trees are apart from
+    /// every one taken and from `others`, as far as they fit one mix (S480).
+    pub fn keeping(mut self, moving: &[u32], others: &[u32], processes: &ProcessTable) -> Self {
+        for &pid in moving {
+            let Some(players) = &mut self.players else {
+                break;
+            };
+            let mut taken = self.apps.iter().chain(&*players).chain(others);
+            let apart = |&other| !processes.in_tree(other, pid) && !processes.in_tree(pid, other);
+            if taken.all(apart) && self.apps.len() + players.len() + 2 < MAX_MIX_APPS {
+                players.push(pid);
+            }
+        }
+        self
+    }
+}
+
 /// The route of the whole system (S480): endpoint loopback of the default
 /// render endpoint, or of `named` (an endpoint's ID or name) when given,
 /// whatever plays where and at any volume, which the capture undoes; and

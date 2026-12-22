@@ -2053,7 +2053,9 @@ mod tests {
     use super::*;
 
     use crate::audio::SESSION_RATE;
+    use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::mix::UNDO_FLOOR_DB;
+    use crate::audio::mock::MockBackend;
 
     // covers: S480
     #[test]
@@ -3290,6 +3292,50 @@ mod tests {
                 assert!(below <= 3 * WAKE_FRAMES / 2, "{below}");
             },
         );
+    }
+
+    /// Windows lists the app on no output for 15 to 18 ms as its stream moves
+    /// (run 51155237577), and its own stream, let go, has to open again.
+    // covers: S480, S485
+    #[test]
+    fn the_music_goes_on_in_a_call_while_its_app_moves_to_a_new_default_output() {
+        const CALL: u32 = 303;
+        let player = CallMix::PLAYER & !PLAYER_KEY;
+        let mut backend = MockBackend::empty();
+        backend.connect_output("old", "Old");
+        backend.connect_output("new", "New");
+        backend.add_app(player, "music.exe");
+        backend.add_app(CALL, "call.exe");
+        backend.set_default_output("old");
+        backend.list_outputs().unwrap();
+        backend.set_output_enabled("new", true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(player, "old");
+        backend.listen(CALL, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_players(), Some(vec![player]));
+
+        let mut mix = CallMix::new(true);
+        let mut missing = 0;
+        backend.set_default_output("new");
+        backend.pause_on(player, "old");
+        for moved in [false, true] {
+            if moved {
+                backend.play_on(player, "new");
+            }
+            backend.check_routing_now();
+            let mut keys = vec![CallMix::OWN, CallMix::OLD];
+            let players = backend.driver().capture_players().expect("a call");
+            keys.extend(players.iter().map(|pid| PLAYER_KEY | pid));
+            mix.plans(&keys, true);
+            missing += mix.mixes(2).1;
+        }
+        if !mix.lanes.holds(CallMix::PLAYER) {
+            missing += mix.mixes(3).1;
+            mix.opens(CallMix::PLAYER, 0.5);
+        }
+        missing += mix.mixes(40).1;
+        assert_eq!(missing, 0, "frames of the music missing");
     }
 
     /// It has listened for over a minute and plays nothing, and an app starts
