@@ -5899,6 +5899,18 @@ impl<D: Driver> Controller<D> {
                 || route.as_ref().is_some_and(|route| route.apps.is_empty())
                 || players(&route) != players(&self.routing.route)
             {
+                let ready = if left_out.is_empty() && route.is_some() {
+                    self.players_beside_callers(&counted, activation.target_pid, &processes)
+                } else {
+                    Vec::new()
+                };
+                if let Some(capture) = self
+                    .session
+                    .as_mut()
+                    .and_then(|session| session.capture.as_mut())
+                {
+                    capture.make_ready(&ready);
+                }
                 self.route_system(route);
             }
         }
@@ -5942,6 +5954,25 @@ impl<D: Driver> Controller<D> {
         }
         self.routing.played_on = answer.played_on;
         self.hold_at_start_briefly();
+    }
+
+    /// The processes heard from their own streams in the next call of an app
+    /// that called before and plays on the endpoint captured. A stream takes
+    /// tens of ms to open, and such a call can sound before that (S480).
+    fn players_beside_callers(
+        &self,
+        audio: &[EndpointAudio],
+        own_pid: u32,
+        processes: &ProcessTable,
+    ) -> Vec<u32> {
+        let named = self.system_endpoint.as_deref();
+        let mut ready = BTreeSet::new();
+        for exe in self.listened_since.keys() {
+            let caller: Vec<u32> = processes.running(exe).collect();
+            let route = system_route(audio, own_pid, processes, &[], named, &caller);
+            ready.extend(route.and_then(|route| route.players).into_iter().flatten());
+        }
+        ready.into_iter().collect()
     }
 
     /// `endpoints`, with an app left out that plays nowhere, or that was sent
@@ -9555,6 +9586,48 @@ mod tests {
         assert!(backend.driver().capture_ready().is_empty(), "plays nothing");
     }
 
+    /// Its microphone is open for over a minute before the call sounds.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn the_music_has_its_own_stream_open_while_an_app_only_listens() {
+        let mut backend = beside_a_silent_call_app();
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert!(backend.driver().capture_ready().is_empty(), "heard on it");
+        backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_players(), None);
+        assert_eq!(backend.driver().capture_ready(), [PLAYER_PID]);
+    }
+
+    /// A browser with a dictation page: what it plays afterwards is no call.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn an_app_that_plays_only_after_it_listened_is_not_awaited_as_it_listens_again() {
+        let mut backend = beside_a_silent_call_app();
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.calls_clock -= Duration::from_secs_f64(LISTENS_ONLY_AFTER);
+        backend.listen(CALL_PID, false);
+        backend.poll();
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert!(backend.driver().capture_left_out().is_empty());
+        backend.open_session(CALL_PID, SPEAKERS);
+        backend.follow_new_sessions();
+        backend.check_routing_now();
+        backend.pause_on(CALL_PID, SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        assert_eq!(backend.driver().capture_players(), None);
+    }
+
     /// The capture hears the old default output until the new one's loopback
     /// is open, and a copy there meanwhile would come back as an echo.
     // covers: S480, S485
@@ -10214,6 +10287,31 @@ mod tests {
             .route
             .as_ref()
             .map(|route| route.apps.clone())
+    }
+
+    /// It was left out as the default moved, before there was a capture.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_switch_to_the_whole_system_in_a_call_is_routed_before_an_output_opens() {
+        let mut backend = backend();
+        let _fakes = with_a_routed_call_app(&mut backend);
+        backend
+            .start(&SourceId::App {
+                root_pid: PLAYER_PID,
+            })
+            .unwrap();
+        backend.poll();
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        let log = switch_fakes::Calls::default();
+        backend.log_captures_to(&log);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        let route = format!("route {:?}", Some(switch_fakes::CABLE));
+        assert_in_order(&log.borrow(), &["capture", &route, "output "]);
     }
 
     // covers: S480, S486

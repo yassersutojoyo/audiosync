@@ -197,6 +197,8 @@ struct CaptureLink {
     ready: Vec<u32>,
     /// The processes it was last told to leave out.
     left_out: Vec<u32>,
+    /// The driver's log, for the routes.
+    log: Option<Arc<SyncRefCell<Vec<String>>>>,
     /// How often it was told that an output's format changed.
     format_changes: u32,
     /// Whether it still hears its endpoint loopback after `route(None)`.
@@ -272,6 +274,9 @@ impl CaptureHandle for MockCapture {
         let mut link = lock(&self.link);
         link.players = route.and_then(|route| route.players.clone());
         if link.routes.last() != Some(&endpoint) {
+            if let Some(log) = &link.log {
+                log.borrow_mut().push(format!("route {endpoint:?}"));
+            }
             link.routes.push(endpoint);
         }
     }
@@ -1154,6 +1159,7 @@ impl Driver for MockDriver {
             players: None,
             ready: Vec::new(),
             left_out: Vec::new(),
+            log: self.capture_log.clone(),
             format_changes: 0,
             unmoved: false,
             setup: self.capture_setup,
@@ -1173,6 +1179,9 @@ impl Driver for MockDriver {
         gain: Arc<SharedGain>,
     ) -> Result<MockRenderer, BackendError> {
         self.renderer_attempts.push(endpoint.id.clone());
+        if let Some(log) = &self.capture_log {
+            log.borrow_mut().push(format!("output {}", endpoint.id));
+        }
         let enumerated =
             (self.readings.iter()).any(|reading| reading.id.as_deref() == Ok(endpoint.id.as_str()));
         if !enumerated && !self.outputs.iter().any(|output| output.id == endpoint.id) {

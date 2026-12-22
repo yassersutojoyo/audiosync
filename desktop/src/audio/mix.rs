@@ -1957,6 +1957,51 @@ mod tests {
         assert_eq!(missing, 0, "frames of the player's last second");
     }
 
+    /// Its clock runs ahead of the others', and it is to be heard later.
+    // covers: S386, S480
+    #[test]
+    fn a_stream_open_unheard_never_cuts_the_ones_heard() {
+        const PLAYER: u32 = 1 << 30;
+        const CALL: u64 = 1500;
+        let script = || Rc::new(RefCell::new(Script::default()));
+        let (own, endpoint, player) = (script(), script(), script());
+        let mut lanes = MixLanes::new(0);
+        lanes.select(1, false, ENDPOINT, PLAYER);
+        assert!(lanes.adopt(opened(1, &own), 0).is_ok());
+        assert!(lanes.adopt(opened(ENDPOINT | 2, &endpoint), 0).is_ok());
+        assert!(lanes.adopt(opened(PLAYER | 3, &player), 0).is_ok());
+        let mut mixed: Vec<f32> = Vec::new();
+        let mut before = 0;
+        for tick in 1..=CALL + 300 {
+            if tick == CALL {
+                before = mixed.len();
+                lanes.select(1, false, 0, ENDPOINT);
+                lanes.switch_at_once();
+            }
+            let start = (tick - 1) * 100_000;
+            own.borrow_mut().packets.push((start, 470, 0.5));
+            endpoint.borrow_mut().packets.push((start, 470, 0.25));
+            player.borrow_mut().packets.push((start, 480, 0.125));
+            lanes
+                .read(
+                    tick * 100_000,
+                    &mut |out: &[f32], n: usize, _: &[bool]| {
+                        mixed.extend(out[..n * 2].iter().step_by(2));
+                    },
+                    &mut |_| {},
+                )
+                .unwrap();
+        }
+        // Past the fade in, and past the fades to the player's own.
+        let missing = |heard: &[f32], level: f32| {
+            let other = heard.iter().filter(|&&v| (v - level).abs() > 1e-6);
+            other.count()
+        };
+        assert_eq!(missing(&mixed[960..before], 0.25), 0, "the music");
+        assert_eq!(missing(&mixed[before + 960..], 0.125), 0, "the player's");
+        assert!(mixed.len() - before <= 300 * 480, "nothing played twice");
+    }
+
     // covers: S386
     #[test]
     fn a_quiet_stream_that_joins_never_silences_one_that_always_comes_late() {
