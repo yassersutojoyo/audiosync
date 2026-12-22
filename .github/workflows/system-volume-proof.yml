@@ -17,6 +17,13 @@ name: System volume proof
 # With hole_linux as well, four Linux runners count them instead, with the call
 # heard on the other speakers and the music in the call's microphone.
 #
+# With matrix as well, the jobs of that JSON list (rows, take, and cable and
+# only on Windows) measure those rows on that build instead, 50 min each,
+# with no count job, as the recount runs them:
+#
+#   gh workflow run system-volume-proof.yml -f package_run=0 -f hole_count=main -f new_rules=true \
+#     -f matrix='[{"rows":"11,11,11","take":1}]'
+#
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
@@ -41,9 +48,12 @@ on:
         description: Count the holes on Linux instead of Windows
         type: boolean
         default: false
+      matrix:
+        description: With hole_count, the jobs to run as a JSON list instead of row 12n's count
+        default: ''
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.hole_linux }}-${{ inputs.matrix != '' }}
   cancel-in-progress: true
 
 permissions:
@@ -197,7 +207,7 @@ jobs:
     if: ${{ !cancelled() && needs.hole-build.result != 'failure' && !inputs.hole_linux }}
     # The released app refuses Server 2022 as older than Windows 11.
     runs-on: windows-2025
-    timeout-minutes: 34
+    timeout-minutes: ${{ inputs.matrix && 60 || 34 }}
     # A machine per row: a run on 16 Dec 2026 lost the whole runner, log included.
     strategy:
       fail-fast: false
@@ -207,7 +217,7 @@ jobs:
         # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
         include: >-
-          ${{ fromJSON(inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          ${{ fromJSON(inputs.hole_count && inputs.matrix || inputs.hole_count && '[{"rows":"12n","take":1,"cards":1},{"rows":"12n","take":2,"cards":1},{"rows":"12n","take":3,"cards":1},{"rows":"12n","take":4,"cards":1}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[
@@ -263,7 +273,7 @@ jobs:
           echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
 
       - name: Measure
-        timeout-minutes: 28
+        timeout-minutes: ${{ inputs.matrix && 53 || 28 }}
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -272,7 +282,7 @@ jobs:
         run: |
           $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
           $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
-          ./scripts/stranger/with_deadline.ps1 -Minutes 25 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+          ./scripts/stranger/with_deadline.ps1 -Minutes ${{ inputs.matrix && 50 || 25 }} -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
             -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
 
       - name: Rows in the summary
@@ -335,14 +345,15 @@ jobs:
           retention-days: 1
 
   linux-holes:
-    name: Linux row 12n, take ${{ matrix.take }}
+    name: Linux row ${{ matrix.rows }}, take ${{ matrix.take }}
     needs: [hole-build-linux]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        take: [1, 2, 3, 4]
+        include: >-
+          ${{ fromJSON(inputs.matrix || '[{"rows":"12n","take":1},{"rows":"12n","take":2},{"rows":"12n","take":3},{"rows":"12n","take":4}]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -372,7 +383,7 @@ jobs:
           sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
           chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
           scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
-            airplay/target/release/examples/stranger_rx 12n
+            airplay/target/release/examples/stranger_rx "${{ matrix.rows }}" ${{ inputs.matrix && '--new-rules' || '' }}
 
       - name: Rows in the summary
         if: always()
@@ -381,7 +392,7 @@ jobs:
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: always()
         with:
-          name: system-volume-linux-12n-${{ matrix.take }}
+          name: system-volume-linux-${{ matrix.rows }}-${{ matrix.take }}
           path: |
             system-volume/*.txt
             system-volume/*.csv
@@ -392,7 +403,7 @@ jobs:
   hole-count:
     name: Holes in calls, ${{ inputs.hole_count }}
     needs: [windows, linux-holes]
-    if: ${{ always() && inputs.hole_count }}
+    if: ${{ always() && inputs.hole_count && !inputs.matrix }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
