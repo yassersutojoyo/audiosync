@@ -680,7 +680,9 @@ impl<D: Driver> Controller<D> {
         let Some(live) = &state.live else {
             return master_for_older(stored.saved(), in_app_master(state.in_app), false);
         };
-        let here = matches!(self.came_from(&live.heard.output), Before::Same(_));
+        // A call's level at rest is no move of the user's (S512).
+        let here =
+            !state.rests_in_call && matches!(self.came_from(&live.heard.output), Before::Same(_));
         master_for_older(stored.saved(), live.master, here)
     }
 

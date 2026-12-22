@@ -1242,6 +1242,20 @@ fn an_older_version_finds_its_master_where_the_others_are_heard_now() {
     near(for_older_versions(&backend), at_rest);
 }
 
+// covers: S512, S516
+#[test]
+fn a_rest_in_a_call_raises_no_master_for_older_versions() {
+    for stand_in in [false, true] {
+        let mut backend = streamed_on_a_headset(stand_in);
+        let heard = for_older_versions(&backend);
+        backend.enter_call_mode(HEADSET, 1.0);
+        backend.follow_volumes();
+        backend.stop();
+        backend.poll();
+        near(for_older_versions(&backend), heard);
+    }
+}
+
 // covers: S516
 #[test]
 fn a_launch_keeps_the_master_for_older_versions_until_it_reads_a_volume() {
