@@ -1808,9 +1808,12 @@ pub trait Backend {
     fn master_epoch(&self) -> u32 {
         self.snapshot().master.epoch
     }
-    /// A move of a master slider that was taken at `epoch`.
-    fn slide_master_volume(&mut self, volume: f64, _epoch: u32, by: MasterSource) {
-        self.set_master_volume_by(volume, by);
+    /// A move of a master slider that was taken at `epoch`: its position is
+    /// none on the number AudioSync has put the master on since (S502).
+    fn slide_master_volume(&mut self, volume: f64, epoch: u32, by: MasterSource) {
+        if self.master_epoch() == epoch {
+            self.set_master_volume_by(volume, by);
+        }
     }
     /// Mutes or unmutes the computer where its volume is the master (S496).
     fn mute_master(&mut self, muted: bool);

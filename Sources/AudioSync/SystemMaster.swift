@@ -201,6 +201,9 @@ final class SystemMaster {
             if let reading, let from = turnedFrom, from.position <= 0 { turnedFrom = reading.level }
         }
     }
+    /// Another one each time AudioSync itself puts the master on another number: a slider held since then says
+    /// nothing about the new one (S502).
+    private(set) var epoch = 0
     /// A session plays.
     private(set) var streaming = false
     /// The session silences the default output's own sound; until it does, no fold is written (S502).

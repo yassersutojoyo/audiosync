@@ -1920,8 +1920,10 @@ export component LevelSlider inherits Rectangle {
     in property <brush> track: Tokens.text.with-alpha(0.15);
     // The Mac's small slider (a speaker's or a zone's volume).
     in property <bool> small;
-    // Another one each time the model itself puts it on another number.
+    // Another one each time the model itself puts it on another number: a
+    // slider held since then has no place there until it is taken again.
     in property <int> epoch;
+    property <int> taken;
     out property <bool> has-focus: focus.has-focus;
     out property <bool> held: touch.pressed;
     callback changed(float);
@@ -2063,13 +2065,14 @@ export component LevelSlider inherits Rectangle {
             }
             if event.kind == PointerEventKind.down {
                 focus.focus();
+                root.taken = root.epoch;
                 root.move-to(root.value-at(self.mouse-x, self.mouse-y));
             } else if event.kind == PointerEventKind.up {
                 root.released(root.value);
             }
         }
         moved => {
-            if self.pressed {
+            if self.pressed && root.taken == root.epoch {
                 root.move-to(root.value-at(self.mouse-x, self.mouse-y));
             }
         }

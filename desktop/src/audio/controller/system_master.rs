@@ -420,6 +420,13 @@ impl SystemMaster {
         (older && !self.fold.is_some_and(found)).then_some(since.top)
     }
 
+    /// AudioSync itself moves the slider from `before` to `now`.
+    fn renumbers(&mut self, before: f64, now: f64) {
+        if (now - before).abs() > POSITION_SLACK {
+            self.epoch = self.epoch.wrapping_add(1);
+        }
+    }
+
     fn moves_since_fold(&mut self, position: f64) {
         if let Some(since) = &mut self.since_fold {
             since.top = since.top.max(position);
@@ -517,6 +524,7 @@ impl<D: Driver> Controller<D> {
         };
         let renews = std::mem::take(&mut self.system_master.renews);
         let waited = self.system_master.fold_waits.take();
+        let shown = self.shown_master();
         let live = self.system_master.live.as_ref();
         let fell = |(wait, live): (Wait, &Live)| turned_down(wait.began, live.master.level);
         let fell_db = waited.zip(live).map_or(0.0, fell);
@@ -584,6 +592,7 @@ impl<D: Driver> Controller<D> {
         };
         live.master.held |= held;
         self.system_master.live = Some(live);
+        self.renumbers(shown);
         self.start_mirror();
         self.master_moved();
         self.follow_device_volumes();
@@ -668,6 +677,7 @@ impl<D: Driver> Controller<D> {
         reading: Result<MasterReading, BackendError>,
         first: bool,
     ) {
+        let number = self.shown_master();
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
         state.rests_in_call = reading.as_ref().is_ok_and(|reading| reading.hands_free);
@@ -723,6 +733,7 @@ impl<D: Driver> Controller<D> {
             ignored: None,
         });
         state.note_rest();
+        self.renumbers(number);
         self.others_wait();
         self.follow_device_volumes();
         self.tell_master();
@@ -1601,6 +1612,8 @@ impl<D: Driver> Controller<D> {
         let Some(master) = self.settle_on(&output, fold.arrival, Some(level), last) else {
             return false;
         };
+        self.system_master
+            .renumbers(live.master.level.position, level.position);
         live.master = Master {
             muted: self.system_master.asked.map_or(muted, |asked| asked.muted),
             held: live.master.held,
@@ -1788,6 +1801,8 @@ impl<D: Driver> Controller<D> {
         let Some(master) = self.settle_on(&output, arrival, None, None) else {
             return false;
         };
+        self.system_master
+            .renumbers(live.master.level.position, master.level.position);
         live.master = master;
         live.still_muted = reading.muted;
         live.late = false;
@@ -1894,6 +1909,12 @@ impl<D: Driver> Controller<D> {
             )
         });
         self.system_master.check_soon();
+    }
+
+    /// AudioSync itself has moved the slider from `number`.
+    fn renumbers(&mut self, number: f64) {
+        let now = self.shown_master();
+        self.system_master.renumbers(number / 100.0, now / 100.0);
     }
 
     /// The master slider's position, 0 to 100.

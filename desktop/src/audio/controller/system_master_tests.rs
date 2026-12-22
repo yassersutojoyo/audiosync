@@ -1660,8 +1660,7 @@ fn a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker() 
 fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()
  {
     for stand_in in [false, true] {
-        // Only Windows' tag still tells a write from the user's move after half a second.
-        for (untagged, wait) in [(true, 210), (false, 210), (false, 600)] {
+        for (untagged, wait) in [(true, 210), (true, 600), (false, 210), (false, 600)] {
             for to in [90.0, 10.0] {
                 let mut backend = updated(50.0);
                 backend.read_decibels(untagged);
@@ -2976,6 +2975,8 @@ struct Walk {
     wanted: (f32, bool),
     /// The level of a fold's write that hasn't shown.
     folding: Option<f32>,
+    /// The level that fold found, the writes up to it and how long ago it was.
+    folded_at: (f32, usize, Duration),
     /// The highest level the slider showed since the last fold, or was moved
     /// to: a move from before it may still show, and counts for nothing.
     since_fold: Option<f32>,
@@ -3044,6 +3045,7 @@ impl Walk {
             folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             folding: None,
+            folded_at: (0.0, 0, Duration::ZERO),
             since_fold: None,
             offset: Offset::default(),
             held: None,
@@ -3294,8 +3296,13 @@ impl Walk {
             9 | 10 => {
                 let span = Duration::from_millis(self.random.below(800));
                 self.steps.push(format!("{span:?} pass"));
-                // A write later than that counts as never shown.
-                let shows = |age: Duration| age + span >= LATE_WRITE;
+                // A write later than that counts as never shown, but for the
+                // fold and those before it while nothing followed (S502).
+                let (_, writes, age) = &mut self.folded_at;
+                *age += span;
+                let slow = *writes == self.writes && *age < Duration::from_secs(4);
+                let slow = slow && self.folding.is_some() && self.random.coin();
+                let shows = |age: Duration| !slow && age + span >= LATE_WRITE;
                 while self.backend.oldest_late_write().is_some_and(shows) {
                     self.backend.apply_late_write();
                     self.fold_lands();
@@ -3587,12 +3594,12 @@ impl Walk {
     /// The user moves the volume before the fold shows: the others go on from
     /// the level the slider showed.
     fn moves_on(&mut self, to: f32) {
-        let found = level(&mut self.backend, self.default) as f32;
+        let (found, ..) = self.folded_at;
         let shown = (self.backend.master_volume() / 100.0) as f32;
         let at_found = |at: f32| (at - found).abs() < ROUNDED;
         if self.folding.is_some() && at_found(shown) && !at_found(to) {
             self.folding = None;
-            self.arrives(None);
+            self.arrives(Some(found));
         }
     }
 
@@ -3683,8 +3690,9 @@ impl Walk {
             assert!(id == CABLE || allowed, "{write:?} is no move of the user's");
         }
         self.writes = writes.len();
-        if fold.is_some() && self.late && found == Some(now.0) {
+        if let Some(found) = found.filter(|found| fold.is_some() && self.late && *found == now.0) {
             self.folding = fold;
+            self.folded_at = (found, self.writes, Duration::ZERO);
         }
         fold
     }

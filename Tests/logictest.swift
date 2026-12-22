@@ -17184,7 +17184,8 @@ do {
     let dropped: [RemoteCommand?] = ["{\"type\":\"master\"}", "{\"type\":\"eq\"}", "not json"].map { RemoteCommand(json: $0) }
     let readFull = fullCommand == .speaker(id: "usb", on: true, volume: 55.5, delayMs: -40)
     let readNumber = numberAsSwitch == .speaker(id: "usb", on: nil, volume: nil, delayMs: nil)
-    let readMaster = masterCommand == .master(volume: 20)
+    let slidMaster = RemoteCommand(json: "{\"type\":\"master\",\"volume\":20,\"epoch\":3}") == .master(volume: 20, epoch: 3)
+    let readMaster = masterCommand == .master(volume: 20) && slidMaster
     // covers: S345
     check(readFull && readNumber && readMaster && dropped.allSatisfy { $0 == nil },
           "web remote: commands read as the core sends them; anything else is dropped")
@@ -17261,6 +17262,7 @@ do {
     let offFirst = plan("{\"type\":\"speaker\",\"id\":\"hp\",\"on\":false,\"volume\":10}")
         == [.setEnabled(id: "hp", on: false), .setVolume(id: "hp", position: 10)]
     let masterClamped = plan("{\"type\":\"master\",\"volume\":150}") == [.setMaster(position: 100)]
+        && plan("{\"type\":\"master\",\"volume\":20,\"epoch\":3}") == [.setMaster(position: 20, epoch: 3)]
     // covers: S76 (the master volume), S348
     check(offFirst && masterClamped, "web remote: a speaker turned off keeps the phone's volume; the master volume is clamped")
     // covers: S376
@@ -22338,17 +22340,19 @@ do {
         var volumeWrites = 0, muteWrites = 0
         /// Writes answer at once and count only at `deliver`, as Core Audio may do.
         var late = false
-        private var undelivered: [() -> Void] = []
+        private var undelivered: [(device: AudioDeviceID, show: () -> Void)] = []
         var waiting: Int { undelivered.count }
+        /// The outputs those writes are for, the oldest first.
+        var waitingOn: [AudioDeviceID] { undelivered.map(\.device) }
         func deliver(_ count: Int = .max) {
             let due = undelivered.prefix(count)
             undelivered.removeFirst(due.count)
-            due.forEach { $0() }
+            due.forEach { $0.show() }
         }
         /// The writes on their way change nothing after all.
         func lose() { undelivered = [] }
         /// Every volume write, with the one the output had then.
-        var written: [(from: Double, to: Double)] = []
+        var written: [(from: Double, to: Double, channel: Int)] = []
         /// The volumes an output keeps for the data sources not in use.
         var parked: [UInt32: (position: Double, channels: [AudioObjectPropertyElement: Double])] = [:]
         private var listeners: [AudioDeviceID: [DeviceVolumeControl: () -> Void]] = [:]
@@ -22370,7 +22374,7 @@ do {
             if control.part == .volume { volumeWrites += 1 } else { muteWrites += 1 }
             guard outputs[device]?.refuses == false else { return OSStatus(kAudioHardwareIllegalOperationError) }
             let source = outputs[device]?.source
-            if control.part == .volume { written.append((read(device, control) ?? 0, value)) }
+            if control.part == .volume { written.append((read(device, control) ?? 0, value, max(0, Int(control.element) - 1))) }
             let edit = { (output: inout Output) in
                 let level = output.steps.map { (value * $0).rounded() / $0 } ?? value
                 if control.part == .mute {
@@ -22382,7 +22386,7 @@ do {
                 }
             }
             if late {
-                undelivered.append { [unowned self] in
+                undelivered.append((device, { [unowned self] in
                     if control.part == .volume, let source, self.outputs[device]?.source != source {
                         guard self.parked[source]?.channels[control.element] == nil else {
                             self.parked[source]?.channels[control.element] = value
@@ -22392,7 +22396,7 @@ do {
                     } else {
                         self.change(device, edit)
                     }
-                }
+                }))
             } else {
                 change(device, edit)
             }
@@ -22477,6 +22481,10 @@ do {
         }()
         /// The master position every speaker but the default output plays with.
         var others: Double { master.position(for: nil) }
+        /// A move of a slider held since `epoch`, as the window, the panel and the phone page send it.
+        func slide(to level: Double, since epoch: Int) {
+            if epoch == master.epoch { _ = master.set(level, by: .slider) }
+        }
         /// Local speaker `uid`'s row and master together, 0 to 100.
         func loudness(of uid: String) -> Double { (rows[uid] ?? 100) * master.position(for: uid) / 100 }
 
@@ -23495,6 +23503,95 @@ do {
         _ = app.master.set(shown - 6.25, by: .slider)
         check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
     }
+    for next in ["nothing", "a move", "a volume key", "a move, then a volume key", "the output keeps the first", "a move, and the output keeps the first"] {
+        let mac = macWith(0.7)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(90, by: .slider)
+        app.master.start(speakers)
+        let (movesOn, presses) = (next.hasPrefix("a move"), next.hasSuffix("key"))
+        if movesOn { _ = app.master.set(60, by: .slider) }
+        check(near(app.others, 50) && near(app.master.shown, movesOn ? 60 : 70),
+              "system master: a start right after a move, then \(next): no speaker moves before the output shows any of it",
+              "\(app.others) \(app.master.shown)")
+        mac.deliver(1)
+        check(near(app.others, 50) && near(app.master.shown, movesOn ? 60 : 70) && near((mac.outputs[41]?.position ?? 0) * 100, 90),
+              "system master: the move from before the start shows after it, then \(next): it raises no speaker and no slider",
+              "\(app.others) \(app.master.shown)")
+        if presses {
+            mac.lose()
+            mac.change(41) { $0.position = 0.85 }
+            app.timeOut()
+            check(near(app.others, position(db(50) - 64.5 * 0.05)) && near(app.master.shown, 85),
+                  "system master: \(next) from there moves every speaker by as much as the volume moved", "\(app.others) \(app.master.shown)")
+        } else if next.hasSuffix("first") {
+            mac.lose()
+            app.timeOut(4.75)
+            let held = app.master.epoch
+            check(near(app.others, 50), "system master: and while the output keeps it", "\(app.others)")
+            app.timeOut(0.5)
+            check(near(app.others, 50) && near(app.master.shown, 90) && app.master.epoch != held,
+                  "system master: and the slider shows it after 5 s, with every speaker where it was", "\(next): \(app.others) \(app.master.shown)")
+            mac.late = false
+            _ = app.master.set(80, by: .slider)
+            check(near(app.others, position(db(50) - 6.45)), "system master: and goes on from there", "\(next): \(app.others)")
+        } else {
+            var loudest = 0.0
+            while mac.waiting > 0 {
+                mac.deliver(1)
+                loudest = max(loudest, app.others)
+            }
+            app.timeOut()
+            let kept = movesOn ? position(db(50) - 6.45) : 50
+            check(loudest < 50.01 && near(app.others, kept) && near(app.master.shown, (mac.outputs[41]?.position ?? 0) * 100),
+                  "system master: and then every speaker plays where \(movesOn ? "the later move put it" : "it was")",
+                  "\(loudest) \(app.others) \(app.master.shown)")
+        }
+    }
+    // covers: S502 (a slider held while AudioSync puts the master on another number)
+    for late in [false, true] {
+        let mac = macWith(0.7)
+        mac.late = late
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        let taken = app.master.epoch
+        app.master.start(speakers)
+        check((app.master.epoch == taken) == late, "system master: a slider held through the fold counts until its number changes, \(late ? "late" : "at once")",
+              "\(app.master.epoch) \(taken)")
+        mac.deliver()
+        let lowered = app.master.shown
+        app.slide(to: 68, since: taken)
+        mac.deliver()
+        check(near(app.others, 50) && near(app.master.shown, lowered) && lowered < 69,
+              "system master: then the held slider moves nothing until it is let go", "\(app.others) \(app.master.shown) \(lowered)")
+        let again = app.master.epoch
+        app.slide(to: lowered - 5, since: again)
+        mac.deliver()
+        check(near(app.others, position(db(50) - 64.5 * 0.05)), "system master: taken again it moves every speaker", "\(app.others)")
+        mac.change(41) { $0.position = 0.3 }
+        _ = app.master.set(0, by: .mute)
+        mac.deliver()
+        app.master.unmute()
+        mac.deliver()
+        app.timeOut()
+        app.master.stop()
+        app.master.start(speakers)
+        check(app.master.epoch == again, "system master: the user's own moves, a mute, a stop and a start let no slider go",
+              "\(app.master.epoch) \(again)")
+        app.master.follow(headphones)
+        check(app.master.epoch != again, "system master: another default output's volume does", "\(app.master.epoch)")
+    }
+    do {
+        var drag = MasterDrag()
+        let (here, there) = (CGPoint(x: 70, y: 9), CGPoint(x: 21, y: 9))
+        let whole = [drag.taken(from: here, at: 1), drag.taken(from: here, at: 2)]
+        // One the window took away never says that it ended.
+        let after = [drag.taken(from: there, at: 2), drag.taken(from: there, at: 3)]
+        drag.letGo()
+        check(whole == [1, 1] && after == [2, 2] && drag.taken(from: there, at: 3) == 3,
+              "master slider: a drag keeps the number it was taken at until it is let go", "\(whole) \(after)")
+    }
     do {
         let mac = macWith(0.9)
         mac.late = true
@@ -23672,6 +23769,7 @@ do {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
             struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
             enum Writes { case none, fold, user }
+            typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
             let mac = FakeMac()
             var app: FakeApp
@@ -23681,6 +23779,16 @@ do {
             let losesWrites: Bool
             let hasJack: Bool
             var ages: [Double] = []
+            /// Which of the writes on their way are from before their output's fold.
+            var areOlder: [Bool] = []
+            /// The channels at one of those, and the volumes that count meanwhile.
+            var stale: Set<Int> = []
+            var counting: [Double] = []
+            /// AudioSync's writes to each output within the last 3 s, and those there were at its fold.
+            var recent: [String: [(level: Double, channel: Int, age: Double)]] = [:]
+            var early: [String: (writes: [(level: Double, channel: Int, age: Double)], age: Double)] = [:]
+            /// A slider held since the last step: the epoch then, and K.
+            var slider: (epoch: Int, kDb: Double)?
             var balances: [String: [Double]] = [:]
 
             var output = SystemMaster.Output(uid: "built-in", device: 41)
@@ -23737,7 +23845,9 @@ do {
 
             // What the Mac really has.
             var key: String { "\(output.uid)/\(output.source ?? 0)" }
-            var levels: [Double] { mac.outputs[output.device].map(channels) ?? [] }
+            var real: [Double] { mac.outputs[output.device].map(channels) ?? [] }
+            /// What counts of it: nothing that was written before the fold.
+            var levels: [Double] { stale.isEmpty ? real : counting }
             func channels(_ real: FakeMac.Output) -> [Double] {
                 guard real.hasVolume else { return [] }
                 guard !real.channels.isEmpty else { return [real.position] }
@@ -23777,7 +23887,7 @@ do {
                 }
             }
             /// A level that came during the wait on an output with a headphone jack, and how long ago.
-            var maybeJack: (fold: [Double], levels: [Double], age: Double)?
+            var maybeJack: (fold: [Double], levels: [Double], from: [Double], age: Double)?
             func isToZero(_ fold: Pending) -> Bool { fold.wanted.allSatisfy { $0 == 0 } }
             /// `orFound`: some channels may still be where they were.
             func isShown(_ fold: Pending, orFound: Bool = false) -> Bool {
@@ -23803,6 +23913,7 @@ do {
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
             func leave() {
+                defer { stale = [] }
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
                     if isSilent {
@@ -23841,7 +23952,7 @@ do {
                 if endsHold { endHold() }
                 if streaming, pending == nil { keep() }
             }
-            func arrived(_ wrote: ArraySlice<(from: Double, to: Double)>, row: Double?) {
+            func arrived(_ wrote: Wrote, row: Double?) {
                 ceiling = nil
                 guard readable else {
                     if let kept {
@@ -23857,6 +23968,7 @@ do {
                     guard pending == nil else { return }
                     if var fold = returned, !isShown(fold) {
                         fold.age = 0
+                        early[key]?.age = 0
                         held = fold.held
                         pending = fold
                         return keep()
@@ -23873,6 +23985,8 @@ do {
                 held = kept?.silent ?? (before == -.infinity && level > 0)
                 if !wrote.isEmpty {
                     let fold = Pending(gain: before, update: update, held: kept?.silent ?? false, found: wrote.map(\.from), wanted: wrote.map(\.to))
+                    for at in areOlder.indices.dropLast(wrote.count) where mac.waitingOn[at] == output.device { areOlder[at] = true }
+                    early[key] = (Array((recent[key] ?? []).dropLast(wrote.count)), 0)
                     if before.isFinite, mac.waiting <= wrote.count {   // no move of the user's is still on its way
                         let (foundDb, rowDb): (Double, Double) = (mac.db(at: mean(fold.found), output.device, 1) ?? 0, 60 * log10((row ?? 100) / 100))
                         ceiling = foundDb + before + rowDb
@@ -23883,6 +23997,7 @@ do {
                     }
                 } else if var fold = returned, !isShown(fold) {
                     (fold.gain, fold.update, fold.held, fold.age) = (before, false, held, 0)
+                    early[key]?.age = 0
                     pending = fold
                 }
                 if pending == nil { anchor(before) }
@@ -23891,14 +24006,16 @@ do {
             }
 
             // The events.
-            func perform(_ name: String, _ allowed: Writes, _ run: () -> Void) -> ArraySlice<(from: Double, to: Double)> {
+            func perform(_ name: String, _ allowed: Writes, _ run: () -> Void) -> Wrote {
                 steps.append(name)
                 let (before, wasSilent, found) = (mac.written.count, isSilent, levels)
                 run()
                 if levels != found { sinceMove = 0 }
                 if wasSilent, !isSilent { sinceUnmute = 0 }
                 ages += Array(repeating: 0, count: max(0, mac.waiting - ages.count))
+                areOlder += Array(repeating: false, count: max(0, mac.waiting - areOlder.count))
                 let wrote = mac.written[before...]
+                recent[key, default: []] += wrote.map { (level: $0.to, channel: $0.channel, age: 0) }
                 let fine: Bool
                 switch allowed {
                 case .none: fine = wrote.isEmpty
@@ -23912,6 +24029,16 @@ do {
             func fail(_ what: String) { if problem == nil { problem = what } }
             func examine() {
                 guard streaming, problem == nil else { return }
+                // What a held slider sends next is a move from the number it was taken at, or counts for nothing.
+                let taken = slider
+                let kDb = pending.map { $0.gain - levelDb } ?? offset.k_db
+                slider = level > 0 && kDb.isFinite && pending.map(isToZero) != true ? (app.master.epoch, kDb) : nil
+                if let taken, let slider, taken.epoch == slider.epoch, slider.kDb > taken.kDb + 0.02 {
+                    fail("a held slider plays the others \(slider.kDb - taken.kDb) dB louder")
+                }
+                if stale.count == levels.count, abs(level - mean(real)) > 1e-3, abs(app.master.shown / 100 - mean(real)) < 1e-4 {
+                    fail("the slider shows \(app.master.shown), from before the fold")
+                }
                 let others = 60 * log10(app.others / 100)
                 if others > allowed + 0.02 { fail("the others at \(others) dB, the law gives \(allowed)") }
                 if others < allowed - 0.02 { fail("the others only at \(others) dB, the law gives \(allowed)") }
@@ -23923,12 +24050,14 @@ do {
                 }
             }
             /// The Mac's volume or mute changed from `found`, by AudioSync's write or from outside.
-            func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false) {
+            /// `passing`: the volume it really had, where that didn't count.
+            func changed(from found: [Double], _ wasMuted: Bool, isHalf: Bool = false, passing: [Double]? = nil) {
                 // Another level than the fold's is the user's, unless the headphone jack says it brought it.
                 if let fold = pending, levels != found {
                     let isMove = !isShown(fold, orFound: true)
-                    if isMove, output.source == nil { landed(fold, at: isToZero(fold) ? 0 : mean(found)) }
-                    maybeJack = isMove && output.source != nil ? (fold: fold.found, levels: levels, age: 0.0) : nil
+                    if isMove, output.source == nil { landed(fold, at: isToZero(fold) ? 0 : mean(passing ?? found)) }
+                    maybeJack = isMove && output.source != nil
+                        ? (fold: fold.found, levels: levels, from: passing ?? fold.found, age: 0.0) : nil
                 }
                 if pending == nil, (abs(level - mean(found)) > 1e-4 && !isHalf) || (wasMuted && !muted) { endHold() }
                 if let fold = pending {
@@ -23940,9 +24069,13 @@ do {
             }
             func land(_ count: Int) {
                 for _ in 0..<min(count, mac.waiting) {
-                    let (wasMuted, found, toZero) = (muted, levels, app.master.shown == 0)
+                    let (wasMuted, found, was, toZero) = (muted, levels, real, app.master.shown == 0)
                     ages.removeFirst()
+                    let isOlder = areOlder.removeFirst()
                     _ = perform("a write shows", .none) { mac.deliver(1) }
+                    let moved = real.indices.filter { !was.indices.contains($0) || real[$0] != was[$0] }
+                    if stale.isEmpty { counting = found }
+                    if isOlder { stale.formUnion(moved) } else { stale.subtract(moved) }
                     // One channel of two at 0 is a move to 0 half done.
                     let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
                     changed(from: found, wasMuted, isHalf: isHalf)
@@ -23957,18 +24090,23 @@ do {
                     sinceMove += 0.25
                     if losesWrites, ages.first ?? 0 >= 2.5 {
                         mac.lose()
-                        ages = []
+                        (ages, areOlder) = ([], [])
                     }
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
                     left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 5 }
                     pending?.age += 0.25
+                    // Away from an output nobody sees whether its writes showed.
+                    recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
+                    early = early.mapValues { (writes: $0.writes, age: $0.age + 0.25) }
+                    if let writes = early[key], writes.age >= 5 { outlast() }
+                    early = early.filter { $0.value.age < 5 }
                     maybeJack?.age += 0.25
                     if let move = maybeJack, move.age >= 0.5 {
                         maybeJack = nil
                         if let fold = pending, fold.found == move.fold, levels == move.levels {
-                            landed(fold, at: isToZero(fold) ? 0 : mean(fold.found))
+                            landed(fold, at: isToZero(fold) ? 0 : mean(move.from))
                             endHold()
                             if streaming { keep() }
                         }
@@ -23977,7 +24115,29 @@ do {
                     examine()
                 }
             }
+            /// What was written before the fold stayed for good: it counts now, and no speaker moves with it.
+            func outlast() {
+                guard !stale.isEmpty else { return }
+                let gain = heardGain
+                stale = []
+                if pending == nil, level > 0, let gain { anchor(gain) }
+                if pending == nil, streaming { keep() }
+            }
+            /// The others' gain at the last position above 0.
+            var heardGain: Double? { held || level <= 0 ? kept?.gain : gain }
+            /// On an output with whole steps a write from before the fold can't be told from the fold's.
+            func clear(_ next: SystemMaster.Output) {
+                guard mac.outputs[next.device]?.steps != nil, !folded.contains(next.uid), mac.waitingOn.contains(next.device) else { return }
+                land(.max)
+                pass(0.25)
+            }
+            /// The app would take `next` for one of its own writes, as near as an output rounds.
+            func blurs(_ next: [Double]) -> Bool {
+                let own = (early[key]?.writes ?? []) + (stale.isEmpty && mac.waiting == 0 ? [] : recent[key] ?? [])
+                return own.contains { $0.channel < next.count && abs(next[$0.channel] - $0.level) < 0.07 }
+            }
             func start() {
+                clear(output)
                 let row = app.rows[output.uid]
                 let wrote = perform("start", .fold) { app.master.start(output) }
                 streaming = true
@@ -23990,6 +24150,7 @@ do {
                 ceiling = nil
             }
             func go(to next: SystemMaster.Output) {
+                if streaming { clear(next) }
                 let row = app.rows[next.uid]
                 leave()
                 output = next
@@ -24007,7 +24168,7 @@ do {
                 settle()
                 steps.append("restart")
                 app = app.relaunched()
-                (pending, left) = (nil, [:])
+                (pending, left, slider) = (nil, [:], nil)
                 app.master.follow(output)
                 reread()
             }
@@ -24022,6 +24183,10 @@ do {
                     return
                 }
                 let endsHold = level > 0 || source != .mute
+                if endsHold, var made = mac.outputs[output.device] {
+                    volume(level / 100, &made)
+                    guard !blurs(channels(made)) else { return }
+                }
                 // The unmute shows before the volume moves, so the others had that level for a moment.
                 if muted, !refuses, pending == nil, endsHold, streaming, self.level > 0, kept?.gain == nil { kept?.gain = min(0, gain) }
                 let found = levels
@@ -24037,15 +24202,24 @@ do {
                 guard readable else { return }
                 let (found, raises) = (levels, !muted && MasterMute.isMuted(app.master.shown))
                 let endsHold = muted || raises
+                if raises, early[key]?.writes.isEmpty == false { return }   // to a level this can't foresee
                 _ = perform("unmute", .user) { app.master.unmute() }
                 if raises { overtake(found) }
                 moved(endsHold: endsHold)
             }
             func outside(_ name: String, _ edit: (inout FakeMac.Output) -> Void) {
-                let (wasMuted, found) = (muted, levels)
+                guard var made = mac.outputs[output.device] else { return }
+                edit(&made)
+                let moves = channels(made) != real
+                guard !moves || !blurs(channels(made)) else { return }
+                let (wasMuted, found, was, gain) = (muted, levels, real, heardGain)
+                // Back to the level that counts is no move: nothing tells it from an older write that has shown.
+                let passing = moves && !stale.isEmpty && mean(was) > 0 && channels(made) != found ? was : nil
                 _ = perform(name, .none) { mac.change(output.device, edit) }
                 ceiling = nil
-                changed(from: found, wasMuted)
+                if moves { stale = [] }
+                if let passing, let gain, pending == nil { anchor(gain, at: mean(passing)) }
+                changed(from: found, wasMuted, passing: passing)
             }
             /// What macOS's own slider does: the channels move together.
             func volume(_ position: Double, _ made: inout FakeMac.Output) {
@@ -24076,10 +24250,10 @@ do {
                     kept?.gain = nil
                     kept?.silent = true
                 }
-                (streaming, ceiling) = (false, nil)
+                (streaming, ceiling, slider) = (false, nil, nil)
                 app = app.relaunched()
                 mac.deliver()
-                ages = []
+                (ages, areOlder, early, stale) = ([], [], [:], [])
                 held = kept?.silent ?? false
                 app.master.follow(output)
                 reread()
@@ -24088,6 +24262,9 @@ do {
             /// The default output goes, and macOS picks another, in any order of notices.
             func unplug() {
                 guard readable, let real = mac.outputs[output.device] else { return }
+                let others = outputs.filter { $0.uid != output.uid }
+                let next = others[random.below(others.count)]
+                if streaming { clear(next) }
                 leave()
                 let (old, order) = (output, random.below(4))
                 unplugged[old.uid] = real
@@ -24099,7 +24276,7 @@ do {
                 }
                 if order > 1, streaming || (order == 3 && kept?.key != nil) { arrived([], row: nil) }
                 if order > 1 { examine() }
-                go(to: outputs[random.below(outputs.count)])
+                go(to: next)
             }
             func replug() {
                 for (uid, real) in unplugged {
@@ -24120,6 +24297,7 @@ do {
             func jack() {
                 guard hasJack, output.uid == "built-in", let old = output.source, let parked = mac.parked[3 - old],
                       let real = mac.outputs[41] else { return }
+                if early[key]?.writes.isEmpty == false { settle() }
                 let order = random.below(5)
                 // A move just before the source changes can't be told from the volume the new source brings.
                 let same = {

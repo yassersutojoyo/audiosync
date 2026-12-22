@@ -153,6 +153,8 @@ final class AppModel: ObservableObject {
         var toggleMixApp: (String) -> Void = { _ in }
         var setMixMode: (AppMixMode) -> Void = { _ in }
         var setMaster: (Double, MasterSource) -> Void = { _, _ in }
+        /// A slider's move, with the `masterEpoch` it was taken at.
+        var slideMaster: (Double, Int, MasterSource) -> Void = { _, _, _ in }
         var unmuteMac: () -> Void = {}
         var saveMasterUnmute: (Double) -> Void = { _ in }
         var setAirPlayEnabled: (String, Bool, StartOrigin) -> Void = { _, _, _ in }
@@ -290,6 +292,7 @@ final class AppModel: ObservableObject {
     @Published var master: Double = 100 {
         didSet { if masterOutput == nil { masterUnmute.moved(master) } }
     }
+    var masterEpoch = 0
     /// Why every speaker but `masterOutput` is silent; nil while they play.
     @Published var masterSilence: MasterSilence?
     /// The UID of the local output whose own volume the master is.
@@ -3122,10 +3125,16 @@ struct MasterSlider: View {
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
                 if !click.clicked { click.clicked = true }
-                model.actions.setMaster(MasterTrack.level(at: drag.location.x, width: width), .slider)
+                let taken = click.drag.taken(from: drag.startLocation, at: model.masterEpoch)
+                model.actions.slideMaster(MasterTrack.level(at: drag.location.x, width: width), taken, .slider)
             }
             // The mouse-down drops the focus asked for in onChanged; a still click has no later event to ask again.
-            .onEnded { _ in SliderClick.takeWindowFocus(); click.clicked = true; focused = true })
+            .onEnded { _ in
+                click.drag.letGo()
+                SliderClick.takeWindowFocus()
+                click.clicked = true
+                focused = true
+            })
         }
         .frame(height: MasterSlider.height)
         .background(ScrollWatch { event in
