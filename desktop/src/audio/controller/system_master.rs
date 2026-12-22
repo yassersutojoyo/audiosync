@@ -128,9 +128,6 @@ pub(super) struct SystemMaster {
     /// volume (S505).
     pub(super) in_app: f64,
     live: Option<Live>,
-    /// The master the others keep while the fold waits for the output heard
-    /// to give way to the first speaker (S502).
-    fold_waits: Option<f64>,
     checked: Option<Instant>,
     /// The next check takes what a late settings file had, as at a launch or
     /// a start.
@@ -161,7 +158,6 @@ impl Default for SystemMaster {
             stored: Some(StoredMaster::default()),
             in_app: audiosync_core::volume::DEFAULT_MASTER_POSITION,
             live: None,
-            fold_waits: None,
             checked: None,
             renews: false,
             notice: None,
@@ -201,11 +197,6 @@ impl SystemMaster {
     /// Whether the last arrival was of a running stream.
     pub(super) fn streams(&self) -> bool {
         self.live.as_ref().is_some_and(|live| live.heard.streaming)
-    }
-
-    /// Whether the last arrival was of a computer no speaker plays for.
-    pub(super) fn rests(&self) -> bool {
-        !self.streams() && self.fold_waits.is_none()
     }
 
     pub(super) fn check_soon(&mut self) {
@@ -331,7 +322,7 @@ impl SystemMaster {
     }
 }
 
-/// The mirror's start as the default output moves.
+/// The mirror's start while the default output is about to move.
 pub(super) struct Starting<'a, D: Driver>(pub(super) &'a mut Controller<D>);
 
 impl<D: Driver> MirrorStart for Starting<'_, D> {
@@ -346,7 +337,7 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
             })
     }
 
-    fn after_move(&mut self, record: &Record) {
+    fn before_move(&mut self, record: &Record) {
         self.0
             .master_arrives(record.console.clone(), Some(record.silent.clone()), true);
     }
@@ -354,7 +345,7 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
 
 impl<D: Driver> Controller<D> {
     /// The default output the user hears, and the stand-in in its place.
-    pub(super) fn heard_output(&mut self) -> Option<(String, Option<String>)> {
+    fn heard_output(&mut self) -> Option<(String, Option<String>)> {
         if let Some((speaker, silent)) = self.default_switch.pair() {
             return Some((speaker.to_owned(), Some(silent.to_owned())));
         }
@@ -380,7 +371,11 @@ impl<D: Driver> Controller<D> {
         if self.leaves_system_outputs {
             return;
         }
-        let changed = self.system_master.live.is_none() || self.system_master.rests() == streaming;
+        let changed = self
+            .system_master
+            .live
+            .as_ref()
+            .is_none_or(|live| live.heard.streaming != streaming);
         let due = self
             .system_master
             .checked
@@ -401,16 +396,14 @@ impl<D: Driver> Controller<D> {
     }
 
     fn master_arrives(&mut self, output: String, stand_in: Option<String>, streaming: bool) {
-        let mut heard = Heard {
+        let heard = Heard {
             listed: self.present.iter().any(|endpoint| endpoint.id == output),
             output,
             stand_in,
             streaming,
         };
         let renews = std::mem::take(&mut self.system_master.renews);
-        let waited = self.system_master.fold_waits.take().is_some();
         if !renews
-            && !waited
             && self
                 .system_master
                 .live
@@ -438,11 +431,7 @@ impl<D: Driver> Controller<D> {
         } else {
             self.read_heard(&heard)
         };
-        if streaming && reading.is_ok() {
-            self.system_master.fold_waits = self.waiting_master(&heard.output);
-        }
-        if !streaming || self.system_master.fold_waits.is_some() {
-            heard.streaming = false;
+        if !streaming {
             let first = (renews && !held) || self.system_master.live.is_none();
             if held {
                 self.system_master.holds_the_others();
@@ -584,7 +573,6 @@ impl<D: Driver> Controller<D> {
             ignored: None,
         });
         state.note_rest();
-        self.others_wait();
         self.follow_device_volumes();
         self.tell_master();
     }
@@ -624,39 +612,9 @@ impl<D: Driver> Controller<D> {
         }
     }
 
-    /// The master the others keep while `output` still plays by itself and has
-    /// a row to fold, which would lower it before a speaker is heard (S502).
-    fn waiting_master(&mut self, output: &str) -> Option<f64> {
-        let folded = |stored: &StoredMaster| stored.folded.contains(output);
-        if !self.own_output_plays || self.system_master.stored.as_ref().is_some_and(folded) {
-            return None;
-        }
-        let master = match self.came_from(output) {
-            Before::Update { master } => master,
-            Before::Changed(saved) => master_for_gain(saved.gain_db),
-            Before::FreshInstall | Before::Same(_) => return None,
-        };
-        self.row_heard(output).map(|_| master)
-    }
-
-    /// Gives the others that master, or silence while the computer is silent.
-    fn others_wait(&mut self) {
-        let state = &self.system_master;
-        if let (Some(live), Some(master)) = (&state.live, state.fold_waits) {
-            let silent = live.is_silent() || live.master.held;
-            self.set_others_master(if silent { 0.0 } else { master });
-        }
-    }
-
     /// Output `id`'s row, unless it only ever played the original sound.
     fn row_heard(&mut self, id: &str) -> Option<f64> {
-        // At rest no speaker was on, so the stream held none out, but a
-        // default that couldn't move just now still plays the original.
-        let streams = self.system_master.streams();
-        if !self.policy.has_settings(id)
-            || self.default_switch.holds_out_default()
-            || (streams && self.held_out().iter().any(|held| held == id))
-        {
+        if !self.policy.has_settings(id) || self.held_out().iter().any(|held| held == id) {
             return None;
         }
         let chosen = self.policy.enabled_ids();
@@ -1546,7 +1504,6 @@ impl<D: Driver> Controller<D> {
                 .set_driven(Some((output, position(gains.default_output))));
             self.set_others_master(position(gains.others));
         }
-        self.others_wait();
         self.tell_master();
     }
 
@@ -1654,10 +1611,7 @@ impl<D: Driver> Controller<D> {
             .clone()
             .unwrap_or_default()
             .saved();
-        let gain = match self.system_master.fold_waits {
-            Some(master) => position_db(master),
-            None => live.master.saved(last).gain_db,
-        };
+        let gain = live.master.saved(last).gain_db;
         if network {
             if let Some(airplay) = self.airplay.as_mut() {
                 airplay.set_volume(id, first_network_row(gain));

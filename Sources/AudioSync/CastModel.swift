@@ -874,9 +874,6 @@ struct CastModel {
         return texts
     }
 
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
-
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
     var playingDevice: String? {

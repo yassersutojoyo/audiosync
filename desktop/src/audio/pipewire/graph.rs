@@ -602,17 +602,6 @@ impl Graph {
         links.retain(|link| !streams.contains(&link.output_node));
     }
 
-    /// The streams of `pids`, which a call leaves out, that would reach the
-    /// capture through the default output's monitor. None while AudioSync's
-    /// own output is the default: they are moved out of it, and the monitor
-    /// stays so nothing else changes route (S487).
-    pub fn kept_from_monitor(&self, pids: &[u32], processes: &ProcessTable) -> Vec<u32> {
-        if self.default_sink.as_deref() == Some(OWN_SINK) {
-            return Vec::new();
-        }
-        self.streams_of(pids, processes)
-    }
-
     /// The default output's monitor into `capture`, while it holds none of
     /// AudioSync's streams: each of those plays into another output, or
     /// names one by `target.object` before it is linked. A taken stream
@@ -1290,31 +1279,6 @@ mod tests {
                 link.input_node = 2;
             }
         }
-        assert_eq!(capture(&graph), BTreeSet::from([1]));
-    }
-
-    // Until the first speaker is heard the default output is a real one, and
-    // a call plays on it.
-    // covers: S162, S479, S487
-    #[test]
-    fn a_call_in_the_default_output_is_not_in_its_monitor() {
-        let (mut graph, processes) = monitored_graph();
-        let capture = |graph: &Graph| -> BTreeSet<u32> {
-            let calls = graph.kept_from_monitor(&[60], &processes);
-            graph
-                .capture_links(90, true, |id| {
-                    Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
-                        && !calls.contains(&id)
-                })
-                .into_iter()
-                .map(|link| link.output_node)
-                .collect()
-        };
-        assert_eq!(capture(&graph), BTreeSet::from([23]));
-        // AudioSync's own output, which the call is on its way out of.
-        let own = &mut graph.nodes.get_mut(&1).unwrap().props;
-        own.insert("node.name".to_owned(), OWN_SINK.to_owned());
-        graph.default_sink = Some(OWN_SINK.to_owned());
         assert_eq!(capture(&graph), BTreeSet::from([1]));
     }
 

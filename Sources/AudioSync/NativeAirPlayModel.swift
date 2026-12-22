@@ -285,6 +285,16 @@ enum NativeSpeakerEvent: Equatable {
         /// A pairing's receiver won't show a code to this sender (P58).
         case codeRefused = "code refused"
 
+        /// The sender tries again by itself, so the speaker stays on; any
+        /// other problem turns it off, except a speaker that waits, which
+        /// stays on (`NativeAirPlayModel.apply`).
+        var retried: Bool {
+            switch self {
+            case .notResponding, .connectionLost, .busy, .refused, .incompatible: return true
+            default: return false
+            }
+        }
+
         /// The sender keeps the speaker and starts it once it lets it (S285).
         var waits: Bool { self == .tooManyAirPlay2 || self == .ptpOtherNetwork }
 
@@ -903,19 +913,11 @@ struct NativeAirPlayModel {
     /// as unable to play and not playing, or one that is gone, doesn't hold
     /// local outputs back.
     var soundingIDs: [String] {
-        let ids = Set(receivers.keys.filter { canJoin($0) }).union(states.keys.filter { isPlaying($0) })
+        let ids = Set(receivers.keys.filter {
+            availability($0) == .available || (availability($0) == .needsPassword && passwords.contains($0))
+        })
+            .union(states.keys.filter { isPlaying($0) })
         return ids.sorted().map(NativeAirPlayID.app)
-    }
-
-    private func canJoin(_ id: String) -> Bool {
-        availability(id) == .available || (availability(id) == .needsPassword && passwords.contains(id))
-    }
-
-    /// Whether the speaker `id`, which is on, can be heard: in the sender, unless it waits, reconnects or is off the
-    /// network, else once it is listed as able to join (S162).
-    func canBeHeard(_ id: String) -> Bool {
-        guard states[id] != nil else { return canJoin(id) }
-        return !isWaiting(id) && !isReconnecting(id) && !isUnannounced(id)
     }
 
     // MARK: Pairing and passwords
@@ -1364,9 +1366,8 @@ struct NativeAirPlayModel {
                     ? .waiting(NativeAirPlayID.app(id), problem) : nil
             }
             waiting.removeValue(forKey: id)
-            // The core sends a retry time only while the retry can play
-            // without the user (S222); a retrying state event follows.
-            if retryMs != nil {
+            if retryMs != nil && problem.retried {
+                // A retrying state event follows.
                 guard !asleep else { return nil }
                 retriedErrors[id, default: 0] += 1
                 return retriedErrors[id] == 3 ? .reconnecting(NativeAirPlayID.app(id), problem) : nil

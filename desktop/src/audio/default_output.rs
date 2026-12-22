@@ -56,9 +56,8 @@ pub struct StandInVolume {
 pub trait MirrorStart {
     /// The volume the silent endpoint `silent` has now, for the record.
     fn found(&mut self, silent: &str) -> Option<StandInVolume>;
-    /// Runs right after both roles have moved, so a refused move leaves every
-    /// volume alone (S469).
-    fn after_move(&mut self, record: &Record);
+    /// Runs once the record is on disk, right before the default moves.
+    fn before_move(&mut self, record: &Record);
 }
 
 impl Record {
@@ -395,6 +394,7 @@ impl DefaultSwitch {
         self.save(store, Some(&record)).map_err(|error| {
             not_moved(format!("the restore record couldn't be written: {error}"))
         })?;
+        mirror.before_move(&record);
         if let Err(error) = moved(endpoints, &record.silent, Role::Console) {
             let mut lines = not_moved(format!("the Console role didn't move: {error}"));
             self.owe(&record);
@@ -415,7 +415,6 @@ impl DefaultSwitch {
             }
             return Err(lines);
         }
-        mirror.after_move(&record);
         let line = format!(
             "default output: moved to the silent endpoint {} for Console and Multimedia (was {} \
              and {}; candidates: {candidates})",
@@ -628,7 +627,7 @@ pub(crate) mod tests {
         pub(crate) multimedia: Option<String>,
         /// The communications default, which nothing may change.
         communications: String,
-        pub(crate) refuse: Option<Role>,
+        refuse: Option<Role>,
         /// Set calls that report success without moving the default.
         ignored: bool,
         pub(crate) broken: bool,
@@ -691,7 +690,7 @@ pub(crate) mod tests {
     pub(crate) struct Store {
         calls: Calls,
         pub(crate) record: Option<Record>,
-        pub(crate) fails: bool,
+        fails: bool,
     }
 
     impl Store {
@@ -728,7 +727,7 @@ pub(crate) mod tests {
             None
         }
 
-        fn after_move(&mut self, _record: &Record) {}
+        fn before_move(&mut self, _record: &Record) {}
     }
 
     /// A fake shared with the test once the controller holds it.
