@@ -1134,11 +1134,14 @@ pub struct Controller<D: Driver> {
     app_redirect: AppRedirect,
     /// The apps listening to a microphone left out of a whole-system stream
     /// (S485), on the clock `calls_clock` starts, those that stayed on the
-    /// silent endpoint, and those whose pin Windows refuses (S510).
+    /// silent endpoint, those whose pin Windows refuses or that have no
+    /// output to pin to (S510).
     call_listeners: CallListeners,
     calls_clock: Instant,
     calls_stayed: Vec<String>,
     calls_refused: Vec<String>,
+    /// Apps the user moved off their pin during the call (S509).
+    calls_released: Vec<String>,
     /// When the redirect last ran, and what it said once this stream.
     app_checked: Option<Instant>,
     app_said: Vec<&'static str>,
@@ -1383,6 +1386,7 @@ impl<D: Driver> Controller<D> {
             calls_clock: Instant::now(),
             calls_stayed: Vec::new(),
             calls_refused: Vec::new(),
+            calls_released: Vec::new(),
             app_checked: None,
             app_said: Vec::new(),
             restore_guard: None,
@@ -2055,6 +2059,7 @@ impl<D: Driver> Controller<D> {
                 ListenerAction::Rejoin(exe) => {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
                     self.calls_refused.retain(|refused| *refused != exe);
+                    self.calls_released.retain(|released| *released != exe);
                     // Not checked in this pass: its stream is still moving
                     // back and would be captured twice.
                     self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
@@ -2097,23 +2102,33 @@ impl<D: Driver> Controller<D> {
                 .record()
                 .map(|record| record.console.clone()),
         };
-        let Some(target) = target else {
+        if self.default_switch.record().is_none() {
             for line in lines {
                 self.log.log(|| line);
             }
             return;
-        };
+        }
         let mut acted = Vec::new();
         let mut refused = Vec::new();
         let in_stream = self.calls_refused.clone();
         for exe in self.call_listeners.left_out() {
-            if self.calls_stayed.iter().any(|stayed| stayed == exe) {
+            let done = |list: &[String]| list.iter().any(|app| app == exe);
+            if done(&self.calls_stayed) || done(&self.calls_released) {
                 continue;
             }
+            let Some(target) = target.as_deref() else {
+                // The pinned output left and none can take its place, so
+                // the call is heard in the stream until one is active.
+                refused.push((
+                    exe.to_owned(),
+                    Vec::new(),
+                    format!("call: no output is active to pin {exe} to, so it stays in the stream"),
+                ));
+                continue;
+            };
             let Some((endpoints, store)) = self.app_output.as_mut() else {
                 // The driver skips the streams it already moved.
-                self.driver
-                    .target_streams(&pids(exe), Some(target.as_str()));
+                self.driver.target_streams(&pids(exe), Some(target));
                 continue;
             };
             // Windows refuses an app with no audio session, so the pin
@@ -2121,38 +2136,53 @@ impl<D: Driver> Controller<D> {
             let process = running(exe)
                 .into_iter()
                 .find(|process| sessions.contains(&process.pid));
-            if let Some(process) = process
-                && !self.app_redirect.pinned_to(exe, &target)
+            let Some(process) = process else {
+                continue;
+            };
+            if self.app_redirect.pinned_to(exe, target) {
+                self.calls_refused.retain(|refused| refused != exe);
+                continue;
+            }
+            if let Some(said) =
+                self.app_redirect
+                    .release(endpoints.as_mut(), store.as_mut(), &process)
             {
-                let said = self.app_redirect.pin(
-                    endpoints.as_mut(),
-                    store.as_mut(),
-                    &target,
-                    std::slice::from_ref(&process),
-                );
-                if self.app_redirect.pinned_to(exe, &target) {
-                    lines.extend(said);
-                    self.calls_refused.retain(|refused| refused != exe);
-                    acted.push(exe.to_owned());
-                } else {
-                    // Not stayed: the call is heard in the stream while the
-                    // pin is tried again at each poll (S510).
-                    if !self.calls_refused.iter().any(|refused| refused == exe) {
-                        lines.extend(said);
-                        lines.push(format!(
-                            "call: {exe}'s pin was refused, so it stays in the stream and the \
-                             pin is tried again at each poll"
-                        ));
-                        self.calls_refused.push(exe.to_owned());
-                    }
-                    refused.push(exe.to_owned());
-                }
+                lines.extend(said);
+                self.calls_released.push(exe.to_owned());
+                continue;
+            }
+            let said = self.app_redirect.pin(
+                endpoints.as_mut(),
+                store.as_mut(),
+                target,
+                std::slice::from_ref(&process),
+            );
+            if self.app_redirect.pinned_to(exe, target) {
+                lines.extend(said);
+                self.calls_refused.retain(|refused| refused != exe);
+                acted.push(exe.to_owned());
+            } else {
+                // Not stayed: the call is heard in the stream while the pin
+                // is tried again at each poll (S510).
+                refused.push((
+                    exe.to_owned(),
+                    said,
+                    format!(
+                        "call: {exe}'s pin was refused, so it stays in the stream and the pin \
+                         is tried again at each poll"
+                    ),
+                ));
             }
         }
         for exe in acted {
             self.call_listeners.acted(&exe, now);
         }
-        for exe in refused {
+        for (exe, said, why) in refused {
+            if !self.calls_refused.contains(&exe) {
+                lines.extend(said);
+                lines.push(why);
+                self.calls_refused.push(exe.clone());
+            }
             self.call_listeners.refused(&exe);
         }
         if self.calls_refused != in_stream {
@@ -9015,26 +9045,7 @@ mod tests {
     #[test]
     fn a_call_is_not_pinned_to_an_original_output_that_is_no_longer_active() {
         let mut backend = backend();
-        backend.connect_output(switch_fakes::CABLE, "Cable");
-        backend.add_app(CALL_PID, "call.exe");
-        let (_, switch, _) = with_switch(&mut backend);
-        let calls = app_fakes::Calls::default();
-        let known = [app_fakes::process(CALL_PID, "call.exe")];
-        let apps = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Fake::new(
-            &calls, &known,
-        ))));
-        let store = app_fakes::Shared(Arc::new(SyncRefCell::new(app_fakes::Store {
-            calls,
-            record: None,
-            failing: false,
-        })));
-        backend.set_app_output(Box::new(apps.clone()), Box::new(store.clone()));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.play_on(CALL_PID, switch_fakes::CABLE);
-        backend.listen(CALL_PID, true);
-        backend.poll();
-        assert_eq!(call_output(&apps), render_interface(switch_fakes::SPEAKERS));
-        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
+        let (apps, store, switch) = with_a_pinned_call(&mut backend);
         // The original (a Bluetooth headset's stereo endpoint, say) leaves as
         // the headset enters its hands-free profile, whose endpoint holds the
         // communications role; Windows sends the call to the default.

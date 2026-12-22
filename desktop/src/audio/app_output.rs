@@ -46,6 +46,35 @@ pub fn render_interface(endpoint_id: &str) -> String {
     format!(r"\\?\SWD#MMDEVAPI#{endpoint_id}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}")
 }
 
+/// Moves `process`'s app to `target` for every role: `None` once it moved,
+/// else whether the roles already moved were undone back to `previous`.
+fn applied(
+    endpoints: &mut dyn AppEndpoints,
+    process: &Process,
+    previous: &Previous,
+    target: &str,
+    lines: &mut Vec<String>,
+) -> Option<bool> {
+    let exe = &process.exe;
+    let failed = ROLES.iter().enumerate().find_map(|(done, &role)| {
+        moved(endpoints, process.pid, role, target)
+            .err()
+            .map(|error| (done, role, error))
+    });
+    let Some((done, role, error)) = failed else {
+        lines.push(format!("app output: {exe} moved to {target}"));
+        return None;
+    };
+    lines.push(format!(
+        "app output: {exe} not moved, {role:?} failed: {error}"
+    ));
+    Some(
+        ROLES[..done]
+            .iter()
+            .all(|&role| moved(endpoints, process.pid, role, previous.get(role)).is_ok()),
+    )
+}
+
 /// Sets `role` for `pid`'s app and reads it back: a success code alone
 /// doesn't prove the change.
 fn moved(
@@ -196,6 +225,9 @@ pub trait AppRecordStore: Send {
 #[derive(Debug, Default)]
 pub struct AppRedirect {
     record: Option<AppRecord>,
+    /// Calls recorded whose pin Windows refused: a retry tries the set
+    /// alone, with no second write of the record (S510).
+    unapplied: Vec<String>,
 }
 
 impl AppRedirect {
@@ -233,12 +265,49 @@ impl AppRedirect {
     /// stream's default.
     pub fn pinned_to(&self, exe: &str, original: &str) -> bool {
         let target = render_interface(original);
-        self.record.as_ref().is_some_and(|record| {
-            record
-                .calls
-                .iter()
-                .any(|app| app.exe == exe && app.moved_to(&record.original) == target)
-        })
+        !self.unapplied.iter().any(|app| app == exe)
+            && self.record.as_ref().is_some_and(|record| {
+                record
+                    .calls
+                    .iter()
+                    .any(|app| app.exe == exe && app.moved_to(&record.original) == target)
+            })
+    }
+
+    /// Drops the pin of `process`'s app when none of its roles reads the
+    /// pinned target any more, since the user moved it during the call, and
+    /// says so; `None` when it still reads it or has no applied pin (S509).
+    pub fn release(
+        &mut self,
+        endpoints: &mut dyn AppEndpoints,
+        store: &mut dyn AppRecordStore,
+        process: &Process,
+    ) -> Option<Vec<String>> {
+        let mut record = self.record.clone()?;
+        let original = record.original.clone();
+        let at = record.calls.iter().position(|app| {
+            app.runs_as(process) && !self.unapplied.iter().any(|exe| *exe == app.exe)
+        })?;
+        let target = record.calls[at].moved_to(&original).to_owned();
+        let moved = ROLES.iter().all(|&role| {
+            endpoints
+                .app_default(process.pid, role)
+                .is_ok_and(|now| now != target)
+        });
+        if !moved {
+            return None;
+        }
+        record.calls.remove(at);
+        let mut lines = vec![format!(
+            "app output: {} was moved during its call, so its pin is dropped",
+            process.exe
+        )];
+        if let Err(error) = self.save(store, &record) {
+            lines.push(format!(
+                "app output: the restore record couldn't be written: {error}"
+            ));
+        }
+        Some(lines)
     }
 
     /// The first endpoint an app was moved to that isn't `silent` (S471).
@@ -302,10 +371,18 @@ impl AppRedirect {
                 // back from there, then moved to this stream's endpoint.
                 let app = apps[at].clone();
                 let was = app.moved_to(&shared);
+                if matches!(list, List::Calls) && was == target && self.unapplied.contains(&app.exe)
+                {
+                    if applied(endpoints, process, &app, &target, &mut lines).is_none() {
+                        self.unapplied.retain(|exe| *exe != app.exe);
+                    }
+                    continue;
+                }
                 if was == target || put_back(endpoints, &app, was, processes, &mut lines) {
                     continue;
                 }
                 record.list(list).1.remove(at);
+                self.unapplied.retain(|exe| *exe != app.exe);
             }
             let exe = &process.exe;
             let read =
@@ -337,22 +414,13 @@ impl AppRedirect {
                 ));
                 continue;
             }
-            let failed = ROLES.iter().enumerate().find_map(|(done, &role)| {
-                moved(endpoints, process.pid, role, &target)
-                    .err()
-                    .map(|error| (done, role, error))
-            });
-            let Some((done, role, error)) = failed else {
-                lines.push(format!("app output: {exe} moved to {target}"));
+            let Some(undone) = applied(endpoints, process, &previous, &target, &mut lines) else {
                 continue;
             };
-            lines.push(format!(
-                "app output: {exe} not moved, {role:?} failed: {error}"
-            ));
-            let undone = ROLES[..done]
-                .iter()
-                .all(|&role| moved(endpoints, process.pid, role, previous.get(role)).is_ok());
-            if undone {
+            if undone && matches!(list, List::Calls) {
+                // Kept recorded: the retry at the next poll writes nothing.
+                self.unapplied.push(exe.clone());
+            } else if undone {
                 record.list(list).1.pop();
                 if let Err(error) = self.save(store, &record) {
                     lines.push(format!(
@@ -372,6 +440,8 @@ impl AppRedirect {
         let kept = (!record.apps.is_empty() || !record.calls.is_empty()).then_some(record);
         store.save(kept)?;
         self.record = kept.cloned();
+        self.unapplied
+            .retain(|exe| record.calls.iter().any(|app| app.exe == *exe));
         Ok(())
     }
 
