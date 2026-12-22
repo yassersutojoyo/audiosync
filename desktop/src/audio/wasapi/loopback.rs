@@ -2850,7 +2850,7 @@ mod tests {
                 );
             });
             let started = Instant::now();
-            let mut lane = ptr::null_mut();
+            let mut lane = ptr::null_mut::<Opened<LateLane>>();
             while lane.is_null() && started.elapsed() < READY_TIMEOUT {
                 thread::sleep(Duration::from_millis(5));
                 share.reopen_own.store(true, Ordering::Release);
