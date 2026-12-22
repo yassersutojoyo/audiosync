@@ -11405,6 +11405,15 @@ pub mod tests {
             fake.take_calls(),
             [Call::Volume(id.clone(), Volume::Db(-22.5))]
         );
+
+        airplay.set_levels(BTreeMap::new(), &BTreeMap::from([(id.clone(), 7.0)]));
+        fake.take_calls();
+        // Through the zone it is 7 but for the last digit.
+        let own = (7.0_f64 / 0.3).next_down();
+        let zones = BTreeMap::from([(id.clone(), 30.0)]);
+        airplay.set_levels(zones, &BTreeMap::from([(id.clone(), own)]));
+        let calls = fake.take_calls();
+        assert!(calls.is_empty(), "the level it has: {calls:?}");
     }
 
     // covers: S271, S291

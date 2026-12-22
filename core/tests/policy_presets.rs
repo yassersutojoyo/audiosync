@@ -8,6 +8,7 @@ use audiosync_core::policy::presets::{
 };
 use audiosync_core::policy::system_volume::MasterModel;
 use audiosync_core::policy::zones::{MemberKind, SavedGroup, Zone, Zones};
+use audiosync_core::volume::{device_level, own_joining, row_move};
 
 const GAINS: [f64; 10] = [3.0, 2.0, 1.0, 0.0, -1.0, -1.5, 0.0, 1.0, 2.0, 3.5];
 
@@ -735,24 +736,237 @@ fn own_volumes(preset: &Preset) -> Vec<Option<f64>> {
     preset.members.iter().map(|member| member.volume).collect()
 }
 
+/// One speaker, its zones and a preset saved with it on, edited as a host does.
+#[derive(Clone)]
+struct House {
+    key: &'static str,
+    own: f64,
+    zones: Zones,
+    preset: Preset,
+}
+
+impl House {
+    /// `key` at `own` in z1 at `volume`, beside z2 at `other`, and saved so.
+    fn saved(key: &'static str, own: f64, volume: f64, other: f64) -> House {
+        let zone = |id: &str, members: Vec<String>, volume| Zone {
+            id: id.to_owned(),
+            name: id.to_owned(),
+            members,
+            volume,
+            member_names: Default::default(),
+        };
+        let zones = Zones::from_stored([
+            zone("z1", vec![key.to_owned()], volume),
+            zone("z2", vec!["lc:porch".to_owned()], other),
+        ]);
+        let on = [on(key, Some(own)), on("lc:porch", Some(100.0))];
+        let scene = Scene {
+            on: &on,
+            zones: &zones,
+            master: 100.0,
+            master_model: MasterModel::InAppMaster,
+            gains_db: GAINS,
+        };
+        let preset = Preset::capture("p", "P", &scene);
+        House {
+            key,
+            own,
+            zones,
+            preset,
+        }
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut Zones)) {
+        let before = self.zones.clone();
+        edit(&mut self.zones);
+        let volume = |zone: Option<&Zone>| zone.map_or(100.0, |zone| zone.volume);
+        for moved in self.zones.moved_since(&before) {
+            let heard = device_level(self.own, volume(moved.from));
+            self.own = own_joining(heard, volume(moved.to));
+            self.preset.zone_changed(&moved);
+        }
+    }
+
+    fn heard(&self) -> f64 {
+        let zone = self.zones.zone_of(self.key);
+        device_level(self.own, zone.map_or(100.0, |zone| zone.volume))
+    }
+
+    fn stored_own(&self) -> f64 {
+        self.preset.members[0].volume.expect("saved with one")
+    }
+
+    /// The level a recall plays the speaker at.
+    fn recalled(&self) -> f64 {
+        let zone = self.zones.zone_of(self.key).map_or(100.0, |zone| {
+            let stored = self.preset.zones.iter().find(|kept| kept.id == zone.id);
+            stored.map_or(zone.volume, |kept| kept.volume)
+        });
+        device_level(self.stored_own(), zone)
+    }
+}
+
+const TABLE_ZONES: [f64; 4] = [0.0, 10.0, 50.0, 100.0];
+const TABLE_ROWS: [f64; 4] = [0.0, 5.0, 50.0, 100.0];
+
+/// Every zone volume and row of the table: a local output whose own volume is
+/// the row, and a network speaker whose row was moved there in the zone.
+fn table() -> Vec<(&'static str, f64, f64)> {
+    let mut cases = Vec::new();
+    for zone in TABLE_ZONES {
+        for row in TABLE_ROWS {
+            cases.push(("lc:desk", row, zone));
+            for key in ["ap:kitchen", "cc:den"] {
+                let own = row_move(row, zone).map_or(row, |moved| moved.own_position);
+                cases.push((key, own, zone));
+            }
+        }
+    }
+    cases
+}
+
+/// Slack for the arithmetic of a preset's Cast level.
+const SLACK: f64 = 1e-9;
+
 // covers: S521
 #[test]
-fn a_preset_plays_a_speaker_that_left_its_zone_as_loud_as_before() {
-    let mut preset = zoned_preset(&[
-        ("ap:kitchen", Some(160.0)),
-        ("lc:desk", Some(40.0)),
-        ("cc:den", None),
-    ]);
-    preset.left_zone("ap:kitchen", "z1");
-    preset.left_zone("cc:den", "z2");
-    preset.left_zone("lc:desk", "z9");
+fn no_way_out_of_a_zone_or_into_one_plays_a_speaker_louder() {
+    for (key, own, volume) in table() {
+        for other in TABLE_ZONES {
+            let saved = House::saved(key, own, volume, other);
+            let case = format!("{key} at {own} in a zone at {volume}, the other at {other}");
+            let heard = saved.heard();
+            assert_eq!(saved.recalled(), heard, "{case}");
+            let quieter = |house: &House, how: &str| {
+                assert!(house.heard() <= heard, "{how}: {case}: {}", house.heard());
+                assert!(
+                    house.recalled() <= heard + SLACK,
+                    "{how}, recalled: {case}: {}",
+                    house.recalled()
+                );
+            };
+
+            let mut out = saved.clone();
+            out.edit(|zones| {
+                zones.remove_speaker(key);
+            });
+            quieter(&out, "taken out");
+            assert_eq!(out.heard(), heard, "taken out: {case}");
+            let mut back = out.clone();
+            back.edit(|zones| {
+                zones.move_speaker(key, "z1");
+            });
+            quieter(&back, "taken out and put back");
+            if own <= 100.0 && volume > 0.0 {
+                assert!((back.own - own).abs() < 1.0, "{case}: {}", back.own);
+                let stored = back.stored_own();
+                assert!((stored - own).abs() < 1.0, "{case}: preset {stored}");
+            }
+
+            let mut moved = saved.clone();
+            moved.edit(|zones| {
+                zones.move_speaker(key, "z2");
+            });
+            quieter(&moved, "moved");
+            if heard <= other {
+                assert!((moved.heard() - heard).abs() < SLACK, "moved: {case}");
+            }
+
+            let mut deleted = saved.clone();
+            deleted.zones.delete("z1");
+            deleted.own = heard;
+            deleted.preset.read_left_zones(&deleted.zones);
+            quieter(&deleted, "its zone deleted");
+            let left = deleted.recalled();
+            assert!((left - heard).abs() < SLACK, "deleted: {case}: {left}");
+        }
+    }
+}
+
+// covers: S521
+#[test]
+fn a_speaker_put_back_in_its_zone_ten_times_keeps_its_row() {
+    let mut house = House::saved("lc:desk", 50.0, 10.0, 100.0);
+    for _ in 0..10 {
+        house.edit(|zones| {
+            zones.remove_speaker("lc:desk");
+        });
+        house.edit(|zones| {
+            zones.move_speaker("lc:desk", "z1");
+        });
+    }
+    assert!((house.own - 50.0).abs() < 1e-6, "{}", house.own);
+    assert!((house.stored_own() - 50.0).abs() < 1e-6);
+}
+
+// covers: S521
+#[test]
+fn a_speaker_joining_a_zone_takes_its_level_along_up_to_100() {
+    assert_eq!(own_joining(5.0, 10.0), 50.0);
+    assert_eq!(own_joining(50.0, 10.0), 100.0, "it plays at 10");
+    assert_eq!(own_joining(30.0, 100.0), 30.0);
+    assert_eq!(own_joining(30.0, 0.0), 30.0, "nothing plays there");
+    for level in 0..=1000 {
+        for zone in 1..=100 {
+            let (level, zone) = (f64::from(level) / 7.0, f64::from(zone));
+            let own = own_joining(level, zone);
+            let now = device_level(own, zone);
+            assert!(own <= 100.0 && now <= level, "{level} in {zone}: {now}");
+        }
+    }
+}
+
+fn zone_ids(preset: &Preset) -> Vec<&str> {
+    preset.zones.iter().map(|zone| zone.id.as_str()).collect()
+}
+
+// covers: S521
+#[test]
+fn a_zone_the_preset_doesnt_store_leaves_its_own_volumes_alone() {
+    let members = [("ap:kitchen", Some(160.0)), ("cc:den", None)];
+    let mut preset = Preset {
+        zones: Vec::new(),
+        ..zoned_preset(&members)
+    };
+    let before = zones();
+    let mut after = before.clone();
+    after.remove_speaker("ap:kitchen");
+    after.move_speaker("cc:den", "z1");
+    for moved in after.moved_since(&before) {
+        preset.zone_changed(&moved);
+    }
+    assert_eq!(own_volumes(&preset), [Some(160.0), None]);
+}
+
+// covers: S251, S521
+#[test]
+fn a_zone_deleted_before_goes_into_an_older_presets_own_volumes_once() {
+    let mut house = House::saved("lc:desk", 50.0, 10.0, 100.0);
+    house.zones.delete("z1");
+    house.preset.read_left_zones(&house.zones);
+    assert_eq!(house.recalled(), 5.0, "as it was heard, not 50");
+    assert_eq!(zone_ids(&house.preset), ["z2"]);
+    let porch = house.preset.members[1].volume;
+    assert_eq!(porch, Some(100.0), "z2 holds it");
+    house.preset.read_left_zones(&house.zones);
+    assert_eq!(house.recalled(), 5.0, "once, not at every load");
+
+    // Held by a zone the preset doesn't store, so it wasn't in it at the save.
+    let mut preset = zoned_preset(&[("lc:desk", Some(40.0)), ("ap:attic", Some(300.0))]);
+    let hall = Zone {
+        id: "z3".to_owned(),
+        name: "Hall".to_owned(),
+        members: vec!["lc:desk".to_owned()],
+        volume: 100.0,
+        member_names: Default::default(),
+    };
+    preset.read_left_zones(&Zones::from_stored([hall]));
     assert_eq!(
         own_volumes(&preset),
-        [Some(80.0), Some(40.0), None],
-        "z9 isn't in the preset, so the desk was saved outside it"
+        [Some(8.0), Some(60.0)],
+        "at the lowest of the two that are gone"
     );
-    preset.left_zone("lc:desk", "z1");
-    assert_eq!(own_volumes(&preset), [Some(80.0), Some(20.0), None]);
+    assert!(preset.zones.is_empty(), "{:?}", preset.zones);
 }
 
 // covers: S251, S521
@@ -768,6 +982,7 @@ fn an_older_presets_own_volume_above_100_is_read_at_its_lowest_zone_volume() {
     preset.read_left_zones(&zones());
     let read = [Some(160.0), Some(60.0), Some(100.0), None];
     assert_eq!(own_volumes(&preset), read, "z1 still holds the kitchen");
+    assert_eq!(zone_ids(&preset), ["z1", "z2"], "both still exist");
     preset.read_left_zones(&zones());
     assert_eq!(own_volumes(&preset), read, "the same at every load");
 
