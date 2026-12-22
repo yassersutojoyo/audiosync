@@ -44,7 +44,6 @@ const PCM_TXT: &[&str] = &[
 ];
 
 fn airplay_record(port: u16, id: u8) -> ServiceRecord {
-    let device_id = DeviceId([0x02, 0x00, 0x5E, 0x00, 0x53, id]);
     ServiceRecord {
         kind: ServiceKind::AirPlay,
         instance: format!("Speaker {id}"),
@@ -54,7 +53,7 @@ fn airplay_record(port: u16, id: u8) -> ServiceRecord {
             "features=0x0,0x10040".to_owned(),
             "flags=0x4".to_owned(),
             "model=Speaker1,1".to_owned(),
-            format!("deviceid={device_id}"),
+            format!("deviceid=02:00:5E:00:53:{id:02X}"),
         ]
         .into_iter()
         .map(String::into_bytes)

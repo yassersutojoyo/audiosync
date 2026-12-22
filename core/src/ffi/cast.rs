@@ -3857,8 +3857,8 @@ mod tests {
                 Ipv4Addr::new(192, 0, 2, last),
             );
             browse(handle, vec![BrowseEvent::Resolved(found)], false);
+            devices(handle);
         }
-        devices(handle);
         let tried = |handle| {
             let key = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
             let entry = inside(handle).list.get(key).expect("listed");

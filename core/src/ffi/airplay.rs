@@ -4972,14 +4972,16 @@ mod tests {
     }
 
     /// A RAOP record at a documentation address.
+    /// At an address of its own: a later record takes a shared one (P18).
     fn raop(id: &str, name: &str, txt: &[&str]) -> ServiceRecord {
+        let last = u8::from_str_radix(&id[10..], 16).expect("a device id");
         ServiceRecord {
             kind: ServiceKind::Raop,
             instance: format!("{id}@{name}"),
             host: format!("{}.local", name.replace(' ', "-")),
             port: 7000,
             txt: txt.iter().map(|s| s.as_bytes().to_vec()).collect(),
-            addresses: vec![ScopedAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 20)))],
+            addresses: vec![ScopedAddr::new(IpAddr::V4(Ipv4Addr::new(192, 0, 2, last)))],
         }
     }
 
