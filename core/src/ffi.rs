@@ -2140,15 +2140,15 @@ mod tests {
         // SAFETY: `eq` is live and the block holds 64 stereo frames.
         unsafe { asc_eq_process(eq, block.as_mut_ptr(), 64) };
         assert!(block.iter().all(|x| x.is_finite()));
-        // SAFETY: `eq` is live.
         assert_eq!(
+            // SAFETY: `eq` is live.
             unsafe { asc_eq_nan_resets(eq) },
             0,
             "broken input resets nothing"
         );
         // SAFETY: `eq` is live, nothing else uses it, and the block holds 64 stereo frames.
         unsafe {
-            (&mut (*eq).processor).overflow(1);
+            (*eq).processor.overflow(1);
             asc_eq_process(eq, block.as_mut_ptr(), 64);
         }
         assert!(block.iter().all(|x| x.is_finite()));
