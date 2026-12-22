@@ -155,6 +155,8 @@ pub(super) struct SystemMaster {
     /// a start.
     renews: bool,
     notice: Option<MasterNotice>,
+    /// What the master read before the output heard came, for the notice (S507).
+    old_number: f64,
     /// What the windows were last told: the position and the rest.
     told: Option<(f64, MasterView)>,
     /// What unmuting at 0 brings back.
@@ -189,6 +191,7 @@ impl Default for SystemMaster {
             checked: None,
             renews: false,
             notice: None,
+            old_number: 0.0,
             told: None,
             unmute: UnmuteLevels::default(),
             written_to: None,
@@ -821,11 +824,14 @@ impl<D: Driver> Controller<D> {
             return Ok(live);
         }
         let before = self.came_from(output);
-        let folded = self
-            .system_master
-            .stored
-            .as_ref()
-            .is_some_and(|stored| stored.folded.contains(output));
+        let state = &mut self.system_master;
+        let stored = state.stored.as_ref();
+        state.old_number = if stored.is_some_and(|stored| stored.system_volume) {
+            found.level.position * 100.0
+        } else {
+            state.in_app
+        };
+        let folded = stored.is_some_and(|stored| stored.folded.contains(output));
         let arrival = Arrival {
             before,
             found: found.level,
@@ -1035,10 +1041,6 @@ impl<D: Driver> Controller<D> {
         lowered: Option<Level>,
         last: Option<Level>,
     ) -> Option<Master> {
-        let old_number = match arrival.before {
-            Before::Update { master } => master,
-            _ => arrival.found.position * 100.0,
-        };
         // One the system wouldn't give up was never heard at 100 (S470), but a
         // fold written before that goes on.
         let refused = last.is_none()
@@ -1072,12 +1074,13 @@ impl<D: Driver> Controller<D> {
             stored.gain_db = last;
         }
         if !stored.notice_shown {
+            let before = self.system_master.old_number;
+            let now = level.position * 100.0;
             let shown = match notice {
-                Notice::None => None,
-                Notice::LowerNumber => Some(MasterNotice::LowerNumber {
-                    before: old_number,
-                    now: level.position * 100.0,
-                }),
+                Notice::LowerNumber if now.round() != before.round() => {
+                    Some(MasterNotice::LowerNumber { before, now })
+                }
+                Notice::None | Notice::LowerNumber => None,
                 Notice::Silent if arrival.muted => Some(MasterNotice::Muted),
                 Notice::Silent => Some(MasterNotice::Zero),
             };

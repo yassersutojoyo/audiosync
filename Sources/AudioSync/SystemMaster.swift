@@ -948,7 +948,8 @@ final class SystemMaster {
         switch kind {
         case UInt32(ASC_MASTER_NOTICE_LOWER_NUMBER):
             let before = last?.systemVolume == true ? found.position * 100 : host.inAppMaster()
-            return .lower(now: now.position * 100, before: before)
+            let number = now.position * 100
+            return number.rounded() == before.rounded() ? nil : .lower(now: number, before: before)
         case UInt32(ASC_MASTER_NOTICE_SILENT): return now.muted ? .muted : .atZero
         default: return nil
         }

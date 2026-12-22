@@ -21581,6 +21581,33 @@ mod tests {
         );
     }
 
+    // covers: S507
+    #[test]
+    fn a_lower_volume_that_reads_the_same_number_brings_no_notice_up() {
+        let mut adapter = adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 1.0);
+        adapter.restore(Settings {
+            master_volume: 40.0,
+            system_master: None,
+            ..Settings::default()
+        });
+        adapter.poll();
+        adapter.set_speaker_volume(&key(SPEAKERS), 100.0);
+        turn_on(&mut adapter, SPEAKERS);
+        turn_on(&mut adapter, HEADPHONES);
+        adapter.poll();
+        let now = adapter.snapshot().master_volume;
+        assert_eq!(now.round(), 40.0, "the speakers went down from 100");
+        let shown = messages(&adapter);
+        let twice = NoticeMessage::MasterLowerNumber {
+            before: 40,
+            now: 40,
+        };
+        assert!(!shown.contains(&twice), "{shown:?}");
+    }
+
     // covers: S515
     #[test]
     fn an_output_known_before_the_update_is_switched_on_again_at_its_row_60() {

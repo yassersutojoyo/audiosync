@@ -1540,6 +1540,36 @@ fn a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes() 
     assert!((33.0..35.0).contains(&row), "at {row}");
 }
 
+// covers: S505, S507
+#[test]
+fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
+    for late in [false, true] {
+        let mut backend = updated(50.0);
+        backend.connect_output(HEADSET, "Headset");
+        backend.hide_output_volume(HEADSET);
+        backend.set_default_output(HEADSET);
+        backend.list_outputs().unwrap();
+        if late {
+            backend.delay_volume_writes();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        near(backend.master_volume(), 50.0);
+        assert_eq!(backend.master_view().notice, None, "late {late}");
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        if late {
+            all_show(&mut backend);
+        }
+        let notice = backend.master_view().notice;
+        let Some(MasterNotice::LowerNumber { before, now }) = notice else {
+            panic!("late {late}: {notice:?}");
+        };
+        near(now, backend.master_volume());
+        near(before, 50.0);
+    }
+}
+
 // covers: S502, S500
 #[test]
 fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {

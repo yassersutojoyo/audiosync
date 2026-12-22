@@ -9363,6 +9363,11 @@ do {
             && PresetNotice.title(nothingChanged: false, text: presetText) == "Some speakers stayed off",
           "presets: a recall that changed nothing shows only the Nothing changed headline",
           "\(String(describing: PresetNotice.title(nothingChanged: true, text: presetText)))")
+    // covers: S153
+    check(PresetNotice.shortName(nothingChanged: true, text: presetText) == "nothing changed"
+            && PresetNotice.shortName(nothingChanged: false, text: presetText) == "some speakers stayed off",
+          "presets: the notice's close button names what the notice says",
+          PresetNotice.shortName(nothingChanged: true, text: presetText))
 
     let cause = PresetNotice.Cause(presetID: "p1", leftOff: [
         PresetNotice.LeftOff(name: "Kitchen", reason: .notFound, key: "lc:kitchen"),
@@ -19983,9 +19988,13 @@ do {
             && words.speakerLostNoticeName("Den") == "Den disconnected"
             && words.cantPlayNoticeName("Den") == "Den can't play"
             && words.sourceStoppedNoticeName(.inputDisconnected, input: "Mic") == "Mic was disconnected, streaming stopped"
-            && words.streamingStartNoticeName(for: SourceCapture.CaptureError.inputHandsFree("buds:input"),
-                                              input: "Buds") == nil,
+            && words.streamingStartNoticeName(for: StreamEngine.StartError.coreUnavailable, input: "Buds") == nil,
           "notices: each short name is Windows' title for the same notice, none where Windows has no such notice")
+    // covers: S153
+    let handsFree = SourceCapture.CaptureError.inputHandsFree("buds:input")
+    check(words.streamingStartNoticeName(for: handsFree, input: "Buds") == "hands-free microphone"
+            && words.sourceStoppedNoticeName(handsFree, input: "Buds") == "hands-free microphone",
+          "notices: a hands-free microphone's notice has Windows' title as its short name")
     var named = NoticeList()
     named.post("Den was disconnected.", subject: "den", shortName: "Den disconnected")
     // covers: S153
@@ -22542,6 +22551,20 @@ do {
         next.master.start(speakers)
         check(mac.volumeWrites == writes && near(next.others, old) && next.notices.isEmpty && next.rows["built-in"] == 100,
               "system master: so does a restart of AudioSync", "\(mac.volumeWrites) \(next.others) \(next.notices)")
+    }
+
+    // covers: S507 (a lower volume that reads the same number, on the Mac)
+    do {
+        let mac = macWith(1)
+        // The Mac's volume shows 11 at the dB an old master of 11 has.
+        let app = FakeApp(mac, rows: ["built-in": 100], inApp: 11)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && app.master.shown.rounded() == 11,
+              "system master: a Mac at 100 goes down to an old master of 11", "\(app.master.shown)")
+        check(!app.notices.contains {
+                  if case .lower(let now, let before) = $0 { return now.rounded() == before.rounded() }
+                  return false
+              }, "system master: no notice says a number instead of the same number", "\(app.notices)")
     }
 
     // covers: S516 (the presets from before the update, on the Mac)
