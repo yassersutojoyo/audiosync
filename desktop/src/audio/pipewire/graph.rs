@@ -217,7 +217,8 @@ pub struct Graph {
     pub default_sink: Option<String>,
     /// The node name `default.audio.source` holds.
     pub default_source: Option<String>,
-    /// The capture streams recording a source at the last [`Graph::take_new_recording`].
+    /// The capture streams recording a source, and the playback streams beside
+    /// them, at the last [`Graph::take_new_recording`].
     recording: BTreeSet<u32>,
 }
 
@@ -424,7 +425,8 @@ impl Graph {
     }
 
     /// Whether a capture stream started recording a source since the last
-    /// call, so a call is left out at once rather than at the next poll (S514).
+    /// call, or a playback stream came while one records, so a call is left
+    /// out at once rather than at the next poll (S514).
     pub fn take_new_recording(&mut self) -> bool {
         let sources: BTreeSet<u32> = self
             .nodes
@@ -432,13 +434,16 @@ impl Graph {
             .filter(|(_, node)| SOURCE_CLASSES.contains(&node.class()))
             .map(|(&id, _)| id)
             .collect();
-        let recording: BTreeSet<u32> = self
+        let mut recording: BTreeSet<u32> = self
             .nodes
             .iter()
             .filter(|(_, node)| node.class() == INPUT_STREAM_CLASS && node.running)
             .map(|(&id, _)| id)
             .filter(|&id| sources.iter().any(|&source| self.linked_into(source, id)))
             .collect();
+        if !recording.is_empty() {
+            recording.extend(self.streams());
+        }
         let new = !recording.is_subset(&self.recording);
         self.recording = recording;
         new
