@@ -720,6 +720,68 @@ fn a_relaunch_quieter_than_before_the_outage_is_followed() {
     device.join();
 }
 
+// covers: C81, C105
+#[test]
+fn a_level_set_during_the_outage_is_sent_even_when_the_relaunch_is_quieter() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    let sent_before = device.payloads(NS_RECEIVER, "SET_VOLUME").len();
+    device.send(Command::SetVolume(0.2, false));
+    device.send(Command::ClearApps);
+    device.send(Command::DropConnection);
+    assert!(device.wait_for_hangup(HANG_GUARD));
+    let _ = session.set_volume(0.7);
+    let seen = run_until(&mut session, Duration::from_secs(15), |event| {
+        matches!(
+            event,
+            SessionEvent::Ended(_) | SessionEvent::Recovered { .. }
+        )
+    });
+    session.run_for(Duration::from_secs(1));
+    let sent = device.payloads(NS_RECEIVER, "SET_VOLUME")[sent_before..].to_vec();
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level < 0.5)),
+        "the quieter level is no change of the own level: {seen:?}"
+    );
+    assert_eq!(
+        sent.last()
+            .map(|payload| payload["volume"]["level"].clone()),
+        Some(json!(0.7)),
+        "{sent:?}"
+    );
+    session.stop();
+    device.join();
+}
+
+// covers: C81, C104
+#[test]
+fn at_zone_0_a_relaunch_at_any_level_is_sent_0() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.set_volume(0.0).expect("sent");
+    run_until(
+        &mut session,
+        Duration::from_secs(3),
+        |event| matches!(event, SessionEvent::Volume(volume, _) if volume.level == 0.0),
+    );
+    let (seen, sent) = relaunch_at(&device, &mut session, 0.6, false);
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, SessionEvent::Volume(volume, _) if volume.level > 0.0)),
+        "{seen:?}"
+    );
+    assert!(
+        sent.iter()
+            .any(|payload| payload["volume"]["level"] == json!(0.0)),
+        "{sent:?}"
+    );
+    session.stop();
+    device.join();
+}
+
 // covers: C43, C81
 #[test]
 fn a_takeover_during_a_reload_ends_as_taken_over() {

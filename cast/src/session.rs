@@ -1441,9 +1441,24 @@ impl CastSession {
                     Ok(app) => {
                         launch_unanswered = false;
                         self.app = app;
-                        self.load_until_playing()
-                            .map(|()| true)
-                            .map_err(SessionError::from)
+                        match own_launch.then(|| self.client.media_sessions()).transpose() {
+                            // Media of other content: the app was someone else's (C43).
+                            Ok(Some(sessions))
+                                if sessions.iter().any(|media| {
+                                    media.media_session_id.is_some()
+                                        && media.content_id.as_deref()
+                                            != Some(self.load.url.as_str())
+                                }) =>
+                            {
+                                self.client.disown_app();
+                                return self.end(SessionEnd::TakenOver);
+                            }
+                            Ok(_) => self
+                                .load_until_playing()
+                                .map(|()| true)
+                                .map_err(SessionError::from),
+                            Err(error) => Err(error.into()),
+                        }
                     }
                     Err(error) => Err(error.into()),
                 }
