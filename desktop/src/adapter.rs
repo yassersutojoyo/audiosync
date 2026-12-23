@@ -18688,13 +18688,15 @@ mod tests {
         assert!(state.speaker(&cc_address("192.0.2.31")).is_none());
         assert_eq!(speaker_of(&adapter, &cc(DEN)).name, "Study");
 
+        // Another speaker that gets the address is not taken for the one added.
         at(&fake, CAST_KITCHEN);
         adapter.poll();
         assert!(adapter.save_settings());
         let (mut adapter, _fake) = cast_launch(&path, &[], false);
-        assert!(adapter.snapshot().speaker(&cc(CAST_KITCHEN)).is_some());
+        assert!(adapter.snapshot().speaker(&cc(CAST_KITCHEN)).is_none());
+        assert_eq!(speaker_of(&adapter, &cc(DEN)).name, "Study");
 
-        adapter.remove_cast_address(&cc(CAST_KITCHEN));
+        adapter.remove_cast_address(&cc(DEN));
         assert!(adapter.save_settings());
         let saved = std::fs::read_to_string(&path).expect("saved");
         assert!(!saved.contains("192.0.2.31"), "{saved}");

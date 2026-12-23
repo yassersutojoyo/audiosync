@@ -526,7 +526,10 @@ impl DeviceList {
             let key = self.entries[index].key;
             if let DeviceKey::Id(id) = key {
                 self.found_as(address, id);
-                self.entries[index].typed.get_or_insert(address);
+                if self.entries[index].typed.is_none() {
+                    self.entries[index].typed = Some(address);
+                    self.place(index, address);
+                }
             }
             return ListEvent::Updated(key);
         }

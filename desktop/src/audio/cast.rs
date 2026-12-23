@@ -2639,8 +2639,9 @@ pub mod tests {
     /// listed.
     fn listed() -> (FakeCast, CastSpeakers) {
         let fake = FakeCast::default();
+        let living = Ipv4Addr::new(192, 0, 2, 12);
         fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
-        fake.announce(LIVING, "Living Room", DEVICE_PORT);
+        fake.announce_at(LIVING, "Living Room", DEVICE_PORT, living);
         fake.announce(ATTIC, "Attic", 32_123);
         let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
         cast.poll();
@@ -5413,10 +5414,8 @@ pub mod tests {
         assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
         cast.set_streaming(true);
         poll_until_started(&fake, &mut cast);
-        assert_eq!(
-            fake.state().targets,
-            [vec![SocketAddr::from(([192, 0, 2, 10], DEVICE_PORT))]]
-        );
+        let at = |last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT));
+        assert_eq!(fake.state().targets, [vec![at(10), at(20)]]);
     }
 
     // covers: C18
@@ -5430,13 +5429,22 @@ pub mod tests {
         assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
         cast.set_streaming(true);
         poll_until_started(&fake, &mut cast);
-        let typed = DeviceKey::Manual(SocketAddr::from(([192, 0, 2, 20], 8009)));
-        assert!(cast.list.get(typed).is_some_and(|entry| entry.in_session));
+        let typed = SocketAddr::from(([192, 0, 2, 20], DEVICE_PORT));
+        let in_session =
+            |cast: &CastSpeakers, key| cast.list.get(key).map(|entry| entry.in_session);
+        assert_eq!(in_session(&cast, DeviceKey::Manual(typed)), Some(true));
 
         fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
         cast.poll();
+        let kitchen = DeviceKey::Id(id(KITCHEN));
+        assert_eq!(in_session(&cast, DeviceKey::Manual(typed)), None, "one row");
+        assert_eq!(in_session(&cast, kitchen), Some(true), "still plays");
         assert_eq!(cast.set_enabled(KITCHEN, false), Ok(()));
-        assert!(cast.list.get(typed).is_some_and(|entry| !entry.in_session));
+        assert_eq!(in_session(&cast, kitchen), Some(false));
+
+        assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
+        let browsed = SocketAddr::from(([192, 0, 2, 10], DEVICE_PORT));
+        assert_eq!(fake.state().targets, [vec![typed], vec![browsed, typed]]);
     }
 
     // covers: C14, C18, C94

@@ -1427,6 +1427,26 @@ fn a_speaker_is_never_tried_where_another_ones_records_say_it_is() {
     }
 }
 
+// Kitchen was added as a name, which is at .20 now. A browse lists it before
+// the name is looked up, at .10, which Den has by then.
+// covers: C18
+#[test]
+fn a_speaker_a_browse_lists_before_its_name_is_looked_up_is_tried_where_typed() {
+    let at = |last: u8| SocketAddr::new(v4(last), 8009);
+    let id = DeviceId::parse(ID).expect("id");
+    let kitchen = DeviceKey::Id(id);
+    for (den_has_it, tried) in [(false, vec![at(10), at(20)]), (true, vec![at(20)])] {
+        let mut list = DeviceList::new();
+        list.apply(announced("Kitchen", ID, 10));
+        if den_has_it {
+            list.apply(announced("Den", DEN, 10));
+        }
+        list.found_as(at(20), id);
+        assert_eq!(list.add_manual(at(20)), ListEvent::Updated(kitchen));
+        assert_eq!(list.get(kitchen).expect("listed").addresses, tried);
+    }
+}
+
 // Kitchen, typed at .20, is off and out of the browse when Den gets .20.
 // covers: C16, C18
 #[test]
