@@ -1236,9 +1236,11 @@ pub struct Pacer {
     // Once the ring has run dry, silence keeps the stream on the clock until
     // audio returns, so no debt goes out later as a burst.
     dry: bool,
-    // Debt that outlasts the underrun wait while audio flows again is audio
-    // lost upstream: silence pays it too.
-    caught_up: Duration,
+    // How long the pump has watched the open debt, up to `last`. Debt that
+    // outlasts the underrun wait while audio flows again is audio lost
+    // upstream: silence pays it too.
+    watched: Duration,
+    last: Duration,
 }
 
 impl Pacer {
@@ -1246,14 +1248,18 @@ impl Pacer {
     /// `audio` saying whether the ring holds a whole block.
     pub fn next(&mut self, now: Duration, audio: bool) -> Pace {
         let due = (now.as_millis() / BLOCK.as_millis()) as u64;
+        // Beyond the pump's longest sleep it ran late itself, and the audio of
+        // that time waits in the ring: no underrun.
+        self.watched += now.saturating_sub(self.last).min(BLOCK);
+        self.last = now;
         if self.emitted >= due {
-            self.caught_up = now;
+            self.watched = Duration::ZERO;
             return Pace::Wait;
         }
         let pace = if audio {
             self.dry = false;
             Pace::Audio
-        } else if self.dry || now.saturating_sub(self.caught_up) > UNDERRUN {
+        } else if self.dry || self.watched > UNDERRUN {
             self.dry = true;
             Pace::Silence
         } else {
@@ -1353,9 +1359,12 @@ fn round(
             Pace::Wait => break,
         }
     }
-    let excess = reader.available().saturating_sub(backlog_frames);
-    if excess > 0 {
-        round.dropped = reader.skip_to_newest(block_frames) as u64;
+    let available = reader.available();
+    // What fell due while the pump was held since is late audio, no backlog.
+    let due = (clock().as_millis() / BLOCK.as_millis()) as u64;
+    let owed = due.saturating_sub(pacer.emitted()) as usize * block_frames;
+    if available > backlog_frames + owed {
+        round.dropped = reader.skip_to_newest(owed + block_frames) as u64;
     }
     round
 }
