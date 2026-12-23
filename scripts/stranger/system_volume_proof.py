@@ -858,19 +858,31 @@ class Linux(Host):
     def press(self, name):
         wait(name, 30, lambda: self.control(name)).get_action_iface().do_action(0)
 
-    def save_preset(self, name):
-        """As a person does; the name is typed, as the accessibility bus can't write into the field."""
+    def window_in_front(self):
+        """Gives AudioSync's window the keyboard, which no window has without a window manager; returns the way to type."""
         def xdotool(*words):
             return subprocess.run(["xdotool", *words], check=True, capture_output=True, text=True, timeout=20).stdout.split()
 
-        # Without a window manager no window has the keyboard until it is given.
         xdotool("windowfocus", "--sync", xdotool("search", "--onlyvisible", "--name", "^AudioSync$")[0])
+        return xdotool
+
+    def save_preset(self, name):
+        """As a person does; the name is typed, as the accessibility bus can't write into the field."""
+        xdotool = self.window_in_front()
         if not self.control("Save as Preset…"):
             self.press("Presets")
         self.press("Save as Preset…")
         time.sleep(1)
         xdotool("type", "--delay", "80", name)
         xdotool("key", "Return")
+
+    def update_preset(self, name):
+        """The preset's own menu, Update to Current Settings."""
+        self.window_in_front()
+        if not self.control(f"Options for {name}"):
+            self.press("Presets")
+        self.press(f"Options for {name}")
+        self.press("Update to Current Settings")
 
     def stream(self, on):
         node = wait("the Streaming switch", 30, lambda: self.control("Streaming"))
@@ -1656,9 +1668,12 @@ def make_windows():
             if done.returncode:
                 raise RuntimeError("the Streaming switch could not be used")
 
-        def save_preset(self, name):
+        def update_preset(self, name):
+            self.save_preset(name, "-Update")
+
+        def save_preset(self, name, *how):
             script = os.path.join(os.path.dirname(os.path.abspath(__file__)), "windows_save_preset.ps1")
-            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid), name],
+            done = subprocess.run(["pwsh", "-NoProfile", "-File", script, str(self.app.pid), name, *how],
                                   capture_output=True, text=True, timeout=120)
             print(done.stdout.strip(), done.stderr.strip(), flush=True)
             if done.returncode:

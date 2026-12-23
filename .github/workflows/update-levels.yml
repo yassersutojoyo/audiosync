@@ -1,28 +1,29 @@
 name: Levels across the update from 0.9.4
 
-# What a user hears as the released 0.9.4 is updated to the packages of a
-# Stranger run (kept one day): scripts/stranger/update_levels.py on a clean
-# Windows and a clean Linux runner per volume of the computer at the update,
-# with a fake AirPlay speaker and a fake Cast TV beside the computer's own
-# output.
+# What a user hears as the released 0.9.4 is updated to the packages that the
+# Windows and Linux workflows built of one commit: scripts/stranger/
+# update_levels.py on a clean Windows and a clean Linux runner per volume of
+# the computer at the update, with a fake AirPlay speaker and a fake Cast TV
+# beside the computer's own output. The packages still call themselves 0.9.4,
+# so they go in as a downloaded installer or .deb does, not through AudioSync's
+# own update check.
 #
 # Scream is MS-PL: the job downloads it, checked by hash, and installs it on
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
   push:
-    branches: [ci/update-levels-1224]
-  workflow_dispatch:
-    inputs:
-      package_run:
-        description: Stranger run whose packages 0.9.4 is updated to
-        required: true
+    branches: [ci/update-levels-r2-1224]
 
 permissions:
   actions: read
   contents: read
 
 env:
-  PACKAGE_RUN: ${{ inputs.package_run || '51278097568' }}
+  PACKAGE_COMMIT: 2c2333935ab32bfa578556c8edb426e6417a5b9a
+  WINDOWS_RUN: '51362350174'
+  LINUX_RUN: '51362350255'
+  # A Stranger run, for its test helper alone: a stand-in for the desktop's tray.
+  HELPER_RUN: '51278097568'
   PROOF: update_levels.py
 
 jobs:
@@ -41,10 +42,22 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: stranger-linux-package
+          name: audiosync-linux-x86_64
           path: pkg
-          run-id: ${{ env.PACKAGE_RUN }}
+          run-id: ${{ env.LINUX_RUN }}
           github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: helper
+          run-id: ${{ env.HELPER_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The package is the commit's
+        run: |
+          grep "$PACKAGE_COMMIT" pkg/dist/SOURCE-COMMIT.txt
+          sha256sum pkg/dist/AudioSync-*.deb
 
       - name: The released 0.9.4
         env:
@@ -72,8 +85,8 @@ jobs:
             pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
             libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1 xdotool
           sudo apt-get install -y ./released/AudioSync-0.9.4-amd64.deb
-          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
-          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+          chmod +x helper/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume helper/desktop/target/release/examples/sni_watcher_stub \
             airplay/target/release/examples/stranger_rx "$COMPUTER" --update-to "$(realpath pkg/dist/AudioSync-*.deb)"
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
@@ -107,10 +120,24 @@ jobs:
 
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: stranger-windows-setup
+          name: audiosync-windows-setup-x64
           path: pkg
-          run-id: ${{ env.PACKAGE_RUN }}
+          run-id: ${{ env.WINDOWS_RUN }}
           github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: audiosync-windows-x64
+          path: portable
+          run-id: ${{ env.WINDOWS_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The package is the commit's
+        shell: bash
+        # The proof's UPDATE line gives the start of the installed program's hash, which is one of these.
+        run: |
+          grep "$PACKAGE_COMMIT" portable/SOURCE-COMMIT.txt
+          sha256sum portable/*.exe pkg/*.exe
 
       - name: The released 0.9.4
         shell: bash

@@ -5,18 +5,22 @@ windows_system_volume.ps1 with PROOF=update_levels.py.
 
 A steady tone plays. 0.9.4 is set up as a used copy (its Master at 40, the
 computer's own output A at 100, an AirPlay speaker R at 60, a Cast TV T at 20,
-a delay of 120 ms, a zone, a hidden speaker, two presets, Launch at Sign-In)
-through its phone page and its window, started again, taken through STEPS, put
-back, closed and updated, and the new build goes through the same steps on the
-settings 0.9.4 wrote. The computer's volume at the update is the row: 100, 70,
-0, or 70 and muted.
+a delay of 120 ms, a zone, a hidden speaker, a name, three presets, Launch at
+Sign-In) through its phone page and its window, started again, taken through
+its steps, put back, closed and updated, and the new build goes through STEPS
+on the settings 0.9.4 wrote. The computer's volume at the update is the row:
+100, 70, 0, or 70 and muted. The presets were saved at Master 40 ("own"), 30
+("evening") and 60 ("loud"). After a restart the user raises the TV of
+"evening" by hand, saves that preset again and starts once more.
 
 Levels are dB against the tone at full level: A as its output plays it, R and
 T as the receiver got the stream plus the volume the receiver was set to.
-PASS: at every step no speaker is more than 1 dB louder than under 0.9.4, for
-no longer than 0.9.4 itself was over its own level there; every setting is
-kept; one notice, at the first start only. A step after LAST_JUDGED is told,
-not judged: there the user raises the computer from 0 himself. Exits 1
+PASS: no speaker is more than 1 dB louder than under 0.9.4, for no longer than
+0.9.4 itself was over its own level there; the rows, the saved presets and the
+levels are those of SCENES and AFTER, written from docs/ENGINE_SPEC.md before
+the run; every setting is kept; one notice, at the first start only. Past
+LAST_JUDGED the user has raised the computer from 0 himself, so the levels
+there are told beside 0.9.4's and judged by the table alone. Exits 1
 otherwise. CI runners only.
 """
 
@@ -42,25 +46,74 @@ WINDOWS = rig.WINDOWS
 now, SILENT = rig.now, rig.SILENT
 TV = "Stranger TV"
 CASES = {"100": (1.0, False), "70": (0.7, False), "0": (0.0, False), "muted": (0.7, True)}
-STEPS = ["start", "minute", "key-down", "key-up", "own-preset", "preset", "restart", "raised"]
-LAST_JUDGED = {"0": "restart"}
+# The new build's steps, and what plays at each.
+STEPS = {"start": "set", "minute": "set", "key-down": "set", "key-up": "set", "own-preset": "own", "raised": "own",
+         "loud-preset": "loud", "preset": "evening", "restart": "evening", "own-again": "own", "loud-again": "loud",
+         "preset-again": "evening", "tv-raised": "mended", "saved-again": "mended", "restart-again": "mended",
+         "recalled-again": "mended"}
+STARTS = ("start", "restart", "restart-again")
+LAST_JUDGED = {"0": "key-down"}
+# 0.9.4's step that has the same scene.
+BEFORE = {"set": "start", "own": "own-preset", "loud": "loud-preset", "evening": "preset", "mended": "preset"}
 START_S = 20
 ROWS = {"A": 100, "R": 60, "T": 20}
 MASTER, DELAY = 40, 120
-PRESET = {"master": 30, "A": 80, "R": 50, "T": 30}
+# Each preset's master, and its speakers' own volumes.
+PRESETS = {"evening": {"master": 30, "A": 80, "R": 50, "T": 30}, "loud": {"master": 60, "A": 80, "R": 70, "T": 40}}
+ZONE = 90
+TV_RAISED = 11
 LIMIT_DB = 1.0
+
+# What the new build shows, saves and plays, by docs/ENGINE_SPEC.md: per scene and speaker the row, the speaker's own volume in
+# the preset, and the dB it plays under the volume of the computer (A) or the gain of the others (R, T). R and T are in a zone at
+# 90 %, so their row is 0.9 of their own volume (S290, S415). A's dB are S70's curve, R's 0.3 a step (S289), and the fake TV's
+# volume is linear.
+SCENES = {
+    # S502: the others' rows stay, and the default output's becomes 100, which it was.
+    "set": {"A": (100, 100, 0.0), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    # S516, saved at the Master of the update, 40: no row changes.
+    "own": {"A": (100, 100, 0.0), "R": (60, 66.67, -12.0), "T": (20, 22.22, -13.98)},
+    # S516, saved at 60, above it: no row changes and none is raised, and a recall sets no master (S252, S493), so it plays
+    # 60 log10(60/40) = 10.57 dB under 0.9.4.
+    "loud": {"A": (80, 80, -5.81), "R": (63, 70, -11.1), "T": (36, 40, -8.87)},
+    # S516, saved at 30, below it: A times 30/40, R and T 200 log10(40/30) = 24.99 steps of the device's level down, from 45 and
+    # 27. A and an AirPlay speaker play that 7.5 dB down, as in 0.9.4; this TV ends up 15 dB under it.
+    "evening": {"A": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (2, 2.24, -33.93)},
+    # S251, S262: the TV's row as raised by hand and saved again, the others as they were.
+    "mended": {"A": (60, 60, -13.31), "R": (20, 22.24, -24.0), "T": (TV_RAISED, 12.22, -19.17)},
+}
+# S502 step 2: Linux rounds the computer's 28 % down to a whole percent below it, 27 (0.95 dB). S516: the output's own row in a
+# preset gets that back, up to 100.
+ROUNDED = {"loud": (82.96, 82.96, -4.87), "evening": (62.22, 62.22, -12.37), "mended": (62.22, 62.22, -12.37)}
+# The computer's volume right after the update, its dB, and the others' gain in dB. S502 steps 2 and 4: the volume gives up what
+# Master 40 took, 23.88 dB, and the others keep that. S502, S506: a computer found at 0 stays there with every speaker silent, and
+# no gain is kept. Muted: silent until the user unmutes (S500). A volume moved later moves all of them by its dB (S500).
+AFTER = {
+    False: {"100": (40, -23.88, -23.88), "70": (27, -34.12, -23.88), "0": (0, None, None), "muted": (27, -34.12, -23.88)},
+    True: {"100": (20.6, -23.88, -23.88), "70": (14.4, -29.29, -23.88), "0": (0, None, None), "muted": (14.4, -29.29, -23.88)},
+}
+# S506: raised from 0 to 40 % by the user, the others come in at the computer's own dB there, which is S70's curve on Linux and
+# the driver's on Windows.
+RAISED_DB = {False: -23.88, True: -13.89}
+LEVEL_DB = 0.6
 # Nobody hears a tone this far under full level; without it 0 % against 1 % would count.
 QUIET = -60.0
 # Until AudioSync takes the computer's own output over, it plays the original in both versions, for 1.1 to 2.3 s.
 TAKEOVER_MS = 1500
 NOTICE = "Master is your computer's volume now"
 APP_ID = "io.github.yassersutojoyo.audiosync"
+# A preset's entries among its zone volumes that are no zone (S516).
+MARKS = ("folded", "system-volume")
 
 
 def over(blocks, level):
     """(ms over the level, the last ms it was, the most dB over) in one stretch of 10 ms blocks from its start."""
     loud = [(at, db) for at, db in blocks if db > level]
     return (10 * len(loud), 1000 * loud[-1][0], max(db for _, db in loud) - level) if loud else (0, 0.0, 0.0)
+
+
+def told(level):
+    return f"{level:.1f}" if level > rig.SILENT_BELOW else "silent"
 
 
 class Update(rig.Proof):
@@ -76,6 +129,9 @@ class Update(rig.Proof):
         self.heard = list(ROWS)
         self.hidden = f"lc:{host.ids['B']}" if "B" in host.ids else "ap:0200DEADBEEF"
         self.had = {}
+        self.left = b""
+        self.shown = {}
+        self.computer_at = {}
         # The computer's own volume in dB, and the versions a volume key unmuted it in.
         self.computer_db = SILENT
         self.unmuted = set()
@@ -160,6 +216,9 @@ class Update(rig.Proof):
         levels = {name: self.steady(name) for name in self.heard}
         self.found[version][step] = levels
         self.reads[version, step] = round(100 * host.volume(host.default()))
+        a = host.ids["A"]
+        self.computer_at[version, step] = (100 * host.volume(host.default()), host.volume_db(a),
+                                           host.muted(a) or host.volume(host.default()) < 0.0005)
         self.blocks[version][step] = {name: [] if self.unheard(name) else self.loud(name, since, end)
                                       for name in self.heard}
         if self.unmuted_at > since and not host.mute_recorded:
@@ -168,6 +227,7 @@ class Update(rig.Proof):
             self.blocks[version][step]["A"] = [(at, db) for at, db in self.blocks[version][step]["A"] if at >= heard]
         default, state = host.default(), host.state()
         rows = {name: self.speaker(state, name) for name in self.heard}
+        self.shown[version, step] = {name: row.get("volume") for name, row in rows.items()}
         self.line(f"LEVEL case={self.case} version={version} step={step} "
                   + " ".join(f"{name}={level:.2f}" for name, level in levels.items())
                   + f" computer={100 * host.volume(default):.1f} a_volume={100 * host.volume(host.ids['A']):.1f}"
@@ -218,7 +278,8 @@ class Update(rig.Proof):
             ctypes.windll.user32.keybd_event(code, 0, 1, 0)
             ctypes.windll.user32.keybd_event(code, 0, 3, 0)
             pressed = now()
-            while before[2] and now() - pressed < 1.5 and host.muted(default):
+            # The computer's own output is unmuted a moment after the one the key reaches.
+            while before[2] and now() - pressed < 1.5 and (host.muted(default) or host.muted(host.ids["A"])):
                 time.sleep(0.002)
             if before[2]:
                 self.unmuted_at = now()
@@ -274,11 +335,11 @@ class Update(rig.Proof):
         time.sleep(3)
         work = host.options.work
         shutil.copy(host.log, os.path.join(work, f"app-{self.case}-{host.starts:02}.log"))
-        with open(os.path.join(host.data, "settings.json"), encoding="utf-8") as file:
-            text = file.read()
-        with open(os.path.join(work, f"settings-{self.case}-{host.starts:02}.json"), "w", encoding="utf-8") as out:
-            out.write(text)
-        return json.loads(text)
+        with open(os.path.join(host.data, "settings.json"), "rb") as file:
+            self.left = file.read()
+        with open(os.path.join(work, f"settings-{self.case}-{host.starts:02}.json"), "wb") as out:
+            out.write(self.left)
+        return json.loads(self.left)
 
     def computer(self):
         """The computer's own volume as the row has it."""
@@ -316,8 +377,8 @@ class Update(rig.Proof):
             return file.read()
 
     def used_copy(self):
-        """0.9.4 meets the speakers and writes its own settings; the zone, the hidden speaker and one preset, which its phone
-        page can't make, go into that file."""
+        """0.9.4 meets the speakers and writes its own settings; the zone, the hidden speaker, a name and two presets, which its
+        phone page can't make, go into that file."""
         host = self.host
         self.begin("0.9.4 meets the speakers")
         self.set_up(1.0, master=MASTER)
@@ -337,14 +398,19 @@ class Update(rig.Proof):
         if other := settings["outputs"].get(host.ids.get("B")):
             other["enabled"] = False
         members = [self.keys[name] for name in self.heard if name != "A"]
+        if "R" in self.heard:
+            # In the zone its row reads 60 with this one, in 0.9.4's first steps too.
+            settings["airplay"][self.keys["R"].removeprefix("ap:")]["volume"] = ROWS["R"] * 100 / ZONE
         settings |= {
             "hidden_speakers": [{"key": self.hidden, "name": "Attic", "kind": "output"}],
-            "speaker_zones": [{"id": "zone:1", "name": "Living", "members": members, "volume": 90}],
+            "speaker_names": {self.keys["T"]: f"{TV} upstairs"} if "T" in self.heard else {},
+            "speaker_zones": [{"id": "zone:1", "name": "Living", "members": members, "volume": ZONE}],
             "speaker_zones_migrated": True, "last_zone_id": 1,
-            "speaker_presets": [{"id": "preset:1", "name": "evening", "master_volume": PRESET["master"], "gains_db": [0.0] * 10,
-                                 "members": [{"key": self.keys[name], "volume": PRESET[name]} for name in self.heard],
-                                 "zones": [{"id": "zone:1", "volume": 90}], "reference_member": True}],
-            "speaker_presets_migrated": True, "last_preset_id": 1}
+            "speaker_presets": [{"id": f"preset:{nth}", "name": preset, "master_volume": saved["master"], "gains_db": [0.0] * 10,
+                                 "members": [{"key": self.keys[name], "volume": saved[name]} for name in self.heard],
+                                 "zones": [{"id": "zone:1", "volume": ZONE}], "reference_member": True}
+                                for nth, (preset, saved) in enumerate(PRESETS.items(), 1)],
+            "speaker_presets_migrated": True, "last_preset_id": len(PRESETS)}
         with open(os.path.join(host.data, "settings.json"), "w", encoding="utf-8") as out:
             json.dump(settings, out)
         self.sign_in(write=True)
@@ -372,8 +438,15 @@ class Update(rig.Proof):
         except (Exception, SystemExit) as error:  # noqa: BLE001 - the preset in the file still counts
             self.line(f"NOT_SAVED case={self.case} why={type(error).__name__}: {error}")
 
+    def recalled(self, version, step, preset):
+        if self.host.preset(preset):
+            self.do(version, step, lambda: self.host.recall(preset), seconds=10)
+        else:
+            self.failed |= version == "new"
+            self.line(f"NOT_MEASURED case={self.case} version={version} step={step}")
+
     def go_through(self, version):
-        """STEPS, from its first start to its second."""
+        """From its first start to what the presets play after its second."""
         host = self.host
         self.version = version
         self.begin(f"{version} start")
@@ -386,19 +459,51 @@ class Update(rig.Proof):
             self.do(version, "minute", lambda: None, seconds=60 - START_S)
         self.do(version, "key-down", lambda: self.key(up=False))
         self.do(version, "key-up", lambda: self.key(up=True))
-        if host.preset("own"):
-            self.do(version, "own-preset", lambda: host.recall("own"), seconds=10)
-        else:
-            self.line(f"NOT_MEASURED case={self.case} version={version} step=own-preset")
-        self.do(version, "preset", lambda: host.recall("evening"), seconds=10)
-        self.leave()
+        self.recalled(version, "own-preset", "own")
+        if version == "new" and self.case in ("0", "muted"):
+            self.do(version, "raised", lambda: self.raise_computer(version))
+        self.recalled(version, "loud-preset", "loud")
+        self.recalled(version, "preset", "evening")
+        folded = self.leave()
         self.begin(f"{version} restart")
         if version == "old":
             self.computer()
         self.open()
         self.play(version, "restart")
-        if self.case in ("0", "muted"):
-            self.do(version, "raised", lambda: self.raise_computer(version))
+        if version == "old":
+            if self.case in ("0", "muted"):
+                self.do(version, "raised", lambda: self.raise_computer(version))
+            return
+        self.presets_saved(folded, "after-the-update", "evening")
+        for step, preset in (("own-again", "own"), ("loud-again", "loud"), ("preset-again", "evening")):
+            self.recalled(version, step, preset)
+        self.mend()
+
+    def mend(self):
+        """The user raises the TV of a preset that came back quieter, saves the preset again and starts once more."""
+        host = self.host
+        if "T" not in self.heard:
+            return
+        self.do("new", "tv-raised", lambda: self.set("T", volume=TV_RAISED))
+        self.begin("the preset saved again")
+        host.update_preset("evening")
+
+        def told():
+            with open(host.log, encoding="utf-8", errors="replace") as file:
+                return 'preset "evening" updated' in file.read()
+
+        wait("the preset saved again", 15, told)
+        host.recall("own")
+        self.listen(5)
+        self.recalled("new", "saved-again", "evening")
+        self.leave()
+        self.begin("new restart-again")
+        self.open()
+        self.play("new", "restart-again")
+        self.kept(rows=False)
+        host.recall("own")
+        self.listen(5)
+        self.recalled("new", "recalled-again", "evening")
 
     def raise_computer(self, version):
         """The user unmutes, or raises a computer at 0 to 40 %: under 0.9.4 the output itself, as its slider moves no speaker."""
@@ -415,6 +520,7 @@ class Update(rig.Proof):
         # The computer's own output may show 100 beside a lower Master.
         shown |= {f"row-{name}": self.speaker(state, name).get("volume") for name in self.heard[1:]}
         return shown | {
+            "names": {name: self.speaker(state, name).get("name") for name in self.heard},
             "zones": [(zone["name"], zone["volume"], sorted(zone["members"])) for zone in state["zones"]],
             "presets": [preset["name"] for preset in state["presets"]],
             "hidden-count": state["hidden_speakers"],
@@ -426,25 +532,67 @@ class Update(rig.Proof):
         self.failed |= not kept
         self.line(f"KEPT case={self.case} what={what} kept={'yes' if kept else 'NO'} had={json.dumps(had)} now={json.dumps(has)}")
 
-    def kept(self):
-        """Every setting as 0.9.4 showed it, while both speakers play."""
+    def kept(self, rows=True):
+        """Every setting as 0.9.4 showed it, while the speakers play; the rows only until a preset is picked."""
         shown = self.settings_shown()
         for what, had in self.had.items():
-            self.judge_kept(what, had, shown[what])
+            if rows or not what.startswith("row-"):
+                self.judge_kept(what, had, shown[what])
+
+    def expected(self, scene, name):
+        """The row, the own volume and the dB under its gain of a speaker in a scene."""
+        if name == "A" and not WINDOWS and self.case in ("70", "muted"):
+            return ROUNDED.get(scene, SCENES[scene][name])
+        return SCENES[scene][name]
+
+    def expect(self):
+        """The table, in the log before 0.9.4 starts."""
+        percent, computer, others = AFTER[WINDOWS][self.case]
+        self.line(f"EXPECT case={self.case} computer={percent} by=S502")
+        for scene in SCENES:
+            for name in self.heard:
+                row, own, under = self.expected(scene, name)
+                gain = RAISED_DB[WINDOWS] if self.case == "0" else computer if name == "A" else others
+                self.line(f"EXPECT case={self.case} scene={scene} speaker={name} row={row} saved={own} level={gain + under:.2f} "
+                          f"by={'S502' if scene == 'set' else 'S251+S262' if scene == 'mended' else 'S516'}"
+                          + ("+S506 at=the_40_%_it_is_raised_to" if self.case == "0" else ""))
+
+    def presets_saved(self, settings, when, evening):
+        """Each preset's volumes, its master and its mark in the settings file (S516)."""
+        for preset in settings["speaker_presets"]:
+            scene = evening if preset["name"] == "evening" else preset["name"]
+            for name in self.heard:
+                own = next((m["volume"] for m in preset["members"] if m["key"] == self.keys[name]), None)
+                want = self.expected(scene, name)[1]
+                good = own is not None and abs(own - want) <= 0.02
+                self.failed |= not good
+                self.line(f"SAVED case={self.case} when={when} preset={preset['name']} speaker={name} "
+                          f"verdict={'PASS' if good else 'FAIL'} want={want} now={own}")
+            marks = {zone["id"]: zone["volume"] for zone in preset["zones"] if zone["id"] in MARKS}
+            self.line(f"MARK case={self.case} when={when} preset={preset['name']} master={preset.get('master_volume')} marks={marks}")
+
+    def copy_kept(self, before):
+        """S516: the settings file from before the first folded preset, byte for byte, beside the new one."""
+        path = os.path.join(self.host.data, "settings.old-presets.json")
+        copy = None
+        if os.path.exists(path):
+            with open(path, "rb") as file:
+                copy = file.read()
+            shutil.copy(path, os.path.join(self.host.options.work, f"old-presets-{self.case}.json"))
+        good = copy == before
+        self.failed |= not good
+        self.line(f"COPY case={self.case} verdict={'PASS' if good else 'FAIL'} found={copy is not None} "
+                  f"bytes={len(copy or b'')} want={len(before)}")
 
     def files_kept(self, old, new):
         self.judge_kept("hidden-file", old["hidden_speakers"], new.get("hidden_speakers"))
 
         def presets(settings):
-            # "folded" marks a preset whose own master went into its speakers.
-            return [[p["name"], [m["key"] for m in p["members"]], [z for z in p["zones"] if z["id"] != "folded"], p["gains_db"]]
+            return [[p["name"], [m["key"] for m in p["members"]], [z for z in p["zones"] if z["id"] not in MARKS], p["gains_db"]]
                     for p in settings["speaker_presets"]]
 
         self.judge_kept("presets-file", presets(old), presets(new))
-        for was, now_has in zip(old["speaker_presets"], new["speaker_presets"]):
-            for name, key in self.keys.items():
-                saved = [next((m["volume"] for m in preset["members"] if m["key"] == key), None) for preset in (was, now_has)]
-                self.line(f"PRESET case={self.case} name={was['name']} speaker={name} saved={saved[0]} now={saved[1]}")
+        self.judge_kept("names-file", old.get("speaker_names"), new.get("speaker_names"))
         self.line(f"NEW case={self.case} system_master={json.dumps(new.get('system_master'))}")
 
     def update(self):
@@ -458,6 +606,7 @@ class Update(rig.Proof):
 
     def run_case(self):
         host = self.host
+        self.expect()
         self.begin("calibrate")
         self.calibrate()
         self.start_receivers()
@@ -469,7 +618,7 @@ class Update(rig.Proof):
         self.as_the_user_has_it()
         self.listen(5)
         self.had = self.settings_shown()
-        old = self.leave()
+        old, before = self.leave(), self.left
         self.computer()
         self.begin("the update")
         mine = host.version()
@@ -483,6 +632,8 @@ class Update(rig.Proof):
         self.begin("the new build closed")
         new = self.leave()
         self.files_kept(old, new)
+        self.presets_saved(new, "at-the-end", "mended")
+        self.copy_kept(before)
         shown = [start - first + 1 for start, text in self.notices if text.startswith(NOTICE)]
         # Nothing to tell when Master reads the number it read before.
         want = [] if self.reads.get(("new", "start")) == MASTER else [1]
@@ -490,53 +641,92 @@ class Update(rig.Proof):
         self.line(f"NOTICES case={self.case} verdict={'PASS' if shown == want else 'FAIL'} "
                   f"about_the_volume_at_starts={shown} want={want} all={json.dumps([text for _, text in self.notices])}")
 
-    def allowed(self, step, before, base, name):
-        """The most a speaker may play at the end of a step of the new build, 1 dB over 0.9.4, and while the step goes on, as
-        its receiver still plays the sound of the step before."""
-        old = self.found["old"]
-        level, during = old[base][name], old[before][name]
-        if name == "A" and "new" in self.unmuted and "old" not in self.unmuted and step not in ("start", "minute"):
-            # The volume key unmuted the computer: what 0.9.4 plays on it once unmuted.
-            as_set, evening = (self.computer_db + sum(map(rig.gain_db, gains))
-                               for gains in ((MASTER, ROWS["A"]), (PRESET["master"], PRESET["A"])))
-            nth = STEPS.index(step) - STEPS.index("preset")
-            level, during = evening if nth >= 0 else as_set, evening if nth > 0 else as_set
-        level = max(level, QUIET)
-        return level + LIMIT_DB, max(level, during) + LIMIT_DB
+    def was(self, step, name):
+        """What 0.9.4 played at the new build's step."""
+        old, scene = self.found["old"], STEPS[step]
+        by_hand = self.case == "0" and list(STEPS).index(step) >= list(STEPS).index("raised")
+        if name == "A" and (by_hand or self.case == "muted"):
+            # Once unmuted, or raised to the same 40 %.
+            saved = PRESETS.get("evening" if scene == "mended" else scene, {"master": MASTER, "A": ROWS["A"]})
+            found = RAISED_DB[WINDOWS] if by_hand else self.computer_db
+            return found + rig.gain_db(saved["master"]) + rig.gain_db(saved["A"])
+        return old[step if step in ("key-down", "key-up") else BEFORE[scene]][name]
+
+    def wanted(self, step, name):
+        """The table's level: the computer's or the others' gain after the update, moved by what the computer's volume moved
+        since (S500), and the speaker's own dB under it."""
+        _, db, silent = self.computer_at["new", step]
+        if silent:
+            return SILENT
+        under = self.expected(STEPS[step], name)[2]
+        _, computer, others = AFTER[WINDOWS][self.case]
+        if self.case == "0" or name == "A":
+            return db + under
+        return min(0.0, others + db - computer) + under
+
+    def judge_table(self, steps):
+        """The rows and the levels against SCENES and AFTER."""
+        table = ["| Computer | Step | Speaker | Row | Expected | Level | Expected | |", "|---|---|---|---|---|---|---|---|"]
+        percent, computer, _ = AFTER[WINDOWS][self.case]
+        at, db, _ = self.computer_at["new", "start"]
+        good = abs(at - percent) <= 0.15 and (computer is None or abs(db - computer) <= 0.1)
+        self.failed |= not good
+        self.line(f"COMPUTER_AFTER case={self.case} verdict={'PASS' if good else 'FAIL'} want={percent} now={at:.1f} db={db:.2f}")
+        for nth, step in enumerate(steps):
+            for name in self.heard:
+                row, level = self.shown["new", step][name], self.found["new"][step][name]
+                want_row, want = self.expected(STEPS[step], name)[0], self.wanted(step, name)
+                last = self.wanted(steps[nth - 1], name) if step not in STARTS else want
+                peak = max(want, last, QUIET)
+                if name == "A" and step in STARTS:
+                    # The original, until AudioSync takes the output over: at the volume the computer was found at.
+                    peak = max(peak, self.computer_db if step == "start" else self.computer_at["new", step][1])
+                has = over(self.blocks["new"][step][name], peak + LIMIT_DB)
+                near = level <= QUIET and want <= QUIET or abs(level - want) <= LEVEL_DB
+                good = row is not None and abs(row - want_row) <= 0.02 and near and not has[0]
+                self.failed |= not good
+                self.line(f"TABLE case={self.case} step={step} speaker={name} verdict={'PASS' if good else 'FAIL'} row={row} "
+                          f"want_row={want_row} level={level:.2f} want_level={want:.2f} over_ms={has[0]} most_over={has[2]:.2f}")
+                table.append(f"| {self.case} | {step} | {name} | {row} | {want_row} | {told(level)} | {told(want)} | "
+                             f"{'PASS' if good else 'FAIL'} |")
+                if name != "A" and want == SILENT:
+                    # Not louder than 0.9.4, yet nothing should be heard at all.
+                    quiet = over(self.blocks["new"][step][name], QUIET)
+                    self.line(f"SILENT case={self.case} step={step} speaker={name} heard_ms={quiet[0]} at_ms={quiet[1]:.0f} "
+                              f"most={QUIET + quiet[2] if quiet[0] else SILENT:.2f}")
+        return table
 
     def judge(self):
         table = ["| Computer | Step | Speaker | 0.9.4 | New | Over 0.9.4 + 1 dB, new (0.9.4 itself) | |",
                  "|---|---|---|---|---|---|---|"]
-        last = LAST_JUDGED.get(self.case, STEPS[-1])
-        for nth, step in enumerate(STEPS):
-            if step not in self.found["new"]:
-                continue
-            judged = nth <= STEPS.index(last)
-            base = "start" if step == "minute" else step
-            if base not in self.found["old"]:
-                continue
-            before = {"minute": "start", "key-down": "start", "key-up": "start", "own-preset": "key-up",
-                      "preset": "own-preset" if "own-preset" in self.found["old"] else "key-up"}.get(step, base)
+        steps = [step for step in STEPS if step in self.found["new"] and BEFORE[STEPS[step]] in self.found["old"]]
+        last = LAST_JUDGED.get(self.case, "recalled-again")
+        for nth, step in enumerate(steps):
+            judged = list(STEPS).index(step) <= list(STEPS).index(last)
             for name in self.heard:
-                old, new = self.found["old"][base][name], self.found["new"][step][name]
-                steady, level = self.allowed(step, before, base, name)
-                had, has = over(self.blocks["old"][base][name], level), over(self.blocks["new"][step][name], level)
-                good = new <= steady and has[0] <= had[0]
-                if name == "A" and step in ("start", "restart"):
-                    original = max(level, self.computer_db + LIMIT_DB)
-                    good = new <= steady and has[0] <= had[0] + TAKEOVER_MS and level + has[2] <= original
-                # A computer at 0 or muted silences every speaker in the new build.
-                gone = self.case in ("100", "70") and new <= rig.SILENT_BELOW < old
-                verdict = "TOLD" if not judged else "PASS" if good and not gone else "FAIL"
+                old, new = self.was(step, name), self.found["new"][step][name]
+                during = max(old, old if step in STARTS else self.was(steps[nth - 1], name), QUIET) + LIMIT_DB
+                same = "restart" if step == "restart-again" else step
+                had = over(self.blocks["old"].get(same, {}).get(name, []), during)
+                has = over(self.blocks["new"][step][name], during)
+                good = new <= max(old, QUIET) + LIMIT_DB and has[0] <= had[0]
+                if name == "A" and step in STARTS:
+                    original = max(during, self.computer_db + LIMIT_DB)
+                    good = new <= max(old, QUIET) + LIMIT_DB and has[0] <= had[0] + TAKEOVER_MS and during + has[2] <= original
+                verdict = "TOLD" if not judged else "PASS" if good else "FAIL"
                 if name != "A" and self.found["old"]["start"][name] <= rig.SILENT_BELOW:
                     verdict = "NOT_MEASURED"
-                self.failed |= verdict == "FAIL"
+                self.failed |= verdict in ("FAIL", "NOT_MEASURED")
                 self.line(f"ROW case={self.case} step={step} speaker={name} verdict={verdict} old={old:.2f} new={new:.2f} "
                           f"over_ms={has[0]} until_ms={has[1]:.0f} most_over={has[2]:.2f} "
                           f"old_over_ms={had[0]} old_until_ms={had[1]:.0f} old_most_over={had[2]:.2f}")
-                told = [f"{level:.1f}" if level > rig.SILENT_BELOW else "silent" for level in (old, new)]
-                table.append(f"| {self.case} | {step} | {name} | {told[0]} | {told[1]} | {has[0]} ms, {has[2]:.1f} dB "
+                table.append(f"| {self.case} | {step} | {name} | {told(old)} | {told(new)} | {has[0]} ms, {has[2]:.1f} dB "
                              f"({had[0]} ms, {had[2]:.1f} dB) | {verdict} |")
+        missing = [step for step in STEPS if step not in steps and not (step == "raised" and self.case in ("100", "70"))]
+        self.failed |= bool(missing)
+        self.line(f"STEPS case={self.case} missing={missing}")
+        if steps:
+            table += ["", *self.judge_table(steps)]
         summary = os.environ.get("GITHUB_STEP_SUMMARY")
         if summary:
             with open(summary, "a", encoding="utf-8") as out:

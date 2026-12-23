@@ -1,11 +1,13 @@
 # Saves the speakers as they are as a preset in AudioSync's main window, for
 # system_volume_proof.py on a CI runner: the phone page has no way to save one.
-# The buttons are pressed through UI Automation and the name is typed.
+# The buttons are pressed through UI Automation and the name is typed. With
+# -Update the preset of that name takes them instead, from its own menu.
 #
-#   pwsh scripts/stranger/windows_save_preset.ps1 <process id> <name, a to z>
+#   pwsh scripts/stranger/windows_save_preset.ps1 <process id> <name, a to z> [-Update]
 param(
   [Parameter(Mandatory)] [int] $AppId,
-  [Parameter(Mandatory)] [ValidatePattern('^[a-z]+$')] [string] $Name
+  [Parameter(Mandatory)] [ValidatePattern('^[a-z]+$')] [string] $Name,
+  [switch] $Update
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'CI runners only' }
@@ -37,6 +39,13 @@ function Invoke-Control([string] $Label) {
 }
 $handle = [IntPtr]$window.Current.NativeWindowHandle
 [void][Keys]::Front($handle)
+if ($Update) {
+  if (-not (Find-Control "Options for $Name" 1 -Button)) { Invoke-Control 'Presets' }
+  Invoke-Control "Options for $Name"
+  Invoke-Control 'Update to Current Settings'
+  "preset: $Name updated"
+  return
+}
 $save = "Save as Preset$([char]0x2026)"
 if (-not (Find-Control $save 1 -Button)) { Invoke-Control 'Presets' }
 Invoke-Control $save
