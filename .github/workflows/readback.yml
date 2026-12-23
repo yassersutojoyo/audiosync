@@ -1,0 +1,46 @@
+name: Mac volume readback
+on:
+  push:
+    branches: ["ci/mac-readback-*"]
+permissions:
+  contents: read
+jobs:
+  readback:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: The script as it is
+        run: |
+          shasum -a 256 mac-volume-readback.swift
+          swift mac-volume-readback.swift
+      - name: Again, for the level it left
+        if: always()
+        run: swift mac-volume-readback.swift
+      - name: Stopped halfway by Ctrl-C
+        if: always()
+        run: |
+          sed 's/^let rounds = 50$/let rounds = 100000000/' mac-volume-readback.swift > long.swift
+          grep -n '^let rounds' long.swift
+          swiftc long.swift -o long
+          for wait in 3 1.37 0.81 2.13 0.6; do
+            ./long & pid=$!
+            sleep "$wait"
+            kill -INT "$pid"
+            wait "$pid" && echo "ended 0" || echo "ended $?"
+          done
+      - name: While something plays
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import wave
+          with wave.open("silence.wav", "wb") as out:
+              out.setnchannels(2)
+              out.setsampwidth(2)
+              out.setframerate(48000)
+              out.writeframes(bytes(4 * 48000 * 60))
+          EOF
+          afplay silence.wav & player=$!
+          sleep 3
+          swift mac-volume-readback.swift
+          kill "$player"
