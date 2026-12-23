@@ -1312,8 +1312,14 @@ mod tests {
     #[test]
     fn calibration_leaves_out_a_cards_headphone_sink() {
         let kind = |name| {
+            let mut graph = Graph::default();
             let form = ("device.form-factor", "internal");
-            sink_traits(&node(&[("node.name", name), ("device.id", "7"), form])).mic_kind()
+            sink(
+                &mut graph,
+                1,
+                &[("node.name", name), ("device.id", "7"), form],
+            );
+            graph.listing().endpoints[0].traits.mic_kind()
         };
         assert_eq!(kind(CARD_JACK), MicKind::Headphones);
         assert_eq!(kind(CARD_SPEAKER), MicKind::Speaker);
