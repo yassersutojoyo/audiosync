@@ -24486,6 +24486,21 @@ do {
         _ = app.master.set(shown - 6.25, by: .slider)
         check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
     }
+    for level in [10.0, 0] {
+        let mac = macWith(0.7)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.follow(speakers)
+        _ = app.master.set(level, by: .slider)
+        app.master.start(speakers)
+        let gain = app.others
+        while mac.waiting > 0 { mac.deliver() }
+        app.timeOut()
+        let now = (mac.outputs[41]?.position ?? 1) * 100
+        check(near(now, level) && near(app.master.shown, level) && app.others <= gain + 0.01,
+              "system master: turned down to \(Int(level)) right before the first start, it is no louder after it",
+              "\(now) \(app.master.shown) \(gain) \(app.others)")
+    }
     // covers: S502, S500 (the master moved after a stop, before the output shows the fold)
     do {
         let mac = macWith(0.9)

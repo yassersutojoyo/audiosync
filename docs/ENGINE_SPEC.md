@@ -5600,6 +5600,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | position_0_is_silence_without_a_level_in_db (`desktop/src/audio/wasapi/volume.rs`) | S499, S500 |
 | the_speaker_button_at_0_brings_back_the_computers_own_level_and_never_an_old_master (`desktop/src/view.rs`) | S429, S493 |
 | a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| a_master_turned_down_right_before_the_first_start_is_no_louder_after_it (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_master_move_from_before_the_first_start_that_shows_after_the_next_one_raises_no_other_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | an_output_that_keeps_a_level_from_before_the_first_start_takes_the_slider_there_after_5_s (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
