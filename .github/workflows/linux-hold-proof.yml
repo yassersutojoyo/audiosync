@@ -23,10 +23,11 @@ jobs:
       matrix:
         include:
           - name: Green, with the repairs
-            commit: 33f562a34f334484001ab7c3e4b9272b10ed1ee1
+            commit: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
             red: ''
           - name: Red, the tests alone
             commit: 84234ed4c682b2b3055fc028a792f45617d2af5d
+            tests: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
             red: >-
               a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud
               a_speaker_back_at_another_volume_first_is_as_loud_with_or_without_its_fold
@@ -34,7 +35,7 @@ jobs:
               the_others_count_from_the_volume_a_speaker_shows_once_it_is_back_without_its_fold
           - name: For comparison, without the hold
             commit: e354bb7ed2c37ec57cbb2b5b50198900b5d28a80
-            tests: 84234ed4c682b2b3055fc028a792f45617d2af5d
+            tests: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
             red: any
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -51,8 +52,10 @@ jobs:
       - name: The new tests on a commit from before them
         if: matrix.tests
         run: |
+          git fetch -q --depth=1 origin 84234ed4c682b2b3055fc028a792f45617d2af5d
+          git checkout -q FETCH_HEAD -- src/adapter.rs
           git fetch -q --depth=1 origin ${{ matrix.tests }}
-          git checkout -q FETCH_HEAD -- src/adapter.rs src/audio/controller/system_master_tests.rs
+          git checkout -q FETCH_HEAD -- src/audio/controller/system_master_tests.rs
           git diff --cached --stat
 
       - name: Rust toolchain (1.100.1)
