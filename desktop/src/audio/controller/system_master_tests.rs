@@ -4370,6 +4370,8 @@ const ROUNDED: f32 = 0.006;
 struct Walk {
     backend: MockBackend,
     random: Random,
+    /// What AudioSync is told only later, apart from the draws above.
+    notices: Random,
     untagged: bool,
     /// The default endpoints and the record on disk, with a stand-in.
     fake: Option<Shared<Fake>>,
@@ -4447,6 +4449,7 @@ impl Walk {
             writes: backend.volume_record().writes().len(),
             backend,
             random,
+            notices: Random(!seed),
             untagged,
             fake,
             store,
@@ -4550,17 +4553,22 @@ impl Walk {
                 arrived = self.last != Some(self.place());
             }
             0 => {
+                let untold = self.notices.coin();
+                if untold {
+                    self.moves_untold();
+                }
                 self.steps.push("stop".to_owned());
                 // The user's last move counts, though it hasn't shown (S506).
                 let shown = level(&mut self.backend, self.default) as f32;
                 let asked = self.wanted.0;
                 let late = self.late && (asked - shown).abs() > ROUNDED;
                 let held = self.backend.master_view().silence == MasterSilence::Held;
-                let waits = held || self.silent || self.folding.is_some();
-                if late && asked > 0.0 && !waits {
+                let waits = held && !untold || self.silent || self.folding.is_some();
+                if (late || untold) && asked > 0.0 && !waits {
                     self.kept = self.law_at(f64::from(asked), false);
                 }
                 self.backend.stop();
+                self.backend.hold_volume_notifications(false);
                 self.streams = false;
                 self.last = Some(self.place());
             }
@@ -5015,6 +5023,21 @@ impl Walk {
         if id == self.default {
             self.folding = None;
         }
+    }
+
+    /// The user moves the system's slider or presses its keys, and AudioSync
+    /// is told only after a stop (S506).
+    fn moves_untold(&mut self) {
+        let (id, to) = (self.shown(), self.notices.position());
+        let to = self.apart(id, to);
+        self.steps
+            .push(format!("the system's slider to {to}, told later"));
+        self.lands_first(id);
+        self.moves_on(to);
+        self.backend.hold_volume_notifications(true);
+        self.backend.set_output_level(id, to);
+        self.wanted = volume(&mut self.backend, id);
+        self.silent = false;
     }
 
     /// The user moves the volume before the fold shows: the others go on from
