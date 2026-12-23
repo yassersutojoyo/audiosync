@@ -662,6 +662,14 @@ mod tests {
         files
     }
 
+    /// Gives `dir` its parent's grants, or this account couldn't delete it.
+    fn reset(dir: &Path) {
+        let reset = std::process::Command::new("icacls")
+            .args([dir.as_os_str(), "/reset".as_ref()])
+            .output();
+        assert!(reset.is_ok_and(|reset| reset.status.success()));
+    }
+
     /// Reads and drops both records in `dir` with `rights`, as the
     /// uninstaller's restore does, and says whether each was dropped.
     fn dropped(dir: &Path, rights: Rights) -> [bool; 2] {
@@ -700,11 +708,7 @@ mod tests {
         let before = files(&dir);
         let dropped = dropped(&dir, Rights::ORDINARY);
         let after = files(&dir);
-        // Or this account couldn't delete the folder.
-        let reset = std::process::Command::new("icacls")
-            .args([dir.as_os_str(), "/reset".as_ref()])
-            .output();
-        assert!(reset.is_ok_and(|reset| reset.status.success()));
+        reset(&dir);
         assert_eq!(dropped, [false, false]);
         assert_eq!(after, before);
     }
@@ -725,6 +729,44 @@ mod tests {
         assert_eq!(dropped(&dir, Rights::ORDINARY), [true, true]);
         let settings = dir.join("settings.json");
         assert_eq!(DefaultRecordFile(Some(settings)).load(), Ok(None));
+        assert_eq!(files(&dir).len(), 1, "only the settings file is left");
+    }
+
+    /// Writes and deletes VC42's file in `dir` as the installer's step does, and
+    /// says whether the record was there in between and gone afterwards.
+    fn kept_by_the_step(dir: &Path) -> [bool; 2] {
+        use crate::audio::silent_output::{Kept, Platform};
+        use crate::audio::wasapi::VbCablePlatform;
+
+        let step = VbCablePlatform {
+            kept: Some(dir.join("kept.json")),
+            ..VbCablePlatform::for_installer(None)
+        };
+        let kept = Kept::new(vec![None]);
+        let written = step.keep_before(Some(&kept));
+        let there = written.is_ok() && step.kept_before() == Ok(Some(kept));
+        let deleted = step.keep_before(None);
+        [there, deleted.is_ok() && step.kept_before() == Ok(None)]
+    }
+
+    // covers: VC25, VC42
+    #[test]
+    fn the_installers_step_keeps_no_record_where_the_account_may_not() {
+        let everyone_reads = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-1-0:(OI)(CI)RX"];
+        let dir = data_folder("step-administrators-folder", &everyone_reads);
+        let before = files(&dir);
+        let kept = kept_by_the_step(&dir);
+        let after = files(&dir);
+        reset(&dir);
+        assert_eq!(kept, [false, false]);
+        assert_eq!(after, before);
+    }
+
+    // covers: VC25, VC42
+    #[test]
+    fn the_installers_step_keeps_its_record_in_the_accounts_folder() {
+        let dir = data_folder("step-accounts-folder", &[&the_account()]);
+        assert_eq!(kept_by_the_step(&dir), [true, true]);
         assert_eq!(files(&dir).len(), 1, "only the settings file is left");
     }
 
