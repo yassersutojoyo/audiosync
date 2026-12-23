@@ -634,6 +634,61 @@ mod tests {
 
     // T14, T15: blips don't reset the idle clock; the release comes on time,
     // a blip brings nothing back, lasting sound brings every speaker back.
+    // A TV found idle after a wake may show another input, so with nothing
+    // playing it is left alone until sound lasts.
+    // covers: S482
+    #[test]
+    fn a_cast_speaker_that_ends_quiet_after_a_wake_waits_for_lasting_sound() {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.switched_on("tv");
+        feed(&mut policy, &mut now, 30.0, 0.0);
+        policy.set_asleep(true, now);
+        now += 3600.0;
+        policy.set_asleep(false, now);
+        feed(&mut policy, &mut now, 3.0, 0.0);
+        policy.quiet_end(&"tv", now);
+        assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
+        assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
+        assert_eq!(feed(&mut policy, &mut now, 2.1, LOUD), []);
+        feed(&mut policy, &mut now, 3.0, 0.0);
+        assert_eq!(
+            feed(&mut policy, &mut now, 5.0, LOUD),
+            [Action::Start("tv")]
+        );
+        assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
+    }
+
+    // Music that plays on after a sleep reads as Quiet until the capture is
+    // back and the sound has lasted. A TV found idle in between starts then,
+    // though that sound began before its session ended.
+    // covers: S482
+    #[test]
+    fn music_that_plays_on_after_a_wake_starts_a_cast_speaker_that_ended_quiet() {
+        let mut now = 0.0;
+        let mut policy = OnDemand::new(now);
+        policy.switched_on("tv");
+        feed(&mut policy, &mut now, 8.0, LOUD);
+        policy.set_asleep(true, now);
+        now += 3600.0;
+        policy.set_asleep(false, now);
+        policy.windows(0.0, 100, now);
+        assert!(!policy.playing());
+        feed(&mut policy, &mut now, 3.0, LOUD);
+        policy.quiet_end(&"tv", now);
+        assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
+        assert_eq!(feed(&mut policy, &mut now, 1.9, LOUD), []);
+        assert_eq!(
+            feed(&mut policy, &mut now, 0.1, LOUD),
+            [Action::Start("tv")]
+        );
+        // Once sound has lasted, a later end counts from itself again.
+        feed(&mut policy, &mut now, 30.0, 0.0);
+        feed(&mut policy, &mut now, 3.0, LOUD);
+        policy.quiet_end(&"tv", now);
+        assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
+    }
+
     // covers: S483
     #[test]
     fn speakers_are_released_after_the_idle_time_and_come_back_together() {

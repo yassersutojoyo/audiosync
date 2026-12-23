@@ -12791,14 +12791,15 @@ mod tests {
     }
 
     // The Mac's Cast speaker whose device went idle over a sleep with the
-    // music paused ends Quiet at the wake: the sleep's loss is started
-    // again, not left in use by another device (S482, C141).
+    // music paused ends Quiet at the wake: it waits, and lasting sound
+    // starts it (S482, C141).
     // covers: S482
     #[test]
-    fn a_host_run_speaker_that_ends_quiet_after_a_noticed_wake_is_started_again() {
+    fn a_host_run_speaker_that_ends_quiet_after_a_noticed_wake_waits_for_sound() {
         let id = "cast:0123456789abcdef0123456789abcdef";
         let mut handle = create_with(quiet);
         let c_id = c_string(id);
+        let mut at = inside(handle).created_at;
         // SAFETY: a live handle, used by this thread only; a C string.
         unsafe {
             asc_airplay_demand_switched_on(handle, c_id.as_ptr());
@@ -12806,27 +12807,15 @@ mod tests {
             asc_airplay_set_asleep(handle, false);
             asc_airplay_demand_taken(handle, c_id.as_ptr());
         }
-        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
-        assert_eq!(
-            inside(handle).on_demand.status(&id.to_owned()),
-            Some(on_demand::Status::Active)
-        );
-        // Once its device answered after the wake, an idle device is no
-        // longer the sleep's doing.
-        // SAFETY: as above.
-        unsafe {
-            asc_airplay_set_asleep(handle, true);
-            asc_airplay_set_asleep(handle, false);
-            asc_airplay_demand_answered(handle, c_id.as_ptr());
-            asc_airplay_demand_taken(handle, c_id.as_ptr());
-            asc_airplay_demand_answered(ptr::null_mut(), c_id.as_ptr());
-            asc_airplay_demand_answered(handle, ptr::null());
-        }
         assert_eq!(demand_events(handle), []);
         assert!(matches!(
             inside(handle).on_demand.status(&id.to_owned()),
             Some(on_demand::Status::Waiting { .. })
         ));
+        feed_for(handle, &mut at, 60.0, 0.0);
+        assert_eq!(demand_events(handle), []);
+        feed_for(handle, &mut at, 6.0, 0.1);
+        assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
     }
