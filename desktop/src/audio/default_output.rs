@@ -738,14 +738,21 @@ impl DefaultSwitch {
             }
         }
         let now = endpoints.default_id(Role::Console).ok().flatten();
-        // The silent endpoint has its own volume back from here on, and a
-        // clear would only have the system take it once more.
-        let ended = Record {
-            stand_in: None,
-            configured: None,
-            ..record.clone()
-        };
-        self.ended = now.clone().map(|now| (ended, now));
+        let put_back = now.clone().filter(|now| *now != record.silent);
+        self.ended = Some(match put_back {
+            // The silent endpoint has its own volume back from here on, and a
+            // clear would only have the system take it once more.
+            Some(now) => {
+                let ended = Record {
+                    stand_in: None,
+                    configured: None,
+                    ..record.clone()
+                };
+                (ended, now)
+            }
+            // Nothing was put back, so the next poll tries the whole record.
+            None => (record.clone(), String::new()),
+        });
         self.left_on = now.filter(|_| !moved_before);
         if failed {
             lines.push("default output: the restore record stays for the next launch".to_owned());
