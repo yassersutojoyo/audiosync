@@ -2,7 +2,7 @@ name: Cast
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: ['**', '!wip/**', '!ci/intel-**', '!ci/mac-cast-checks-**']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
