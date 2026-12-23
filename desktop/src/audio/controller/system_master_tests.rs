@@ -2221,6 +2221,55 @@ fn a_master_turned_down_right_before_the_first_start_is_no_louder_after_it() {
     }
 }
 
+// covers: S499, S502
+#[test]
+fn a_kill_before_a_level_turned_down_shows_leaves_nothing_louder_at_the_next_start() {
+    for steepness in [1.0, 0.55] {
+        for to in [40.0, 10.0, 0.0] {
+            let case = format!("steepness {steepness}, to {to}");
+            let mut backend = updated(50.0);
+            backend.bend_volumes(steepness);
+            backend.connect_output(HEADSET, "Headset");
+            let disk = save_folds_on(&mut backend);
+            backend.delay_volume_writes();
+            backend.set_master_volume(to);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            let others = gain_db(&backend, DESK);
+            let at_once = disk.lock().unwrap().take();
+            let mut all_saved = relaunched(&mut backend, SPEAKERS, None);
+            let mut nothing_saved = updated(50.0);
+            nothing_saved.connect_output(HEADSET, "Headset");
+            nothing_saved.set_output_level(SPEAKERS, (to / 100.0) as f32);
+            let saved_at_once =
+                at_once.map(|saved| relaunched(&mut backend, SPEAKERS, Some(saved)));
+            let nexts = [&mut all_saved, &mut nothing_saved];
+            for (which, next) in nexts.into_iter().chain(&mut { saved_at_once }).enumerate() {
+                next.bend_volumes(steepness);
+                next.list_outputs().unwrap();
+                next.start(&SourceId::WholeSystem).unwrap();
+                next.poll();
+                let now = level(next, SPEAKERS) * 100.0;
+                assert!(
+                    now < to + 0.6,
+                    "{case}, file {which}: the speakers at {now}"
+                );
+                let desk = gain_db(next, DESK);
+                assert!(
+                    desk < others + 0.3 || desk == others,
+                    "{case}, file {which}: the desk from {others} to {desk}"
+                );
+                // Whichever file it was, the output is folded once.
+                let mut again = relaunched(next, SPEAKERS, None);
+                again.bend_volumes(steepness);
+                again.list_outputs().unwrap();
+                again.start(&SourceId::WholeSystem).unwrap();
+                again.poll();
+                near(level(&mut again, SPEAKERS) * 100.0, now);
+            }
+        }
+    }
+}
+
 // covers: S502
 #[test]
 fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()

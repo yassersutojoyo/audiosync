@@ -148,6 +148,8 @@ struct DeviceVolumes {
     /// output's (S493), on this curve: 60 log10 of the position, in steps of
     /// 0.75 down to -65.25.
     decibels: bool,
+    /// How steep that curve is beside it, as Windows' own is another (S499).
+    steepness: Option<f64>,
     /// Writes change nothing and read back later, as PipeWire's.
     untagged: bool,
     /// Writes work but change nothing, as on a device that ignores them.
@@ -835,6 +837,10 @@ impl MockDriver {
         *START.get_or_init(std::time::Instant::now) + self.awake_clock
     }
 
+    fn steepness(&self) -> f64 {
+        self.device_volumes.steepness.unwrap_or(1.0)
+    }
+
     /// A level as the device takes it.
     fn rounded(&self, id: &str, level: f32) -> f32 {
         match self.device_volumes.step_db.get(id) {
@@ -1085,7 +1091,7 @@ impl Driver for MockDriver {
         Ok(MasterReading {
             level: Level {
                 position,
-                db: position_db(position * 100.0),
+                db: self.steepness() * position_db(position * 100.0),
             },
             muted: volume.muted && !self.device_volumes.hides_mutes,
             mute_known: !self.device_volumes.hides_mutes,
@@ -1102,7 +1108,7 @@ impl Driver for MockDriver {
     ) -> Result<Level, BackendError> {
         let level = match lower {
             Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / (60.0 * self.steepness())),
         };
         self.set_endpoint_level(id, level as f32)?;
         if self.device_volumes.untagged {
@@ -1889,6 +1895,11 @@ impl Controller<MockDriver> {
     pub fn channels(&self, id: &str) -> Option<Vec<f32>> {
         let channels = self.driver().device_volumes.channels.get(id)?;
         Some(channels.1.clone())
+    }
+
+    /// Puts the outputs' volumes on a curve `steepness` times as steep.
+    pub fn bend_volumes(&mut self, steepness: f64) {
+        self.driver_mut().device_volumes.steepness = Some(steepness);
     }
 
     /// Makes the volume of output `id` move in steps of `step_db`.
