@@ -43,9 +43,16 @@ sleep 2
 pipewire-pulse > "$work/pipewire-pulse.out" 2>&1 &
 pids+=($!)
 sleep 1
+# The rows that pull the headphones out need a computer's own speaker and headphones: AudioSync counts an output with no
+# device behind it as virtual and never leaves the computer on one.
+declare -A own=()
+if [[ "$rows" == *pulled* ]]; then
+  own=([proof-speakers]='device.id=9001 device.form-factor=internal' [proof-headphones]='device.id=9004 device.form-factor=headphone')
+  export REAL_HEADPHONES=${own[proof-headphones]}
+fi
 for name in speakers second headphones; do
   for kind in proof:true plain:false; do
-    timeout 20 pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} audio.position=[FL FR] }" > /dev/null
+    timeout 20 pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=${kind%:*}-$name node.description=\"${kind%:*} $name\" media.class=Audio/Sink object.linger=true monitor.channel-volumes=${kind#*:} ${own[${kind%:*}-$name]:-} audio.position=[FL FR] }" > /dev/null
   done
 done
 # The microphone of row 12's call app.
@@ -101,7 +108,7 @@ for row in ${rows//,/ }; do
   [[ "$row" != 4* ]] || { kind=plain monitor=(--monitor-before-volume); }
   second=$kind-second
   # The counted calls have the receiver as their second speaker, as on Windows.
-  [[ "$row" != 12-linux* ]] || second=
+  [[ "$row" != 12-linux* && "$row" != *pulled* ]] || second=
   if [ "$row" = 12f ] || [ "$row" = 12h ] || [ "$row" = 12q ]; then
     pipewire -c filter-chain.conf > "$work/filters.out" 2>&1 &
     pids+=($!)

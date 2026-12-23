@@ -64,7 +64,7 @@ on:
         default: false
 
 concurrency:
-  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}-${{ inputs.hole_linux }}
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}-${{ inputs.hole_linux }}-${{ inputs.rows }}
   cancel-in-progress: true
 
 permissions:
