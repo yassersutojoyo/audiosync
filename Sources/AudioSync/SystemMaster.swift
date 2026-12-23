@@ -149,6 +149,8 @@ final class SystemMaster {
         let before: Double
         /// What its output's row became before the output showed the write, and for which level.
         var given: (row: Double, level: AscMasterLevel)?
+        /// Its output was unplugged first, which may lose the write.
+        var isGone = false
 
         /// Every channel is where it was written to, or at the nearest step of an output with whole steps;
         /// `orFound`: or still where it was.
@@ -495,7 +497,9 @@ final class SystemMaster {
         guard !streaming, let output, let reading, let last = memory.last, last.silent,
               arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME),
               abs(last.position - reading.position) > 1e-4 else { return }
-        guard last.isUnread == true, abs(last.position - reading.position) < Self.halfStep else { return endHold() }
+        let isOwn = leftFolds[output.key]?.isShown(reading)
+            ?? (last.isUnread == true && abs(last.position - reading.position) < Self.halfStep)
+        guard isOwn else { return endHold() }
         memory.last?.position = reading.position   // AudioSync's own fold, not a move
         memory.last?.isUnread = nil
         host.save(memory)
@@ -912,7 +916,7 @@ final class SystemMaster {
         defer { if waiting == nil { turnedFrom = nil } }
         guard let output, let found = reading else { return arriveInApp() }
         // The fold of an output left and back again may still be on its way.
-        let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
+        let left = leftFolds.removeValue(forKey: output.key).flatMap { !$0.isGone && $0.isShown(found) ? nil : $0 }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
         let row = host.row(output.uid)
@@ -1004,7 +1008,7 @@ final class SystemMaster {
 
     /// The output had its time: what it shows now counts.
     private func giveUp(_ id: Int) {
-        leftFolds = leftFolds.filter { $0.value.id != id }
+        leftFolds = leftFolds.filter { $0.value.id != id || $0.value.isGone }
         let olds = older.count
         older = older.filter { $0.value.fold != id }
         sent = sent.filter { written[$0.key] != nil || older[$0.key] != nil }
@@ -1023,14 +1027,19 @@ final class SystemMaster {
     }
 
     /// The default output changes before the output showed the fold: its
-    /// write is on the way, so it counts as through.
+    /// write is on the way, so it counts as through, and as lost with an
+    /// output that was unplugged.
     private func closeFold() {
-        guard let fold else { return }
+        guard var fold else { return }
         let now = read()
         if let now, fold.isShown(now) { return shows(fold, now) }
         asked = nil
-        settle(fold, fold.target)
+        fold.isGone = now == nil && !fold.asked.to_zero
+        let level = fold.isGone ? fold.found : fold.target
+        settle(fold, level)
         markUnread()
+        let settled = asc_master_settle(fold.arrival, true, level.level)
+        if settled.has_row { fold.given = (settled.row, level.level) }
         leftFolds[fold.output.key] = fold
     }
 

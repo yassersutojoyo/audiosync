@@ -23,9 +23,9 @@ jobs:
         include:
           - { walk: red, block: 0 }
           - { walk: fresh, block: 0 }
-          - { walk: levels, block: 18 }
-          - { walk: levels, block: 19 }
-          - { walk: levels, block: 20 }
+          - { walk: levels, block: 21 }
+          - { walk: levels, block: 22 }
+          - { walk: levels, block: 23 }
     defaults:
       run:
         shell: bash
@@ -57,7 +57,33 @@ jobs:
       - name: Build
         run: env -C desktop cargo test --locked --no-run --bin audiosync
 
+      - name: The new tests
+        if: matrix.walk == 'red'
+        run: |
+          set +e
+          names=(
+            others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start
+            a_move_that_ended_the_silence_before_the_fold_shows_lasts_over_a_stop_and_a_start
+            a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it
+            what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start
+            what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in
+          )
+          repairs=(desktop/src/audio/controller/system_master.rs core/src/policy/system_volume.rs)
+          tests() { env -C desktop cargo test --locked --bin audiosync -- "${names[@]}" > new.log 2>&1; }
+          tests
+          with=$?
+          grep -aE '^test .* \.\.\. |^error|panicked|test result' new.log
+          git checkout -q d50688252 -- "${repairs[@]}"
+          touch "${repairs[@]}"
+          tests
+          echo "=== without the repairs"
+          grep -aE '^test .* \.\.\. |^error|panicked|test result' new.log
+          git checkout -q "$GITHUB_SHA" -- "${repairs[@]}"
+          touch "${repairs[@]}"
+          [ "$with" -eq 0 ]
+
       - name: Walk
+        if: success() || failure()
         run: |
           set +e
           tests() { env -C desktop cargo test --locked --bin audiosync -- "$@"; }
@@ -99,12 +125,22 @@ jobs:
         run: |
           set +e
           seeds() { grep -aoE '^red seed [0-9]+' "$1" | cut -d ' ' -f 3 | sort -u; }
-          [ -s reds.log ] || exit 0
-          git checkout -q a4a54e6dbc6d0d3047346478b42dd666f464298f -- desktop/src/audio/controller/system_master.rs
-          AUDIOSYNC_SEEDS=$(seeds reds.log | paste -sd,) env -C desktop cargo test --locked --bin audiosync -- in_any_order_no_other_speaker_is_louder > before.log 2>&1
-          grep -a 'test result' before.log
+          touch reds.log
+          # The lists in full, so that a walk gone blind shows too.
+          case "$WALK" in
+            red) list=$(paste -sd, .github/red-seeds.txt) ;;
+            fresh) list=$(paste -sd, .github/fresh-red-seeds.txt) ;;
+            *) list=$(seeds reds.log | paste -sd,) ;;
+          esac
+          [ -n "$list" ] || exit 0
+          repairs=(desktop/src/audio/controller/system_master.rs core/src/policy/system_volume.rs)
+          git checkout -q d50688252 -- "${repairs[@]}"
+          touch "${repairs[@]}"
+          AUDIOSYNC_SEEDS=$list env -C desktop cargo test --locked --bin audiosync -- in_any_order_no_other_speaker_is_louder > before.log 2>&1
+          grep -aE '^error|test result' before.log
+          grep -a '^red seed' before.log
           only=$(comm -23 <(seeds reds.log) <(seeds before.log) | paste -sd ' ')
-          echo "SUMMARY $WALK $BLOCK: $(seeds reds.log | wc -l) red orders, only with the repairs: ${only:-none}"
+          echo "SUMMARY $WALK $BLOCK: $(seeds reds.log | wc -l) red orders, $(seeds before.log | wc -l) without the repairs, only with them: ${only:-none}"
 
       - name: The reds in full
         if: always()

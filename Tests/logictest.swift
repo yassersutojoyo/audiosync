@@ -23540,6 +23540,44 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (an output pulled before it shows the fold, whose write macOS may lose with it)
+    for (name, away, isDefault) in [
+        ("back soon as the default output", 1, true), ("back later as the default output", 20, true),
+        ("back soon beside another default output", 1, false), ("back later beside another default output", 20, false),
+    ] as [(String, Double, Bool)] {
+        for (isLost, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mac = macWith(0.4)
+            mac.outputs[52]?.position = 0.9
+            mac.late = true
+            var app = FakeApp(mac, rows: ["headphones": 60, "built-in": 100], inApp: 50)
+            app.master.start(headphones)
+            let folded = mac.written.last?.to ?? 0.9
+            mac.lose()
+            mac.late = false
+            mac.outputs[52] = nil
+            app.master.follow(speakers)
+            app.timeOut(away)
+            if restarts {
+                app.master.stop()
+                app = app.relaunched()
+                app.master.start(speakers)
+            }
+            mac.outputs[53] = .init(position: isLost ? 0.9 : folded)
+            app.master.follow(isDefault ? SystemMaster.Output(uid: "headphones", device: 53) : speakers)
+            let heard = [0, 1, 10].map { (wait: Double) -> Double in
+                app.timeOut(wait)
+                return (mac.db(at: mac.outputs[53]?.position ?? 1, 53, kAudioObjectPropertyElementMain) ?? 0)
+                    + db(app.loudness(of: "headphones"))
+            }
+            let chosen = -6.45 + db(60) + db(50)
+            check(heard.allSatisfy { $0 < chosen + 0.01 },
+                  "system master: an output pulled before it shows the lower volume, \(name), is never louder than it was",
+                  "write \(isLost ? "lost" : "through"), \(restarts ? "restarted" : "running on"): \(heard), chosen \(chosen)")
+            guard isDefault, !restarts else { continue }
+            check(near(heard[2], chosen), "system master: and \(name) it is as loud as it was, whether macOS lost the write or not",
+                  "write \(isLost ? "lost" : "through"): \(heard), chosen \(chosen)")
+        }
+    }
     // covers: S502 (the master moved right before the first start)
     do {
         let mac = macWith(0.9)
@@ -23887,7 +23925,7 @@ do {
         /// One random sequence, with what S500, S502 and S506 say beside it, worked out from the volume the Mac really has.
         final class Sequence {
             struct Kept { var gain: Double?, silent: Bool, position: Double, key: String? }
-            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0 }
+            struct Pending { var gain: Double, update: Bool, held: Bool, found: [Double], wanted: [Double], age = 0.0, isGone = false }
             enum Writes { case none, fold, user }
             typealias Wrote = ArraySlice<(from: Double, to: Double, channel: Int)>
 
@@ -24032,7 +24070,7 @@ do {
             var refuses: Bool { mac.outputs[output.device]?.refuses == true }
             var isSilent: Bool { readable && (muted || level <= 0) }
             /// Before another output takes over: a fold that hasn't shown counts as through, and what was muted or at 0 stays silent.
-            func leave() {
+            func leave(isUnplugged: Bool = false) {
                 defer { stale = [] }
                 let restedAt = !streaming && pending == nil && kept?.key == key ? level : nil
                 defer {
@@ -24042,10 +24080,11 @@ do {
                     }
                 }
                 maybeJack = nil
-                guard let fold = pending else { return }
+                guard var fold = pending else { return }
+                fold.isGone = isUnplugged && !isToZero(fold)
                 left[key] = fold
                 pending = nil
-                let position = mean(fold.wanted)
+                let position = mean(fold.isGone ? fold.found : fold.wanted)
                 if let db = mac.db(at: position, output.device, 1), position > 0, fold.gain.isFinite {
                     offset = AscMasterOffset(k_db: fold.gain - db, anchor_db: db)
                 }
@@ -24086,10 +24125,11 @@ do {
                 let returned = left.removeValue(forKey: key)
                 if let same = kept, same.key == key {
                     guard pending == nil else { return }
-                    if var fold = returned, !isShown(fold) {
+                    if var fold = returned, !isShown(fold) || fold.isGone {
                         fold.age = 0
                         early[key]?.age = 0
                         held = fold.held
+                        guard !isShown(fold) else { return landed(fold) }
                         pending = fold
                         return keep()
                     }
@@ -24220,7 +24260,8 @@ do {
                     while ages.first ?? 0 >= 2.5 { land(1) }
                     _ = perform("time", .none) { app.timeOut(0.25) }
                     steps.removeLast()
-                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }.filter { $0.value.age < 5 }
+                    left = left.mapValues { var fold = $0; fold.age += 0.25; return fold }
+                        .filter { $0.value.age < 5 || $0.value.isGone }
                     pending?.age += 0.25
                     // Away from an output nobody sees whether its writes showed.
                     recent[key] = recent[key]?.map { (level: $0.level, channel: $0.channel, age: $0.age + 0.25) }.filter { $0.age < 3.25 }
@@ -24389,7 +24430,7 @@ do {
                 let others = outputs.filter { $0.uid != output.uid }
                 let next = others[random.below(others.count)]
                 if streaming { clear(next) }
-                leave()
+                leave(isUnplugged: true)
                 let (old, order) = (output, random.below(4))
                 unplugged[old.uid] = real
                 mac.outputs[old.device] = nil

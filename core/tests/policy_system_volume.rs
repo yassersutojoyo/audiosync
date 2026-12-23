@@ -547,6 +547,25 @@ fn between_sessions_the_same_output_keeps_k_and_another_takes_the_last_gain() {
     assert_eq!(other.settle(None).unwrap().offset.k_db, 27.0);
 }
 
+// covers: S506
+#[test]
+fn settings_read_after_a_move_of_the_users_play_the_others_at_the_lower_of_both() {
+    let master = |k_db: f64, gain_db: f64| SavedMaster {
+        offset: offset(k_db, -20.0),
+        db: Some(-40.0),
+        position: 0.2,
+        ..kept(gain_db)
+    };
+    let heard = master(-3.0, -43.0);
+    for (file, lower) in [
+        (master(15.0, -5.0), heard),
+        (master(-6.0, -46.0), master(-6.0, -46.0)),
+        (master(15.0, f64::NEG_INFINITY), heard),
+    ] {
+        assert_eq!(file.no_louder_than(heard), lower);
+    }
+}
+
 // covers: S500, S494
 #[test]
 fn past_the_ceiling_and_back_restores_every_gain_exactly() {
@@ -727,6 +746,21 @@ fn a_value_written_twice_is_ours_each_time_it_shows() {
 
 // covers: S496
 #[test]
+fn a_level_from_before_our_writes_forgets_none_of_them() {
+    let [shown, first, second] = [0.33, 0.5, 0.3].map(|position| slider(position, false));
+    let mut mirror = Mirror::default();
+    mirror.wrote(first, NOW);
+    mirror.still_reads(shown, NOW);
+    mirror.wrote(second, NOW);
+    assert!(mirror.echoes(shown, NOW));
+    for ours in [shown, first, second] {
+        assert_eq!(mirror.seen(ours, false, NOW), None);
+    }
+    assert_eq!(mirror.seen(shown, false, NOW), Some(shown));
+}
+
+// covers: S496
+#[test]
 fn a_write_that_never_showed_takes_no_later_move_of_the_user() {
     let ours = slider(0.5, false);
     let mut mirror = Mirror::default();
@@ -823,7 +857,7 @@ fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() 
     for n in 1..=20u32 {
         let now = NOW + frame * n;
         let written = slider(0.30 + f64::from(n) / 100.0, false);
-        mirror.wrote(shown, now);
+        mirror.still_reads(shown, now);
         mirror.wrote(written, now);
         writes.push((written, now));
     }
