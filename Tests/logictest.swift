@@ -15506,7 +15506,8 @@ do {
             && cleared && senderGone.items.map(\.subject) == [Notice.source],
           "cast: a sender that stopped clears every speaker's notice, and only those")
     // covers: S401
-    check(t.castSenderStopped(speaker: "Kitchen").contains("Kitchen"), "cast: the sender's notice names the speaker that went off")
+    check(t.castSenderStopped(speaker: "Kitchen") == "Google Cast stopped working, so Kitchen is off.\nQuit AudioSync and open it again.",
+          "cast: the sender's notice names the speaker that went off")
     let castStoppedLabel = Notice.castStopped(speaker: "Kitchen", t).dismissLabel(t)
     // covers: S153, S401
     check(castStoppedLabel == "Dismiss: Google Cast stopped",
