@@ -41,7 +41,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use audiosync_cast::audio::{AudioReader, AudioWriter, Codec, MasterGain, audio_ring};
 use audiosync_cast::discovery::host_name::{self, Resolver};
@@ -56,7 +56,7 @@ use audiosync_cast::host::{
     AttemptId, CastHost, CastTarget, CommandError, DeviceMemory, HostEvent, StartRefused,
 };
 use audiosync_cast::media::{MediaError, Metadata, device_text};
-use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
+use audiosync_cast::session::{CLICK_HOLDS, SessionEnd, SessionError, SessionEvent};
 use audiosync_cast::status::{
     ControlType, DeviceVolume, NO_ZONE_LEVEL, answers_volume, device_level, own_level,
     row_own_level, start_own_level,
@@ -613,8 +613,8 @@ impl Manual {
 struct Attempt {
     id: AttemptId,
     device: DeviceId,
-    /// Whether the user asked for this start (C151).
-    clicked: bool,
+    /// When the user picked it, if they asked for this start (C151).
+    picked: Option<SystemTime>,
     status: CastStatus,
     /// The format the device plays, once the session reports it.
     codec: Option<Codec>,
@@ -704,8 +704,8 @@ pub struct CastSpeakers {
     waiting: Option<bool>,
     /// The last start found it in standby (C152).
     standby: bool,
-    /// The user picked it and no start has used that up yet (C151).
-    picked: bool,
+    /// When the user picked it, until a start uses that up (C151).
+    picked: Option<SystemTime>,
 }
 
 impl CastSpeakers {
@@ -736,7 +736,7 @@ impl CastSpeakers {
             let_go: false,
             waiting: None,
             standby: false,
-            picked: false,
+            picked: None,
             track: Some(CastTrack::default()),
             sent: None,
             log,
@@ -1016,7 +1016,7 @@ impl CastSpeakers {
                     } else {
                         self.take_level_along(manual, id);
                     }
-                    self.picked = attempt.clicked;
+                    self.picked = attempt.picked;
                     self.stop_session();
                 } else {
                     self.take_level_along(manual, id);
@@ -1415,7 +1415,7 @@ impl CastSpeakers {
                 self.enabled = None;
                 self.let_go = false;
                 self.waiting = None;
-                self.picked = false;
+                self.picked = None;
                 self.sync();
             }
             return Ok(());
@@ -1435,7 +1435,7 @@ impl CastSpeakers {
         self.let_go = false;
         self.waiting = None;
         self.standby = false;
-        self.picked = self.attempt.is_none();
+        self.picked = self.attempt.is_none().then(SystemTime::now);
         self.log
             .log(|| format!("Cast: {} switched on", self.name(device)));
         self.sync();
@@ -1445,7 +1445,9 @@ impl CastSpeakers {
     /// The user starts the stream: that picks a device that is on and not
     /// waiting (C151).
     pub fn pick(&mut self) {
-        self.picked |= self.enabled.is_some() && self.attempt.is_none() && !self.let_go;
+        if self.enabled.is_some() && self.attempt.is_none() && !self.let_go {
+            self.picked = Some(SystemTime::now());
+        }
     }
 
     /// Lets the device that is on go, or takes it back: let go, it stays
@@ -1500,16 +1502,16 @@ impl CastSpeakers {
             return;
         }
         // A pick is for now: a device listed later is looked at first (C151).
-        let clicked = std::mem::take(&mut self.picked);
+        let picked = self.picked.take();
         let listed = self
             .enabled
             .filter(|&id| self.entry(id).is_some_and(|entry| entry.online));
         if let Some(id) = listed {
-            self.start_session(id, clicked);
+            self.start_session(id, picked);
         }
     }
 
-    fn start_session(&mut self, id: DeviceId, clicked: bool) {
+    fn start_session(&mut self, id: DeviceId, picked: Option<SystemTime>) {
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -1532,6 +1534,9 @@ impl CastSpeakers {
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
+        let clicked = picked
+            .and_then(|at| at.elapsed().ok())
+            .is_some_and(|ago| ago < CLICK_HOLDS);
         match link.start(target, SESSION_RATE, track.clone(), level, reader, clicked) {
             Ok(attempt) => {
                 if muted {
@@ -1547,7 +1552,7 @@ impl CastSpeakers {
                 self.attempt = Some(Attempt {
                     id: attempt,
                     device: id,
-                    clicked,
+                    picked,
                     status: CastStatus::Connecting,
                     codec: None,
                     heard_volume: false,
@@ -4908,6 +4913,42 @@ pub mod tests {
             cast.poll();
             assert_eq!(fake.state().clicked, clicked);
         }
+    }
+
+    // The start of one pick failed, and another speaker starts the stream
+    // much later; the session of the other goes on under the ID a browse found.
+    // covers: C18, C151
+    #[test]
+    fn a_pick_from_long_ago_looks_at_the_device_first() {
+        let (failed, mut picked) = listed();
+        picked.set_enabled(KITCHEN, true).unwrap();
+
+        let by_address = FakeCast::default();
+        let mut found = CastSpeakers::new(by_address.link(), DebugLog::default());
+        found.set_probe(|_| true);
+        found.set_streaming(true);
+        found.add_address(address("192.0.2.30"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while found.speakers()[0].offline && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+            found.poll();
+        }
+        let manual = address("192.0.2.30").device_id().to_string();
+        found.set_enabled(&manual, true).unwrap();
+
+        thread::sleep(Duration::from_secs(31));
+        picked.set_streaming(true);
+        by_address.announce_at(
+            KITCHEN,
+            "Kitchen",
+            DEVICE_PORT,
+            Ipv4Addr::new(192, 0, 2, 30),
+        );
+        found.poll();
+        assert_eq!(
+            [&failed, &by_address].map(|fake| fake.state().clicked.clone()),
+            [vec![false], vec![true, false]]
+        );
     }
 
     // covers: C18, C77

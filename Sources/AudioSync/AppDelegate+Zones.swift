@@ -21,8 +21,7 @@ extension AppDelegate {
         /// The receiver ID of the stereo pair or home theater it plays as part of.
         var target: String? = nil
         var waiting = false
-        /// On and streaming, but left to another device or in standby, so a
-        /// pick starts it (S482).
+        /// On, but left to another device or in standby, so a pick starts it (S482).
         var yielded = false
     }
 
@@ -46,7 +45,7 @@ extension AppDelegate {
                                    facts: ZoneMemberFacts(kind: .cast, listed: !hidden && found, on: castModel.enabled == id,
                                                           busy: castModel.cantStartNow(id)),
                                    found: found,
-                                   yielded: engine.isRunning && castModel.enabled == id && castModel.taken)
+                                   yielded: castModel.enabled == id && castModel.taken)
         case .airplay:
             let on = enabledAirPlay.contains(id)
             // Rows left from before the sender stopped aren't shown (`AppModel.shownAirPlay`).
@@ -66,7 +65,7 @@ extension AppDelegate {
                                         inTarget: target != nil)
             return ZoneMemberState(key: key, kind: kind, appID: id, facts: facts, found: found, target: target,
                                    waiting: receiver.map { model?.isWaiting($0) == true } ?? false,
-                                   yielded: engine.isRunning && on && receiver.map { model?.taken.contains($0) == true } ?? false)
+                                   yielded: on && receiver.map { model?.taken.contains($0) == true } ?? false)
         }
     }
 

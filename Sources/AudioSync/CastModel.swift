@@ -515,7 +515,7 @@ struct CastModel {
     private(set) var devices: [String: CastDevice] = [:]
     /// The one device the user turned on.
     private(set) var enabled: String? {
-        didSet { if enabled != oldValue { (letGo, picked) = (false, false) } }
+        didSet { if enabled != oldValue { (letGo, picked) = (false, nil) } }
     }
     /// The device that is on is let go, released when nothing plays or
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
@@ -528,9 +528,9 @@ struct CastModel {
     /// It waits because its last start found it in standby, which its row
     /// says instead (C152).
     private(set) var standby = false
-    /// The user picked the device that is on and no start has used that up
+    /// When the user picked the device that is on, until a start uses that up
     /// yet (C151).
-    private var picked = false
+    private var picked: ContinuousClock.Instant?
     /// The device saved as on at the last quit: it turns on once listed,
     /// unless the user switched a Cast speaker on first (C112).
     var savedOn: String?
@@ -948,22 +948,23 @@ struct CastModel {
         savedOn = nil
         takenOver.remove(id)
         letGo = false
-        picked = (attempt?.device ?? starting) != id
+        picked = (attempt?.device ?? starting) != id ? .now : nil
         return nil
     }
 
     /// The user starts the stream: that picks a device that is on and not
     /// waiting (C151).
     mutating func pick() {
-        if enabled != nil, attempt == nil, starting == nil, !letGo { picked = true }
+        if enabled != nil, attempt == nil, starting == nil, !letGo { picked = .now }
     }
 
     /// Whether the user asked for the start that is due now. A pick is for
     /// now: a device listed later is looked at first (C151).
-    mutating func takePick(streaming: Bool) -> Bool {
+    mutating func takePick(streaming: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
         guard streaming, !letGo, attempt == nil, starting == nil else { return false }
-        defer { picked = false }
-        return picked
+        defer { picked = nil }
+        // As long as the core lets a click hold, on a clock that goes on through a sleep.
+        return picked.map { $0.duration(to: now) < .seconds(30) } ?? false
     }
 
     /// What a new AirPlay sender's lasting-sound policy is told of the

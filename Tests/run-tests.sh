@@ -352,7 +352,7 @@ fi
 
 echo "▶ a zone, a preset and Only This Speaker start a speaker that waits for another device"
 # covers: S246, S482 (the logic suite proves Only This Speaker's plan; this proves each click acts on who yielded)
-if [ "$(grep -cE '^ +yielded: engine\.isRunning && .*taken' "$SRC/AppDelegate+Zones.swift")" -ne 2 ] \
+if [ "$(grep -E '^ +yielded: .*taken' "$SRC/AppDelegate+Zones.swift" | grep -vc 'engine\.isRunning')" -ne 2 ] \
   || ! grep -q 'if !running || !member\.facts\.on || member\.yielded {' "$SRC/AppDelegate+Zones.swift" \
   || ! grep -q 'facts\.busy, yielded: .*\.yielded)' "$SRC/AppDelegate+Zones.swift" \
   || ! grep -q 'if !running || !state\.facts\.on || state\.yielded {' "$SRC/AppDelegate+Presets.swift"; then
