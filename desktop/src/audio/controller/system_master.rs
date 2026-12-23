@@ -69,6 +69,8 @@ struct Fold {
     arrival: Arrival,
     /// What the output reads once the write is through.
     target: Level,
+    /// The dB of that is computed, where the system's own curve is only read (S499).
+    guessed: bool,
     /// The level the offset and the row were settled on.
     settled_on: Level,
     /// The user has moved the master since, to `moved` where AudioSync wrote it.
@@ -1214,6 +1216,7 @@ impl<D: Driver> Controller<D> {
         let fold = Fold {
             arrival,
             target,
+            guessed: !untagged && quieter.is_some(),
             settled_on: lowered,
             closed: false,
             moved: None,
@@ -1316,6 +1319,9 @@ impl<D: Driver> Controller<D> {
 
     /// The write is on its way, so what is saved counts it as through (S502).
     fn save_fold(&mut self, output: &str, arrival: &Arrival, lowered: Level) {
+        if self.system_master.fold.is_some_and(|fold| fold.guessed) {
+            return;
+        }
         let Some(mut stored) = self.system_master.stored() else {
             return;
         };
@@ -1410,8 +1416,9 @@ impl<D: Driver> Controller<D> {
         let state = &self.system_master;
         let lost = state.holds.iter().filter(|(_, fold)| fold.gone.is_some());
         let lost = lost.map(|(output, fold)| (output, *fold, fold.target, fold.counts_from()));
-        let waits =
-            |fold: &Fold| !fold.closed && fold.gone.is_none() && fold.settled_on != fold.target;
+        let waits = |fold: &Fold| {
+            !fold.closed && !fold.guessed && fold.gone.is_none() && fold.settled_on != fold.target
+        };
         let waiting = state.fold.filter(waits).zip(state.written_to.as_ref());
         let waiting = waiting.map(|(fold, output)| (output, fold, fold.settled_on, fold.target));
         let as_saved = |(output, fold, last, now): (&String, Fold, Level, Level)| {
