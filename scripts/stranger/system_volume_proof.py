@@ -1746,6 +1746,11 @@ class Proof:
             numbers |= {f"{name.lower()}_over_ms": sum(stretch[4] for stretch in found), f"{name.lower()}_most_db": most}
         return numbers
 
+    def silent_on_a(self, start, end):
+        """The longest time the music was gone from A, at the level chosen for it."""
+        level = 0.0 if "A" in self.flat else self.chosen[self.host.ids["A"]]
+        return self.host.recordings["A"].music_gap(start, end, level)
+
     def line(self, text):
         print(text, flush=True)
         self.out.write(text + "\n")
@@ -2652,7 +2657,8 @@ class Proof:
                       f"caller_elsewhere_ms={'+'.join(elsewhere) or 'none'} caller_elsewhere_after_1s_ms={left} "
                       f"measured_ms={1000 * (following - at):.0f} "
                       f"r_call_ms={10 * len(receiver.call_heard(at, following))} r_played_ms={receiver.music_played(at, following)} "
-                      f"r_lost_ms={receiver.music_lost(at, following, steady)} r_gap_ms={receiver.music_gap(at, following, steady)}")
+                      f"r_lost_ms={receiver.music_lost(at, following, steady)} r_gap_ms={receiver.music_gap(at, following, steady)} "
+                      f"a_gap_ms={self.silent_on_a(at, following)}")
         heard, first = receiver.call_heard(began, end), self.changes[0][0] if self.changes else end
         # The receiver isn't on yet as some of these calls begin.
         on = receiver.music_played(began - 1, began) > 0
@@ -2660,7 +2666,8 @@ class Proof:
             "changes": len(self.changes), "r_music": steady, "r_call_ms": 10 * len(heard),
             "r_call_from_ms": 1000 * (heard[0] - began) if heard else math.nan,
             "start_lost_ms": receiver.music_lost(began, first, steady) if on else math.nan,
-            "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
+            "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan,
+            "a_start_gap_ms": self.silent_on_a(began, first)}
         # AudioSync takes the app back into the stream 3 s after its call, which is the call's end for the levels.
         time.sleep(3)
         self.row(row, [("r_call_not_heard", not heard)], **steps)
@@ -2793,7 +2800,8 @@ class Proof:
         self.row(f"12-{kind}-{self.round}", [("r_call_not_heard", not heard)], at=at, mic_ms=opened, a_call_ms=10 * len(caller),
                  a_call_from_ms=1000 * (caller[0] - sounds) if caller else math.nan, r_music=steady, r_call_ms=10 * len(heard),
                  r_call_from_ms=1000 * (heard[0] - sounds) if heard else math.nan, r_played_ms=receiver.music_played(sounds, closed),
-                 start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady))
+                 start_lost_ms=receiver.music_lost(began, end, steady), start_gap_ms=receiver.music_gap(began, end, steady),
+                 a_start_gap_ms=self.silent_on_a(began, closed))
         self.tell_routes(said)
 
     def microphone_first(self):
