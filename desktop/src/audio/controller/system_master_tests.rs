@@ -4912,12 +4912,17 @@ impl Walk {
             self.kept = self.kept.min(kept);
         }
         if !another {
-            // What each gives here, before the others reach full level.
-            let at = |offset: Offset| {
-                if position > 0.0 {
-                    offset.gain_db(position_db(position * 100.0))
+            // What each gives here, past full level too (S500).
+            let at = |Offset { k_db, anchor_db }: Offset| {
+                let db = if position > 0.0 {
+                    position_db(position * 100.0)
                 } else {
-                    offset.k_db
+                    0.0
+                };
+                if position > 0.0 && k_db < 0.0 && anchor_db < 0.0 && db > anchor_db {
+                    (anchor_db + k_db) * db / anchor_db
+                } else {
+                    db + k_db
                 }
             };
             self.offset = if turned && at(offset) < at(saved.offset) {
