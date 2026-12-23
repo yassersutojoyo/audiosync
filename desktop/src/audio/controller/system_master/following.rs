@@ -630,8 +630,10 @@ impl<D: Driver> Controller<D> {
     /// AudioSync, but not of the one the system's sound goes to (S526). It
     /// waits while an output fades or the default isn't back yet.
     pub(in crate::audio::controller) fn release_followers(&mut self) {
-        // What the default output has from here is its user's (S526).
-        self.system_master.own_mute = None;
+        if self.session.is_none() {
+            // What the default output has from here is its user's (S526).
+            self.system_master.own_mute = None;
+        }
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
         }
