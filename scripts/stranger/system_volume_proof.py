@@ -2849,13 +2849,16 @@ class Proof:
     def sound_after_a_call_with_a_speaker_on(self):
         self.sound_after_a_call(earlier=6)
 
-    def outputs_of_its_own_after_a_new_default(self):
+    def outputs_of_its_own_after_a_new_default(self, listens=False):
         """How soon after the default moves from A to C a Chrome kept on A heeds a change of its own output, without
-        AudioSync: set to C or to none of its own once, or set to C every 250 ms."""
+        AudioSync: set to C or to none of its own once, or set to C every 250 ms. With `listens` its microphone is open,
+        as in a call."""
         host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
         self.round += 1
         self.set_up(0.7)
         host.open_call_app()
+        if listens:
+            self.in_a_call()
         host.tell_call("tone on")
         time.sleep(3)
         pid = host.call_process(a)
@@ -2875,12 +2878,15 @@ class Proof:
                      for name in "AC"}
             # The last run on C, past a lone block as the stream opens and goes back.
             on_c = next((at for before, at in reversed(list(zip([0, *heard["C"]], heard["C"]))) if at - before > 0.05), math.nan)
-            self.line(f"OWN row=12-own-after-default-{self.round} set={what} put_ms={'+'.join(puts)} "
+            self.line(f"OWN row=12-own-after-default-{self.round} listens={listens} set={what} put_ms={'+'.join(puts)} "
                       f"on_c_from_ms={1000 * (on_c - moved):.0f} on_a_until_ms={1000 * (max(heard['A'], default=math.nan) - moved):.0f} "
                       f"c_ms={10 * len(heard['C'])} a_ms={10 * len(heard['A'])}")
         host.set_app_output("", pid)
         host.set_default(a)
         host.tell_call("tone off")
+
+    def outputs_of_its_own_after_a_new_default_in_a_call(self):
+        self.outputs_of_its_own_after_a_new_default(listens=True)
 
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
@@ -3687,6 +3693,7 @@ class Proof:
                  **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
                  "12-sound-after-call-earlier": [[self.sound_after_a_call_with_a_speaker_on]] * 12,
                  "12-own-after-default": [[self.outputs_of_its_own_after_a_new_default]],
+                 "12-own-after-default-call": [[self.outputs_of_its_own_after_a_new_default_in_a_call]],
                  "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
