@@ -1242,31 +1242,6 @@ mod tests {
 
     // covers: S174
     #[test]
-    fn a_desktops_jack_and_display_dont_take_the_reference_from_its_speaker() {
-        for (speaker, jack) in [("b", "c"), ("c", "b")] {
-            let mut readings = vec![
-                reading(0, speaker, "Speakers", form_factor::SPEAKERS, "HDAUDIO"),
-                reading(1, jack, "Headphones", form_factor::HEADPHONES, "HDAUDIO"),
-                reading(2, "a", "TV", form_factor::DIGITAL_AUDIO_DISPLAY, "HDAUDIO"),
-            ];
-            let listing = list_endpoints(readings.clone(), None);
-            assert_eq!(reference_output(&listing.endpoints), Some(speaker));
-            for unread in &mut readings {
-                if let Ok(properties) = &mut unread.properties {
-                    properties.form_factor = None;
-                }
-            }
-            let listing = list_endpoints(readings, None);
-            assert_eq!(
-                reference_output(&listing.endpoints),
-                None,
-                "form factors unread: every output has a delay"
-            );
-        }
-    }
-
-    // covers: S174
-    #[test]
     fn no_built_in_output_means_no_reference() {
         let listed: Vec<Endpoint> = [
             OutputKind::Bluetooth,

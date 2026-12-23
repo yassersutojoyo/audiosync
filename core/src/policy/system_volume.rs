@@ -572,14 +572,6 @@ impl Mirror {
         at.is_some()
     }
 
-    /// The writes that may still show at `now` may for `time` more (S502).
-    pub fn outlast(&mut self, now: Duration, time: Duration) {
-        self.forget_old(now);
-        for (_, at) in &mut self.written {
-            *at = now + time - LATE_WRITE;
-        }
-    }
-
     /// Whether a write that leaves the mute at `muted` may still show.
     pub fn may_show_mute(&mut self, muted: bool, now: Duration) -> bool {
         self.forget_old(now);

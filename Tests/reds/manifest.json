@@ -1,0 +1,209 @@
+{
+ "rust": [
+  {
+   "tree": "cb23608e6870ab228c234fb8ab404c0db698cb8a",
+   "branch": "no red commit",
+   "fix": "f42cddc2d",
+   "tests": [
+    {
+     "name": "a_rest_in_a_call_raises_no_master_for_older_versions",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a call's level at rest raises no Master for older versions",
+   "red": "60841daf0 + tests of the fix",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does"
+  },
+  {
+   "tree": "fbd10db59930edcf423380c88ae381e9f88c8ed0",
+   "branch": "fix/call-leftover-1222",
+   "fix": "553fb450b",
+   "tests": [
+    {
+     "name": "a_stream_at_the_lag_bound_is_not_cut_at_every_late_packet",
+     "file": "desktop/src/audio/mix.rs"
+    }
+   ],
+   "subject": "Test that a stream past the lag bound is not cut at every late packet",
+   "red": "904aa7dd8, test corrected",
+   "repair": "controller.rs asks self.cast_enabled() for the speaker that is on instead of the borrowed cast, as the version with every fix does; the test starts 2,400 frames ahead instead of 1,920: at 1,920 a late packet only reaches the lag bound, so nothing is ever cut"
+  },
+  {
+   "tree": "e48af07062fd2093def22f655b5a597741f76a75",
+   "branch": "hunt/keys-access-1222",
+   "fix": "9bfc0b08d",
+   "tests": [
+    {
+     "name": "narrator_folds_an_open_move_to_zone_again",
+     "file": "desktop/src/view.rs",
+     "windows": true
+    }
+   ],
+   "subject": "Test that Narrator folds Move to Zone again",
+   "red": "e861110d1"
+  },
+  {
+   "tree": "a35427e94d502ecf94723916283af659f444b3c9",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "8d6cc1be6",
+   "tests": [
+    {
+     "name": "a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_master_move_from_before_the_first_start_that_shows_after_the_next_one_raises_no_other_speaker",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that a Master move from before the first start counts for nothing once the default output is lowered, however late it shows",
+   "red": "9ebf10f05"
+  },
+  {
+   "tree": "509922b9ac3b4d5234c3a8e77788515eddab9f90",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "05d7fba35",
+   "tests": [
+    {
+     "name": "only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    },
+    {
+     "name": "a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go",
+     "file": "desktop/src/view.rs"
+    },
+    {
+     "name": "a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing",
+     "file": "desktop/src/view.rs"
+    },
+    {
+     "name": "a_master_the_phone_took_before_the_app_put_it_on_another_number_moves_nothing",
+     "file": "desktop/src/view/remote_window.rs"
+    },
+    {
+     "name": "a_change_made_elsewhere_clears_the_error_it_settles",
+     "file": "remote/src/page.rs"
+    },
+    {
+     "name": "every_field_the_page_posts_is_accepted_by_its_route",
+     "file": "remote/tests/server.rs"
+    }
+   ],
+   "subject": "Test that a master slider held while AudioSync puts it on another number moves nothing until it is let go",
+   "red": "edf614026"
+  },
+  {
+   "tree": "98817faf39d1731e7878714a693ac0547515f836",
+   "branch": "fix/call-linux-default-1223",
+   "fix": "953e5b80d",
+   "tests": [
+    {
+     "name": "a_pinned_call_stays_on_its_output_when_one_listing_misses_it",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    },
+    {
+     "name": "on_linux_a_call_stays_on_its_output_as_the_system_takes_a_new_one",
+     "file": "desktop/src/audio/controller/own_output_tests.rs"
+    }
+   ],
+   "subject": "Test that a call stays on its output when the system, not the user, takes another default",
+   "red": "5a4e25227"
+  },
+  {
+   "tree": "bdb6f93c238f3840a77bdfa4023e8d0f635391f8",
+   "branch": "fix/cast-start-louder-1223",
+   "fix": "499e1f0b2",
+   "tests": [
+    {
+     "name": "a_tv_turned_down_while_it_starts_stays_there",
+     "file": "desktop/src/audio/cast.rs"
+    },
+    {
+     "name": "a_tv_slow_to_take_a_level_while_it_starts_ends_at_the_sliders",
+     "file": "desktop/src/audio/cast.rs"
+    },
+    {
+     "name": "a_failed_start_handed_a_level_reports_only_its_end",
+     "file": "cast/tests/host.rs"
+    },
+    {
+     "name": "a_level_reported_with_ours_on_its_way_is_not_the_one_held_after_another_drop",
+     "file": "cast/tests/outage_volume.rs"
+    }
+   ],
+   "subject": "Test that a TV turned down with its remote while its Cast session starts stays there, and that a TV slow to take a level ends at the slider's",
+   "red": "985b8005a"
+  },
+  {
+   "tree": "8738b48409e87156a3fbbd99442471523e02f927",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "e42d8b3b2",
+   "tests": [
+    {
+     "name": "a_hand_on_an_older_page_moves_nothing_once_the_app_moved_the_master_until_it_pauses",
+     "file": "remote/tests/server.rs"
+    }
+   ],
+   "subject": "Test that a level from an older phone page counts for nothing once the app moved the master, until the hand pauses",
+   "red": "2a98ae0ce"
+  },
+  {
+   "tree": "f32b9bc6d6b4a40fd82c784eeb3a73a6dadfa995",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "5a03efd90",
+   "tests": [
+    {
+     "name": "an_output_that_keeps_a_level_from_before_the_first_start_takes_the_slider_there_after_5_s",
+     "file": "desktop/src/audio/controller/system_master_tests.rs"
+    }
+   ],
+   "subject": "Test that an output which keeps a level from before the first start after a later move takes the slider there after 5 s on Windows and Linux too",
+   "red": "73bcb8128"
+  }
+ ],
+ "swift": [
+  {
+   "tree": "bdb6f93c238f3840a77bdfa4023e8d0f635391f8",
+   "branch": "fix/cast-start-louder-1223",
+   "fix": "499e1f0b2",
+   "subject": "Test that a TV turned down with its remote while its Cast session starts stays there, and that a TV slow to take a level ends at the slider's",
+   "red": "985b8005a",
+   "checks": [
+    "cast master: a speaker turned down while it starts stays there and is remembered at that level",
+    "cast master: a speaker turned down and muted while it starts is sent nothing",
+    "cast master: a slow TV ends at the level its start was handed",
+    "cast master: a slow TV ends at a slider moved up while it starts",
+    "cast master: a TV that wakes louder ends at a slider moved up meanwhile",
+    "cast master: a slow TV ends at a slider moved down while it starts",
+    "cast master: a slow TV ends at the own level when its zone goes while it starts"
+   ]
+  },
+  {
+   "tree": "8738b48409e87156a3fbbd99442471523e02f927",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "e42d8b3b2",
+   "subject": "Test that a level from an older phone page counts for nothing once the app moved the master, until the hand pauses",
+   "red": "2a98ae0ce",
+   "checks": [
+    "web remote: commands read as the core sends them; anything else is dropped"
+   ]
+  },
+  {
+   "tree": "a3126764362eff6344716a97387eb3e695806fae",
+   "branch": "fix/level-fold-orders-1223",
+   "fix": "679d22855",
+   "subject": "Test that the Mac's slider moved right after a move in macOS counts from the level the fold found, and that a move a stepped output rounds away holds no later one back",
+   "red": "7f3683c4e",
+   "checks": [
+    "system master: a move in macOS during the wait, then one of the slider, turn every speaker down by both",
+    "system master: once the fold shows, a move in macOS to that level moves every speaker, late",
+    "system master: once the fold shows, a move in macOS to that level moves every speaker, at once",
+    "system master: in 6000 random sequences no speaker plays over the law, only the user and the one fold write, and the balance stays"
+   ]
+  }
+ ]
+}

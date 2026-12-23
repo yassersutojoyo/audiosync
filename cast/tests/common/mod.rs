@@ -73,10 +73,9 @@ pub enum OnLoad {
     /// No reply; another sender takes the device over, as
     /// [`Command::TakeOver`].
     TakeOver,
-    /// Another sender's `LOAD` in the same app ends this one, by an error
-    /// reply of type `.0` or, for `INTERRUPTED`, by the reply and `IDLE` with
-    /// that reason; the app then lists the content `.1`, or no media yet.
-    LoadedOver(&'static str, Option<&'static str>),
+    /// The reply, then another sender's `LOAD` in the same app: `IDLE` with
+    /// `INTERRUPTED` before any `PLAYING`, and the app holds this content.
+    LoadedOver(&'static str),
 }
 
 /// How the fake device answers a media `GET_STATUS`.
@@ -86,9 +85,6 @@ pub enum OnMediaStatus {
     Playing,
     /// One `PAUSED` entry for the current media session.
     Paused,
-    /// As `Playing`, but until a `LOAD` starts one `IDLE` entry that names
-    /// neither content nor a reason.
-    IdleUntilLoaded,
     /// A `MEDIA_STATUS` with an empty `status` list.
     Empty,
     /// The connection drops at the first question; later ones are answered
@@ -816,15 +812,7 @@ impl Device {
                     Some("CANCELLED"),
                 )]
             }
-            // Before the first LOAD that starts, the app lists no media.
-            (NS_MEDIA, "GET_STATUS")
-                if self.app_media.is_some()
-                    || (self.content.is_none()
-                        && matches!(
-                            self.behavior.on_media_status,
-                            OnMediaStatus::Playing | OnMediaStatus::IdleUntilLoaded
-                        )) =>
-            {
+            (NS_MEDIA, "GET_STATUS") if self.app_media.is_some() => {
                 let session = json!(self.media_session + 100);
                 let asked = payload.get("mediaSessionId");
                 let entries = match self.app_media.clone().flatten() {
@@ -833,11 +821,6 @@ impl Device {
                         "playerState": "PLAYING",
                         "media": {"contentId": content},
                     }]),
-                    None if self.app_media.is_none()
-                        && self.behavior.on_media_status == OnMediaStatus::IdleUntilLoaded =>
-                    {
-                        json!([{"mediaSessionId": session, "playerState": "IDLE"}])
-                    }
                     _ => json!([]),
                 };
                 vec![json_message(
@@ -848,7 +831,7 @@ impl Device {
                 )]
             }
             (NS_MEDIA, "GET_STATUS") => match self.behavior.on_media_status {
-                OnMediaStatus::Playing | OnMediaStatus::Paused | OnMediaStatus::IdleUntilLoaded => {
+                OnMediaStatus::Playing | OnMediaStatus::Paused => {
                     self.media_polls
                         .lock()
                         .expect("media polls")
@@ -938,13 +921,6 @@ impl Device {
             }
             return vec![json_message(&transport, "*", NS_MEDIA, reply)];
         }
-        if let OnLoad::LoadedOver(ended_by, content) = on_load {
-            self.app_media = Some(content.map(str::to_owned));
-            if ended_by != "INTERRUPTED" {
-                let reply = json!({"type": ended_by, "requestId": id});
-                return vec![json_message(&transport, "*", NS_MEDIA, reply)];
-            }
-        }
         self.media_session += 1;
         self.content = Some(payload["media"]["contentId"].clone());
         let session = self.media_session;
@@ -953,8 +929,10 @@ impl Device {
             OnLoad::IdleBeforePlaying(reason) => {
                 replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
             }
-            OnLoad::LoadedOver(reason, _) => {
-                replies.push(media_status(&transport, 0, session, "IDLE", Some(reason)));
+            OnLoad::LoadedOver(content) => {
+                let over = media_status(&transport, 0, session, "IDLE", Some("INTERRUPTED"));
+                replies.push(over);
+                self.app_media = Some(Some(content.to_owned()));
             }
             OnLoad::Play | OnLoad::NeverPlay | OnLoad::IdleThenPlay => {
                 if on_load == OnLoad::IdleThenPlay {

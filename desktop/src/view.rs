@@ -2449,12 +2449,11 @@ impl App {
         self.update(|b| b.set_master_volume_by(target, MasterSource::Mute));
     }
 
-    /// A move of a master volume slider that shows the number of `epoch`;
-    /// under 0.5 is 0, so the muted speaker never shows while a trace still
-    /// plays.
-    fn move_master_volume(&self, volume: f32, epoch: i32) {
+    /// A move of a master volume slider; under 0.5 is 0, so the muted
+    /// speaker never shows while a trace still plays.
+    fn move_master_volume(&self, volume: f32) {
         let volume = if volume < 0.5 { 0.0 } else { volume.into() };
-        self.update(|b| b.slide_master_volume(volume, epoch as u32, MasterSource::Slider));
+        self.update(|b| b.set_master_volume_by(volume, MasterSource::Slider));
     }
 
     fn send_transport(&self, button: i32) {
@@ -2824,10 +2823,6 @@ impl App {
         component.window().on_winit_window_event(move |_, event| {
             if let Some(input) = focus_input(event) {
                 with_app(&weak, |app| app.note_focus_input(input));
-                #[cfg(target_os = "linux")]
-                if kind == Titled::Main {
-                    crate::os::main_window_used();
-                }
             }
             if kind == Titled::Main {
                 let mut taken = false;
@@ -3983,8 +3978,8 @@ impl App {
             })
         });
         let w = weak.clone();
-        main.on_master_volume_changed(move |volume, epoch| {
-            with_app(&w, |app| app.move_master_volume(volume, epoch))
+        main.on_master_volume_changed(move |volume| {
+            with_app(&w, |app| app.move_master_volume(volume))
         });
         let w = weak.clone();
         main.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
@@ -4434,8 +4429,8 @@ impl App {
             with_app(&w, |app| app.select_input_pair(index));
         });
         let w = weak.clone();
-        flyout.on_master_volume_changed(move |volume, epoch| {
-            with_app(&w, |app| app.move_master_volume(volume, epoch))
+        flyout.on_master_volume_changed(move |volume| {
+            with_app(&w, |app| app.move_master_volume(volume))
         });
         let w = weak.clone();
         flyout.on_master_mute_toggled(move || with_app(&w, App::toggle_master_mute));
@@ -6253,7 +6248,6 @@ impl WindowState for MainWindow {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_epoch(state.master.epoch as i32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
         self.set_master_line(master_line(&self.global::<Strings>(), state, false));
@@ -6284,7 +6278,6 @@ impl WindowState for TrayFlyout {
                 .any(|s| s.id == state.source_id && s.kind == SourceKind::Input),
         );
         self.set_master_volume(state.master_volume as f32);
-        self.set_master_epoch(state.master.epoch as i32);
         self.set_master_volume_waves(master_waves(state));
         self.set_master_silent(master_silent(state.master.silence));
         self.set_master_line(master_line(&self.global::<Strings>(), state, true));
@@ -12472,7 +12465,7 @@ pub(crate) mod tests {
     }
 
     /// A System slider move on a muted This PC row reaches the backend's
-    /// `set_device_volume`, which sets the level and then unmutes the output;
+    /// `set_device_volume`, which unmutes the output and then sets the level;
     /// the Stranger runner checks that function against a real endpoint.
     // covers: S197
     #[test]
@@ -12500,9 +12493,15 @@ pub(crate) mod tests {
         app.main
             .invoke_system_volume_requested(id.as_str().into(), 23.0);
         let writes = record.writes();
+        assert_eq!(
+            writes.first(),
+            Some(&VolumeWrite::Unmute {
+                id: "speakers".to_owned()
+            }),
+            "{writes:?}"
+        );
         assert!(
-            matches!(&writes[..], [VolumeWrite::Level { id, level }, VolumeWrite::Unmute { id: unmuted }]
-                if id == "speakers" && (level - 0.23).abs() < 0.005 && unmuted == "speakers"),
+            matches!(&writes[1..], [VolumeWrite::Level { id, level }] if id == "speakers" && (level - 0.23).abs() < 0.005),
             "{writes:?}"
         );
     }
@@ -21754,7 +21753,7 @@ pub(crate) mod tests {
         app.update(|b| b.set_master_volume(50.0));
         assert_eq!(app.main.get_master_volume_waves(), 2);
         assert_eq!(app.flyout.get_master_volume_waves(), 2);
-        app.main.invoke_master_volume_changed(0.4, 0);
+        app.main.invoke_master_volume_changed(0.4);
         assert_eq!(app.snapshot().master_volume, 0.0, "a trace snaps to 0");
         assert_eq!(app.main.get_master_volume_waves(), 0);
         assert_eq!(app.flyout.get_master_volume_waves(), 0);
@@ -21966,7 +21965,7 @@ pub(crate) mod tests {
             0.0,
             "the tray panel's speaker too"
         );
-        app.main.invoke_master_volume_changed(12.0, 0);
+        app.main.invoke_master_volume_changed(12.0);
         assert!(
             speaker("Mute Master Volume").is_some(),
             "dragging up from 0 unmutes"
@@ -21975,73 +21974,6 @@ pub(crate) mod tests {
         app.flyout.invoke_master_mute_toggled();
         app.flyout.invoke_master_mute_toggled();
         assert_eq!(app.snapshot().master_volume, 12.0);
-    }
-
-    // covers: S502
-    #[test]
-    fn a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go() {
-        use i_slint_backend_testing::ElementHandle;
-        let app = app_over(MockBackend::new());
-        app.main.show().expect("the main window shows");
-        app.update(|b| b.set_master_volume(70.0));
-        draw_frames();
-        let window = app.main.window();
-        let slider = ElementHandle::find_by_accessible_label(&app.main, "Master volume")
-            .next()
-            .expect("the master volume");
-        let (at, size) = (slider.absolute_position(), slider.size());
-        // The knob is 16 px and stops inside the track.
-        let on = |volume: f32| {
-            let x = at.x + 8.0 + (size.width - 16.0) * volume / 100.0;
-            slint::LogicalPosition::new(x, at.y + size.height / 2.0)
-        };
-        let button = PointerEventButton::Left;
-        let drags = |volume| {
-            let position = on(volume);
-            window.dispatch_event(WindowEvent::PointerMoved { position });
-            draw_frames();
-            app.snapshot().master_volume
-        };
-        let near = |now: f64, volume: f64| assert!((now - volume).abs() < 0.5, "{now}");
-        drags(70.0);
-        let position = on(70.0);
-        window.dispatch_event(WindowEvent::PointerPressed { position, button });
-        near(drags(72.0), 72.0);
-        near(drags(70.0), 70.0);
-        app.update(|b| b.renumber_master(21.0));
-        draw_frames();
-        assert_eq!(drags(68.0), 21.0);
-        assert_eq!(drags(90.0), 21.0);
-        assert_eq!(app.main.get_master_volume(), 21.0);
-        let position = on(90.0);
-        window.dispatch_event(WindowEvent::PointerReleased { position, button });
-        assert_eq!(app.snapshot().master_volume, 21.0);
-        drags(21.0);
-        let position = on(21.0);
-        window.dispatch_event(WindowEvent::PointerPressed { position, button });
-        near(drags(25.0), 25.0);
-        let position = on(25.0);
-        window.dispatch_event(WindowEvent::PointerReleased { position, button });
-        // A key goes on from the number shown.
-        app.update(|b| b.renumber_master(40.0));
-        press(window, Key::DownArrow);
-        near(app.snapshot().master_volume, 39.0);
-    }
-
-    // covers: S502
-    #[test]
-    fn a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing() {
-        let app = app_over(MockBackend::new());
-        app.update(|b| b.set_master_volume(70.0));
-        let taken = app.main.get_master_epoch();
-        app.update(|b| b.renumber_master(21.0));
-        // The move waited for the start that did it.
-        app.main.invoke_master_volume_changed(68.0, taken);
-        app.flyout.invoke_master_volume_changed(68.0, taken);
-        assert_eq!(app.snapshot().master_volume, 21.0);
-        app.flyout
-            .invoke_master_volume_changed(20.0, app.flyout.get_master_epoch());
-        assert_eq!(app.snapshot().master_volume, 20.0);
     }
 
     #[test]

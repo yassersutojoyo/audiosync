@@ -114,9 +114,8 @@ impl Watch {
                 loop {
                     let lan_address = source.lan_address();
                     *read_address.lock().unwrap_or_else(|e| e.into_inner()) = lan_address;
-                    if let Some(name) = source.local_name() {
-                        *read_name.lock().unwrap_or_else(|e| e.into_inner()) = Some(name);
-                    }
+                    let name = source.local_name();
+                    *read_name.lock().unwrap_or_else(|e| e.into_inner()) = name;
                     if reading_sender.send(source.connected()).is_err() {
                         return;
                     }
@@ -143,7 +142,7 @@ impl Watch {
         *self.address.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// The last name [`ProfileSource::local_name`] gave.
+    /// The newest [`ProfileSource::local_name`] the thread read.
     pub fn local_name(&self) -> Option<String> {
         self.local_name
             .lock()
@@ -419,31 +418,6 @@ mod tests {
             assert!(Instant::now() < deadline, "the thread ended");
             std::thread::sleep(Duration::from_millis(5));
         }
-    }
-
-    /// Gives its name at the first reading only.
-    struct NamedOnce(Mutex<Option<String>>);
-
-    impl ProfileSource for NamedOnce {
-        fn connected(&self) -> Option<Vec<Category>> {
-            Some(Vec::new())
-        }
-
-        fn local_name(&self) -> Option<String> {
-            self.0.lock().unwrap().take()
-        }
-    }
-
-    // covers: S428
-    #[test]
-    fn a_reading_without_a_name_keeps_the_last_one() {
-        let source = Arc::new(NamedOnce(Mutex::new(Some("kitchen-2".to_owned()))));
-        let watch = Watch::start(source, Duration::from_millis(10));
-        for _ in 0..2 {
-            let read = watch.readings.recv_timeout(Duration::from_secs(5));
-            assert!(read.is_ok(), "the thread reads");
-        }
-        assert_eq!(watch.local_name().as_deref(), Some("kitchen-2"));
     }
 
     // covers: S390

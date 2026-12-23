@@ -271,12 +271,6 @@ pub fn app_matches(app_id: &str, executable: &str) -> bool {
     executable_stem(last) == stem
 }
 
-/// `app_id` for the debug log: the file name when it is a path, since a
-/// folder in the user's profile names the account.
-pub fn app_label(app_id: &str) -> &str {
-    app_id.rsplit(['\\', '/']).next().unwrap_or(app_id)
-}
-
 fn executable_stem(name: &str) -> String {
     let name = name.to_lowercase();
     match name.strip_suffix(".exe") {
@@ -893,7 +887,7 @@ fn describe(now_playing: &NowPlaying, track: Option<&Track>) -> String {
     let field = |pick: fn(&TrackFields) -> &str| fields.map_or("", pick).to_owned();
     let from = track.map_or_else(
         || "AudioSync's labels".to_owned(),
-        |track| format!("the session of {}", app_label(&track.session.app_id)),
+        |track| format!("the session of {}", track.session.app_id),
     );
     let artwork = match &now_playing.artwork {
         Some(artwork) if artwork.large == artwork.small => {

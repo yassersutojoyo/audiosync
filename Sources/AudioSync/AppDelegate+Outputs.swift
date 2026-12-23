@@ -640,7 +640,7 @@ extension AppDelegate {
         clearNotices(stallRetry.settle(enabled: enabledLocal, listed: listed, nowS: now)
             .map { SpeakerKey.make(id: $0, airplay: false) })
         let unlistedBusy = refusalRetry.settle(enabled: enabledLocal, listed: listed)
-        unlistedBusy.forEach { goneNotices.busyLeft($0) }
+        unlistedBusy.forEach { goneNotices.started($0) }
         clearNotices(unlistedBusy.map { SpeakerKey.make(id: $0, airplay: false) })
         clearNotices(runawayRetry.settle(enabled: enabledLocal, listed: listed)
             .map { SpeakerKey.make(id: $0, airplay: false) })
@@ -663,7 +663,6 @@ extension AppDelegate {
             localHoldBacks[uid] = holdBack
             localVolumeMemory.started(uid)
             goneNotices.started(uid)
-            startWait.attached(uid, nowS: now)
             // A disconnected notice stays until the reopened stream has played 5 s (S334).
             if !stallRetry.lost.contains(uid), !runawayRetry.struggling.contains(uid) {
                 clearNotices([SpeakerKey.make(id: uid, airplay: false)])
@@ -681,11 +680,6 @@ extension AppDelegate {
             } else if formatReopens.contains(uid) {
                 DebugTrace.log("[AudioSync] output \(engine.outputNumber(uid)) reopened in its device's new format, "
                     + "hold-back \(Int(holdBack.rounded())) ms")
-            }
-        }
-        if !applied.attached.isEmpty {
-            DispatchQueue.main.asyncAfter(deadline: .now() + OutputRefusalRetry.lostAfterS + 0.1) { [weak self] in
-                self?.checkStartWaits()
             }
         }
         // A start refused after a stall (another app holding the device in hog
@@ -808,28 +802,6 @@ extension AppDelegate {
             break
         }
         scheduleStallRetry(atS: step.retryAtS)
-    }
-
-    /// A speaker whose device start hasn't returned for 30 s gets the notice
-    /// of one whose device left the list (S331).
-    private func checkStartWaits() {
-        let waiting = enabledLocal.intersection(engine.activeOutputUIDs).subtracting(engine.startedOutputUIDs)
-        for uid in startWait.due(waiting: waiting, nowS: ProcessInfo.processInfo.systemUptime) {
-            goneNotices.refusedLost(uid)
-            postNotice(text.outputLost(name: shownName(local: uid, system: localDevices[uid]?.name ?? "")),
-                       subject: SpeakerKey.make(id: uid, airplay: false),
-                       shortName: text.speakerLostNoticeName(shownName(local: uid, system: localDevices[uid]?.name ?? "")))
-            DebugTrace.log("[AudioSync] output \(engine.outputNumber(uid)): its device start hasn't returned for "
-                + "\(Int(OutputRefusalRetry.lostAfterS)) s; counted as lost, the start still waits")
-        }
-    }
-
-    /// The device of a local output started.
-    func outputsStarted() {
-        let ended = startWait.started(Set(engine.startedOutputUIDs))
-        ended.forEach { goneNotices.started($0) }
-        clearNotices(ended.map { SpeakerKey.make(id: $0, airplay: false) })
-        followOwnOutput()
     }
 
     /// A sync just after uptime `atS`, when a held output may start again.

@@ -188,9 +188,6 @@ pub struct MasterView {
     /// the master is the system's volume and lets them sound.
     pub others_under_db: Option<i32>,
     pub notice: Option<MasterNotice>,
-    /// Another one each time AudioSync itself puts the master on another
-    /// number. A slider taken before that counts for nothing (S502).
-    pub epoch: u32,
 }
 
 impl MasterView {

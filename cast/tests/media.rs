@@ -821,57 +821,6 @@ fn before_playing_a_status_of_an_earlier_media_session_changes_nothing() {
     }));
 }
 
-// covers: C43, C49
-#[test]
-fn the_end_of_the_stream_a_load_replaces_never_fails_that_load() {
-    let start = Instant::now();
-    let media = |request_id: u32, entries: Value| {
-        json_message(
-            "t-1",
-            "*",
-            NS_MEDIA,
-            json!({"type": "MEDIA_STATUS", "requestId": request_id, "status": entries}),
-        )
-    };
-    let replaced = |id: &Value| json!({"mediaSessionId": id, "playerState": "IDLE", "idleReason": "INTERRUPTED"});
-    let ours = json!({"mediaSessionId": 8, "playerState": "BUFFERING"});
-    let replies = [json!([]), json!([ours]), json!([replaced(&json!(7)), ours])];
-    for new_channel in [false, true] {
-        for old_id in [json!(7), Value::Null] {
-            for reply in &replies {
-                let (mut channel, load_id) = if new_channel {
-                    (running(start, volume()), 102)
-                } else {
-                    (playing(start), 103)
-                };
-                channel
-                    .load(start, &request(Metadata::default()))
-                    .expect("loads");
-                sent(&mut channel);
-                channel.handle(start, media(0, json!([replaced(&old_id)])));
-                channel.handle(start, media(load_id, reply.clone()));
-                channel.handle(start, media(0, json!([replaced(&old_id)])));
-                channel.handle(start, media_status("t-1", 0, 8, "PLAYING", None));
-                let seen = events(&mut channel);
-                let case = format!("new channel {new_channel}, old id {old_id}, reply {reply}");
-                assert!(
-                    !seen.iter().any(|event| matches!(
-                        event,
-                        Event::LoadFailed(_) | Event::PlaybackEnded(_) | Event::Ended(_)
-                    )),
-                    "{case}: {seen:?}"
-                );
-                assert!(
-                    seen.contains(&Event::Playing {
-                        media_session_id: 8
-                    }),
-                    "{case}: {seen:?}"
-                );
-            }
-        }
-    }
-}
-
 // covers: C50
 #[test]
 fn a_load_reply_without_a_media_session_waits_for_this_loads_own_status() {

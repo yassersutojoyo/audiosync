@@ -1804,17 +1804,6 @@ pub trait Backend {
     fn set_master_volume_by(&mut self, volume: f64, _by: MasterSource) {
         self.set_master_volume(volume);
     }
-    /// The master's [`epoch`](MasterView::epoch) now.
-    fn master_epoch(&self) -> u32 {
-        self.snapshot().master.epoch
-    }
-    /// A move of a master slider that was taken at `epoch`: its position is
-    /// none on the number AudioSync has put the master on since (S502).
-    fn slide_master_volume(&mut self, volume: f64, epoch: u32, by: MasterSource) {
-        if self.master_epoch() == epoch {
-            self.set_master_volume_by(volume, by);
-        }
-    }
     /// Mutes or unmutes the computer where its volume is the master (S496).
     fn mute_master(&mut self, muted: bool);
     /// Follows the volume changes the system just reported, and says
@@ -1943,10 +1932,6 @@ pub trait Backend {
     /// Test helper: clears every backend notice.
     #[cfg(test)]
     fn dismiss_all_notices(&mut self);
-    /// Test helper: AudioSync itself puts the master on another number, as
-    /// the fold does (S502).
-    #[cfg(test)]
-    fn renumber_master(&mut self, _volume: f64) {}
     fn refresh_devices(&mut self);
     #[cfg(test)]
     fn set_when_source_quits(&mut self, setting: WhenSourceQuits);
@@ -3425,11 +3410,6 @@ impl Backend for MockBackend {
         self.state.notices.retain(|n| n.id != id);
     }
 
-    #[cfg(test)]
-    fn renumber_master(&mut self, volume: f64) {
-        self.state.master_volume = volume;
-        self.state.master.epoch += 1;
-    }
     #[cfg(test)]
     fn dismiss_all_notices(&mut self) {
         self.state.notices.clear();

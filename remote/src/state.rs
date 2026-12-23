@@ -15,9 +15,6 @@ pub struct State {
     pub computer_name: String,
     /// 0 to 100.
     pub master_volume: f64,
-    /// Another one each time the app itself puts the master on another
-    /// number: a slider taken before that counts for nothing (S502).
-    pub master_epoch: u32,
     /// Why speakers are silent at the master's own doing.
     pub master_silence: MasterSilence,
     pub now_playing: Option<NowPlaying>,
@@ -433,9 +430,6 @@ impl State {
             .as_object()
             .ok_or_else(|| invalid("master is not an object"))?;
         let master_volume = volume_field(master, "volume", "master.")?;
-        let master_epoch = optional(master, "epoch", epoch_value)
-            .map_err(|_| invalid("master.epoch is not a count"))?
-            .unwrap_or(0);
         let master_silence = match master.get("silent") {
             None => MasterSilence::None,
             Some(_) => {
@@ -549,7 +543,6 @@ impl State {
         Ok(State {
             computer_name,
             master_volume,
-            master_epoch,
             master_silence,
             now_playing,
             speakers,
@@ -643,11 +636,7 @@ impl State {
         json!({
             "revision": revision,
             "computer_name": self.computer_name,
-            "master": {
-                "volume": self.master_volume,
-                "epoch": self.master_epoch,
-                "silent": self.master_silence.as_str(),
-            },
+            "master": { "volume": self.master_volume, "silent": self.master_silence.as_str() },
             "now_playing": now_playing,
             "speakers": speakers,
             "hidden_speakers": self.hidden_speakers,
@@ -719,8 +708,6 @@ pub enum Command {
     },
     Master {
         volume: f64,
-        /// [`State::master_epoch`] as the slider was taken.
-        epoch: u32,
     },
     /// Clears the computer's mute and leaves the volume.
     Unmute,
@@ -744,7 +731,7 @@ pub enum Command {
 
 impl Command {
     /// `{"type":"speaker","id":…,"on"?,"volume"?,"delay_ms"?}`,
-    /// `{"type":"master","volume":…,"epoch":…}`, `{"type":"master","unmute":true}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
+    /// `{"type":"master","volume":…}`, `{"type":"master","unmute":true}`, `{"type":"zone","id":…,"toggle"?,"volume"?}`,
     /// `{"type":"preset","id":…,"recall":true}`, `{"type":"source","id":…}`
     /// or `{"type":"mix","apps":[…]}`, with only the fields that were posted.
     pub fn to_json(&self) -> String {
@@ -763,10 +750,9 @@ impl Command {
                     object.insert("delay_ms".to_owned(), json!(delay));
                 }
             }
-            Command::Master { volume, epoch } => {
+            Command::Master { volume } => {
                 object.insert("type".to_owned(), json!("master"));
                 object.insert("volume".to_owned(), json!(volume));
-                object.insert("epoch".to_owned(), json!(epoch));
             }
             Command::Unmute => {
                 object.insert("type".to_owned(), json!("master"));
@@ -834,10 +820,6 @@ fn optional<T>(
     }
 }
 
-fn epoch_value(value: &Value) -> Option<u32> {
-    value.as_u64().and_then(|epoch| epoch.try_into().ok())
-}
-
 /// Reads `{on?, volume?, delay_ms?}`; unknown fields are ignored.
 pub fn speaker_change_from_body(body: &[u8]) -> Result<SpeakerChange, BodyError> {
     let object = body_object(body)?;
@@ -857,20 +839,17 @@ pub fn speaker_change_from_body(body: &[u8]) -> Result<SpeakerChange, BodyError>
 pub struct MasterChange {
     pub unmute: bool,
     pub volume: Option<f64>,
-    /// [`State::master_epoch`] as the slider was taken.
-    pub epoch: Option<u32>,
 }
 
-/// Reads `{unmute?, volume?, epoch?}`; `"unmute": false` and an `epoch` alone
-/// ask for nothing, and unknown fields are ignored.
+/// Reads `{unmute?, volume?}`; `"unmute": false` asks for nothing, and
+/// unknown fields are ignored.
 pub fn master_change_from_body(body: &[u8]) -> Result<MasterChange, BodyError> {
     let object = body_object(body)?;
     let change = MasterChange {
         unmute: optional(&object, "unmute", Value::as_bool)?.unwrap_or(false),
         volume: optional(&object, "volume", Value::as_f64)?,
-        epoch: optional(&object, "epoch", epoch_value)?,
     };
-    if !change.unmute && change.volume.is_none() {
+    if change == MasterChange::default() {
         return Err(BodyError::Empty);
     }
     Ok(change)
@@ -1259,34 +1238,22 @@ mod tests {
             speaker_change_from_body(b"not json"),
             Err(BodyError::Malformed)
         );
-        let master = |unmute, volume, epoch| {
-            Ok(MasterChange {
-                unmute,
-                volume,
-                epoch,
-            })
-        };
+        let master = |unmute, volume| Ok(MasterChange { unmute, volume });
         assert_eq!(
             master_change_from_body(br#"{"volume": 12.5}"#),
-            master(false, Some(12.5), None)
-        );
-        assert_eq!(
-            master_change_from_body(br#"{"volume": 12.5, "epoch": 3}"#),
-            master(false, Some(12.5), Some(3))
+            master(false, Some(12.5))
         );
         assert_eq!(
             master_change_from_body(br#"{"unmute": true}"#),
-            master(true, None, None)
+            master(true, None)
         );
-        for empty in [&b"{}"[..], br#"{"unmute": false}"#, br#"{"epoch": 3}"#] {
+        for empty in [&b"{}"[..], br#"{"unmute": false}"#] {
             assert_eq!(master_change_from_body(empty), Err(BodyError::Empty));
         }
-        for malformed in [&br#"{"unmute": 1}"#[..], br#"{"volume": 1, "epoch": -1}"#] {
-            assert_eq!(
-                master_change_from_body(malformed),
-                Err(BodyError::Malformed)
-            );
-        }
+        assert_eq!(
+            master_change_from_body(br#"{"unmute": 1}"#),
+            Err(BodyError::Malformed)
+        );
         assert_eq!(
             source_id_from_body(br#"{"id": "app:music", "x": 1}"#),
             Ok("app:music".to_owned())
@@ -1348,12 +1315,9 @@ mod tests {
             value,
             json!({"type": "speaker", "id": "den", "volume": 30.0})
         );
-        let master = Command::Master {
-            volume: 5.0,
-            epoch: 3,
-        };
-        let master: Value = serde_json::from_str(&master.to_json()).unwrap();
-        assert_eq!(master, json!({"type": "master", "volume": 5.0, "epoch": 3}));
+        let master: Value =
+            serde_json::from_str(&Command::Master { volume: 5.0 }.to_json()).unwrap();
+        assert_eq!(master, json!({"type": "master", "volume": 5.0}));
         let unmute: Value = serde_json::from_str(&Command::Unmute.to_json()).unwrap();
         assert_eq!(unmute, json!({"type": "master", "unmute": true}));
         let zone = Command::Zone {
