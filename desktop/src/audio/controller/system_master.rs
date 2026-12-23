@@ -1777,6 +1777,10 @@ impl<D: Driver> Controller<D> {
         if let Some(stand_in) = live.heard.stand_in.clone() {
             let Master { level, muted, .. } = live.master;
             self.write_stand_in(&mut live.mirror, &stand_in, level.position, muted);
+            // What it shows from before the fold may come as late as the fold.
+            if self.system_master.since_fold.is_some() {
+                live.mirror.outlast(self.driver.awake_clock(), LATE_FOLD);
+            }
         }
     }
 
@@ -1901,7 +1905,13 @@ impl<D: Driver> Controller<D> {
             && let Some(stand_in) = &live.heard.stand_in
             && self.device_volumes.reading(stand_in) == Some(ignored)
         {
-            self.mirror_move(&mut live, ignored);
+            let folded = self.system_master.since_fold.or(since_fold).is_some();
+            if folded && louder(ignored, shown) {
+                // From before the fold, and no move of the user's (S496).
+                self.show_on_stand_in(&mut live);
+            } else {
+                self.mirror_move(&mut live, ignored);
+            }
         }
         self.system_master.live = Some(live);
         self.master_moved();
@@ -2319,6 +2329,12 @@ fn same(a: DeviceVolume, b: DeviceVolume) -> bool {
         && a.volume
             .zip(b.volume)
             .is_some_and(|(a, b)| (a - b).abs() <= POSITION_SLACK)
+}
+
+/// Whether an output at `a` is heard louder than at `b`.
+fn louder(a: DeviceVolume, b: DeviceVolume) -> bool {
+    let higher = |(a, b): (f64, f64)| a > b + ROUNDED;
+    (a.muted == Some(false) && b.muted == Some(true)) || a.volume.zip(b.volume).is_some_and(higher)
 }
 
 /// The system keeps a volume for each port, so each has its own level.
