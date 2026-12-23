@@ -25238,6 +25238,8 @@ do {
             var left: [Double?] = [nil, nil]
             /// The outputs that were the default of a stream.
             var masters: Set<Int> = []
+            /// Raised or unmuted by its user while the others were silent.
+            var woken: Int?
             /// Something was turned up, or an output came, and may not show yet.
             var (raised, arrives) = (false, false)
 
@@ -25282,9 +25284,10 @@ do {
                 streams = false
                 app.master.stop()
             }
-            /// True for one that had no level of its own under a silent master: only the others stay silent then (S506).
+            /// True under a silent master for one that had no level of its own, or that its user raised by hand meanwhile:
+            /// only the others stay silent then (S506).
             func pick(_ next: Int) -> Bool {
-                let isNew = streams && masters.insert(next).inserted && !others.isFinite
+                let isNew = streams && (masters.insert(next).inserted || woken == next) && !others.isFinite
                 if streams { left[current] = others }
                 (current, left[next]) = (next, nil)
                 app.master.follow(outputs[next])
@@ -25297,11 +25300,13 @@ do {
                 raised = true
                 mac.change(outputs[at].device) { $0.position = position }
                 chosen[at] = own(at)
+                woken = at
                 left[at] = streams ? others : nil
             }
 
             func step() {
                 let before = [heard(0), heard(1)]
+                let beside = others
                 let streamed = streams
                 var came: Int?
                 switch random.below(16) {
@@ -25332,6 +25337,7 @@ do {
                     muted[other].toggle()
                     steps.append("\(outputs[other].uid)'s own mute \(muted[other])")
                     raised = true
+                    woken = muted[other] ? nil : other
                     mac.change(outputs[other].device) { $0.muted = muted[other] }
                 case 8, 9:
                     guard let other else { return }
@@ -25372,6 +25378,7 @@ do {
                     if random.chance(0.7) { mac.deliver(1 + random.below(3)) }
                     app.timeOut(time)
                 }
+                if streamed, streams, !raised, others > beside + 0.25 { fail("the others went from \(beside) to \(others) dB") }
                 examine(streamed ? before : nil, came)
             }
 
