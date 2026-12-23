@@ -2247,14 +2247,8 @@ fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_t
                         all_show(&mut backend);
                     }
                     let back = output_db(&mut backend, SPEAKERS);
-                    // As the default output it is at its own volume, else under the others' gain.
-                    let own = position_db(70.0) + row_db(60.0, position_db(50.0));
-                    let others = if default == "another" {
-                        position_db(50.0)
-                    } else {
-                        0.0
-                    };
-                    let wanted = own + others;
+                    // Beside another default output it keeps the level it had (S522).
+                    let wanted = position_db(70.0) + row_db(60.0, position_db(50.0));
                     if in_app {
                         backend.set_master_volume(f64::from(to) * 100.0);
                         all_show(&mut backend);
@@ -2354,18 +2348,12 @@ fn a_speaker_that_lost_its_fold_is_as_loud_at_the_next_launch() {
             next.list_outputs().unwrap();
             next.start(&SourceId::WholeSystem).unwrap();
             next.poll();
-            // As the default output it is at its own volume, else under the others' gain.
-            let under = if default == HEADSET {
-                position_db(50.0)
-            } else {
-                0.0
-            };
+            // Beside another default output it keeps the level it had (S522).
             let (now, others) = (output_db(&mut next, SPEAKERS), gain_db(&next, DESK));
-            if (now - chosen - under).abs() > 0.8 || (others - desk).abs() > 0.8 {
+            if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
                 wrong.push(format!(
-                    "{way}, default {default}: {now:.2} dB, not {:.2}, and the desk {others:.2}, \
-                     not {desk:.2}",
-                    chosen + under
+                    "{way}, default {default}: {now:.2} dB, not {chosen:.2}, and the desk \
+                     {others:.2}, not {desk:.2}"
                 ));
             }
         }
@@ -2449,14 +2437,12 @@ fn a_speaker_back_at_another_volume_first_is_as_loud_with_or_without_its_fold() 
                 backend.set_output_level(SPEAKERS, then as f32);
                 backend.follow_volumes();
                 passes(&mut backend, Duration::from_secs(1));
-                let under = if another { position_db(50.0) } else { 0.0 };
                 let now = output_db(&mut backend, SPEAKERS);
                 let others = gain_db(&backend, DESK);
-                if (now - chosen - under).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
                     wrong.push(format!(
                         "another default {another}, {away} s away, at 0.4 and then {then:.2}: \
-                         {now:.2} dB, not {:.2}, and the desk {others:.2}, not {desk:.2}",
-                        chosen + under
+                         {now:.2} dB, not {chosen:.2}, and the desk {others:.2}, not {desk:.2}"
                     ));
                 }
             }
@@ -2722,12 +2708,10 @@ fn a_speaker_whose_volume_is_restored_only_later_is_no_louder_without_its_fold()
             backend.set_output_level(SPEAKERS, 0.7);
             backend.follow_volumes();
             passes(&mut backend, Duration::from_secs(1));
-            // As the default output it is at its own volume, else under the others' gain.
-            let wanted = chosen + if stand_in { 0.0 } else { position_db(50.0) };
             let now = output_db(&mut backend, SPEAKERS);
-            if now - wanted > 0.8 {
+            if now - chosen > 0.8 {
                 wrong.push(format!(
-                    "stand-in {stand_in}, at {first} and later 0.7: {now:.2} dB, not {wanted:.2}"
+                    "stand-in {stand_in}, at {first} and later 0.7: {now:.2} dB, not {chosen:.2}"
                 ));
             }
         }
@@ -2749,10 +2733,11 @@ fn a_speaker_back_without_a_readable_volume_has_the_lost_fold_in_its_row() {
             "stand-in {stand_in}: its row {own:.2} dB, not {row:.2}"
         );
         let now = gain_db(&backend, SPEAKERS);
-        let under = row + position_db(50.0);
+        // Beside another default output they keep the level they had (S522).
+        let wanted = row + if stand_in { position_db(50.0) } else { 0.0 };
         assert!(
-            (now - under).abs() < 0.8,
-            "stand-in {stand_in}: {now:.2} dB, not {under:.2}"
+            (now - wanted).abs() < 0.8,
+            "stand-in {stand_in}: {now:.2} dB, not {wanted:.2}"
         );
     }
 }
@@ -5430,6 +5415,9 @@ impl Walk {
         let shown = volume(&mut self.backend, id);
         let now = volume(&mut self.backend, self.default);
         let mut fold = None;
+        // Beside the headset the speakers go down in their own volume (S523),
+        // which `Rounds` holds to the law.
+        let follows = |id: &str| id == SPEAKERS && self.default == HEADSET;
         let writes = self.backend.volume_record().writes();
         for write in &writes[self.writes..] {
             let (id, allowed) = match write {
@@ -5454,17 +5442,22 @@ impl Walk {
                         "the stand-in went to {level}, above {highest}"
                     );
                     let keeps = id == left && (before.0 - level).abs() < ROUNDED;
-                    (id, keeps || id == self.default && (users || folds))
+                    (
+                        id,
+                        keeps || id == self.default && (users || folds) || follows(id),
+                    )
                 }
                 VolumeWrite::Mute { id } => (
                     id,
                     [left, self.default].contains(&id.as_str())
-                        && (self.wanted.1 || shown.1 || now.1),
+                        && (self.wanted.1 || shown.1 || now.1)
+                        || follows(id),
                 ),
                 VolumeWrite::Unmute { id } => (
                     id,
                     [left, self.default].contains(&id.as_str())
-                        && !(self.wanted.1 && shown.1 && now.1),
+                        && !(self.wanted.1 && shown.1 && now.1)
+                        || follows(id),
                 ),
             };
             assert!(id == CABLE || allowed, "{write:?} is no move of the user's");

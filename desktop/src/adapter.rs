@@ -22422,13 +22422,8 @@ mod tests {
                     (SPEAKERS, [70.0, 80.0, 50.0]),
                     (HEADPHONES, [50.0, 40.0, 50.0]),
                 ] {
-                    // One that isn't the default output is under the others' gain too.
-                    let under = if id == default {
-                        0.0
-                    } else {
-                        position_db(50.0)
-                    };
-                    let chosen = chosen.map(position_db).iter().sum::<f64>() + under;
+                    // Beside another default output each keeps the level it had (S522).
+                    let chosen = chosen.map(position_db).iter().sum::<f64>();
                     let now = heard(&mut next, id);
                     if (now - chosen).abs() > 0.8 {
                         wrong.push(format!(

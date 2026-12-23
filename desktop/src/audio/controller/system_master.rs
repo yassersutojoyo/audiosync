@@ -1172,6 +1172,12 @@ impl<D: Driver> Controller<D> {
             } else {
                 let own = self.policy.settings(&output).volume;
                 let row = arrival.moved_row(own, target, from);
+                // Its row takes the way, so the volume it reads is its own (S522).
+                if let Some(reading) = reading
+                    && let Some(kept) = state.follower_mut(&output)
+                {
+                    kept.takes(reading.level);
+                }
                 state.row_folds.push(RowFold {
                     output: output.clone(),
                     arrival,

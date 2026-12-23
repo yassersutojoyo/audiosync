@@ -77,7 +77,7 @@ impl StoredFollower {
         (self.found.unwrap_or(self.position), self.muted)
     }
 
-    fn takes(&mut self, level: Level) {
+    pub(super) fn takes(&mut self, level: Level) {
         self.position = level.position;
         self.db = Some(level.db).filter(|db| db.is_finite());
         self.found = None;
@@ -112,7 +112,7 @@ impl SystemMaster {
         self.stored.as_ref()?.followers.get(id).copied()
     }
 
-    fn follower_mut(&mut self, id: &str) -> Option<&mut StoredFollower> {
+    pub(super) fn follower_mut(&mut self, id: &str) -> Option<&mut StoredFollower> {
         self.stored.as_mut()?.followers.get_mut(id)
     }
 
@@ -161,7 +161,11 @@ impl<D: Driver> Controller<D> {
         let fold = state
             .fold
             .filter(|fold| written && !fold.closed && fold.settled_on != fold.target);
-        let level = fold
+        // On Linux a fold counts as through before the output shows it.
+        let held = state.holds.get(last).filter(|fold| fold.gone.is_none());
+        let level = held
+            .filter(|_| read.is_some())
+            .or(fold.as_ref())
             .map(|fold| fold.target)
             .or(asked.map(asked_at))
             .or(read.map(|read| read.level))
