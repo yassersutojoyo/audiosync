@@ -2663,11 +2663,18 @@ impl AirPlaySpeakers {
         true
     }
 
-    /// The user cancelled the speaker's pairing; it stays off.
+    /// The user cancelled the speaker's pairing; it stays off, or, for a
+    /// member, its pair or group does.
     pub fn cancel_pairing(&mut self, id: &str) {
+        let owner = self
+            .holding_target(id)
+            .map_or_else(|| id.to_owned(), |target| target.id);
         self.stop_pairing(id, "cancelled by the user");
         self.pin_seen.remove(id);
-        self.off_after_pairing(id);
+        if self.settings(&owner).enabled {
+            // Its other members' pairings end too: one could ask again (S520).
+            let _ = self.set_enabled(&owner, false);
+        }
     }
 
     /// A speaker switched on while its pairing ran (auto-connect) never
