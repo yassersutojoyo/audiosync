@@ -1,0 +1,499 @@
+name: System volume proof
+
+# Whether the system's volume, mute, default output and AudioSync's on/off
+# switch move every speaker by the rules, measured on the packages a Stranger
+# run built, through scripts/stranger/system_volume_proof.py on a clean
+# Windows and a clean Linux runner. Without new_rules the rows only report,
+# so it also measures a version that came before them.
+#
+#   gh workflow run system-volume-proof.yml -f package_run=<Stranger run id> -f new_rules=true
+#
+# With hole_count, row 12k on 16 Windows runners measures 96 calls of each kind
+# with AudioSync and 96 without it, on that ref's build (v0.9.4: the released
+# installer, whose Skia archive the cache no longer holds): what of a call the
+# AirPlay receiver plays, and all the music each speaker loses. One more runner
+# starts apps as the capture thread stands still (row 12j), and six more run the
+# ways a caller could still reach the receiver (rows 12-mic-first to
+# 12-call-back-new-default), two of them with VB-CABLE's second output as C:
+# with a second test card most runners are lost. Rows 12k and 12- need
+# real_apps. Leave new_rules off: the count job is the verdict (call_count.py).
+# With rows too, one runner measures those instead: 12k1,12j1 or 12-each is one round
+# of each, too few for the count to pass.
+#
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch> -f real_apps=true
+#
+# With hole_linux as well, the calls are counted on Linux instead, on that ref's package: eight runners measure 128
+# calls whose microphone and sound begin at once and 40 of each of five other kinds, the music in mpv and the call in
+# the image's Google Chrome (rows 12-linux-*). With rows too, one runner measures those; 12-linux-each is one session
+# of each kind, too few for the count to pass.
+#
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<ref to measure> -f hole_linux=true
+#
+# With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
+# runner image has, its microphone at Chrome's defaults, in place of the script's
+# stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
+# runner only; neither is bundled, vendored or a dependency of AudioSync.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Stranger run whose packages are measured (kept one day)
+        required: true
+      new_rules:
+        description: Pass or fail each row against the new rules
+        type: boolean
+        default: false
+      rows:
+        description: Rows to run, on one machine; all of them when empty
+        default: ''
+      hole_count:
+        description: Ref whose build the calls are counted on (main, v0.9.4); empty for the rows above
+        default: ''
+      hole_linux:
+        description: Count the calls on Linux instead of Windows, in mpv and Chrome
+        type: boolean
+        default: false
+      real_apps:
+        description: The music in mpv and the call in Chrome, in place of the stand-ins
+        type: boolean
+        default: false
+
+concurrency:
+  group: system-volume-proof.yml-${{ github.ref }}-${{ inputs.hole_count }}-${{ inputs.real_apps }}-${{ inputs.hole_linux }}
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PACKAGE_RUN: ${{ inputs.package_run || '50415889905' }}
+  NEW_RULES: ${{ inputs.new_rules || github.event_name == 'push' }}
+  ROWS: ${{ inputs.rows || github.event_name == 'push' && '12s' || '6,1,4,4d,4e,5' }}
+
+jobs:
+  linux:
+    name: Linux, ${{ matrix.system }}
+    # A push measures Windows only for now.
+    if: github.event_name == 'workflow_dispatch' && !inputs.hole_count
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-24.04"]' || '["ubuntu-24.04", "debian-13"]') }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      # Debian 13 in a container, after the receiver is built against the older glibc here.
+      - name: Measure
+        timeout-minutes: 50
+        env:
+          SYSTEM: ${{ matrix.system }}
+        run: |
+          cat > measure.sh <<'EOF'
+          set -eux
+          export DEBIAN_FRONTEND=noninteractive
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' > /tmp/timeouts
+          [ "$(id -u)" != 0 ] || { apt-get update -q; apt-get install -y --no-install-recommends sudo; }
+          sudo cp /tmp/timeouts /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          if [ "$NEW_RULES" = true ]; then set -- --new-rules; else set --; fi
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx "$ROWS" "$@"
+          EOF
+          if [ "$SYSTEM" = debian-13 ]; then
+            status=0
+            docker run --rm --privileged -v "$PWD:/w" -w /w -e GITHUB_ACTIONS -e NEW_RULES -e ROWS -e RUNNER_TEMP=/tmp \
+              debian:13 bash measure.sh || status=$?
+            sudo chown -R "$(id -u)" system-volume
+            exit "$status"
+          fi
+          bash measure.sh
+
+      - name: Rows in the summary
+        if: always()
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: system-volume-linux-${{ matrix.system }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.json
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
+  hole-build:
+    name: The installer of ${{ inputs.hole_count }}
+    if: inputs.hole_count && !inputs.hole_linux
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      BUILD: ${{ inputs.hole_count != 'v0.9.4' }}
+      SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ env.BUILD == 'true' && inputs.hole_count || '' }}
+          persist-credentials: false
+
+      - name: The released 0.9.4
+        if: env.BUILD != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D desktop/target/installer-x64
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  desktop/target/installer-x64/AudioSync-Setup.exe' | sha256sum -c -
+
+      # As stranger.yml builds it.
+      - name: Rust toolchain (1.100.1) and the Skia cache key
+        if: env.BUILD == 'true'
+        id: skia
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+          echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        if: env.BUILD == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Release build and installer
+        if: env.BUILD == 'true'
+        working-directory: desktop
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
+          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
+          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+          bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hole-count-setup
+          path: desktop/target/installer-x64/AudioSync-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows:
+    name: Windows rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    needs: [hole-build]
+    if: ${{ !cancelled() && needs.hole-build.result != 'failure' && !inputs.hole_linux }}
+    # The released app refuses Server 2022 as older than Windows 11.
+    runs-on: windows-2025
+    timeout-minutes: 55
+    # A machine per row: a run on 16 Dec 2026 lost the whole runner, log included.
+    strategy:
+      fail-fast: false
+      matrix:
+        # More than once, since most machines with two test cards are lost; each prints as it goes.
+        # The AirPlay receiver is the second speaker. C, an output AudioSync doesn't play on, is
+        # the second card, or VB-CABLE's second output with `cable`; row 8 has its launcher there.
+        # `only` leaves out the script's recorders, which AudioSync captures as apps.
+        # A count has a runner to spare: 15 of its 16 give 90 calls of each kind, and 2 of the 3 of 12-mic-first its 60.
+        include: >-
+          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
+          {"rows":"12k","take":1,"cards":1},{"rows":"12k","take":2,"cards":1},{"rows":"12k","take":3,"cards":1},{"rows":"12k","take":4,"cards":1},
+          {"rows":"12k","take":5,"cards":1},{"rows":"12k","take":6,"cards":1},{"rows":"12k","take":7,"cards":1},{"rows":"12k","take":8,"cards":1},
+          {"rows":"12k","take":9,"cards":1},{"rows":"12k","take":10,"cards":1},{"rows":"12k","take":11,"cards":1},{"rows":"12k","take":12,"cards":1},
+          {"rows":"12k","take":13,"cards":1},{"rows":"12k","take":14,"cards":1},{"rows":"12k","take":15,"cards":1},{"rows":"12k","take":16,"cards":1},
+          {"rows":"12j","take":1,"cards":1},{"rows":"12-mic-first","take":1,"cards":1},{"rows":"12-mic-first","take":2,"cards":1},
+          {"rows":"12-mic-first","take":3,"cards":1},{"rows":"12-mic-only,12-mic-first-late","take":1,"cards":1,"cable":true},
+          {"rows":"12-call-first-speaker,12-call-own-speakers","take":1,"cards":1},
+          {"rows":"12-call-new-default,12-call-back-new-default","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
+          {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
+          {"rows":"9","take":1,"cards":1}]' || '[
+          {"rows":"12s","take":1,"cards":1,"cable":true,"only":true},{"rows":"12s","take":2,"cards":1,"cable":true,"only":true},{"rows":"12t","take":1,"cards":1,"cable":true,"only":true},{"rows":"12t","take":2,"cards":1,"cable":true,"only":true}]') }}
+    env:
+      CARDS: ${{ matrix.cards }}
+      CABLE_AS_C: ${{ matrix.cable || false }}
+      ONLY_RECEIVER: ${{ matrix.only || false }}
+      OLD_FRONT: ${{ matrix.old || false }}
+      FROM_RELEASE: ${{ matrix.update || false }}
+      SECOND_IS_B: ${{ matrix.second || false }}
+    permissions:
+      actions: read
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: ${{ !inputs.hole_count }}
+        with:
+          name: stranger-windows-setup
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        if: inputs.hole_count
+        with:
+          name: hole-count-setup
+          path: pkg
+
+      - name: The fake AirPlay receiver
+        shell: bash
+        # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          mkdir -p bin
+          cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+
+      - name: mpv, and the Chrome the image has
+        if: inputs.real_apps
+        shell: bash
+        run: |
+          tmp=$(cygpath -u "$RUNNER_TEMP")
+          curl -fsSL -o "$tmp/mpv.7z" https://github.com/shinchiro/mpv-winbuild-cmake/releases/download/20261210/mpv-x86_64-20261210-git-afd386480c.7z
+          echo "f91b579ecbbf620c7dcd4de100e5a79589fb5ea224e9d2e95c78c792d5eea63a  $tmp/mpv.7z" | sha256sum -c
+          7z x -y -o"$RUNNER_TEMP\mpv" "$RUNNER_TEMP\mpv.7z" > /dev/null
+          mpv=$(find "$tmp/mpv" -name mpv.exe | head -1)
+          "$mpv" --version | head -1
+          chrome='C:\Program Files\Google\Chrome\Application\chrome.exe'
+          powershell -NoProfile -Command "(Get-Item '$chrome').VersionInfo.ProductVersion"
+          { echo "REAL_APPS=true"; echo "MPV=$(cygpath -w "$mpv")"; echo "CHROME=$chrome"; } >> "$GITHUB_ENV"
+
+      - name: The released 0.9.4, which the package updates
+        if: matrix.update
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D released
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
+
+      # Row 12k's six rounds of sessions take 34 min.
+      - name: Measure
+        timeout-minutes: 48
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_LINES: 200
+          HEARTBEAT_NAME: System volume heartbeat, rows ${{ matrix.rows }}, take ${{ matrix.take }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+        run: |
+          $more = @(if ($env:NEW_RULES -eq 'true') { '-NewRules' }; if ($env:ONLY_RECEIVER -eq 'true') { '-OnlyReceiver' }; if ($env:CABLE_AS_C -eq 'true') { '-CableAsC' }; if ($env:SECOND_IS_B -eq 'true') { '-SecondIsB' }; if ($env:FROM_RELEASE -eq 'true') { '-Update'; 'pkg/AudioSync-Setup.exe' })
+          $setup = if ($env:FROM_RELEASE -eq 'true') { 'released/AudioSync-Setup.exe' } else { 'pkg/AudioSync-Setup.exe' }
+          ./scripts/stranger/with_deadline.ps1 -Minutes 45 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup $setup -Rows '${{ matrix.rows }}' -Cards $env:CARDS -Rx bin/stranger_rx.exe @more
+
+      - name: Rows in the summary
+        if: always()
+        shell: bash
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: system-volume-windows-${{ matrix.rows }}-${{ matrix.take }}
+          path: system-volume
+          retention-days: 14
+
+  hole-build-linux:
+    name: The Linux package of ${{ inputs.hole_count }}
+    if: inputs.hole_count && inputs.hole_linux
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ inputs.hole_count }}
+          persist-credentials: false
+
+      # As stranger.yml builds it; v0.9.4 is the released package, with the stand-in built from its tag.
+      - name: Release build, the package and the stand-in tray host
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ inputs.hole_count == 'v0.9.4' }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cargo build --locked --release --example sni_watcher_stub
+          if [ "$RELEASED" = true ]; then
+            gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D ../dist
+            echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  ../dist/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+            exit 0
+          fi
+          cargo build --locked --release
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" \
+            "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: hole-count-linux-package
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
+  linux-calls:
+    name: Linux rows ${{ matrix.rows }}, take ${{ matrix.take }}
+    needs: [hole-build-linux]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other.
+        include: >-
+          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}}]', inputs.rows) || '[
+          {"rows":"12-linux-together","take":1},{"rows":"12-linux-together","take":2},
+          {"rows":"12-linux-together","take":3},{"rows":"12-linux-together","take":4},
+          {"rows":"12-linux-mic-first,12-linux-running","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
+          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":1},
+          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":2}]') }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: hole-count-linux-package
+          path: pkg
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      # As the linux job measures, with Ubuntu's mpv (GPL-2.0-or-later) and the Google Chrome the image has.
+      - name: Measure
+        timeout-minutes: 50
+        env:
+          REAL_APPS: 'true'
+          MPV: mpv
+          CHROME: google-chrome
+          ROW_SECONDS: '1500'
+          CALL_ROWS: ${{ matrix.rows }}
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1 mpv
+          sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          dpkg-query -W pipewire wireplumber mpv google-chrome-stable
+          # Read from the disk once, so the first player starts within the calibration.
+          mpv --version | head -1
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx "$CALL_ROWS"
+
+      - name: Rows in the summary
+        if: always()
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: system-volume-linux-${{ matrix.rows }}-${{ matrix.take }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.json
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
+  hole-count:
+    name: Calls counted, ${{ inputs.hole_count }}
+    needs: [windows, linux-calls]
+    if: ${{ always() && inputs.hole_count }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: system-volume-*-12*
+          path: takes
+
+      # The counter's verdict is the job's: red on FAIL and on UNTESTED, green on PASS.
+      - name: Count
+        env:
+          SYSTEM: ${{ inputs.hole_linux && '--linux' || '' }}
+        run: |
+          set -o pipefail
+          python3 -I scripts/stranger/call_count.py --self-test > /dev/null
+          python3 -I scripts/stranger/call_count.py ${SYSTEM:+"$SYSTEM"} takes | tee -a "$GITHUB_STEP_SUMMARY"
+
+  windows-heartbeats:
+    # Prints each Windows row's last heartbeat, which outlives a lost runner,
+    # and closes the check runs a lost runner left open.
+    name: Windows, last heartbeats
+    needs: [windows]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      checks: write
+    steps:
+      - name: Print and close the heartbeats
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+          RUN: (run ${{ github.run_id }}.${{ github.run_attempt }})
+        run: |
+          gh api --paginate "repos/$REPO/commits/$SHA/check-runs" \
+            --jq '.check_runs[] | select((.name | startswith("System volume heartbeat")) and (.name | endswith(env.RUN))) | "\(.id) \(.status)"' |
+            while read -r id status; do
+              gh api "repos/$REPO/check-runs/$id" --jq '"\(.name): \(.status) \(.conclusion // "")\n\(.output.title)\n\(.output.summary)\n\(.output.text // "")"'
+              [ "$status" = completed ] || gh api -X PATCH "repos/$REPO/check-runs/$id" -f status=completed -f conclusion=failure --silent
+            done
