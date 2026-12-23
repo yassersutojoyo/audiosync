@@ -356,10 +356,18 @@ impl Registry {
     }
 
     pub fn set_level(&self, id: &str, level: f32) -> Result<(), BackendError> {
+        eprintln!(
+            "{:.1} set level of {id} to {level}",
+            super::timing::monotonic_hns() as f64 / 1e4
+        );
         self.set_volume(id, Change::Level(level))
     }
 
     pub fn set_mute(&self, id: &str, muted: bool) -> Result<(), BackendError> {
+        eprintln!(
+            "{:.1} set mute of {id} to {muted}",
+            super::timing::monotonic_hns() as f64 / 1e4
+        );
         self.set_volume(id, Change::Mute(muted))
     }
 }

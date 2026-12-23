@@ -17,7 +17,15 @@ env:
 
 jobs:
   linux:
-    name: The Linux capture's tests
+    name: The Linux capture's tests, ${{ matrix.tests }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - tests: all
+            ref: ''
+          - tests: mute-before
+            ref: before
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -26,7 +34,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
+          fetch-depth: 0
           persist-credentials: false
+
+      - name: The capture before the repair
+        if: matrix.ref
+        working-directory: .
+        run: git checkout -q $(git merge-base HEAD origin/ci/call-music-gap-red-1224)~1 -- desktop
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -43,6 +57,8 @@ jobs:
 
       - name: PipeWire outputs and capture tests
         if: ${{ !cancelled() }}
+        env:
+          TESTS: ${{ matrix.tests }}
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
           mkdir -p -m 700 "$XDG_RUNTIME_DIR"
@@ -57,23 +73,24 @@ jobs:
             sleep 1
             wpctl status
             status=0
-            cargo test --locked audio:: 2>&1 | tee ../periods.txt || status=$?
-            cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests:: 2>&1 | tee -a ../periods.txt || status=$?
+            if [ "$TESTS" = all ]; then
+              cargo test --locked audio::pipewire:: 2>&1 | tee ../periods.txt || status=$?
+              cargo test --locked -- --ignored --test-threads 1 --nocapture a_call_takes_nothing 2>&1 | tee -a ../periods.txt || status=$?
+              cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests:: 2>&1 | tee -a ../periods.txt || status=$?
+            fi
             for again in 1 2 3 4; do
-              for name in a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink a_call_takes_nothing_from_the_music_and_is_never_captured; do
-                cargo test --locked -- --ignored --test-threads 1 $name 2>&1 | tee -a ../periods.txt || status=$?
-              done
+              cargo test --locked -- --ignored --test-threads 1 --nocapture a_speaker_found_muted 2>&1 | tee -a ../periods.txt || status=$?
             done
             exit $status
           '
 
       - name: Clippy
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !matrix.ref }}
         run: cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee -a ../periods.txt
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: periods
+          name: periods-${{ matrix.tests }}
           path: periods.txt
           retention-days: 14

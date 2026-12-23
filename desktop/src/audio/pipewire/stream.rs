@@ -112,6 +112,7 @@ impl Status {
 
     /// [`Status::fail`], keeping `why` for a live test's message.
     fn fail_because(&self, error: &BackendError, why: impl FnOnce() -> String) {
+        eprintln!("capture fails: {error:?}");
         #[cfg(test)]
         if let Ok(mut reason) = self.reason.lock()
             && reason.is_empty()
@@ -917,7 +918,7 @@ impl Ahead {
         let sample = |frame: &[u8; 16], channel: usize| {
             f32::from_le_bytes(frame.as_chunks::<4>().0[channel])
         };
-        let (start, last) = (self.next, self.period);
+        let (start, last, before) = (self.next, self.period, self.lead);
         self.period = frames.len();
         if last + frames.len() > HELD_FRAMES {
             self.lead = 0;
@@ -944,6 +945,14 @@ impl Ahead {
                 // Resampled periods differ by a frame.
                 self.lead = last;
             }
+        }
+        if self.lead != before {
+            eprintln!(
+                "{:.1} the streams are ahead by {} frames, a buffer {}",
+                timing::monotonic_hns() as f64 / 1e4,
+                self.lead,
+                frames.len()
+            );
         }
         for (n, frame) in frames.iter_mut().enumerate() {
             let streams = ahead(self.lead, n);
@@ -1320,6 +1329,7 @@ impl Linker {
         };
         if self.links.keys().any(|link| left(link.output_node)) {
             self.heard.drop_held.set(true);
+            eprintln!("a captured stream is left out");
         }
         self.links.retain(|link, _| wanted.contains(link));
         // A link in its error state stays, counted as missing, rather than
