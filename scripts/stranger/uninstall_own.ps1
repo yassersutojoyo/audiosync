@@ -41,6 +41,42 @@ function Start-App {
 }
 function Uninstallers { @(Get-Process | Where-Object { $_.Name -match '^(unins|_unins|_iu)' }) }
 
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+function Save-Screen([string] $Name) {
+  try {
+    $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+    $shot = New-Object System.Drawing.Bitmap $bounds.Width, $bounds.Height
+    [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
+    $shot.Save((Join-Path $Work "$Name.png"), [System.Drawing.Imaging.ImageFormat]::Png)
+    $shot.Dispose()
+  } catch { Say "no screenshot $($Name): $($_.Exception.Message)" }
+}
+function Save-Windows([string] $Name) {
+  @(foreach ($w in $A11y::RootElement.FindAll($Scope::Children, [System.Windows.Automation.Condition]::TrueCondition)) {
+    try { "$((Get-Process -Id $w.Current.ProcessId -ErrorAction SilentlyContinue).Name) $($w.Current.ProcessId) [$($w.Current.ClassName)] $($w.Current.Name)" } catch { "a window went away: $($_.Exception.Message)" }
+  }) | Set-Content (Join-Path $Work "$Name.txt")
+}
+
+# Presses the button and says how long its window took to go. A click sent to a
+# window that is not the active one can be lost, so the second way activates it.
+$script:asked = 0
+function Send-Answer($Button, [int] $Key, [Collections.Generic.List[string]] $Said) {
+  $window = [Ordinary]::GetAncestor([IntPtr]$Button.Current.NativeWindowHandle, 2)
+  $what = "$($Button.Current.Name) in window $window"
+  $script:asked++
+  $shot = "row-$n-$script:asked"
+  Save-Screen "$shot-before"
+  $from = Get-Date
+  foreach ($way in 'message', 'click') {
+    if ($way -eq 'message') { [Ordinary]::Press($window, $Key) } else { $Button.SetFocus(); $Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    for ($i = 0; $i -lt 50 -and [Ordinary]::IsWindow($window); $i++) { Start-Sleep -Milliseconds 100 }
+    if (-not [Ordinary]::IsWindow($window)) { break }
+  }
+  $took = [math]::Round(((Get-Date) - $from).TotalSeconds, 1)
+  $Said.Add($(if ([Ordinary]::IsWindow($window)) { "WEAK: the rig's press of $what did not take in $took s" } else { "pressed $what by $way, the window was gone after $took s" }))
+  Save-Screen "$shot-after"
+}
+
 # Reads each window of the uninstaller and answers it as a user does.
 function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $Said) {
   $button = New-Object System.Windows.Automation.PropertyCondition($A11y::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
@@ -57,10 +93,7 @@ function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $S
           $answer = @($w.FindAll($Scope::Descendants, $button) | Where-Object { $_.Current.Name -match '^&?(Yes|OK)$' }) | Select-Object -First 1
           if ($answer) {
             $key = if ($answer.Current.Name -match 'Yes') { 6 } else { 1 }
-            $window = [IntPtr]$w.Current.NativeWindowHandle
-            [Ordinary]::Press($window, $key)
-            $Said.Add("pressed $($answer.Current.Name) in window $window")
-            Start-Sleep -Milliseconds 700
+            Send-Answer $answer $key $Said
           }
         }
       } catch {
@@ -84,6 +117,7 @@ $ownTable = @()
 $n = if ($env:OWN_STATE -eq 'playing') { 20 } else { 0 }
 foreach ($row in $ownRows) {
   $n++
+  $script:asked = 0
   $name = "$($row.Version), installed $($row.Installed), $($row.State), removed the $($row.Way) way by $($row.By)"
   Say "=== $n $name"
   Get-Process audiosync -ErrorAction SilentlyContinue | Stop-Process -Force
@@ -132,6 +166,7 @@ foreach ($row in $ownRows) {
   $seconds = [math]::Round(((Get-Date) - $from).TotalSeconds)
   Start-Sleep -Seconds 2
   $busy = Uninstallers
+  if ($busy) { Save-Screen "row-$n-standing"; Save-Windows "row-$n-windows" }
   $gone = -not (Test-Path $dir) -and -not (Test-Path $entryKey) -and -not (Test-Path $menu)
   $copies = @(Get-Process audiosync -ErrorAction SilentlyContinue).Count
   $state = Get-State
@@ -150,7 +185,7 @@ foreach ($row in $ownRows) {
   } | Select-Object -Unique | ForEach-Object { Say "started: $_" }
   if ($script:app) { Say "the app: $(if ($script:app.HasExited) { "exit $($script:app.ExitCode)" } else { 'still runs' })" }
   $left = @(Get-ChildItem -Recurse -Force $dir -ErrorAction SilentlyContinue | ForEach-Object Name) -join ', '
-  Say "$(if ($ok) { 'REMOVED' } else { 'NOT REMOVED' }): exit $exit, $seconds s, still busy $([bool]$busy), files left ($left), entry left $(Test-Path $entryKey), copies running $copies, default $($state.Default)"
+  Say "$(if ($ok) { 'REMOVED' } else { 'NOT REMOVED' }): exit $exit, $seconds s, still busy $([bool]$busy), files left ($left), entry left $(Test-Path $entryKey), copies running $copies, default $($state.Default), outputs $($state.Outputs)"
   if (-not $ok) { $failed++ }
   $ownTable += "| $n | $($row.Version) | $($row.Installed) | $($row.State) | $($row.Way) | $($row.By) | $(if ($ok) { 'removed' } else { 'NOT REMOVED' }) | $exit |"
 }

@@ -27,6 +27,9 @@ public static class Ordinary {
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW([MarshalAs(UnmanagedType.LPWStr)] string text, uint revision, out IntPtr descriptor, IntPtr size);
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
 
+  [DllImport("user32.dll")] public static extern bool IsWindow(IntPtr window);
+  // The window a control stands in, with 2 for how.
+  [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr control, uint how);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr what, IntPtr more);
   // Presses a message box's or a task dialog's button, 6 for Yes and 1 for OK.
   public static void Press(IntPtr window, int button) {
