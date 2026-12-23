@@ -21464,6 +21464,81 @@ mod tests {
         assert!(heard.iter().all(near), "played and chosen: {heard:.2?}");
     }
 
+    // covers: S502
+    #[test]
+    fn two_speakers_unplugged_before_their_folds_show_are_as_loud_at_the_next_launch() {
+        let found = [(SPEAKERS, 0.7), (HEADPHONES, 0.5)];
+        let launch = |default: &str, saved: Settings| {
+            let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
+            adapter.audio.read_decibels(true);
+            adapter.audio.set_default_output(default);
+            for (id, level) in found {
+                adapter.audio.set_output_level(id, level);
+            }
+            adapter.audio.delay_volume_writes();
+            adapter.restore(saved);
+            adapter.poll();
+            for (id, _) in found {
+                turn_on(&mut adapter, id);
+            }
+            adapter.poll();
+            (adapter, fake)
+        };
+        let heard = |adapter: &mut AudioAdapter<MockBackend>, id: &str| {
+            use crate::audio::controller::Driver;
+            let volume = adapter.audio.driver_mut().endpoint_volume(id);
+            let level = f64::from(volume.expect("it reads").level) * 100.0;
+            let gain = adapter.audio.playing_params(id).expect("playing").gain;
+            position_db(level) + 20.0 * f64::from(gain).log10()
+        };
+        let mut wrong = Vec::new();
+        for (first, second) in [(SPEAKERS, HEADPHONES), (HEADPHONES, SPEAKERS)] {
+            for default in [SPEAKERS, HEADPHONES] {
+                let mut old = settings_with_old_presets(50.0, &[50.0]);
+                let headphones = settings::SavedSpeaker {
+                    enabled: true,
+                    volume: 40.0,
+                    ..settings::SavedSpeaker::default()
+                };
+                old.outputs.insert(HEADPHONES.to_owned(), headphones);
+                let (mut adapter, _fake) = launch(first, old);
+                // Both on one dock: the system goes on to the second, and what
+                // was on its way to either is lost.
+                adapter.audio.disconnect_output(first);
+                adapter.audio.delay_volume_writes();
+                adapter.audio.set_default_output(second);
+                adapter.poll();
+                let folded = speaker_of(&adapter, &key(second)).volume;
+                assert_eq!(folded, 100.0, "{second} folds too");
+                adapter.audio.disconnect_output(second);
+                adapter.audio.delay_volume_writes();
+                adapter.poll();
+
+                let (mut next, _fake) = launch(default, adapter.current_settings());
+                for (id, chosen) in [
+                    (SPEAKERS, [70.0, 80.0, 50.0]),
+                    (HEADPHONES, [50.0, 40.0, 50.0]),
+                ] {
+                    // One that isn't the default output is under the others' gain too.
+                    let under = if id == default {
+                        0.0
+                    } else {
+                        position_db(50.0)
+                    };
+                    let chosen = chosen.map(position_db).iter().sum::<f64>() + under;
+                    let now = heard(&mut next, id);
+                    if (now - chosen).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{first} and then {second}, {default} the default at the next launch: \
+                             {id} at {now:.2} dB, not {chosen:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
     // covers: S516
     #[test]
     fn after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own() {
