@@ -186,6 +186,8 @@ pub(super) struct SystemMaster {
     holds: BTreeMap<String, Fold>,
     since_fold: Option<SinceFold>,
     asked: Option<Asked>,
+    /// The write last taken for undone, which may only be slow to show.
+    doubted: Option<Asked>,
     /// AudioSync's writes to the output heard, where events carry no tag.
     echo: Mirror,
     /// The jack or port the output heard plays through.
@@ -221,6 +223,7 @@ impl Default for SystemMaster {
             holds: BTreeMap::new(),
             since_fold: None,
             asked: None,
+            doubted: None,
             echo: Mirror::default(),
             port: None,
             before_swap: None,
@@ -442,6 +445,7 @@ impl SystemMaster {
         self.fold = None;
         self.since_fold = None;
         self.asked = None;
+        self.doubted = None;
         self.echo = Mirror::default();
         self.before_swap = None;
         self.port_swapped = None;
@@ -723,6 +727,10 @@ impl<D: Driver> Controller<D> {
         first: bool,
     ) {
         let number = self.shown_master();
+        // From a stop on the user sees this output's own slider again.
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.at_rest = true;
+        }
         if let Some(fold) = self.system_master.fold
             && (!fold.closed || fold.gone.is_some())
             && heard.stand_in.is_none()
@@ -1539,6 +1547,7 @@ impl<D: Driver> Controller<D> {
         state.moves_since_fold(position);
         state.echo = echo;
         state.written_to = Some(output.clone());
+        state.doubted = None;
         state.asked = Some(Asked {
             position,
             muted,
@@ -1737,6 +1746,17 @@ impl<D: Driver> Controller<D> {
         let leveled = live.master.level.db != reading.level.db;
         let muted = live.still_muted != reading.muted;
         self.heard_reads(live, reading);
+        let shows = |asked: &mut Asked| {
+            asked.muted == reading.muted
+                && (asked.position - reading.level.position).abs() <= ROUNDED
+                && now.saturating_sub(asked.at) <= LATE_FOLD
+        };
+        if let Some(asked) = self.system_master.doubted.take_if(shows) {
+            live.move_to(asked.position, asked.muted);
+            live.ignored = None;
+            self.show_on_stand_in(live);
+            return true;
+        }
         if own {
             let late = self
                 .system_master
@@ -1902,10 +1922,8 @@ impl<D: Driver> Controller<D> {
         let Some(mut live) = state.live.take() else {
             return;
         };
-        let mut at_rest = false;
-        if asked && let Some(asked) = state.asked.take() {
-            at_rest = asked.at_rest;
-        }
+        let written = state.asked.take_if(|_| asked);
+        let at_rest = written.is_some_and(|asked| asked.at_rest);
         if (asked || fold.is_some() || since_fold.is_some())
             && live.master.model == MasterModel::SystemVolume
             && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
@@ -1969,16 +1987,19 @@ impl<D: Driver> Controller<D> {
                     if live.heard.stand_in.is_none() {
                         live.master.level.position = reading.level.position;
                         live.master.muted = reading.muted;
-                    } else if at_rest && off.abs() > ROUNDED {
+                    } else if at_rest
+                        && (off.abs() > ROUNDED || (live.master.muted && !reading.muted))
+                    {
                         // Set back by the user before the start.
-                        live.master.level.position = reading.level.position;
-                        live.master.muted = reading.muted;
+                        live.move_to(reading.level.position, reading.muted);
                         live.ignored = None;
+                        self.system_master.doubted = written;
                         self.show_on_stand_in(&mut live);
                     } else if reading.muted && !live.master.muted {
                         // The user's mute, which read like AudioSync's write.
                         live.master.muted = true;
                         live.ignored = None;
+                        self.system_master.doubted = written;
                         self.show_on_stand_in(&mut live);
                     }
                 }
