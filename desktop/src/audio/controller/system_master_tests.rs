@@ -4458,8 +4458,13 @@ impl Walk {
         let (found, ..) = self.folded_at;
         let shown = (self.backend.master_volume() / 100.0) as f32;
         let at_found = |at: f32| (at - found).abs() < ROUNDED;
-        // Read in dB, the slider shows the fold's level at once.
-        if self.folding.is_some() && !self.untagged && at_found(shown) && !at_found(to) {
+        if self.folding.is_none() || at_found(shown) == at_found(to) {
+            return;
+        }
+        if at_found(to) {
+            // From now on the slider is there by the user's own move.
+            self.folded_at.0 = f32::NAN;
+        } else {
             self.folding = None;
             self.arrives(Some(found));
         }
