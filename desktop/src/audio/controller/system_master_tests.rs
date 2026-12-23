@@ -3044,6 +3044,27 @@ fn audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch() 
 
 // covers: S502, S506
 #[test]
+fn others_that_play_at_the_very_first_start_play_again_after_a_kill() {
+    let mut backend = updated(50.0);
+    plug(&mut backend, form_factor::SPEAKERS);
+    follow_default(&mut backend);
+    // No session before this jack left anybody waiting.
+    silence(&mut backend, SPEAKERS, true);
+    plug(&mut backend, form_factor::HEADPHONES);
+    backend.follow_volumes();
+    backend.mute_output(SPEAKERS, false);
+    backend.follow_volumes();
+    let disk = save_folds_on(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let heard = gain_db(&backend, DESK);
+    assert!(heard.is_finite(), "the desk plays");
+    let (saved, _) = disk.lock().unwrap().take().expect("the fold is saved");
+    assert!(!saved.silent, "the desk would wait after a kill");
+}
+
+// covers: S502, S506
+#[test]
 fn audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were() {
     for late in [false, true] {
         let mut backend = updated(50.0);
