@@ -21418,6 +21418,50 @@ mod tests {
         }
     }
 
+    // covers: S502, S516
+    #[test]
+    fn a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud() {
+        let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.read_decibels(true);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_output_level(HEADPHONES, 0.5);
+        adapter.audio.delay_volume_writes();
+        adapter.restore(settings_with_old_presets(50.0, &[50.0, 25.0]));
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        turn_on(&mut adapter, HEADPHONES);
+        adapter.poll();
+        adapter.audio.disconnect_output(SPEAKERS);
+        // The speakers' write is lost with the plug.
+        adapter.audio.delay_volume_writes();
+        adapter.audio.set_default_output(HEADPHONES);
+        adapter.poll();
+        while adapter.audio.apply_late_write() {
+            adapter.audio.follow_volumes();
+        }
+        adapter.poll();
+        adapter.audio.connect_output(SPEAKERS, "Speakers");
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.poll();
+        for wait in [600, 0] {
+            adapter.audio.set_output_level(SPEAKERS, 0.75);
+            adapter.audio.follow_volumes();
+            adapter.audio.hold_ui_loop(Duration::from_millis(wait));
+            adapter.poll();
+        }
+        let chosen = [75.0, 50.0, 80.0].map(position_db).iter().sum::<f64>();
+        let mut heard = vec![("its row", speakers_db(&mut adapter), chosen)];
+        for (preset, under) in [("preset:1", 0.0), ("preset:2", -position_db(50.0))] {
+            adapter.set_speaker_volume(&key(SPEAKERS), 1.0);
+            adapter.recall_preset(preset).expect("the preset exists");
+            heard.push((preset, speakers_db(&mut adapter), chosen - under));
+        }
+        let near = |(_, now, to): &(&str, f64, f64)| (now - to).abs() < 0.8;
+        assert!(heard.iter().all(near), "played and chosen: {heard:.2?}");
+    }
+
     // covers: S516
     #[test]
     fn after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own() {
