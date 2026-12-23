@@ -3,7 +3,7 @@ name: Random orders
 # The tests that walk random orders, with seeds the ordinary suites never see.
 on:
   push:
-    branches: [ci/master-touch-1224]
+    branches: [ci/unmute-late-1224]
 
 concurrency:
   group: random-orders.yml-${{ github.ref }}
@@ -24,9 +24,9 @@ jobs:
           - { walk: fresh, block: 0 }
           - { walk: again, block: 0 }
           - { walk: red, block: 0 }
-          - { walk: levels, block: 36 }
-          - { walk: levels, block: 37 }
-          - { walk: levels, block: 38 }
+          - { walk: levels, block: 39 }
+          - { walk: levels, block: 40 }
+          - { walk: levels, block: 41 }
     defaults:
       run:
         shell: bash
@@ -68,6 +68,7 @@ jobs:
             a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it
             a_move_before_a_late_settings_file_ends_the_silence_it_tells_of
             a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives
+            an_unmute_before_a_late_settings_file_ends_the_silence_it_tells_of
             a_move_before_the_start_counts_too_when_a_settings_file_is_read_late
             setting_master_to_the_number_it_shows_brings_the_silent_speakers_back
             in_any_order_no_other_speaker_is_louder
