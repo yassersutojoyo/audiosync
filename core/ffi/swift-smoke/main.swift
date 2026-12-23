@@ -78,7 +78,7 @@ func versionVolumeAndEqualizer() {
     block.withUnsafeMutableBufferPointer { buffer in
         asc_eq_process(eq, buffer.baseAddress, frames)
     }
-    check(block.allSatisfy { $0.isFinite } && asc_eq_nan_resets(eq) == 1, "a NaN sample is reset to 0")
+    check(block.allSatisfy { $0.isFinite } && asc_eq_nan_resets(eq) == 0, "a NaN sample plays as silence and resets nothing")
 
     block.withUnsafeMutableBufferPointer { buffer in
         asc_apply_gain(buffer.baseAddress, frames, 0)
