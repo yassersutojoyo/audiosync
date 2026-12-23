@@ -7,7 +7,7 @@ mod common;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{StreamFormat, audio_ring};
 use audiosync_cast::auth::{
@@ -16,7 +16,7 @@ use audiosync_cast::auth::{
     SIGNATURE_RSASSA_PSS, SIGNATURE_UNSPECIFIED, Verified,
 };
 use audiosync_cast::client::{CastClient, DeviceAuth, FingerprintBook, FingerprintChange};
-use audiosync_cast::device_keys::{DeviceKeyBook, Entry, Verdict, decide};
+use audiosync_cast::device_keys::{DeviceKeyBook, Entry, OwnRecords, Verdict, decide};
 use audiosync_cast::discovery::{BrowseEvent, DeviceId, DeviceKey, DeviceList, ServiceRecord};
 use audiosync_cast::error::ConnectError;
 use audiosync_cast::group::GroupRecords;
@@ -25,8 +25,8 @@ use audiosync_cast::media::Metadata;
 use audiosync_cast::message::{
     CastMessage, NS_DEVICE_AUTH, PLATFORM, PayloadType, ProtocolVersion, SENDER,
 };
-use audiosync_cast::session::{CastSession, SessionConfig};
-use common::{Behavior, FakeDevice, OnAuth};
+use audiosync_cast::session::{CastSession, SessionConfig, SessionEnd, SessionError, SessionEvent};
+use common::{Behavior, Command, FakeDevice, OnAuth};
 use prost::Message;
 use rcgen::{
     BasicConstraints, CertificateParams, CustomExtension, DistinguishedName, DnType, IsCa, Issuer,
@@ -769,31 +769,41 @@ fn a_genuine_device_is_verified_and_pinned_over_the_wire() {
     device.join();
 }
 
-/// A chain whose one intermediate passed its not-after a day before [`NOW`],
-/// everything else valid.
+const KITCHEN: &str = "3f2a8c41d27e4b8f9a06c1d5e7f80b12";
+
+fn kitchen_at(address: SocketAddr) -> BrowseEvent {
+    BrowseEvent::Resolved(ServiceRecord {
+        fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
+        port: address.port(),
+        txt: vec![format!("id={KITCHEN}").into_bytes()],
+        addresses: vec![address.ip()],
+    })
+}
+
+fn verified(key: KeyPin) -> Outcome {
+    Outcome::Verified(Verified {
+        key,
+        sha1: false,
+        nonce_echoed: true,
+        audio_only: false,
+        crl: None,
+    })
+}
+
 // Kitchen is gone and Den answers at its last address, before Den's own
 // records say so.
 // covers: C18, C119, C129
 #[test]
 fn another_device_at_a_speakers_old_address_is_let_go_after_the_challenge() {
-    const KITCHEN: &str = "3f2a8c41d27e4b8f9a06c1d5e7f80b12";
     let den = FakeDevice::start(Behavior {
         on_auth: OnAuth::Answer(genuine_answer),
         ..Behavior::default()
     });
     let kitchen = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
-    let announced = |address: SocketAddr| {
-        BrowseEvent::Resolved(ServiceRecord {
-            fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
-            port: address.port(),
-            txt: vec![format!("id={KITCHEN}").into_bytes()],
-            addresses: vec![address.ip()],
-        })
-    };
     let mut list = DeviceList::new();
     list.add_manual(den.address);
-    list.apply(announced(den.address));
-    list.apply(announced(SocketAddr::from(([192, 0, 2, 21], 8009))));
+    list.apply(kitchen_at(den.address));
+    list.apply(kitchen_at(SocketAddr::from(([192, 0, 2, 21], 8009))));
     list.set_in_session(kitchen, true);
     list.apply(BrowseEvent::Removed {
         fullname: "Kitchen._googlecast._tcp.local.".to_owned(),
@@ -803,14 +813,7 @@ fn another_device_at_a_speakers_old_address_is_let_go_after_the_challenge() {
     assert_eq!(records.get().group, [den.address]);
 
     let book = Arc::new(Mutex::new(DeviceKeyBook::new()));
-    let own = Verified {
-        key: KeyPin([3; 32]),
-        sha1: false,
-        nonce_echoed: true,
-        audio_only: false,
-        crl: None,
-    };
-    (book.lock().expect("book")).judge(KITCHEN, &Outcome::Verified(own), false);
+    (book.lock().expect("book")).judge(KITCHEN, &verified(KeyPin([3; 32])), false);
     let (_writer, reader) = audio_ring(48_000);
     let config = SessionConfig {
         addresses: vec![den.address],
@@ -850,6 +853,140 @@ fn another_device_at_a_speakers_old_address_is_let_go_after_the_challenge() {
     den.join();
 }
 
+/// What a session on Kitchen did while another key answered at its address.
+struct NewKey {
+    /// How often the host heard that another device answers.
+    told: usize,
+    end: Option<SessionEnd>,
+    /// The device still reads the stream afterwards.
+    plays: bool,
+    loads: usize,
+    entry: Option<Entry>,
+}
+
+/// Plays on Kitchen, whose address another key answers at from the next
+/// connection on, by the book's clock for 118 s already, and runs the session
+/// until that is settled.
+#[allow(clippy::result_large_err)]
+fn play_past_a_new_key(device: &FakeDevice, records: GroupRecords) -> NewKey {
+    let old = KeyPin([3; 32]);
+    let new = device_pin(wire_chain());
+    let book = Arc::new(Mutex::new(DeviceKeyBook::new()));
+    let (_writer, reader) = audio_ring(48_000);
+    let config = SessionConfig {
+        addresses: vec![device.address],
+        format: StreamFormat::wav(48_000).expect("rate"),
+        metadata: Metadata::default(),
+        artwork: None,
+        group: None,
+        records: Some(records),
+        fingerprints: None,
+        auth: Some(
+            DeviceAuth::new(KITCHEN.to_owned(), false, Arc::clone(&book))
+                .with_roots(vec![wire_chain().root.clone()]),
+        ),
+    };
+    let selected = Arc::new(AtomicBool::new(true));
+    let mut session = CastSession::start(config, reader, selected, |_, _| {}).expect("plays");
+    let seen: Arc<Mutex<Vec<SessionEvent>>> = Arc::default();
+    let sink = Arc::clone(&seen);
+    session.set_recovery_sink(Box::new(move |event| {
+        sink.lock().expect("seen").push(event);
+        Ok(())
+    }));
+    session.run_for(Duration::from_millis(200));
+    {
+        let mut book = book.lock().expect("book");
+        assert_eq!(book.entry(KITCHEN), Some(Entry::Pin(new)));
+        book.clear(KITCHEN);
+        book.judge(KITCHEN, &verified(old), false);
+        let first_seen = Instant::now()
+            .checked_sub(Duration::from_secs(118))
+            .expect("a machine up for two minutes");
+        book.another_device(KITCHEN, &verified(new), OwnRecords::Unseen, first_seen);
+    }
+    device.send(Command::DropConnection);
+    let limit = Instant::now() + Duration::from_secs(20);
+    let entry = || book.lock().expect("book").entry(KITCHEN);
+    while !session.is_ended() && entry() == Some(Entry::Pin(old)) && Instant::now() < limit {
+        session.run_for(Duration::from_millis(50));
+    }
+    let before = device.bytes_read();
+    session.run_for(Duration::from_millis(500));
+    let plays = !session.is_ended() && device.bytes_read() > before;
+    let mut events = std::mem::take(&mut *seen.lock().expect("seen"));
+    events.extend(std::iter::from_fn(|| session.poll_event()));
+    let told = (events.iter())
+        .filter(|event| {
+            matches!(
+                event,
+                SessionEvent::ConnectFailed {
+                    error: ConnectError::AnotherDevice(_),
+                    ..
+                }
+            )
+        })
+        .count();
+    let end = events.into_iter().find_map(|event| match event {
+        SessionEvent::Ended(end) => Some(end),
+        _ => None,
+    });
+    NewKey {
+        told,
+        end,
+        plays,
+        loads: device.types().iter().filter(|kind| *kind == "LOAD").count(),
+        entry: entry(),
+    }
+}
+
+// The refusal is the end the hosts show as "remove it and add it again".
+// covers: C81, C129, C130
+#[test]
+fn a_playing_speaker_goes_off_once_a_key_nothing_vouches_for_is_two_minutes_old() {
+    let device = FakeDevice::start(Behavior {
+        on_auth: OnAuth::Answer(genuine_answer),
+        ..Behavior::default()
+    });
+    let after = play_past_a_new_key(&device, GroupRecords::new(vec![device.address]));
+    assert!(after.told > 0, "tried again inside the 120 s");
+    match after.end {
+        Some(SessionEnd::Failed(SessionError::Connect(ConnectError::Refused(line)))) => {
+            let expected = format!(
+                "cast auth {KITCHEN}: another device answers at {}, refused",
+                device.address
+            );
+            assert_eq!(line, expected);
+        }
+        end => panic!("ended with {end:?}"),
+    }
+    assert_eq!(after.entry, Some(Entry::Pin(KeyPin([3; 32]))));
+    device.join();
+}
+
+// covers: C81, C129
+#[test]
+fn a_playing_speaker_plays_on_once_its_own_records_vouch_for_its_new_key() {
+    let device = FakeDevice::start(Behavior {
+        on_auth: OnAuth::Answer(genuine_answer),
+        ..Behavior::default()
+    });
+    let mut list = DeviceList::new();
+    list.apply(kitchen_at(device.address));
+    let records = GroupRecords::new(Vec::new());
+    let kitchen = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
+    list.follow(kitchen, &records);
+    let after = play_past_a_new_key(&device, records);
+    assert!(after.told > 0, "tried again inside the 120 s");
+    assert!(after.end.is_none(), "ended with {:?}", after.end);
+    assert!(after.plays, "the device stopped reading the stream");
+    assert_eq!(after.loads, 1);
+    assert_eq!(after.entry, Some(Entry::Pin(device_pin(wire_chain()))));
+    device.join();
+}
+
+/// A chain whose one intermediate passed its not-after a day before [`NOW`],
+/// everything else valid.
 fn lapsed_chain() -> Chain {
     let mut lapsed = ca("Test Intermediate", None);
     lapsed.not_after = rcgen::date_time_ymd(2030, 1, 1);

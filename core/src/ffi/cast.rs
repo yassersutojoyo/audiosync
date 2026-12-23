@@ -3857,8 +3857,8 @@ mod tests {
                 Ipv4Addr::new(192, 0, 2, last),
             );
             browse(handle, vec![BrowseEvent::Resolved(found)], false);
+            devices(handle);
         }
-        devices(handle);
         let tried = |handle| {
             let key = DeviceKey::Id(DeviceId::parse(KITCHEN).expect("id"));
             let entry = inside(handle).list.get(key).expect("listed");
@@ -4506,7 +4506,8 @@ mod tests {
 
     // A device that said goodbye goes, also when discovery starts again
     // while its removal is held back.
-    // covers: S352, C134
+    // covers: S352
+    // CAST_SPEC: C134
     #[test]
     fn starting_discovery_again_keeps_a_removal_the_browser_held_back() {
         let handle = create();
