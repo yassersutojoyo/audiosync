@@ -2663,11 +2663,18 @@ impl AirPlaySpeakers {
         true
     }
 
-    /// The user cancelled the speaker's pairing; it stays off.
+    /// The user cancelled the speaker's pairing; it stays off, or, for a
+    /// member, its pair or group does.
     pub fn cancel_pairing(&mut self, id: &str) {
+        let owner = self
+            .holding_target(id)
+            .map_or_else(|| id.to_owned(), |target| target.id);
         self.stop_pairing(id, "cancelled by the user");
         self.pin_seen.remove(id);
-        self.off_after_pairing(id);
+        if self.settings(&owner).enabled {
+            // Its other members' pairings end too: one could ask again (S520).
+            let _ = self.set_enabled(&owner, false);
+        }
     }
 
     /// A speaker switched on while its pairing ran (auto-connect) never
@@ -3014,9 +3021,8 @@ impl AirPlaySpeakers {
             .unwrap_or_else(|| id.to_owned());
         if self.drop_password_ask(&owner, "cancelled by the user") && self.settings(&owner).enabled
         {
-            self.password_attempts.remove(&owner);
-            self.switch_off(&owner);
-            self.reconcile();
+            // Its other members' pairings end too: one could ask again (S520).
+            let _ = self.set_enabled(&owner, false);
         }
     }
 
@@ -13138,6 +13144,83 @@ pub mod tests {
         assert!(!airplay.submit_password(&id_of(&right), "swordfish"));
         assert!(airplay.enabled_ids().is_empty(), "the pair stays off");
         assert!(fake.take_calls().is_empty());
+    }
+
+    /// A stereo pair whose owner reset both members, just switched on by the
+    /// user: the password prompts of Left and Right wait.
+    fn reset_pair_asking(fake: &FakeAirPlay) -> (AirPlaySpeakers, Device, Device) {
+        use crate::audio::pairings::tests::homekit;
+
+        let (mut pair, _, _) = stereo_pair();
+        let left = airplay2_flagged(21, "Left", 0x80);
+        let right = airplay2_flagged(22, "Right", 0x80);
+        pair.members = vec![member_of(&left), member_of(&right)];
+        pair.leader = Some(left.key.clone());
+        let mut airplay = with_target(fake, &pair, &[&left, &right]);
+        airplay.store.open_airplay2();
+        for member in [&left, &right] {
+            airplay
+                .store
+                .insert_homekit(&id_of(member), homekit(0x33))
+                .unwrap();
+        }
+        airplay.set_streaming(true);
+        // Their credentials are turned down before the user's switch-on.
+        airplay.set_enabled(PAIR, true).expect("the pair can play");
+        fake.fail(&left, ErrorKind::PairingRequired);
+        fake.fail(&right, ErrorKind::PairingRequired);
+        airplay.poll();
+        assert!(airplay.enabled_ids().is_empty());
+
+        assert_eq!(
+            airplay.set_enabled(PAIR, true),
+            Err(AirPlayProblem::NeedsPassword)
+        );
+        airplay.ask_password(PAIR).expect("the prompts open");
+        (airplay, left, right)
+    }
+
+    // covers: S520, P235
+    #[test]
+    fn cancelling_one_members_code_switches_its_pair_off_and_closes_the_others_prompt() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, left, right) = reset_pair_asking(&fake);
+        for member in [&left, &right] {
+            assert!(airplay.submit_password(&id_of(member), "hunter1"));
+            fake.pairing(member, PairingEvent::PinRequested);
+            airplay.poll();
+        }
+        assert_eq!(airplay.pin_prompt().expect("a code prompt").name, "Left");
+        fake.take_calls();
+        airplay.cancel_pairing(&id_of(&left));
+        assert!(airplay.enabled_ids().is_empty(), "the pair is off");
+        assert_eq!(airplay.pin_prompt(), None, "Right asks no more");
+        fake.pairing(&left, PairingEvent::Stopped);
+        fake.pairing(&right, PairingEvent::Stopped);
+        airplay.poll();
+        assert!(
+            !fake
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, Call::AddTarget { .. })),
+            "the pair doesn't join again"
+        );
+    }
+
+    // covers: S520, P235
+    #[test]
+    fn cancelling_one_members_password_stops_the_other_members_pairing() {
+        let fake = FakeAirPlay::new();
+        let (mut airplay, left, right) = reset_pair_asking(&fake);
+        assert!(airplay.submit_password(&id_of(&left), "hunter1"));
+        assert_eq!(airplay.password_prompt().expect("the next").name, "Right");
+        airplay.cancel_password(&id_of(&right));
+        assert!(airplay.enabled_ids().is_empty());
+
+        fake.pairing(&left, pairing_failed(ErrorKind::WrongPassword, false));
+        airplay.poll();
+        assert_eq!(airplay.password_prompt(), None, "Left asks no more");
+        assert!(airplay.waiting_for_user().is_empty());
     }
 
     // covers: P176
