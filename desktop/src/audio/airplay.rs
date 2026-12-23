@@ -14374,7 +14374,7 @@ pub mod tests {
         let plain = window_polls(&mut adapter, SAVE + Duration::from_secs(1), |_| false);
         let playing_on = longest_silence(&receiver);
 
-        adapter.set_speaker_volume(&speakers, 60.0);
+        adapter.set_speaker_volume(&speakers, 70.0);
         adapter.audio_mut().fail_capture(BackendError::DeviceGone);
         let mut second = None;
         let losing = window_polls(&mut adapter, SAVE + Duration::from_secs(3), |adapter| {
@@ -14392,7 +14392,7 @@ pub mod tests {
         first.join().expect("the first feed's thread");
         let second = second.expect("the capture is back");
         second.join().expect("the second feed's thread");
-        assert_eq!(saved, 60.0);
+        assert_eq!(saved, 70.0);
         let measured = format!(
             "longest poll {} ms; the TV's longest silence {} ms while it plays on and {} ms as \
              the capture is lost",
