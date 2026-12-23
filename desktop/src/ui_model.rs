@@ -2052,6 +2052,11 @@ pub trait Backend {
     #[cfg_attr(any(test, not(windows)), allow(dead_code))]
     fn follow_new_sessions(&mut self) {}
 
+    /// Stops the copy on an output that just became the default (S470); the UI
+    /// calls it as soon as Windows or PipeWire reports a change of the outputs.
+    #[cfg_attr(test, allow(dead_code))]
+    fn stop_new_defaults_copy(&mut self) {}
+
     /// Starts and stops the copies a new default output asks for while the
     /// whole system streams (S470, S473); the UI calls it when Windows or
     /// PipeWire reports a change of the outputs, and again soon while it
