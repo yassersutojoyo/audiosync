@@ -288,6 +288,8 @@ final class SystemMaster {
     private var asked: Double? { didSet { askedShown = false } }
     /// The output has been at `asked`, give or take its steps.
     private var askedShown = false
+    /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S524).
+    private var mutes: Int?
     private var writes = 0
     private var writing = false
     private var folds = 0
@@ -347,6 +349,7 @@ final class SystemMaster {
         let isDefault = uid != nil && uid == output?.uid
         // Its own sound still plays there, and both together are up to 6 dB louder.
         if isDefault, streaming, !silencing { return 0 }
+        if isDefault, mutes != nil { return 0 }
         if !isDefault, let gain = uid.flatMap(followers.gain) { return asc_master_for_gain(gain) }
         // Passed on as it is, so a master of 100 stays exactly 1.
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
@@ -429,9 +432,19 @@ final class SystemMaster {
         if back.gainDb < 0, let row = host.row(next.uid) {
             host.setRow(next.uid, asc_master_follower_row(row, back.gainDb))
         }
-        guard var now, let unseen = back.unseen, unseen.levels.count == now.levels.count, unseen.levels != now.levels else { return now }
+        guard var now, let unseen = back.unseen else { return now }
         folds += 1
         let id = folds
+        if unseen.muted, !now.muted {
+            now.muted = true
+            mutes = id
+            after(Self.lateFold) { [weak self] in
+                guard let self, self.mutes == id else { return }
+                self.mutes = nil
+                self.volumeChanged()
+            }
+        }
+        guard unseen.levels.count == now.levels.count, unseen.levels != now.levels else { return now }
         older[next.key] = (id, [now.levels])
         after(Self.lateFold) { [weak self] in self?.giveUp(id) }
         now.position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
@@ -492,6 +505,7 @@ final class SystemMaster {
         if !sameOutput {
             leaves()
             asked = nil
+            mutes = nil
             afterSwap = nil
         }
         let found = next.map { DeviceVolumeControls.find(on: $0.device, access) } ?? DeviceVolumeControls()
@@ -557,7 +571,7 @@ final class SystemMaster {
         closeFold()
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
         let levels = wasFolding ? reading.levels : unseen ?? shows?.levels ?? reading.levels
-        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: shows?.muted ?? reading.muted),
+        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: mutes != nil || shows?.muted ?? reading.muted),
                    shows.flatMap { $0.levels == levels ? nil : $0.levels })
     }
 
@@ -826,6 +840,9 @@ final class SystemMaster {
     /// `mutedBefore`: what counts while the mute doesn't answer.
     private func read(mutedBefore: Bool = false, arrives: Bool = false) -> Reading? {
         guard var now = readOutput(mutedBefore) else { return nil }
+        if mutes != nil {
+            if now.muted { mutes = nil } else { now.muted = true }
+        }
         guard !arrives, let reading, isOlder(now.levels, than: reading.levels) else {
             passed = nil
             return now
@@ -962,6 +979,7 @@ final class SystemMaster {
     }
 
     private func wroteByUser(_ before: Reading, endsHold: Bool) {
+        mutes = nil
         let now = read(mutedBefore: before.muted) ?? before
         if fold == nil { reading = now } else { take(now) }
         if endsHold {
