@@ -3634,7 +3634,7 @@ mod tests {
     #[test]
     fn a_start_by_the_address_connects_when_a_browse_has_just_found_the_device() {
         let handle = create();
-        let typed = add(handle, "192.0.2.5");
+        let typed = add(handle, "192.0.2.5:8009");
         devices(handle);
         let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
         browse(handle, vec![BrowseEvent::Resolved(found)], false);
