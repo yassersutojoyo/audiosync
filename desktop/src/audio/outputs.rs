@@ -75,6 +75,9 @@ pub struct DeviceTraits {
     /// Its device is VB-CABLE, the silent output AudioSync offers to add
     /// (`crate::audio::silent_output::is_vb_cable`).
     pub vb_cable: bool,
+    /// Linux: only its node name says it is the computer's own, which
+    /// versions up to 0.9.5 didn't read, so it had a delay there.
+    pub own_by_name: bool,
 }
 
 impl DeviceTraits {
@@ -375,6 +378,7 @@ pub fn list_endpoints(readings: Vec<EndpointReading>, default_id: Option<&str>) 
                 form_factor: properties.form_factor,
                 enumerator: properties.enumerator,
                 vb_cable: properties.vb_cable,
+                own_by_name: false,
             },
             name_read: properties.name.is_some(),
             name: properties
@@ -605,10 +609,13 @@ impl OutputPolicy {
             .and_then(|id| at_start.get(id))
             .is_some_and(|saved| saved.delay_ms != 0.0)
         {
-            // Tuned around the reference before 0.9.5, so that one stays.
+            // Tuned around the reference of an earlier version, so that one
+            // stays, and none where that version knew none.
             reference = listed
                 .iter()
-                .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
+                .filter(|endpoint| {
+                    endpoint.kind == OutputKind::BuiltIn && !endpoint.traits.own_by_name
+                })
                 .map(|endpoint| endpoint.id.as_str())
                 .min();
         }
@@ -1127,7 +1134,7 @@ mod tests {
                 traits: DeviceTraits {
                     form_factor: Some(3),
                     enumerator: Some("BTHENUM".to_owned()),
-                    vb_cable: false,
+                    ..DeviceTraits::default()
                 },
             }],
             "the stereo endpoint stays, whatever the hands-free one's form factor"
@@ -1939,7 +1946,7 @@ mod tests {
             DeviceTraits {
                 form_factor: Some(3),
                 enumerator: Some("HDAUDIO".to_owned()),
-                vb_cable: false,
+                ..DeviceTraits::default()
             }
         );
         assert_eq!(listing.endpoints[0].traits.mic_kind(), MicKind::Headphones);

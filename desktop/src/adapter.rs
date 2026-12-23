@@ -17008,7 +17008,7 @@ mod tests {
             crate::audio::outputs::DeviceTraits {
                 form_factor: Some(3),
                 enumerator: Some("BTHENUM".to_owned()),
-                vb_cable: false,
+                ..Default::default()
             },
         );
         let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
@@ -20430,7 +20430,7 @@ mod tests {
         let headphones = || crate::audio::outputs::DeviceTraits {
             form_factor: Some(3),
             enumerator: Some("BTHENUM".to_owned()),
-            vb_cable: false,
+            ..Default::default()
         };
         let mut adapter = zone_adapter(&["bluetooth", "tv"]);
         adapter.audio.set_output_traits("bluetooth", headphones());
