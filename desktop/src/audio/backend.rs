@@ -1402,6 +1402,10 @@ pub trait AudioBackend {
     /// The stored levels of [`AudioBackend::local_volumes`], at launch.
     fn set_local_volumes(&mut self, _stored: super::local_volume::LocalVolumes) {}
 
+    /// Has [`AudioBackend::local_volumes`] saved by `saver` before a start
+    /// sets an output's level (S472).
+    fn set_level_saver(&mut self, _saver: super::local_volume::LevelSaver) {}
+
     /// The keys of the speakers that aren't new (S503): those met, and those
     /// with settings of their own. `None` on an install updated from before
     /// they were kept, where none counts as new (S515).

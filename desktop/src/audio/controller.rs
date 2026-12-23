@@ -100,7 +100,7 @@ use super::clock_probe::{ClockQueue, describe_clock_queue};
 use super::default_output::{
     Candidate, DefaultEndpoints, DefaultSwitch, Record, RecordStore, Role,
 };
-use super::local_volume::{LocalVolumeMemory, LocalVolumes};
+use super::local_volume::{LevelSaver, LocalVolumeMemory, LocalVolumes};
 use super::now_playing::{
     Follow, Mix, POLL_INTERVAL, SharedLabels, TrackInfo, TrackReader, TrackSource, app_label,
 };
@@ -1120,6 +1120,7 @@ pub struct Controller<D: Driver> {
     device_volumes: device_volume::Followed,
     /// Each local output's remembered and found Windows level (S472).
     local_volumes: LocalVolumeMemory,
+    level_saver: Option<LevelSaver>,
     /// The master as the default output's system volume (S493).
     system_master: SystemMaster,
     /// The outputs reported busy ([`BackendEvent::OutputBusy`]) that
@@ -1450,6 +1451,7 @@ impl<D: Driver> Controller<D> {
             mix_checked: None,
             device_volumes: device_volume::Followed::default(),
             local_volumes: LocalVolumeMemory::default(),
+            level_saver: None,
             system_master: SystemMaster::default(),
             busy: BTreeMap::new(),
             unplayable: BTreeSet::new(),
@@ -3425,6 +3427,14 @@ impl<D: Driver> Controller<D> {
                 && !self.system_master.drives(&endpoint.id)
                 && let Some(level) = self.local_volumes.switched_on(&endpoint.id, current)
             {
+                // On disk first, so no crash leaves the output at a level set here.
+                if let Some(saver) = &mut self.level_saver
+                    && let Err(error) = saver(&self.local_volumes.stored)
+                {
+                    self.log.log(|| {
+                        format!("the outputs' own levels couldn't be saved before a start: {error}")
+                    });
+                }
                 let set = self.driver.set_endpoint_level(&endpoint.id, level as f32);
                 if set.is_err() {
                     self.local_volumes.refused(&endpoint.id);
@@ -6447,6 +6457,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn set_local_volumes(&mut self, stored: LocalVolumes) {
         self.local_volumes.replace(stored);
+    }
+
+    fn set_level_saver(&mut self, saver: LevelSaver) {
+        self.level_saver = Some(saver);
     }
 
     fn restore_after_late_read(&mut self) {

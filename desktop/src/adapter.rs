@@ -64,7 +64,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
 use audiosync_airplay::discovery::shown_text;
@@ -715,8 +715,14 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// however busy its machine is, unless it is about a slow disk.
     save_wait: Duration,
     quit_wait: Duration,
-    /// When the quit stops waiting for a save ([`QUIT_SAVE_WAIT`]).
+    /// When the quit stops waiting for a save ([`QUIT_SAVE_WAIT`]), once the
+    /// devices are back.
     quit_by: Option<Instant>,
+    /// The Cast speakers file being written, and where its answer comes.
+    cast_saving: Option<(String, Receiver<io::Result<()>>)>,
+    /// The Cast memory as last read: the backend's shut-down takes its own
+    /// along, before the quit's last save.
+    cast_memory: Option<String>,
     /// The Cast speakers file's last write failed, so its notice stays
     /// after a settings save that works.
     cast_unsaved: bool,
@@ -825,6 +831,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let (saved, loaded) = read;
         // A file freed since the restore read it gets no later read (S212).
         audio.restore_after_late_read();
+        if let (Some(path), None) = (settings_file.path(), skip_auto_connect) {
+            audio.set_level_saver(settings::level_saver(path.to_path_buf()));
+        }
         let settings_file_has_path = settings_file.path().is_some();
         if settings_file_has_path {
             log.log(|| format!("settings: {loaded}"));
@@ -932,6 +941,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 QUIT_SAVE_WAIT
             },
             quit_by: None,
+            cast_saving: None,
+            cast_memory: None,
             outputs_known: false,
             no_output_noticed: false,
             ahead_noticed: None,
@@ -1549,23 +1560,21 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.finish_save(saving, self.save_wait) || changed
     }
 
+    /// `wait`, or as long as a quit still waits for the disk.
+    fn disk_wait(&self, wait: Duration) -> Duration {
+        let quit = self
+            .quit_by
+            .map(|by| by.saturating_duration_since(Instant::now()));
+        quit.unwrap_or_default().max(wait)
+    }
+
     /// Takes in how a save ended, waiting at most `wait` for it, or as long
     /// as a quit still waits; one the disk still works on stays
     /// [`AudioAdapter::saving`]. Returns whether the notices changed.
     fn finish_save(&mut self, saving: Saving, wait: Duration) -> bool {
-        let quit = self
-            .quit_by
-            .map(|by| by.saturating_duration_since(Instant::now()));
-        let saved = match saving
-            .answer
-            .recv_timeout(quit.unwrap_or_default().max(wait))
-        {
-            Ok(saved) => saved,
-            Err(RecvTimeoutError::Timeout) => {
-                self.saving = Some(saving);
-                return false;
-            }
-            Err(RecvTimeoutError::Disconnected) => Err(io::Error::other("its thread ended")),
+        let Some(saved) = data_folder::ended(&saving.answer, self.disk_wait(wait)) else {
+            self.saving = Some(saving);
+            return false;
         };
         let current = saving.settings;
         let retry = self.unsaved.as_ref() == Some(&current);
@@ -2587,14 +2596,25 @@ impl<A: AudioBackend> AudioAdapter<A> {
     }
 
     /// Writes the Cast speakers' offsets and formats to their file when they
-    /// changed since the last write. One that can't be written gets the
+    /// changed since the last write, one write at a time and beside the
+    /// window, as the settings. One that can't be written gets the
     /// settings' notice: the change lasts until AudioSync quits. Returns
-    /// false only when the file couldn't be kept aside or written.
+    /// false only when the file couldn't be kept aside or isn't written yet.
     fn save_cast_memory(&mut self) -> bool {
         if self.auto_connect_skipped {
             return true;
         }
-        let (Some(path), Some(mut json)) = (self.cast_file.as_ref(), self.audio.cast_memory_json())
+        if let Some(json) = self.audio.cast_memory_json() {
+            self.cast_memory = Some(json);
+        }
+        if let Some((json, answer)) = self.cast_saving.take() {
+            let saved = self.finish_cast_save(json, answer, Duration::ZERO);
+            // A failed one waits for the next change, or is tried again by the quit.
+            if self.cast_saving.is_some() || !(saved || self.quit_by.is_some()) {
+                return false;
+            }
+        }
+        let (Some(path), Some(mut json)) = (self.cast_file.as_ref(), self.cast_memory.clone())
         else {
             return true;
         };
@@ -2621,6 +2641,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
                     if let Some(text) = read_late {
                         self.audio.fill_cast_memory(&text);
                         json = self.audio.cast_memory_json().unwrap_or(json);
+                        self.cast_memory = Some(json.clone());
                     }
                 }
                 // It is left alone until it can be read and kept.
@@ -2633,7 +2654,25 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 }
             }
         }
-        match data_folder::write_atomically(path, json.as_bytes()) {
+        let (path, text) = (path.clone(), json.clone());
+        let answer =
+            data_folder::beside(move || data_folder::write_atomically(&path, text.as_bytes()));
+        self.finish_cast_save(json, answer, self.save_wait)
+    }
+
+    /// [`AudioAdapter::finish_save`] for the Cast speakers file. Returns
+    /// whether it is written.
+    fn finish_cast_save(
+        &mut self,
+        json: String,
+        answer: Receiver<io::Result<()>>,
+        wait: Duration,
+    ) -> bool {
+        let Some(written) = data_folder::ended(&answer, self.disk_wait(wait)) else {
+            self.cast_saving = Some((json, answer));
+            return false;
+        };
+        match written {
             Ok(()) => {
                 self.cast_saved = Some(json);
                 self.cast_unsaved = false;
@@ -6644,6 +6683,11 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         changed |= self.follow_calibrate_all(false);
         changed |= self.follow_preset_notice();
         changed |= self.follow_silent_output();
+        if self.cast_saving.is_some() {
+            let told = self.cast_unsaved;
+            self.save_cast_memory();
+            changed |= told != self.cast_unsaved;
+        }
         changed |= self.persist();
         changed
     }
@@ -6927,8 +6971,6 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
     }
 
     fn save_settings(&mut self) -> bool {
-        self.quit_by
-            .get_or_insert_with(|| Instant::now() + self.quit_wait);
         self.must_save |= self.unsaved.is_some();
         let _ = self.persist();
         // Before the backend drops and the Cast host shuts down, so the last
@@ -6938,15 +6980,20 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         cast_saved && self.settings_file.path().is_some() && self.current_settings() == self.saved
     }
 
-    fn shut_down(&mut self) {
+    fn shut_down(&mut self) -> bool {
+        let quit_by = Instant::now() + self.quit_wait;
         if self.running() {
             self.log.log(|| "session stops: AudioSync quits".to_owned());
         }
         // The sender ends with it, so what was saved for the speakers on stays.
         self.airplay_unrestored.extend(self.audio.enabled_airplay());
         self.audio.shut_down();
-        // The levels the outputs' fade-outs put back (S472).
+        // Windows may end the process now: the devices are back, and the next
+        // launch reads a file from before that rightly (S472).
+        self.quit_by = Some(quit_by);
         let _ = self.persist();
+        // A save that failed is tried once more.
+        self.save_settings()
     }
 
     fn restore_default_output(&mut self) {

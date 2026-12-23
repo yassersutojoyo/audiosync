@@ -42,7 +42,6 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::{Condvar, Mutex, PoisonError};
-use std::thread;
 
 use crate::speaker_names::SpeakerNames;
 use audiosync_core::eq::{BAND_COUNT, EqSettings, UserCurve, sanitized_curves};
@@ -68,7 +67,7 @@ use crate::audio::cast_address;
 use crate::audio::default_output::Record as DefaultRecord;
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::default_output::RecordStore;
-use crate::audio::local_volume::LocalVolumes;
+use crate::audio::local_volume::{LevelSaver, LocalVolumes};
 #[cfg(any(windows, target_os = "linux", test))]
 use crate::audio::system_master::FoldSaver;
 use crate::audio::system_master::StoredMaster;
@@ -2125,27 +2124,21 @@ impl SettingsFile {
         Ok(kept)
     }
 
-    /// [`SettingsFile::save`] on a thread of its own, which goes on however
-    /// long the disk takes; the answer comes through the channel. A file
-    /// ignored at launch is saved over at once instead: its settings may
-    /// come back from it and replace those changed since (S212).
+    /// [`SettingsFile::save`] beside the caller. A file ignored at launch is
+    /// saved over at once instead: its settings may come back from it and
+    /// replace those changed since (S212).
     pub fn save_beside(&self, settings: &Settings) -> Receiver<io::Result<Option<Retried>>> {
-        let (done, answer) = mpsc::channel();
         let Some(path) = self.path.as_ref().filter(|_| !self.keep_aside.get()) else {
+            let (done, answer) = mpsc::channel();
             let _ = done.send(self.save(settings));
             return answer;
         };
         let turn = WriteTurn::take(path);
         let (file, settings) = (self.clone(), settings.clone());
-        // A thread that can't start drops `done`, which reads as a failed save.
-        let _ = thread::Builder::new()
-            .name("settings-save".to_owned())
-            .spawn(move || {
-                let saved = file.save(&settings);
-                drop(turn);
-                let _ = done.send(saved);
-            });
-        answer
+        data_folder::beside(move || {
+            let _turn = turn;
+            file.save(&settings)
+        })
     }
 }
 
@@ -2202,17 +2195,30 @@ impl RecordStore for DefaultRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
-        let _turn = WriteTurn::take(path);
-        let file = SettingsFile::at(path.clone());
-        let mut settings = match file.load() {
-            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
-            (_, Loaded::Ignored(reason)) => return Err(reason),
-        };
-        settings.default_output = record.cloned();
-        file.save(&settings)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        change_on_disk(path, |settings| settings.default_output = record.cloned())
     }
+}
+
+/// Saves the local outputs' levels to the settings file at `path` (S472).
+pub fn level_saver(path: PathBuf) -> LevelSaver {
+    Box::new(move |levels| {
+        change_on_disk(&path, |settings| settings.local_volumes = levels.clone())
+    })
+}
+
+/// Has `change` made to the settings in the file at `path`, on disk as this
+/// returns, whatever save is under way.
+fn change_on_disk(path: &Path, change: impl FnOnce(&mut Settings)) -> Result<(), String> {
+    let _turn = WriteTurn::take(path);
+    let file = SettingsFile::at(path.to_path_buf());
+    let mut settings = match file.load() {
+        (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
+        (_, Loaded::Ignored(reason)) => return Err(reason),
+    };
+    change(&mut settings);
+    file.save(&settings)
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 /// The restore record under `key` in a newer AudioSync's settings file,
@@ -2298,16 +2304,7 @@ impl AppRecordStore for AppRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
-        let _turn = WriteTurn::take(path);
-        let file = SettingsFile::at(path.clone());
-        let mut settings = match file.load() {
-            (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
-            (_, Loaded::Ignored(reason)) => return Err(reason),
-        };
-        settings.app_output = record.cloned();
-        file.save(&settings)
-            .map(|_| ())
-            .map_err(|error| error.to_string())
+        change_on_disk(path, |settings| settings.app_output = record.cloned())
     }
 }
 
@@ -4554,8 +4551,8 @@ mod tests {
         };
         let answer = file.save_beside(&settings);
         let later = disk.clone();
-        thread::spawn(move || {
-            thread::sleep(std::time::Duration::from_millis(200));
+        std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
             later.let_go();
         });
         DefaultRecordFile(Some(path.clone()))

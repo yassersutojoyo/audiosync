@@ -18,6 +18,8 @@
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
+use std::thread;
 use std::time::{Duration, SystemTime};
 
 /// The app's data folder under `%LOCALAPPDATA%`.
@@ -264,6 +266,29 @@ pub fn copies_kept_aside(folder: &Path, stem: &str) -> Vec<Vec<u8>> {
         })
         .map(|path| fs::read(path).expect("a copy can be read"))
         .collect()
+}
+
+/// Runs `write` on a thread of its own, which goes on however long the disk
+/// takes; [`ended`] reads the answer.
+pub fn beside<T: Send + 'static>(
+    write: impl FnOnce() -> io::Result<T> + Send + 'static,
+) -> Receiver<io::Result<T>> {
+    let (done, answer) = mpsc::channel();
+    // A thread that can't start drops `done`, which reads as a failed write.
+    let _ = thread::Builder::new()
+        .name("save".to_owned())
+        .spawn(move || done.send(write()));
+    answer
+}
+
+/// How a write begun by [`beside`] ended, `None` while the disk still works
+/// on it after `wait`.
+pub fn ended<T>(answer: &Receiver<io::Result<T>>, wait: Duration) -> Option<io::Result<T>> {
+    match answer.recv_timeout(wait) {
+        Ok(ended) => Some(ended),
+        Err(RecvTimeoutError::Timeout) => None,
+        Err(RecvTimeoutError::Disconnected) => Some(Err(io::Error::other("its thread ended"))),
+    }
 }
 
 /// Files whose disk a test holds, as a busy one: a write to one ends only
