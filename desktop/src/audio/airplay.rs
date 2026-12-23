@@ -3014,9 +3014,8 @@ impl AirPlaySpeakers {
             .unwrap_or_else(|| id.to_owned());
         if self.drop_password_ask(&owner, "cancelled by the user") && self.settings(&owner).enabled
         {
-            self.password_attempts.remove(&owner);
-            self.switch_off(&owner);
-            self.reconcile();
+            // Its other members' pairings end too: one could ask again (S526).
+            let _ = self.set_enabled(&owner, false);
         }
     }
 
@@ -13140,7 +13139,7 @@ pub mod tests {
         assert!(fake.take_calls().is_empty());
     }
 
-    // covers: S527, P235
+    // covers: S526, P235
     #[test]
     fn cancelling_one_members_password_stops_the_other_members_pairing() {
         use crate::audio::pairings::tests::homekit;
