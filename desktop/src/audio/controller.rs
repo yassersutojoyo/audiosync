@@ -9415,6 +9415,39 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
+    /// The user makes `id` the default in Windows' own settings.
+    fn windows_picks(
+        backend: &mut MockBackend,
+        fake: &switch_fakes::Shared<switch_fakes::Fake>,
+        id: &str,
+    ) {
+        {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(id.to_owned());
+            fake.multimedia = Some(id.to_owned());
+        }
+        backend.set_default_output(id);
+    }
+
+    // covers: S469, S470
+    #[test]
+    fn a_poll_before_the_check_starts_no_copy_on_a_speaker_made_the_default() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        // The regular check of the default isn't due for another 3 s.
+        backend.default_checked = Some(Instant::now());
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        backend.stop_new_defaults_copy();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+    }
+
     // covers: S469, S470
     #[test]
     fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
