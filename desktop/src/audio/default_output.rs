@@ -745,6 +745,10 @@ impl DefaultSwitch {
             let target = if active {
                 previous.to_owned()
             } else if let Some(reference) = &reference {
+                if record.configured == Some(true) {
+                    // The user's own choice: named first, `set_default` keeps it for its return.
+                    let _ = endpoints.set_default(previous, role);
+                }
                 reference.clone()
             } else {
                 failed = true;
@@ -1398,6 +1402,25 @@ pub(crate) mod tests {
             assert_eq!(metadata.in_use(), Some(LAPTOP), "picked: {picked}");
             metadata.sinks.push((DESK, 900));
             assert_eq!(metadata.in_use(), Some(DESK), "plugged in again");
+        }
+    }
+
+    // covers: S469, S477
+    #[test]
+    fn a_picked_sink_pulled_out_while_streaming_is_used_again_once_it_is_back() {
+        for crashed in [false, true] {
+            let mut metadata = Metadata::new(Some(DESK));
+            let mut store = Store::new(&Calls::default());
+            let mut switch = streaming(&mut metadata, &mut store);
+            metadata.unplug(DESK);
+            if crashed {
+                DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
+            } else {
+                switch.restore(&mut metadata, &mut store, false);
+            }
+            assert_eq!(metadata.in_use(), Some(LAPTOP));
+            metadata.sinks.push((DESK, 900));
+            assert_eq!(metadata.in_use(), Some(DESK), "crashed: {crashed}");
         }
     }
 
