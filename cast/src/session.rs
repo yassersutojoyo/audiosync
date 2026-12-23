@@ -541,18 +541,23 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let quitting = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
-        CastSession::start_with(config, reader, selected, quitting, asked, on_failure)
+        let muted = AtomicBool::new(false);
+        CastSession::start_with(
+            config, reader, selected, quitting, asked, &muted, on_failure,
+        )
     }
 
     /// [`CastSession::start`] with the host's quit flag, once set teardowns
     /// keep to [`QUIT_BUDGET`], and with where it leaves each level it asks
-    /// for: the device's first sound is at the newest one (C105).
+    /// for: the device's first sound is at the newest one, or muted when
+    /// `muted` is set by the time it has launched (C105).
     pub fn start_with(
         mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
         asked: AskedVolume,
+        muted: &AtomicBool,
         on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
         let group = config.group.clone();
@@ -641,7 +646,7 @@ impl CastSession {
             load_unanswered: false,
             in_force: left_at,
             lost_volume: None,
-            lost_mute: None,
+            lost_mute: muted.load(Ordering::SeqCst).then_some(true),
             relaunch_check: Some(RelaunchCheck::Due),
             ended: false,
             last_volume: None,

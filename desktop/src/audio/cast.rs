@@ -1496,6 +1496,7 @@ impl CastSpeakers {
             self.list.follow(self.key_of(id), records);
         }
         let level = self.level_of(id);
+        let muted = self.volumes.get(&id).is_some_and(|volume| volume.muted);
         let Some(link) = self.link.as_mut() else {
             return;
         };
@@ -1504,6 +1505,9 @@ impl CastSpeakers {
         let reader = reader.with_master(self.master.clone());
         match link.start(target, SESSION_RATE, track.clone(), level, reader) {
             Ok(attempt) => {
+                if muted {
+                    link.set_muted(true);
+                }
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
                     self.log
