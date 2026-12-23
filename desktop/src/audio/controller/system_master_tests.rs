@@ -6144,9 +6144,14 @@ impl Rounds {
                 } else {
                     self.raises();
                     self.masters.insert(self.default);
+                    // A move that doesn't show yet loses to the output's one fold (S502).
+                    let loses = self.backend.oldest_late_write().is_some()
+                        && (self.backend.stored_master())
+                            .is_none_or(|stored| !stored.folded.contains(self.default));
                     self.backend.start(&self.source).unwrap();
                     let remembered = self.follower().filter(|id| !self.masters.contains(id));
-                    self.folds = remembered.or(self.folds);
+                    let lost = loses.then_some(self.default);
+                    self.folds = remembered.or(lost).or(self.folds);
                 }
                 self.streams = !self.streams;
             }
