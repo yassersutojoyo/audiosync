@@ -763,6 +763,20 @@ mod tests {
         assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
     }
 
+    // covers: S517
+    #[test]
+    fn the_uninstaller_starts_only_the_app_to_end_its_copies() {
+        let script = include_str!("../installer/audiosync.iss");
+        let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
+        let step = step.split_once("[Messages]").unwrap().0;
+        let programs: Vec<&str> = step.split("Exec(ExpandConstant('").skip(1).collect();
+        assert_eq!(programs.len(), step.matches("Exec(").count());
+        assert!(!programs.is_empty());
+        for program in programs {
+            assert!(program.starts_with(r"{app}\audiosync.exe'"), "{program}");
+        }
+    }
+
     // covers: S474, S517
     #[test]
     fn neither_run_of_the_uninstaller_writes_the_debug_log() {
