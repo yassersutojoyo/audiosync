@@ -1823,6 +1823,27 @@ mod tests {
 
     // covers: S338
     #[test]
+    fn a_lasting_accept_error_is_reported_once_a_minute() {
+        let (server, _, _) = local_server();
+        // A socket that was never told to listen fails every accept, on every OS.
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP)).unwrap();
+        let any = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&any.into()).unwrap();
+        socket.set_nonblocking(true).unwrap();
+        let listeners = [socket.into()];
+        let shared = Arc::clone(&server.shared);
+        let accept = thread::spawn(move || accept_loop(&listeners, &shared));
+        thread::sleep(Duration::from_millis(500));
+        server.shared.stopped.store(true, Ordering::SeqCst);
+        accept.join().unwrap();
+        let failures = std::iter::from_fn(|| server.poll_event())
+            .filter(|event| matches!(event, ServerEvent::AcceptFailed(_)))
+            .count();
+        assert_eq!(failures, 1);
+    }
+
+    // covers: S338
+    #[test]
     fn a_refused_address_is_reported_once_a_minute() {
         let mut reported = HashMap::new();
         let start = Instant::now();
