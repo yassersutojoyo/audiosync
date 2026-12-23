@@ -9349,6 +9349,16 @@ mod tests {
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
+    // covers: S470
+    #[test]
+    fn a_new_session_on_a_new_default_output_stops_its_copy_at_once() {
+        let mut backend = with_the_default_held_out();
+        backend.set_default_output(HEADPHONES);
+        backend.open_session(PLAYER_PID, HEADPHONES);
+        backend.follow_new_sessions();
+        assert_eq!(playing(&backend), [SPEAKERS]);
+    }
+
     // covers: S469, S470
     #[test]
     fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
