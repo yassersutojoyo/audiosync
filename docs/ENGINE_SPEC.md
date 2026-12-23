@@ -5437,6 +5437,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_small_step_made_while_closed_ends_the_wait (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_late_settings_file_ends_no_wait_of_the_others_and_raises_no_slider (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S505, S506 |
 | a_computer_at_0_stays_at_0_when_its_speaker_is_unplugged_and_comes_up_from_quiet (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S506 |
+| a_fold_lost_with_the_plug_and_a_start_right_after_the_replug_raise_no_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| a_speaker_back_at_its_folded_volume_right_before_a_start_is_followed_at_once (`desktop/src/audio/controller/system_master_tests.rs`) | S500, S502 |
 | a_mute_that_doesnt_read_for_a_moment_still_counts (`desktop/src/audio/controller/system_master_tests.rs`) | S499 |
 | a_silent_speaker_that_refuses_the_start_write_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S498, S505 |
 | a_mute_that_doesnt_read_leaves_the_masters_level_readable (`desktop/src/audio/wasapi/volume.rs`) | S499 |
