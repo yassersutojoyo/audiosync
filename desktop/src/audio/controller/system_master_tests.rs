@@ -4051,6 +4051,34 @@ fn a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives() {
     }
 }
 
+// covers: S212, S506
+#[test]
+fn a_move_before_the_start_counts_too_when_a_settings_file_is_read_late() {
+    for silent in [false, true] {
+        let mut backend = backend(false);
+        follow_default(&mut backend);
+        backend.set_master_volume(20.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        near(heard, row_db(60.0, position_db(20.0)));
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(SPEAKERS.to_owned()),
+            system_volume: true,
+            k_db: 15.0,
+            anchor_db: -40.0,
+            gain_db: Some(-5.0),
+            position: 0.2,
+            silent,
+            folded: [SPEAKERS.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+    }
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
