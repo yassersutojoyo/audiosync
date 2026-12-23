@@ -1026,6 +1026,26 @@ fn a_call_that_missed_its_pin_to_a_picked_output_is_pinned_again_as_soon_as_that
     assert_eq!(pins(&world), 2);
 }
 
+/// Each try holds the UI thread, and the UI asks again every 20 ms.
+// covers: S331, S486
+#[test]
+fn a_refused_output_is_not_tried_at_each_look_for_a_calls_next_pin() {
+    let (mut world, _apps) = in_a_pinned_call_with_the_default_back();
+    let refusal = Some(BackendError::DeviceGone);
+    world.backend.fail_output(DESK, refusal);
+    world.backend.set_output_enabled(DESK, true).unwrap();
+    let tries = |world: &World| world.backend.driver().renderer_attempts(DESK);
+    let before = tries(&world);
+    world.picks_the_headset();
+    assert_eq!(tries(&world), before + 1, "the outputs changed");
+    for _ in 0..3 {
+        assert!(world.backend.follow_outputs(), "the pin is still due");
+    }
+    assert_eq!(tries(&world), before + 1);
+    world.backend.poll();
+    assert_eq!(tries(&world), before + 2);
+}
+
 /// The app has no sound to pin when the next pin is due.
 // covers: S486
 #[test]
