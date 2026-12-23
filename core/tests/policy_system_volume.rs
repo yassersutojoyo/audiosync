@@ -564,6 +564,14 @@ fn settings_read_after_a_move_of_the_users_play_the_others_at_the_lower_of_both(
     ] {
         assert_eq!(file.no_louder_than(heard), lower);
     }
+    // Both at full level: the lower offset turns them down first.
+    let top = |k_db: f64| SavedMaster {
+        db: Some(-5.0),
+        position: 0.8,
+        ..master(k_db, 0.0)
+    };
+    assert_eq!(top(15.0).no_louder_than(top(10.0)), top(10.0));
+    assert_eq!(top(10.0).no_louder_than(top(15.0)), top(10.0));
     for silent in [false, true] {
         let file = SavedMaster {
             silent: !silent,
