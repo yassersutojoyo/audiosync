@@ -700,6 +700,8 @@ struct CastModel {
     /// about it moves too, so it stays on and playing, and Remove still
     /// forgets its address.
     private mutating func identified(_ old: String, as new: String) -> Double? {
+        // A session already under the new ID plays through that ID's zone, not the address's (S341).
+        let playedZone = attempt.map { zone(of: $0.device) } ?? 1
         if let address = manualAddresses.removeValue(forKey: old) {
             manualAddresses[new] = address
             foundIDs[address.text] = new
@@ -721,14 +723,13 @@ struct CastModel {
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
         if attempt?.device == old { attempt?.device = new }
         if let volume = volumes.removeValue(forKey: old), !reportedUnderNew { volumes[new] = volume }
-        let playedZone = zoneLevels.removeValue(forKey: old)
-        if let playedZone, zoneLevels[new] == nil { zoneLevels[new] = playedZone }
+        if let level = zoneLevels.removeValue(forKey: old), zoneLevels[new] == nil { zoneLevels[new] = level }
         if let wanted = requested, wanted.id == old { requested = (new, wanted.level) }
         if outrun == old { outrun = new }
         if let level = held?.level, held?.id == old { held = (new, level) }
         // As the sender: it moves the offset over none or 0 ms (a cleared one), and keeps any other.
         if offsets[new] == nil, let offset = offsets.removeValue(forKey: old) { offsets[new] = offset }
-        return keptLoudness(new, playedZone: playedZone ?? 1)
+        return keptLoudness(new, playedZone: playedZone)
     }
 
     /// The session's own level rescaled so zone × own still gives what it
