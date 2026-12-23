@@ -666,7 +666,7 @@ struct SettingsStore {
     func speakerOnAtInstall(listed: [AudioDevices.Device], firstInstall: Bool) -> String? {
         guard firstInstall, read(Keys.speakerOnAtInstall) == nil, !listed.isEmpty else { return nil }
         write(true, Keys.speakerOnAtInstall)
-        return listed.first { SpeakerTag(transport: $0.transport).isThisMac }?.uid
+        return LocalDelay.reference(in: listed)
     }
 
     /// The AirPlay delay (S178).
