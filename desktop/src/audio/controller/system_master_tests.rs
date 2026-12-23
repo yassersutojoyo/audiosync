@@ -539,6 +539,157 @@ fn headphones_first_met_while_streaming_are_not_written_and_move_no_other_speake
     near(gain_db(&backend, DESK), heard);
 }
 
+/// The whole system or one app, with AudioSync's own volume writes told apart
+/// by their tag (`false`) or by what they set.
+fn ways() -> [(SourceId, bool); 4] {
+    let app = SourceId::App { root_pid: 4242 };
+    [
+        (SourceId::WholeSystem, false),
+        (SourceId::WholeSystem, true),
+        (app.clone(), false),
+        (app, true),
+    ]
+}
+
+/// Streaming with the volume of the speakers, the default output, at 50.
+fn speakers_at_50(source: &SourceId, untagged: bool) -> (MockBackend, Shared<Fake>) {
+    let mut backend = backend(untagged);
+    backend.add_app(4242, "player.exe");
+    let (fake, _) = with_stand_in(&mut backend);
+    backend.start(source).unwrap();
+    backend.poll();
+    backend.set_master_volume(50.0);
+    all_show(&mut backend);
+    (backend, fake)
+}
+
+fn make_default(backend: &mut MockBackend, fake: &Shared<Fake>, id: &str) {
+    backend.set_default_output(id);
+    {
+        let mut fake = fake.0.borrow_mut();
+        fake.console = Some(id.to_owned());
+        fake.multimedia = Some(id.to_owned());
+    }
+    follow_default(backend);
+    all_show(backend);
+}
+
+/// Headphones at 90 take the default over, and the speakers play on.
+fn headphones_in(backend: &mut MockBackend, fake: &Shared<Fake>) {
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.9);
+    make_default(backend, fake, HEADSET);
+}
+
+fn headphones_out(backend: &mut MockBackend, fake: &Shared<Fake>) {
+    backend.disconnect_output(HEADSET);
+    make_default(backend, fake, SPEAKERS);
+}
+
+/// How loud the speakers are heard: their own volume, with AudioSync's gain
+/// unless the source plays there itself, past every gain of AudioSync.
+fn speakers_heard_db(backend: &mut MockBackend) -> f64 {
+    let (own, muted) = volume(backend, SPEAKERS);
+    let straight = backend
+        .outputs()
+        .into_iter()
+        .any(|output| output.id == SPEAKERS && output.plays_original);
+    let gain = if muted {
+        0.0
+    } else if straight {
+        1.0
+    } else {
+        gain_of(backend, SPEAKERS).expect("the speakers play on")
+    };
+    position_db(f64::from(own) * 100.0) + 20.0 * f64::from(gain).log10()
+}
+
+// covers: S506
+#[test]
+fn a_speaker_that_plays_on_is_no_louder_once_it_is_the_default_output_again() {
+    let mut louder = Vec::new();
+    for (source, untagged) in ways() {
+        for turned_down in [false, true] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            if turned_down {
+                backend.set_master_volume(40.0);
+                all_show(&mut backend);
+            }
+            let before = speakers_heard_db(&mut backend);
+            assert!(before.is_finite(), "the speakers play on");
+            headphones_out(&mut backend, &fake);
+            let by = speakers_heard_db(&mut backend) - before;
+            if by > 0.1 {
+                louder.push((source.clone(), untagged, turned_down, by));
+            }
+        }
+    }
+    assert!(louder.is_empty(), "louder, in dB: {louder:?}");
+}
+
+// covers: S506
+#[test]
+fn a_speaker_that_plays_on_keeps_its_level_as_another_output_becomes_the_default() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        let before = speakers_heard_db(&mut backend);
+        headphones_in(&mut backend, &fake);
+        let now = speakers_heard_db(&mut backend);
+        assert!(
+            (now - before).abs() < 0.1,
+            "{now} dB after {before}: {source:?}, untagged {untagged}"
+        );
+    }
+}
+
+// covers: S506
+#[test]
+fn a_speaker_that_plays_on_stays_silent_as_a_muted_default_output_goes() {
+    for (source, untagged) in ways() {
+        for muted in [true, false] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            if muted {
+                backend.mute_master(true);
+            } else {
+                backend.set_master_volume(0.0);
+            }
+            all_show(&mut backend);
+            assert_eq!(speakers_heard_db(&mut backend), f64::NEG_INFINITY);
+            headphones_out(&mut backend, &fake);
+            let now = speakers_heard_db(&mut backend);
+            assert_eq!(
+                now,
+                f64::NEG_INFINITY,
+                "{source:?}, untagged {untagged}, muted {muted}"
+            );
+        }
+    }
+}
+
+/// Lowered at each return and never given back, the speakers would end lower
+/// each round.
+// covers: S506
+#[test]
+fn a_speaker_that_plays_on_keeps_its_level_through_two_rounds_of_headphones() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        let before = speakers_heard_db(&mut backend);
+        let mut moved = Vec::new();
+        for _ in 0..2 {
+            headphones_in(&mut backend, &fake);
+            moved.push(speakers_heard_db(&mut backend) - before);
+            headphones_out(&mut backend, &fake);
+            moved.push(speakers_heard_db(&mut backend) - before);
+        }
+        assert!(
+            moved.iter().all(|by| by.abs() < 0.1),
+            "in, out, in, out by {moved:?} dB: {source:?}, untagged {untagged}"
+        );
+    }
+}
+
 /// A headset's call mode on Linux has a level of its own: a row folded into
 /// it would leave the stereo sink at full row after the call.
 // covers: S512, S502

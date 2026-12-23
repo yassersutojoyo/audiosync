@@ -23342,6 +23342,44 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S506 (a speaker that plays on beside another default output)
+    do {
+        func heard(_ app: FakeApp) -> Double {
+            guard let output = app.mac.outputs[41], !output.muted else { return -.infinity }
+            return output.low * (1 - output.position) + db(app.loudness(of: "built-in"))
+        }
+        let steps: [(name: String, act: (FakeApp) -> Void, silent: Bool)] = [
+            ("untouched", { _ in }, false),
+            ("turned down", { _ = $0.master.set(20, by: .slider) }, false),
+            ("muted", { _ = $0.master.set(0, by: .mute) }, true),
+            ("at 0", { _ = $0.master.set(0, by: .slider) }, true),
+        ]
+        for step in steps {
+            let app = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            app.master.follow(headphones)
+            step.act(app)
+            app.timeOut()
+            let before = heard(app)
+            app.master.follow(speakers)
+            app.timeOut()
+            check(before.isInfinite == step.silent && heard(app) <= before + 0.1,
+                  "system master: a speaker that plays on is no louder once it is the default output again, the other one \(step.name)",
+                  "\(before) \(heard(app))")
+        }
+        let app = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+        app.master.start(speakers)
+        let before = heard(app)
+        let levels = [headphones, speakers, headphones, speakers].map { output -> Double in
+            app.master.follow(output)
+            app.timeOut()
+            return heard(app)
+        }
+        check(abs(levels[0] - before) < 0.1, "system master: a speaker that plays on keeps its level as another output becomes the default",
+              "\(before) \(levels[0])")
+        check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
