@@ -23391,6 +23391,70 @@ do {
         check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
     }
 
+    // covers: S521, S522, S523, S524, S525 (the output that was the master's, on the Mac)
+    do {
+        func playsOn(_ rows: [String: Double] = [:]) -> FakeApp {
+            let app = FakeApp(macWith(0.5), rows: rows, kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            app.master.follow(headphones)
+            app.timeOut()
+            return app
+        }
+        let own = { (app: FakeApp) in app.mac.outputs[41]?.position ?? -1 }
+        let ownMute = { (app: FakeApp) in app.mac.outputs[41]?.muted ?? false }
+        let down = 0.5 - 0.2   // the headphones from 40 to 20, on this Mac's straight line
+
+        let moved = playsOn()
+        _ = moved.master.set(20, by: .slider)
+        moved.timeOut()
+        check(near(own(moved) * 100, down * 100) && moved.master.position(for: "built-in") == 100,
+              "system master: the output that was the default goes down with the master, in its own volume",
+              "\(own(moved)) \(moved.master.position(for: "built-in"))")
+        _ = moved.master.set(40, by: .slider)
+        moved.timeOut()
+        check(own(moved) == 0.5, "system master: and back to the very level", "\(own(moved))")
+        _ = moved.master.set(90, by: .slider)
+        moved.timeOut()
+        check(own(moved) == 0.5 && moved.master.position(for: "built-in") == 100,
+              "system master: and never above it", "\(own(moved))")
+
+        let silenced = playsOn()
+        for atZero in [false, true] {
+            _ = silenced.master.set(0, by: atZero ? .slider : .mute)
+            silenced.timeOut()
+            check(ownMute(silenced) && own(silenced) == 0.5,
+                  "system master: that output is muted in macOS while the master is \(atZero ? "at 0" : "muted")", "\(own(silenced))")
+            if atZero { _ = silenced.master.set(40, by: .slider) } else { silenced.master.unmute() }
+            silenced.timeOut()
+            check(!ownMute(silenced) && own(silenced) == 0.5, "system master: and gets its own mute back", "\(own(silenced))")
+        }
+
+        for isBack in [false, true] {
+            let stopped = playsOn()
+            _ = stopped.master.set(20, by: .slider)
+            stopped.timeOut()
+            if isBack { stopped.master.follow(speakers) }
+            stopped.master.stop()
+            stopped.timeOut()
+            check(near(own(stopped) * 100, isBack ? down * 100 : 50),
+                  isBack ? "system master: the output the sound goes to keeps its level at a stop"
+                         : "system master: a stop puts that output's level back", "\(own(stopped))")
+        }
+
+        let refusing = playsOn(["built-in": 100])
+        refusing.mac.outputs[41]?.refuses = true
+        _ = refusing.master.set(20, by: .slider)
+        refusing.timeOut()
+        let way = -64.5 * 0.2
+        check(own(refusing) == 0.5 && near(db(refusing.loudness(of: "built-in")), way),
+              "system master: an output that refuses the write goes down by AudioSync's gain", "\(refusing.loudness(of: "built-in"))")
+        refusing.master.follow(speakers)
+        refusing.timeOut()
+        let left = db(refusing.loudness(of: "built-in"))
+        check(own(refusing) == 0.5 && left <= way + 0.01 && left > way - 1,
+              "system master: and as the default its row takes it", "\(refusing.rows)")
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)
