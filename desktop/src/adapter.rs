@@ -564,8 +564,9 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The AirPlay speakers listed as open that refused a session for want
     /// of a pairing, went off asking for a PIN outside the user's attempt,
     /// or refused again right after pairing in it, and the pairs and groups
-    /// a member refused for a password: auto-connect leaves them
-    /// off until the user turns one on, so a refusal never loops (S349).
+    /// a member refused for a password, and those whose prompt the user
+    /// cancelled (S526): auto-connect leaves them off until the user turns
+    /// one on, so a refusal never loops (S349).
     airplay_refused: BTreeMap<String, AirPlayProblem>,
     /// Set while a web remote command runs: the AirPlay speakers it switches
     /// on start no attempt, so they never pair or prompt (S257).
@@ -4484,6 +4485,28 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.airplay_cant_play(id, problem);
     }
 
+    /// The user cancelled the prompt of the speaker `id`: it, and the pair or
+    /// group that asked for it as a member, stay off until the user turns
+    /// them on (S526).
+    fn cancel_prompt(&mut self, id: String, problem: AirPlayProblem) {
+        let mut off = self.audio.enabled_airplay();
+        if problem == AirPlayProblem::NeedsPin {
+            self.audio.cancel_airplay_pairing(&id);
+        } else {
+            self.audio.cancel_airplay_password(&id);
+        }
+        off.push(id);
+        let still_on = self.audio.enabled_airplay();
+        for id in off.into_iter().filter(|id| !still_on.contains(id)) {
+            let by_hand = self.airplay_on_by_hand.remove(&id);
+            if pairing_rules::stays_refused(OffReason::Cancelled, by_hand) {
+                self.airplay_refused.insert(id, problem);
+            }
+        }
+        self.stop_if_idle();
+        self.take_events();
+    }
+
     /// Stops streaming when a speaker was switched off and none is left on
     /// (S118, S162).
     fn stop_if_idle(&mut self) {
@@ -6440,10 +6463,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
                 self.airplay_name(&airplay_id)
             )
         });
-        self.airplay_on_by_hand.remove(&airplay_id);
-        self.audio.cancel_airplay_pairing(&airplay_id);
-        self.stop_if_idle();
-        self.take_events();
+        self.cancel_prompt(airplay_id, AirPlayProblem::NeedsPin);
     }
 
     /// The password itself is never logged.
@@ -6476,10 +6496,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
                 self.airplay_name(&airplay_id)
             )
         });
-        self.airplay_on_by_hand.remove(&airplay_id);
-        self.audio.cancel_airplay_password(&airplay_id);
-        self.stop_if_idle();
-        self.take_events();
+        self.cancel_prompt(airplay_id, AirPlayProblem::NeedsPassword);
     }
 
     fn forget_pairing(&mut self, id: &str) {

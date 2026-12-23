@@ -877,9 +877,9 @@ struct NativeAirPlayModel {
         guard !stopped else { return [] }
         return rows.compactMap { id -> NativeAirPlayPlan.TurnOff? in
             guard !known.contains(id), let receiver = NativeAirPlayID.receiver(id),
-                  !asksEveryTime(receiver), stages[receiver] == nil else { return nil }
+                  !asksEveryTime(receiver), stages[receiver] == nil, !refusedOff.contains(receiver) else { return nil }
             switch receivers[receiver]?.availability {
-            case .needsPin? where !pairedInAttempt.contains(receiver) && !refusedOff.contains(receiver):
+            case .needsPin? where !pairedInAttempt.contains(receiver):
                 return .init(id: receiver, reason: .needsCode)
             case .needsPassword? where !passwords.contains(receiver):
                 return .init(id: receiver, reason: .needsPassword)
@@ -968,9 +968,9 @@ struct NativeAirPlayModel {
     /// Attempts that paired already: refused again, they go off instead of
     /// pairing in a loop.
     private(set) var pairedInAttempt: Set<String> = []
-    /// Receivers turned off because they refused a pairing: neither
-    /// auto-connect nor the plan adds them again until the user turns them
-    /// on, so a refusal never loops.
+    /// Receivers turned off because they refused a pairing, or whose prompt
+    /// the user cancelled (S526): neither auto-connect nor the plan adds them
+    /// again until the user turns them on, so a refusal never loops.
     private(set) var refusedOff: Set<String> = []
     /// The target each member's password prompt is for (P176): the prompt
     /// names the member, and its answer restarts the target.
@@ -1131,7 +1131,10 @@ struct NativeAirPlayModel {
         let id = prompt.id
         guard Self.waits(stages[id], for: prompt) else { return .ignore }
         // The stage stays: turning the speaker off cancels a waiting pairing.
-        guard let code, !code.isEmpty else { return .turnOff(.cancelled) }
+        guard let code, !code.isEmpty else {
+            refusedOff.insert(promptTargets[id] ?? id)
+            return .turnOff(.cancelled)
+        }
         if prompt.password {
             passwords.insert(id)
             let pairingAsked = pairingAsks.remove(id) != nil

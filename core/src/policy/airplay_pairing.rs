@@ -169,6 +169,8 @@ pub fn password_marked_wrong(typed: bool, said_wrong: bool) -> bool {
 /// Why a speaker went off, as far as switching it on again cares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OffReason {
+    /// The user cancelled its password or code prompt.
+    Cancelled,
     NotAccepted,
     PairingNotYet,
     StillNeedsCode,
@@ -177,11 +179,14 @@ pub enum OffReason {
 }
 
 /// Whether a speaker that went off stays off for auto-connect and presets
-/// until the user turns it on (S349): it refused, or it needs a PIN the
-/// user's click didn't ask for.
+/// until the user turns it on (S349): it refused, it needs a PIN the
+/// user's click didn't ask for, or the user cancelled its prompt (S526).
 pub fn stays_refused(reason: OffReason, on_by_hand: bool) -> bool {
     match reason {
-        OffReason::NotAccepted | OffReason::PairingNotYet | OffReason::StillNeedsCode => true,
+        OffReason::Cancelled
+        | OffReason::NotAccepted
+        | OffReason::PairingNotYet
+        | OffReason::StillNeedsCode => true,
         OffReason::NeedsPin => !on_by_hand,
         OffReason::Other => false,
     }
@@ -409,8 +414,9 @@ mod tests {
 
     #[test]
     fn a_refused_speaker_stays_off_for_auto_connect_until_the_user_turns_it_on() {
-        // covers: S349
+        // covers: S349, S526
         for reason in [
+            OffReason::Cancelled,
             OffReason::NotAccepted,
             OffReason::PairingNotYet,
             OffReason::StillNeedsCode,
