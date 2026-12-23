@@ -89,11 +89,21 @@ jobs:
           pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
           avahi-daemon avahi-utils iproute2
 
-      - name: The new tests before the repair
-        continue-on-error: true
-        run: dbus-run-session -- cargo test --locked -- a_fold_lost_with_the_plug_and_a_start_right_after a_speaker_back_at_its_folded_volume_right_before a_slider_move_before_the_unplug_and_a_stop
+      - name: Without the first repair
+        run: git -C .. apply -R first.patch
 
-      - name: The repair
+      - name: The start tests before both repairs
+        continue-on-error: true
+        run: dbus-run-session -- cargo test --locked -- a_start_right_after_the_replug_never a_fold_lost_with_the_plug_and_a_start_right_after a_speaker_back_at_its_folded_volume_right_before
+
+      - name: The first repair
+        run: git -C .. apply first.patch
+
+      - name: The start tests with the first repair
+        continue-on-error: true
+        run: dbus-run-session -- cargo test --locked -- a_start_right_after_the_replug_never a_fold_lost_with_the_plug_and_a_start_right_after a_speaker_back_at_its_folded_volume_right_before
+
+      - name: The second repair
         run: git -C .. apply repair.patch
 
       - name: Format

@@ -1,15 +1,39 @@
 diff --git a/desktop/src/audio/controller/system_master.rs b/desktop/src/audio/controller/system_master.rs
-index 8921ea15d..535d5385a 100644
+index 535d5385a..34bab9da1 100644
 --- a/desktop/src/audio/controller/system_master.rs
 +++ b/desktop/src/audio/controller/system_master.rs
-@@ -1176,7 +1176,9 @@ impl<D: Driver> Controller<D> {
-     /// arrival goes on, and nothing is written again.
-     fn resume_fold(&mut self, heard: &Heard, found: MasterReading) -> Option<Live> {
-         let fold = self.system_master.fold?;
--        let level = if found.level == fold.arrival.found {
-+        // Only just back, the system may show another level there first.
-+        let passes = fold.returns(self.driver.awake_clock()) && !fold.shows(found.level);
-+        let level = if passes || found.level == fold.arrival.found {
-             fold.settled_on
-         } else {
-             self.system_master.fold = None;
+@@ -1190,6 +1190,10 @@ impl<D: Driver> Controller<D> {
+         let last = Some(fold.settled_on);
+         let mut master = self.settle_on(&heard.output, fold.arrival, Some(level), last)?;
+         master.muted = found.muted;
++        // Back at the move that closed the fold, the others keep that move.
++        if fold.took(found.level) {
++            master.level = found.level;
++        }
+         self.local_volumes.master_takes(&heard.output);
+         Some(Live {
+             heard: heard.clone(),
+@@ -1877,9 +1881,7 @@ impl<D: Driver> Controller<D> {
+             let older = state.passed_top(reading.level).is_some()
+                 || (waits && state.echo.echoes(shown, now));
+             // Back at the move that closed the fold, the output took both.
+-            let at_move = |at: f64| (reading.level.position - at).abs() <= ROUNDED;
+-            let took =
+-                fold.is_some_and(|fold| fold.gone.is_some() && fold.moved.is_some_and(at_move));
++            let took = fold.is_some_and(|fold| fold.took(reading.level));
+             if took {
+                 state.fold = None;
+                 state.holds.remove(&live.heard.output);
+@@ -2349,6 +2351,12 @@ impl Fold {
+         self.back.filter(|back| back.db > found.db).unwrap_or(found)
+     }
+ 
++    /// Unplugged since, its output shows the move that closed it.
++    fn took(&self, level: Level) -> bool {
++        let at_move = |at: f64| (level.position - at).abs() <= ROUNDED;
++        self.gone.is_some() && self.moved.is_some_and(at_move)
++    }
++
+     /// Whether its output is unplugged or only just back, when the system may
+     /// show another level first, as with another port.
+     fn returns(&self, now: Duration) -> bool {
