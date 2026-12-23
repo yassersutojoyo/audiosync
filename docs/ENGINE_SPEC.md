@@ -5087,6 +5087,10 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | old presets: after an old master of 0 each keeps its rows | S516 |
 | old presets: one saved at … under …, the Mac found at …, gives up only the difference (…) | S502, S516 |
 | old presets: an output that refuses the old master of 0 gives up the preset's own there | S516 |
+| old presets: without one there is no copy | S516 |
+| old presets: the copy holds them as they were stored | S516 |
+| old presets: a later start leaves the copy alone | S516 |
+| old presets: a launch keeps them before it reads its settings | S516 |
 | system master: at full gain the others play at their number | S493 |
 | system master: the rows say how far under their number the others play | S493 |
 | system master: at 0 there is no number to say | S493 |

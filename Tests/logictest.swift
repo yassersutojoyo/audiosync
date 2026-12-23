@@ -959,6 +959,26 @@ do {
     check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [denOnly]
             && AppSettings.decodePresets(stored.values[Keys.presets] as? Data) == [denOnly] && store.load().presets == [denOnly],
           "presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good", "\(afterDelete.presets)")
+
+    // covers: S516 (the presets from before the update, kept once)
+    let oldPreset = SpeakerPreset(id: "p6", name: "Old", members: [.init(key: "lc:usb:out", volume: 50)], zones: [], master: 25, gains: flat)
+    let foldedPreset = oldPreset.foldingMaster(at: 50, zones: [])
+    let presetCopy = { stored.values[Keys.presetsBeforeFold] as? Data }
+    store.save(presets: [foldedPreset])
+    store.keepOldPresets()
+    check(presetCopy() == nil, "old presets: without one there is no copy")
+    store.save(presets: [oldPreset])
+    let asStored = stored.values[Keys.presets] as? Data
+    store.keepOldPresets()
+    check(asStored != nil && presetCopy() == asStored, "old presets: the copy holds them as they were stored")
+    store.save(presets: [foldedPreset])
+    store.keepOldPresets()
+    store.save(presets: [oldPreset, bothRooms])
+    store.keepOldPresets()
+    check(presetCopy() == asStored, "old presets: a later start leaves the copy alone")
+    let launch = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+    check(launch.contains("store.keepOldPresets()\n        let stored = store.load()"),
+          "old presets: a launch keeps them before it reads its settings")
 }
 
 // MARK: Output devices — virtual ones hidden unless asked for or chosen
@@ -10378,6 +10398,7 @@ do {
         (Keys.zones, "speakerZones"),
         (Keys.zonesMigrated, "speakerZonesMigrated"), (Keys.zonesNoticeDue, "speakerZonesNoticeDue"),
         (Keys.presets, "speakerPresets"), (Keys.presetsMigrated, "speakerPresetsMigrated"),
+        (Keys.presetsBeforeFold, "speakerPresetsBeforeFold"),
         (Keys.standbyRecognized, "airPlayStandbyRecognized"), (Keys.standbyHintShown, "airPlayStandbyHintShown"),
     ]
     let renamed = pinned.filter { $0.0 != $0.1 }.map(\.1)
