@@ -132,6 +132,13 @@ When the headphone jack is the only output of its own that a computer lists, the
 
 Only Linux takes the latency a local output reports off its delay: without that, a PC speaker on PipeWire was heard about one PipeWire quantum after the AirPlay speakers on a test run. The Mac and Windows leave it in; how much later that makes a Windows PC's own speaker isn't measured yet.
 
+## A computer that's busy all the time
+
+A game or a build can take the whole processor, and then everything else has to wait its turn, the audio for your network speakers too.
+
+- **Mac and Windows:** AudioSync sends that audio, for AirPlay and Google Cast, at the priority the system gives audio work, so it goes first.
+- **Linux:** it's sent at normal priority, because Linux doesn't let an ordinary app raise its own. A system service can do it for an app, and AudioSync doesn't ask for that yet. So on a computer that's busy all the time, a network speaker can have gaps on Linux that it doesn't have on the other two.
+
 ## The bad-network test switch
 
 `AUDIOSYNC_BAD_NETWORK` makes AirPlay audio lose and delay some of its own packets, to reproduce a bad Wi-Fi day in a test run ([`DEVELOPMENT.md`](DEVELOPMENT.md)). It does the same thing everywhere; only the launches that read it differ.
