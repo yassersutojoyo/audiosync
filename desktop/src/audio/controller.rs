@@ -172,7 +172,7 @@ const PLAYER_MOVES_WITHIN: f64 = 0.25;
 
 /// How long a pin to the output the user picked in a call has before the
 /// host looks whether the app plays there, and how often it is set (S486).
-const FOLLOWS_WITHIN: f64 = 0.4;
+const FOLLOWS_WITHIN: f64 = 0.3;
 const FOLLOW_TRIES: u32 = 5;
 
 /// How often a session of several apps looks for apps whose audio sessions
@@ -7313,6 +7313,14 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.report_failures(failures);
         self.release_held_leads(false);
         self.retime();
+        // An app that opens its sound again for the new default misses its first
+        // pin, and the second isn't left to the next regular look (S486).
+        let now = self.calls_clock.elapsed().as_secs_f64();
+        let regular = super::outputs::POLL_PERIOD.as_secs_f64();
+        let mut following = self.calls_following.values();
+        if following.any(|(_, tries, since)| *tries == 1 && now - since < regular) {
+            return true;
+        }
         self.routing.leaving.is_some()
             && self
                 .routing

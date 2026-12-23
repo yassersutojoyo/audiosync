@@ -1446,8 +1446,8 @@ pub trait AudioBackend {
     /// Runs what [`AudioBackend::poll`] does for a new default output while
     /// the whole system streams, at once instead of at the next poll: the
     /// old one's copy starts, the new one's stops (S470). Returns whether a
-    /// copy still waits for the capture to leave its output, so the UI calls
-    /// again soon.
+    /// copy still waits for the capture to leave its output, or a call for its
+    /// second pin (S486), so the UI calls again soon.
     fn follow_outputs(&mut self) -> bool {
         false
     }

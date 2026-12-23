@@ -1027,8 +1027,8 @@ fn deliver_new_session() {
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 const DEFAULT_ROLES_SETTLE: Duration = Duration::from_millis(50);
 
-/// How soon a copy that waits for the capture to leave its output is tried
-/// again.
+/// How soon a copy that waits for the capture to leave its output, or a call
+/// for its second pin, is tried again.
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 const LEAVING_RETRY: Duration = Duration::from_millis(20);
 
