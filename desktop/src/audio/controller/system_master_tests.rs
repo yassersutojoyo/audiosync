@@ -1738,6 +1738,50 @@ fn a_master_move_from_before_the_first_start_that_shows_after_the_next_one_raise
     }
 }
 
+// covers: S502
+#[test]
+fn an_output_that_keeps_a_level_from_before_the_first_start_takes_the_slider_there_after_5_s() {
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for part in [0.8, 0.0] {
+                let mut backend = updated(50.0);
+                backend.read_decibels(untagged);
+                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+                backend.delay_volume_writes();
+                backend.set_master_volume(90.0);
+                backend.follow_volumes();
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.apply_late_writes_to(CABLE);
+                let asked = backend.master_volume() * part;
+                backend.set_master_volume(asked);
+                backend.apply_late_writes_to(CABLE);
+                backend.apply_late_write();
+                backend.follow_volumes();
+                // The output drops the fold and the move after it.
+                backend.delay_volume_writes();
+                backend.follow_volumes();
+                let (others, epoch) = (
+                    gain_of(&backend, DESK).unwrap(),
+                    backend.master_view().epoch,
+                );
+                let case = format!("stand-in {stand_in}, untagged {untagged}, x{part}");
+                for ms in (300..=5400).step_by(300) {
+                    backend.hold_ui_loop(Duration::from_millis(300));
+                    backend.follow_volumes();
+                    let shown = backend.master_volume();
+                    if ms <= 4500 {
+                        assert!((shown - asked).abs() < 0.6, "{case}: {shown} after {ms} ms");
+                    }
+                    let now = gain_of(&backend, DESK).unwrap();
+                    assert!((now - others).abs() < 1e-4, "{case}: {now} after {ms} ms");
+                }
+                near(backend.master_volume(), 90.0);
+                assert!(backend.master_view().epoch != epoch, "{case}");
+            }
+        }
+    }
+}
+
 // covers: S496, S502
 #[test]
 fn a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker() {

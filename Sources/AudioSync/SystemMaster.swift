@@ -610,7 +610,7 @@ final class SystemMaster {
             let isMove = now.levels != before.levels && !fold.isShown(now, orFound: true)
             guard isMove, output?.source == nil else {
                 let number = shown
-                if fold.isShown(now) { settle(fold, now) } else { reading = now }
+                if fold.isShown(now) { shows(fold, now) } else { reading = now }
                 renumbered(from: number)
                 if isMove { after(Self.settleTime) { [weak self] in self?.giveWay(fold.id, from: passing, to: now.levels) } }
                 return host.changed()
@@ -743,9 +743,12 @@ final class SystemMaster {
             asked = levels.reduce(0, +) / Double(max(1, levels.count))
             // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
             if write(levels, device) { wrote = true } else { asked = nil }
-            // A fold not shown yet gives way: the slider moved from the level it shows, so every speaker does (S502).
+            // A fold not shown yet gives way: every speaker moves from the level it found (S502).
             // After an old master of 0 it stays, and keeps the level found silent until the output leaves it.
-            if wrote, let fold, !fold.asked.to_zero { settle(fold, now) }
+            if wrote, let fold, !fold.asked.to_zero {
+                settle(fold, fold.found)
+                if reading != nil, now.levels != fold.found.levels { (reading, epoch) = (now, epoch + 1) }
+            }
             if wrote, now.muted, level > 0 { _ = write(mute: false, device) }
         }
         // A press of mute is no move that ends the held silence.
@@ -954,7 +957,8 @@ final class SystemMaster {
         }
         after(Self.lateFold) { [weak self] in self?.giveUp(arriving.id) }
         let now = read()
-        if !wrote || now.map({ arriving.isShown($0) }) == true { return settle(arriving, now) }
+        if let now, arriving.isShown(now) { return shows(arriving, now) }
+        if !wrote { return settle(arriving, now) }
         reading = now ?? found   // one channel may show it before the other
         keepAsThrough(arriving)
     }
@@ -1021,11 +1025,17 @@ final class SystemMaster {
     private func closeFold() {
         guard let fold else { return }
         let now = read()
-        if let now, fold.isShown(now) { return settle(fold, now) }
+        if let now, fold.isShown(now) { return shows(fold, now) }
         asked = nil
         settle(fold, fold.target)
         markUnread()
         leftFolds[fold.output.key] = fold
+    }
+
+    /// The output shows the fold's write, so what was written before it never will.
+    private func shows(_ fold: Fold, _ now: Reading) {
+        older[fold.output.key] = nil
+        settle(fold, now)
     }
 
     /// The offset, the row and the notice of `fold`, from what the output
