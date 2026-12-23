@@ -164,9 +164,10 @@ end;
 
 // The uninstaller has no Restart Manager step like CloseApplications, and a
 // running copy holds audiosync.exe, so the app ends its other copies and moves
-// its file to audiosync.exe.new (S517). A 0.9.3 or 0.9.4 put here since only
-// knows the first argument and ends; one from before 0.9.3 would open its window
-// for any argument, so its file is moved here and never started.
+// its file to audiosync.exe.new (S517). Another version put here since gets the
+// arguments it knows: 0.9.5 refuses a third, 0.9.3 and 0.9.4 know the first only
+// and end. One from before 0.9.3 would open its window for any argument, so its
+// file is moved here and never started.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
   Version: Int64;
@@ -174,9 +175,12 @@ var
 begin
   if CurUninstallStep <> usUninstall then
     Exit;
-  if GetPackedVersion(ExpandConstant('{app}\audiosync.exe'), Version) and
-    (ComparePackedVersion(Version, PackVersionComponents(0, 9, 3, 0)) >= 0) then
+  if not GetPackedVersion(ExpandConstant('{app}\audiosync.exe'), Version) then
+    Version := 0;
+  if ComparePackedVersion(Version, PackVersionComponents(0, 9, 6, 0)) >= 0 then
     Exec(ExpandConstant('{app}\audiosync.exe'), '--restore-outputs --stop-copies --remove', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
+  else if ComparePackedVersion(Version, PackVersionComponents(0, 9, 3, 0)) >= 0 then
+    Exec(ExpandConstant('{app}\audiosync.exe'), '--restore-outputs --stop-copies', '', SW_HIDE, ewWaitUntilTerminated, ResultCode)
   else
     RenameFile(ExpandConstant('{app}\audiosync.exe'), ExpandConstant('{app}\audiosync.exe.new'));
 end;

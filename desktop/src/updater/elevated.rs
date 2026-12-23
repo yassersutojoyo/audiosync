@@ -276,6 +276,12 @@ fn swap_zip(
     flow::outcome(swapped)
 }
 
+/// How long the new uninstaller's program may take: a hundred times its
+/// slowest real run, 0.6 s, for a slow disk or a virus scan.
+#[cfg(windows)]
+const SETUP_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 10 } else { 60 });
+
 /// Runs `setup`, which writes the uninstaller in `install_dir` anew, and puts
 /// the old one back when it fails (spec S540).
 #[cfg(windows)]
@@ -292,14 +298,13 @@ fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io:
     }
     let work = install_dir.join("uninstaller.new");
     let _ = fs::remove_dir_all(&work);
-    fs::create_dir(&work)?;
-    for name in PAIR {
-        fs::copy(install_dir.join(name), work.join(name))?;
-    }
-    let run = || {
-        let path = work.join("setup.exe");
+    let path = work.join("setup.exe");
+    let ready = || -> io::Result<fs::File> {
+        fs::create_dir(&work)?;
+        for name in PAIR {
+            fs::copy(install_dir.join(name), work.join(name))?;
+        }
         fs::write(&path, setup)?;
-        // Held while it runs, so nothing takes the place of the checked bytes.
         let mut held = fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
@@ -309,37 +314,94 @@ fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io:
         if written != setup {
             return Err(io::Error::other("another file took its place"));
         }
-        let mut dir = OsString::from("/DIR=");
-        dir.push(for_the_shell(install_dir));
-        // None of the user's variables, and temporary files where only an
-        // administrator can write.
-        let status = std::process::Command::new(&path)
-            .args([
-                "/ALLUSERS",
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-            ])
-            .arg(dir)
-            .current_dir(&work)
-            .env_clear()
-            .env("SystemRoot", windows_folder())
-            .env("TEMP", &work)
-            .env("TMP", &work)
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other(status.to_string()));
-        }
-        Ok(())
+        Ok(held)
     };
-    let renewed = run();
+    let renewed = match ready() {
+        // Held while it runs, so nothing takes the place of the checked bytes.
+        Ok(_held) => run_setup(&path, install_dir, &work),
+        Err(error) => {
+            clear(&work);
+            return Err(error);
+        }
+    };
     if renewed.is_err() {
         for name in PAIR {
+            // Until it is back, its copy in `work` is the only good one.
             files.replace(&work.join(name), &install_dir.join(name))?;
         }
     }
-    let _ = fs::remove_dir_all(&work);
+    clear(&work);
     renewed
+}
+
+/// Runs the program at `path` for [`SETUP_WAIT`] at most, then ends it with
+/// everything it started.
+#[cfg(windows)]
+fn run_setup(path: &Path, install_dir: &Path, work: &Path) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    // SAFETY: a job without a name or attributes, owned at once.
+    let job = unsafe {
+        OwnedHandle::from_raw_handle(CreateJobObjectW(None, windows::core::PCWSTR::null())?.0)
+    };
+    let mut dir = OsString::from("/DIR=");
+    dir.push(for_the_shell(install_dir));
+    // None of the user's variables, and temporary files where only an
+    // administrator can write.
+    let mut setup = std::process::Command::new(path)
+        .args([
+            "/ALLUSERS",
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+        ])
+        .arg(dir)
+        .current_dir(work)
+        .env_clear()
+        .env("SystemRoot", windows_folder())
+        .env("TEMP", work)
+        .env("TMP", work)
+        .spawn()?;
+    let deadline = Instant::now() + SETUP_WAIT;
+    // Setup unpacks its second program first, so that one starts in the job.
+    // SAFETY: both handles are open.
+    let joined = unsafe {
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(setup.as_raw_handle()))
+    };
+    loop {
+        if let Some(status) = setup.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(status.to_string()))
+            };
+        }
+        if joined.is_err() || Instant::now() >= deadline {
+            // SAFETY: the job's handle is open.
+            let _ = unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) };
+            let _ = setup.kill();
+            setup.wait()?;
+            joined?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Removes `work`. A program ended just now lets go of its file a moment later.
+#[cfg(windows)]
+fn clear(work: &Path) {
+    for _ in 0..50 {
+        if std::fs::remove_dir_all(work).is_ok() || !work.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Linux has no install for all users.
