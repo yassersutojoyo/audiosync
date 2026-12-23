@@ -440,6 +440,8 @@ pub fn probe() -> Result<(), BackendError> {
 /// The capture's audio path, from PipeWire's buffers to the converter.
 struct Feed {
     converter: CaptureConverter,
+    /// The whole system's only.
+    ahead: Option<Ahead>,
     block_align: usize,
     gaps: GapFill,
     clock: PacketClock,
@@ -598,6 +600,7 @@ fn serve(
 
     let feed = Rc::new(RefCell::new(Feed {
         converter,
+        ahead: matches!(plan.filter, Some(Filter::Except(_))).then(Ahead::new),
         block_align: asked.block_align(),
         gaps: GapFill::started(CAPTURE_FORMAT.rate, timing::monotonic_hns()),
         clock: PacketClock::new(CAPTURE_FORMAT.rate),
@@ -606,6 +609,8 @@ fn serve(
     let process_feed = Rc::clone(&feed);
     let pair = Rc::new(Cell::new(setup.pair));
     let process_pair = Rc::clone(&pair);
+    let drop_held = Rc::new(Cell::new(false));
+    let process_drop_held = Rc::clone(&drop_held);
     let _listener = stream
         .add_local_listener_with_user_data(())
         .state_changed({
@@ -658,6 +663,11 @@ fn serve(
                 return;
             };
             feed.converter.read(process_pair.get());
+            if process_drop_held.take()
+                && let Some(ahead) = &mut feed.ahead
+            {
+                ahead.lead = 0;
+            }
             let cycle = stream
                 .time()
                 .ok()
@@ -676,10 +686,13 @@ fn serve(
                     continue;
                 }
                 let length = frames * feed.block_align;
-                let bytes = data
+                let mut bytes = data
                     .data()
-                    .and_then(|mapped| mapped.get(offset..offset + length));
-                feed.buffer(cycle, bytes, frames);
+                    .and_then(|mapped| mapped.get_mut(offset..offset + length));
+                if let (Some(ahead), Some(bytes)) = (&mut feed.ahead, &mut bytes) {
+                    ahead.align(bytes, process_pair.get() == InputPair::FIRST);
+                }
+                feed.buffer(cycle, bytes.as_deref(), frames);
                 placed = true;
             }
             if placed {
@@ -767,9 +780,14 @@ fn serve(
             .register()
     });
 
-    let linker = plan
-        .filter
-        .map(|filter| Linker::follow(&registry, &core, &stream, filter, pair, status));
+    let linker = plan.filter.map(|filter| {
+        let heard = HeardPair {
+            pair,
+            front_in: Some(0),
+            drop_held,
+        };
+        Linker::follow(&registry, &core, &stream, filter, heard, status)
+    });
     let _relink_timer = linker.as_ref().map(|following| {
         let linker = Rc::clone(&following.linker);
         let timer = main_loop.loop_().add_timer(move |_| {
@@ -838,6 +856,9 @@ struct HeardPair {
     pair: Rc<Cell<InputPair>>,
     /// The waits left until the front pair plays; `None` while it may not.
     front_in: Option<u8>,
+    /// Set as a stream already captured is left out: [`Ahead`] holds a
+    /// period of it that must not play.
+    drop_held: Rc<Cell<bool>>,
 }
 
 impl HeardPair {
@@ -857,6 +878,79 @@ impl HeardPair {
             Some(0) => self.pair.set(InputPair::FIRST),
             Some(waits) => *waits -= 1,
             None => {}
+        }
+    }
+}
+
+/// The frames [`Ahead`] holds: PipeWire's longest period twice, at any rate
+/// it is resampled from.
+const HELD_FRAMES: usize = 32_768;
+
+/// Holds the apps' own streams until the default output's monitor carries the
+/// same frames: a period later when that output drives the graph (S540).
+struct Ahead {
+    /// The streams' newest frames, a ring.
+    held: Box<[[f32; 2]]>,
+    /// Where its next frame goes.
+    next: usize,
+    /// The frames of the last buffer.
+    period: usize,
+    /// How far the streams are ahead, in frames.
+    lead: usize,
+}
+
+impl Ahead {
+    fn new() -> Ahead {
+        Ahead {
+            held: vec![[0.0; 2]; HELD_FRAMES].into_boxed_slice(),
+            next: 0,
+            period: 0,
+            lead: 0,
+        }
+    }
+
+    /// Puts the streams' pair of `buffer`, whole frames of
+    /// [`format::WHOLE_SYSTEM_FORMAT`], in step with the monitor's, by what
+    /// the two hold while the monitor plays.
+    fn align(&mut self, buffer: &mut [u8], monitor_plays: bool) {
+        let frames = buffer.as_chunks_mut::<16>().0;
+        let sample = |frame: &[u8; 16], channel: usize| {
+            f32::from_le_bytes(frame.as_chunks::<4>().0[channel])
+        };
+        let (start, last) = (self.next, self.period);
+        self.period = frames.len();
+        if last + frames.len() > HELD_FRAMES {
+            self.lead = 0;
+            return;
+        }
+        for frame in frames.iter() {
+            self.held[self.next] = [sample(frame, 2), sample(frame, 3)];
+            self.next = (self.next + 1) % HELD_FRAMES;
+        }
+        let held = &self.held;
+        let ahead = |lead: usize, n: usize| held[(start + HELD_FRAMES - lead + n) % HELD_FRAMES];
+        if monitor_plays {
+            let apart = |lead: usize| -> f32 {
+                let apart = frames.iter().enumerate().map(|(n, frame)| {
+                    let [left, right] = ahead(lead, n);
+                    (sample(frame, 0) - left).powi(2) + (sample(frame, 1) - right).powi(2)
+                });
+                apart.sum()
+            };
+            let (none, one) = (apart(0), apart(last));
+            if none < one {
+                self.lead = 0;
+            } else if one < none && self.lead.abs_diff(last) > 1 {
+                // Resampled periods differ by a frame.
+                self.lead = last;
+            }
+        }
+        for (n, frame) in frames.iter_mut().enumerate() {
+            let streams = ahead(self.lead, n);
+            let channels = frame.as_chunks_mut::<4>().0;
+            for (channel, value) in channels[2..].iter_mut().zip(streams) {
+                *channel = value.to_le_bytes();
+            }
         }
     }
 }
@@ -1018,7 +1112,7 @@ impl Linker {
         core: &pw::core::CoreRc,
         stream: &StreamRc,
         filter: Filter,
-        pair: Rc<Cell<InputPair>>,
+        heard: HeardPair,
         status: &Arc<Status>,
     ) -> Following {
         let linker = Rc::new(RefCell::new(Linker {
@@ -1030,10 +1124,7 @@ impl Linker {
             listened_since: BTreeMap::new(),
             graph: Graph::default(),
             links: BTreeMap::new(),
-            heard: HeardPair {
-                pair,
-                front_in: Some(0),
-            },
+            heard,
             status: Arc::clone(status),
             dirty: true,
             relink_sync: None,
@@ -1223,6 +1314,13 @@ impl Linker {
                 Err(_) => missing = true,
             }
         }
+        let left = |stream: u32| {
+            self.graph.streams().any(|id| id == stream)
+                && wanted.iter().all(|link| link.output_node != stream)
+        };
+        if self.links.keys().any(|link| left(link.output_node)) {
+            self.heard.drop_held.set(true);
+        }
         self.links.retain(|link, _| wanted.contains(link));
         // A link in its error state stays, counted as missing, rather than
         // being made again on every change.
@@ -1381,6 +1479,7 @@ mod tests {
         let mut heard = HeardPair {
             pair: Rc::clone(&pair),
             front_in: Some(0),
+            drop_held: Rc::default(),
         };
         heard.front(true);
         assert_eq!(pair.get(), InputPair::FIRST);
@@ -1396,6 +1495,31 @@ mod tests {
         }
         heard.wait();
         assert_eq!(pair.get(), InputPair::FIRST);
+    }
+
+    // covers: S540
+    #[test]
+    fn the_streams_wait_for_a_monitor_a_period_behind_and_not_for_one_in_step() {
+        const PERIOD: usize = 1024;
+        let music = |frame: usize| (frame as f32 * 0.37).sin();
+        for lead in [PERIOD, 0] {
+            let mut ahead = Ahead::new();
+            let mut heard = Vec::new();
+            for (period, monitor_plays) in (1..).zip([true, true, false, false, true]) {
+                let mut buffer = Vec::new();
+                for frame in (0..PERIOD).map(|n| period * PERIOD + n) {
+                    for value in [frame - lead, frame - lead, frame, frame].map(music) {
+                        buffer.extend(value.to_le_bytes());
+                    }
+                }
+                ahead.align(&mut buffer, monitor_plays);
+                let channel = if monitor_plays { 0 } else { 2 };
+                let samples = buffer.as_chunks::<4>().0.iter().skip(channel).step_by(4);
+                heard.extend(samples.map(|&bytes| f32::from_le_bytes(bytes)));
+            }
+            let whole: Vec<f32> = (PERIOD - lead..).take(heard.len()).map(music).collect();
+            assert!(heard == whole, "lead {lead}: frames missing or twice");
+        }
     }
 
     /// Needs a PipeWire daemon whose default output plays a tone (the Linux
