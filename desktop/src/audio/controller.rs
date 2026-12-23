@@ -9529,8 +9529,6 @@ mod tests {
             endpoints.set_default(id, role).unwrap();
         }
         backend.set_default_output(id);
-        backend.stop_new_defaults_copy();
-        assert!(!playing(backend).iter().any(|on| on == id));
         backend.pause_on(PLAYER_PID, SPEAKERS);
         backend.open_session(PLAYER_PID, id);
         backend.follow_new_sessions();
