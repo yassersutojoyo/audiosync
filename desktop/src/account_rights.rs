@@ -1,6 +1,7 @@
 //! Whose rights the account's files are touched with. The uninstaller's restore
-//! may run as administrator, but those files are the account's own, so it reads
-//! and writes them with the account's ordinary rights (S474).
+//! and the installer's step may run as administrator, but those files are the
+//! account's own, so both read and write them with the account's ordinary rights
+//! (S474, VC42).
 
 use std::mem::size_of_val;
 
