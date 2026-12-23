@@ -2361,6 +2361,22 @@ fn another_senders_load_during_ours_is_neither_stopped_nor_loaded_over() {
     }
 }
 
+// covers: C79, C86
+#[test]
+fn a_speaker_stays_on_when_the_stream_a_resync_replaced_ends_late() {
+    let device = FakeDevice::start(Behavior::default());
+    let (mut session, _feed) = start(&device);
+    session.resync().expect("plays again");
+    let replaced = media_status("transport-1", 0, 1, "IDLE", Some("INTERRUPTED"));
+    device.send(Command::Send(replaced));
+    session.run_for(Duration::from_millis(500));
+    let seen: Vec<SessionEvent> = std::iter::from_fn(|| session.poll_event()).collect();
+    assert!(!session.is_ended(), "{seen:?}");
+    assert_eq!(session.media_session_id(), Some(2));
+    session.stop();
+    device.join();
+}
+
 /// The header of a PNG of `width` by `height` pixels: all the stream server
 /// reads of it.
 fn png(width: u32, height: u32) -> Vec<u8> {
