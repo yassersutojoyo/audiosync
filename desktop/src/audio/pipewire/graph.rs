@@ -158,10 +158,12 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
 
 /// Whether node name `name`, in lower case, is an analog output of a sound
 /// card on the PCI bus: PipeWire keeps the form factor on the card, never on
-/// its sinks. In the Pro Audio profile only device 0 counts, since a display
-/// may be any other under a name of its own.
+/// its sinks. A USB device may be named by its port, which starts with the PCI
+/// address of its controller. In the Pro Audio profile only device 0 counts,
+/// since a display may be any other under a name of its own.
 fn onboard(name: &str) -> bool {
     name.starts_with("alsa_output.pci-")
+        && !name.contains("-usb-")
         && !name.contains("iec958")
         && (!name.contains(".pro-output-") || name.contains(".pro-output-0"))
 }
