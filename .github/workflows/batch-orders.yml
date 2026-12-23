@@ -39,8 +39,8 @@ jobs:
       - name: Walk
         run: |
           set +e
-          env -C desktop cargo test --locked --bin audiosync -- in_any_order_no_other_speaker_is_louder > reds.log 2>&1
-          grep -aE '^error|^red seed|^after seed|test result' reds.log
+          env -C desktop cargo test --locked --bin audiosync -- --nocapture in_any_order_no_other_speaker_is_louder proof_a_low_speaker > reds.log 2>&1
+          grep -aE '^error|^red seed|^after seed|^PROOF|test result' reds.log
           true
 
       - name: The reds in full
