@@ -2175,3 +2175,82 @@ fn the_software_renderer_draws_the_strands_of_a_playing_song() {
         .take_snapshot()
         .expect("the software renderer draws it");
 }
+
+/// Settings, About, Web Remote and Setup with the keyboard focus on each of
+/// their controls in turn, and Setup on a Public network at four scales.
+#[test]
+#[ignore = "writes photos"]
+fn by_hand_photos() {
+    let dir = photo_dir();
+    std::fs::create_dir_all(&dir).expect("the photo folder is made");
+    let save = |name: &str, window: &slint::Window| {
+        let shot = window.take_snapshot().expect("a photo");
+        let file = png(shot.width(), shot.height(), shot.as_bytes());
+        std::fs::write(dir.join(format!("{name}.png")), file).expect("the photo is written");
+    };
+    let press_tab = |window: &slint::Window| {
+        let text: slint::SharedString = slint::platform::Key::Tab.into();
+        window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+        window.dispatch_event(WindowEvent::KeyReleased { text });
+        settle(window);
+    };
+    for (theme, appearance) in [
+        ("light", ui_model::Appearance::Light),
+        ("dark", ui_model::Appearance::Dark),
+    ] {
+        let s = Scene::new(appearance);
+        s.app.note_focus_input(FocusInput::Tab);
+        s.settings().expect("Settings");
+        s.app.about().set_version("0.9.4".into());
+        s.app.about().set_vb_cable_credit(true);
+        s.app.about().show().expect("About");
+        s.size(leaked(s.app.about()), (360.0, 420.0));
+        running_remote(&s).expect("Web Remote");
+        for (name, shown, tabs) in [
+            ("settings", Shown::Settings, 13),
+            ("about", Shown::About, 3),
+            ("remote", Shown::Remote, 7),
+        ] {
+            let window = s.window(shown);
+            settle(window);
+            save(&format!("{name}-{theme}-00"), window);
+            for n in 1..=tabs {
+                press_tab(window);
+                save(&format!("{name}-{theme}-{n:02}"), window);
+            }
+        }
+        for (first, state) in [(false, "check"), (true, "first")] {
+            for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+                if first {
+                    s.app.show_setup_at_first_install();
+                } else {
+                    s.app.show_setup();
+                    s.app.setup().set_network(crate::SetupNetwork::Public);
+                    s.app.setup().set_network_needs_attention(true);
+                    s.app
+                        .setup()
+                        .set_microphone(crate::SetupMicrophone::Blocked);
+                    s.app.setup().set_microphone_needs_attention(true);
+                }
+                let window = leaked(s.app.setup());
+                window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+                // Too low a window lays out at its least height.
+                window.set_size(LogicalSize::new(480.0, 10.0));
+                settle(window);
+                let done = find(&s.app.setup(), "Done").expect("Done");
+                let height = done.absolute_position().y + done.size().height + 20.0;
+                println!("Setup {state} at {scale_factor}x: {height} px high");
+                window.set_size(LogicalSize::new(480.0, height));
+                settle(window);
+                save(&format!("setup-{state}-{theme}-{scale_factor}x"), window);
+                if scale_factor == 2.0 && !first {
+                    for n in 1..=3 {
+                        press_tab(window);
+                        save(&format!("setup-{state}-{theme}-focus-{n}"), window);
+                    }
+                }
+                s.app.setup().hide().expect("Setup hides");
+            }
+        }
+    }
+}
