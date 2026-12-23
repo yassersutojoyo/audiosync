@@ -611,6 +611,8 @@ impl Manual {
 struct Attempt {
     id: AttemptId,
     device: DeviceId,
+    /// Whether the user asked for this start (C151).
+    clicked: bool,
     status: CastStatus,
     /// The format the device plays, once the session reports it.
     codec: Option<Codec>,
@@ -1015,6 +1017,7 @@ impl CastSpeakers {
                         let kept = own_level(device_level(from, own), to, own);
                         self.levels.insert(id, if from == to { own } else { kept });
                     }
+                    self.picked = attempt.clicked;
                     self.stop_session();
                 }
                 self.enabled = Some(id);
@@ -1539,6 +1542,7 @@ impl CastSpeakers {
                 self.attempt = Some(Attempt {
                     id: attempt,
                     device: id,
+                    clicked,
                     status: CastStatus::Connecting,
                     codec: None,
                     heard_volume: false,
@@ -4869,6 +4873,37 @@ pub mod tests {
         assert_eq!(speakers[0].offset_ms, 400.0);
         assert_eq!(fake.state().started, [manual, id(KITCHEN)]);
         assert_eq!(fake.state().stops, 1);
+    }
+
+    // covers: C18, C151
+    #[test]
+    fn a_start_that_goes_on_under_the_id_a_browse_found_stays_picked_or_not() {
+        for (fresh_sound, clicked) in [(false, vec![true; 2]), (true, vec![true, false, false])] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            cast.set_streaming(true);
+            cast.add_address(address("192.0.2.30"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while cast.speakers()[0].offline && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+                cast.poll();
+            }
+            let manual = address("192.0.2.30").device_id().to_string();
+            cast.set_enabled(&manual, true).unwrap();
+            if fresh_sound {
+                cast.set_let_go(true);
+                cast.set_let_go(false);
+            }
+            fake.announce_at(
+                KITCHEN,
+                "Kitchen",
+                DEVICE_PORT,
+                Ipv4Addr::new(192, 0, 2, 30),
+            );
+            cast.poll();
+            assert_eq!(fake.state().clicked, clicked);
+        }
     }
 
     // covers: C18, C77
