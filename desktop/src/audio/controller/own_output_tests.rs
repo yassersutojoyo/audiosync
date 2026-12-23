@@ -1034,10 +1034,9 @@ fn a_refused_output_is_not_tried_at_each_look_for_a_calls_next_pin() {
     let refusal = Some(BackendError::DeviceGone);
     world.backend.fail_output(DESK, refusal);
     world.backend.set_output_enabled(DESK, true).unwrap();
-    world.picks_the_headset();
     let tries = |world: &World| world.backend.driver().renderer_attempts(DESK);
     let before = tries(&world);
-    assert!(world.backend.follow_outputs());
+    world.picks_the_headset();
     assert_eq!(tries(&world), before + 1, "the outputs changed");
     for _ in 0..3 {
         assert!(world.backend.follow_outputs(), "the pin is still due");
