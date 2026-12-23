@@ -252,6 +252,7 @@ S515 host only (Mac, Windows, Linux): which speakers count as met, and the saved
 S517 Windows host only: a close request to the hidden window quits the app; the desktop tests named in the clause check it.
 S519 Windows and Linux host only: what the keyboard and a screen reader reach in the app's windows; the desktop tests named in the clause check it.
 S521 Linux host only: the two pairs of ports of the PipeWire capture, one of which plays; the desktop tests named in the clause check it.
+S522 Windows host only: an update of an install for all users brings its uninstaller; the desktop tests named in the clause check it.
 S524 host only: the write to the output's own volume; how far it goes down is S523's and the core's.
 S525 host only: the mute of an output that was the master's; the core decides when the master is silent (S500).
 S526 host only: what goes back at a stop and after a crash.

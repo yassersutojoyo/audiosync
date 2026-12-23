@@ -60,8 +60,8 @@ final class NativeAirPlay {
     /// it stays switched on, and whether it was let go as yielded to another
     /// sender (main queue, S482, S483).
     var onDemand: ((String, Bool, Bool) -> Void)?
-    /// Gets whether the lasting-sound policy is Playing, each poll (main
-    /// queue, S481).
+    /// Gets whether the lasting-sound policy is Playing by sound that has
+    /// lasted since the last wake, each poll (main queue, S481, C141).
     var onDemandPlaying: ((Bool) -> Void)?
     /// Whether the user paused the speakers on purpose (main queue, P213).
     private var explicitPause = ExplicitPause()
