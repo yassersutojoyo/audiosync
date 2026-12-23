@@ -82,7 +82,7 @@ jobs:
           $exe = (Get-ChildItem app -Recurse -Filter audiosync.exe | Select-Object -First 1).FullName
           "$exe $((Get-FileHash $exe).Hash)"
           ./scripts/stranger/with_deadline.ps1 -Minutes 36 -Work by-hand -Script scripts/stranger/windows_by_hand.ps1 `
-            -Exe $exe -Rx bin/stranger_rx.exe
+            -Exe $exe -Rx bin/stranger_rx.exe -Legs windows
 
       - name: Results in the summary
         if: always()

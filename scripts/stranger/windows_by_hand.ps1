@@ -13,7 +13,7 @@ param(
   [Parameter(Mandatory)] [string] $Exe,
   [Parameter(Mandatory)] [string] $Work,
   [string] $Rx = '',
-  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes'
+  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes,windows'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs a driver and moves the pointer and the volume: CI runners only' }
@@ -779,6 +779,75 @@ $leg.themes = {
     [void] (Wait-Until { -not (Find-Window 'Equalizer') } 4)
   }
   Close-App 'themes'
+}
+
+# The windows behind another one, by the keys, and what Reset leaves behind.
+$leg.windows = {
+  Open-App -Fresh
+  $dots = [char] 0x2026
+  Tab-To 'Options'
+  Tap 'Enter'
+  Start-Sleep -Milliseconds 300
+  Tap 'Down' 4
+  Tap 'Enter'
+  if (-not (Wait-Until { $null -ne (Find-Window 'Settings') } 8)) { throw 'no Settings window' }
+  Start-Sleep -Milliseconds 700
+  Tab-To "Check Setup$dots"
+  Tap 'Enter'
+  $script:w = $null
+  if (Wait-Until { $null -ne ($script:w = Find-Window 'Setup') } 8) {
+    Start-Sleep -Seconds 2
+    Record 'keys, setup' 'opened' ((Get-Front).Current.Name -eq 'Setup') "in front is '$((Get-Front).Current.Name)', the focus is on '$((Get-Focus).Name)'"
+    Shot 'keys-setup' $script:w
+    Step-Around 'setup' $script:w
+    Tap 'Escape'
+    $gone = Wait-Until { -not (Find-Window 'Setup') } 4
+    Start-Sleep -Milliseconds 500
+    Record 'keys, setup' 'Escape' $gone "in front is '$((Get-Front).Current.Name)', the focus is on '$((Get-Focus).Name)'"
+  } else { Record 'keys, setup' 'opened' $false "no 'Setup' window" }
+  for ($i = 0; $i -lt 2 -and (Find-Window 'Settings'); $i++) { Focus-Window (Find-Window 'Settings'); Tap 'Escape' }
+  Focus-Window $script:main
+
+  Tab-To "Add by Address$dots"
+  Tap 'Enter'
+  Start-Sleep -Seconds 1
+  Save-Tree 'add-by-address'
+  Shot 'keys-add-by-address'
+  Record 'keys, address' 'opened' ((Get-Focus).ControlType.ProgrammaticName -eq 'ControlType.Edit') "the focus is on '$((Get-Focus).Name)'"
+  Step-Around 'address' (Get-Front) 20
+  [Hand]::Type('not an address')
+  Tap 'Enter'
+  Start-Sleep -Seconds 1
+  Shot 'keys-address-refused'
+  Note "a wrong address: '$(Has-Text 'IP address or host name')'"
+  Tap 'Escape'
+  Start-Sleep -Milliseconds 600
+  Record 'keys, address' 'Escape' ((Get-Front).Current.NativeWindowHandle -eq $script:mainHandle) "in front is '$((Get-Front).Current.Name)', the focus is on '$((Get-Focus).Name)'"
+  Shot 'keys-address-closed'
+
+  $bands = { @(foreach ($name in 'Preamp', '32 Hz', '64 Hz', '4 kHz', '16 kHz') { Get-Num (Find-El $name 'Slider' 3 $script:w) }) -join ' ' }
+  $open = {
+    Focus-Window $script:main
+    Tab-To 'Equalizer'
+    Tap 'Enter'
+    if (-not (Wait-Until { $null -ne ($script:w = Find-Window 'Equalizer') } 8)) { throw 'no Equalizer window' }
+    Start-Sleep -Milliseconds 700
+  }
+  & $open
+  Tab-To '64 Hz'
+  Tap 'Up' 6
+  $moved = & $bands
+  Tab-To 'Reset'
+  Tap 'Enter'
+  Start-Sleep -Milliseconds 400
+  $reset = & $bands
+  Tap 'Escape'
+  [void] (Wait-Until { -not (Find-Window 'Equalizer') } 4)
+  & $open
+  Record 'keys, equalizer' 'Reset, closed and opened' ($moved -eq '0 0 3 0 0' -and $reset -eq '0 0 0 0 0' -and (& $bands) -eq '0 0 0 0 0') "moved $moved, reset $reset, opened again $(& $bands)"
+  Shot 'keys-equalizer-reset' $script:w
+  Tap 'Escape'
+  Close-App 'windows'
 }
 
 $os = Get-CimInstance Win32_OperatingSystem
