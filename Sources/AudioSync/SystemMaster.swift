@@ -674,7 +674,6 @@ final class SystemMaster {
     /// The user moved the volume from `level` before the output showed `fold`.
     private func overtakes(_ fold: Fold, from level: Reading) {
         settle(fold, fold.asked.to_zero ? fold.target : level)
-        if fold.asked.to_zero { host.foldPresetsWhole() }
     }
 
     /// The last change was the jack's, so what was learned from it goes back.
@@ -921,11 +920,7 @@ final class SystemMaster {
     }
 
     /// Whether the presets lose the old master once a session starts, asked before a recall takes their rows (S516).
-    var losesOldMaster: Bool {
-        guard let output, let found = reading else { return false }
-        let now = arrival(of: output, found, memory.last)
-        return asc_master_loses_old(now, false, found.level) && !asc_master_lower(now).to_zero
-    }
+    var losesOldMaster: Bool { false }
 
     /// The fold, K and what the others keep, for the default output now.
     private func arrive() {
@@ -1008,7 +1003,6 @@ final class SystemMaster {
     }
 
     private func foldPresets(_ fold: Fold, _ wrote: Bool, _ level: AscMasterLevel) {
-        if asc_master_loses_old(fold.arrival, wrote, level) { host.foldPresetsWhole() }
         guard !fold.arrival.folded else { return }
         host.foldPresets(fold.output.uid, { asc_master_preset_row(fold.arrival, wrote, level, $0) }, {
             asc_master_moved_row(fold.arrival, $0, fold.given?.level ?? level, level)
