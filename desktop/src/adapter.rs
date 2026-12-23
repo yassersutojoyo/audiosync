@@ -17160,6 +17160,124 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A Linux card's own sinks, which ALSA names after what they play on.
+    const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+    const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
+
+    /// A launch with `listed` connected, from settings 0.9.4 saved: the card's
+    /// speaker at `tuned` ms, a Bluetooth speaker at −150 ms and the TV, hidden,
+    /// at 40 ms, around the jack at 0.
+    fn launch_tuned(
+        folder: &str,
+        tuned: f64,
+        listed: &[&str],
+    ) -> (AudioAdapter<MockBackend>, PathBuf) {
+        let path = test_dir(folder).join(settings::FILE_NAME);
+        let file = format!(
+            r#"{{"version": 3, "airplay_adjustment_ms": 50, "outputs": {{
+                "{CARD_JACK}": {{"delay_ms": 0}}, "{CARD_SPEAKER}": {{"delay_ms": {tuned}}},
+                "bluetooth": {{"delay_ms": -150}}, "tv": {{"delay_ms": 40}}}},
+                "hidden_speakers": [{{"key": "{}", "name": "TV", "kind": "HDMI"}}]}}"#,
+            key("tv")
+        );
+        std::fs::write(&path, file).expect("written");
+        (launch(tuned_audio(listed), &path), path)
+    }
+
+    fn tuned_audio(listed: &[&str]) -> MockBackend {
+        let mut audio = MockBackend::empty();
+        for id in listed {
+            connect_tuned(&mut audio, id);
+        }
+        audio
+    }
+
+    fn connect_tuned(audio: &mut MockBackend, id: &str) {
+        let kind = match id {
+            "bluetooth" => OutputKind::Bluetooth,
+            "tv" => OutputKind::Hdmi,
+            _ => OutputKind::BuiltIn,
+        };
+        audio.connect_output_as(id, id, kind);
+    }
+
+    /// The delay each listed output's row shows, `None` for the reference.
+    fn shown_delays(adapter: &AudioAdapter<MockBackend>, ids: &[&str]) -> Vec<Option<f64>> {
+        ids.iter()
+            .map(|id| speaker_of(adapter, &key(id)).delay_ms)
+            .collect()
+    }
+
+    const TUNED: [&str; 3] = [CARD_JACK, CARD_SPEAKER, "bluetooth"];
+
+    // covers: S174
+    #[test]
+    fn a_delay_saved_on_the_speaker_in_0_9_4_stays_and_so_does_the_file() {
+        for tuned in [200.0, -200.0] {
+            let all = [CARD_JACK, CARD_SPEAKER, "bluetooth", "tv"];
+            let (mut adapter, path) = launch_tuned("adapter-reference-tuned", tuned, &all);
+            assert_eq!(
+                shown_delays(&adapter, &TUNED),
+                [None, Some(tuned), Some(-150.0)]
+            );
+            adapter.unhide_speaker(&key("tv"));
+            assert_eq!(speaker_of(&adapter, &key("tv")).delay_ms, Some(40.0));
+            // Nothing moved for 0.9.4 to find if the user goes back to it.
+            adapter.save_settings();
+            let (saved, _) = SettingsFile::at(path).load();
+            // An output at the defaults has no entry.
+            let delays = all.map(|id| saved.outputs.get(id).map_or(0.0, |output| output.delay_ms));
+            assert_eq!(delays, [0.0, tuned, -150.0, 40.0]);
+            assert_eq!(saved.airplay_adjustment_ms, 50.0);
+        }
+    }
+
+    // covers: S174, S181
+    #[test]
+    fn the_speakers_delay_field_stays_while_its_user_moves_it_through_0() {
+        let (mut adapter, path) = launch_tuned("adapter-reference-dragged", 200.0, &TUNED);
+        for (step, ms) in [150.0, 0.0, -50.0, 0.0].into_iter().enumerate() {
+            adapter.set_speaker_delay(&key(CARD_SPEAKER), ms);
+            // A device that comes or goes picks the reference again.
+            connect_tuned(adapter.audio_mut(), "tv");
+            if step % 2 == 1 {
+                adapter.audio_mut().disconnect_output("tv");
+            }
+            adapter.poll();
+            assert_eq!(
+                shown_delays(&adapter, &TUNED),
+                [None, Some(ms), Some(-150.0)]
+            );
+        }
+        // Saved at 0, it is the reference from the next launch on.
+        adapter.save_settings();
+        drop(adapter);
+        let adapter = launch(tuned_audio(&TUNED), &path);
+        assert_eq!(
+            shown_delays(&adapter, &TUNED),
+            [Some(0.0), None, Some(-150.0)]
+        );
+    }
+
+    // covers: S174
+    #[test]
+    fn an_output_unplugged_at_the_launch_comes_back_to_the_same_reference() {
+        for away in [CARD_SPEAKER, CARD_JACK] {
+            let there: Vec<&str> = TUNED.into_iter().filter(|id| *id != away).collect();
+            let (mut adapter, _) = launch_tuned("adapter-reference-replugged", 200.0, &there);
+            for _ in 0..2 {
+                connect_tuned(adapter.audio_mut(), away);
+                adapter.poll();
+                assert_eq!(
+                    shown_delays(&adapter, &TUNED),
+                    [None, Some(200.0), Some(-150.0)]
+                );
+                adapter.audio_mut().disconnect_output(away);
+                adapter.poll();
+            }
+        }
+    }
+
     // covers: S180
     #[test]
     fn a_stored_airplay_speaker_delay_never_reaches_the_sender() {

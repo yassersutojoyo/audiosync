@@ -171,6 +171,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var localOffsetMs: [String: Double] {
         didSet { if localOffsetMs != oldValue { store.save(levels: localOffsetMs, forKey: Keys.localOffsets) } }
     }
+    /// `localOffsetMs` as saved when the app started, which choose the reference for the whole run (S173).
+    let localOffsetsAtStart: [String: Double]
     /// The AirPlay delay, an adjustment on top of the sender's latency (S178).
     var airPlayDelay: AirPlayDelay {
         didSet { if airPlayDelay != oldValue { store.save(airPlayDelay: airPlayDelay) } }
@@ -415,6 +417,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         appModel.restoreMasterUnmute(saved.masterUnmute)
         localVolume = saved.localVolumes
         localOffsetMs = saved.localOffsets
+        localOffsetsAtStart = saved.localOffsets
         airPlayDelay = saved.airPlayDelay
         localDelaysMigrated = saved.localDelaysMigrated
         airplayVolume = saved.airplayVolumes
@@ -456,7 +459,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func migrateLocalDelays(listed devices: [AudioDevices.Device]) {
         guard !localDelaysMigrated, !devices.isEmpty else { return }
         localDelaysMigrated = true   // ran now, or in an earlier launch if the store says so
-        let reference = LocalDelay.reference(in: devices)
+        let reference = LocalDelay.reference(in: devices, offsetsAtStart: localOffsetsAtStart)
         guard let migration = store.migrateLocalDelays(listed: devices.map(\.uid), reference: reference)
         else { return }
         localOffsetMs = migration.offsets

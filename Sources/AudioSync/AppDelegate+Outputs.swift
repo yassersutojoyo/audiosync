@@ -429,7 +429,7 @@ extension AppDelegate {
         localListed = devices.map(\.uid).filter { !$0.isEmpty }
         freshLinks.noteListing(localListed, now: ProcessInfo.processInfo.systemUptime,
                                session: engine.isRunning ? session : nil)
-        localReference = LocalDelay.reference(in: devices)
+        localReference = LocalDelay.reference(in: devices, offsetsAtStart: localOffsetsAtStart)
         let heldBefore = briefLoss.held
         briefLoss.noteListing(localListed, enabled: enabledLocal, reference: localReference,
                               now: ProcessInfo.processInfo.systemUptime)
@@ -553,7 +553,7 @@ extension AppDelegate {
         }
         var seen = (stored ?? (freshInstall ? [] : Set(outputs.map(\.uid))))
             .union(localVolume.keys).union(enabledLocal).union(keyed)
-        let referenceUID = LocalDelay.reference(in: outputs)
+        let referenceUID = LocalDelay.reference(in: outputs, offsetsAtStart: localOffsetsAtStart)
         let reference = outputs.first { $0.uid == referenceUID }
         for device in outputs where !seen.contains(device.uid) {
             let bluetooth = BluetoothIOBuffer.isBluetooth(transport: device.transport)
