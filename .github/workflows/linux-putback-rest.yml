@@ -1,0 +1,127 @@
+name: Linux put-back at rest
+
+# Which output a Linux computer uses once the one its user picked is pulled out and plugged in again, without
+# AudioSync and with three builds of it, on a real PipeWire and WirePlumber (scripts/stranger/linux_putback.py).
+on:
+  push:
+    branches: ['wip/linux-putback-rest-*']
+
+permissions:
+  contents: read
+
+env:
+  ROWS: pulled-a-stop,pulled-a-quit,pulled-b-never,pulled-b-just-stopped,pulled-b-earlier
+
+jobs:
+  package:
+    name: The Linux package of ${{ matrix.build }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        build: [d04f451816083739804a3a930e930b6fc2bef44d]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.build }}
+          persist-credentials: false
+
+      # As stranger.yml builds it; v0.9.4 is the released package, with the stand-in built from its tag.
+      - name: Release build, the package and the stand-in tray host
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+          GH_TOKEN: ${{ github.token }}
+          RELEASED: ${{ matrix.build == 'v0.9.4' }}
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev \
+            libssl-dev pkg-config libpipewire-0.3-dev clang libclang-dev
+          cargo build --locked --release --example sni_watcher_stub
+          if [ "$RELEASED" = true ]; then
+            gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D ../dist
+            echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  ../dist/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+            exit 0
+          fi
+          cargo build --locked --release
+          python3 -I ../scripts/windows_notices.py x86_64-unknown-linux-gnu --output target/release/THIRD-PARTY-NOTICES.txt
+          version=$(cargo metadata --locked --no-deps --format-version 1 | python3 -c 'import json, sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "audiosync-desktop"))')
+          mkdir -p ../dist
+          ../scripts/build_deb.sh target/release/audiosync target/release/THIRD-PARTY-NOTICES.txt "$version" \
+            "../dist/AudioSync-$version-amd64.deb"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: package-${{ matrix.build }}
+          path: |
+            dist/AudioSync-*.deb
+            desktop/target/release/examples/sni_watcher_stub
+          if-no-files-found: error
+          retention-days: 1
+
+  measure:
+    name: Pulled out and back, ${{ matrix.build }}
+    needs: [package]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # none: the same steps without AudioSync; the package is there for its stand-in tray host only.
+        include:
+          - {build: d04f451816083739804a3a930e930b6fc2bef44d, package: d04f451816083739804a3a930e930b6fc2bef44d}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: package-${{ matrix.package }}
+          path: pkg
+
+      - name: The fake AirPlay receiver
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+
+      # Ubuntu's mpv (GPL-2.0-or-later) plays the music, on the runner only.
+      - name: Measure
+        timeout-minutes: 80
+        env:
+          BUILD: ${{ matrix.build }}
+          PROOF: linux_putback.py
+          REAL_APPS: 'true'
+          MPV: mpv
+          ROW_SECONDS: '1300'
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1 mpv
+          [ "$BUILD" = none ] || sudo apt-get install -y "./$(ls pkg/dist/AudioSync-*.deb)"
+          dpkg-query -W pipewire wireplumber mpv
+          mpv --version | head -1
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx "$ROWS"
+
+      - name: Rows in the summary
+        if: always()
+        run: sed 's/^/- /' system-volume/rows.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: putback-rest-${{ matrix.build }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.log
+            system-volume/*.out
+            system-volume/*.json
+          retention-days: 14
