@@ -1587,6 +1587,22 @@ pub(crate) mod tests {
 
     // covers: S469
     #[test]
+    fn a_recorded_software_output_is_restored_as_the_picked_one_leaves() {
+        let (_, mut fake, mut store) = world();
+        let mut switch = headset_picked(&mut fake, &mut store);
+        fake.endpoints
+            .retain(|candidate| [SPEAKERS, CABLE].contains(&candidate.id.as_str()));
+        for candidate in &mut fake.endpoints {
+            candidate.kind = OutputKind::Virtual;
+        }
+        fake.console = Some(CABLE.to_owned());
+        fake.multimedia = Some(CABLE.to_owned());
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+    }
+
+    // covers: S469
+    #[test]
     fn the_silent_endpoint_picked_by_the_user_stays() {
         let (_, mut fake, mut store) = world();
         let mut switch = headset_picked(&mut fake, &mut store);
