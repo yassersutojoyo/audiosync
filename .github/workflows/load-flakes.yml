@@ -1,0 +1,300 @@
+name: Load flakes
+
+# Temporary, never merged: the reviewed repairs of the tests known to fail
+# only on a busy machine. Three of them 40 times under each load and without
+# the guard each covers; the six starts with a hard check an app breaks now
+# and then, under a load that ends and under one that stays.
+on:
+  push:
+    branches: [ci/load-flakes-red-1224]
+
+permissions:
+  contents: read
+
+env:
+  FILTER: six_starts_connect_in_turn
+
+jobs:
+  load:
+    name: ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - id: start_up
+            crate: cast
+            target: --test playback
+            filter: the_start_up_buffering_after_a_load_is_neither
+            file: src/session.rs
+            from: "Event::Rebuffering if self.playing_since.elapsed() < START_UP_BUFFERING => {"
+            to: "Event::Rebuffering if false => {"
+          - id: held
+            crate: cast
+            target: --test playback
+            filter: a_device_whose_reload_held_gets_the_first_spacing_again
+            file: src/session.rs
+            from: "self.lag_reload_held = None;\n                self.lag_doublings = 0;\n"
+            to: "self.lag_reload_held = None;\n"
+          - id: pause
+            crate: cast
+            target: --test pause_resume
+            filter: a_pause_that_captures_nothing_then_a_resume
+            file: src/stream.rs
+            from: "            self.dry = true;\n            Pace::Silence"
+            to: "            return Pace::Wait;"
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: 40 runs of the test per load
+        env:
+          ID: ${{ matrix.id }}
+          CRATE: ${{ matrix.crate }}
+          TARGET: ${{ matrix.target }}
+          FILTER: ${{ matrix.filter }}
+          OLD: ${{ matrix.old }}
+          FILE: ${{ matrix.file }}
+          FROM: ${{ matrix.from }}
+          TO: ${{ matrix.to }}
+        run: |
+          build() { # tree
+            local exe
+            cd "$1/$CRATE"
+            # shellcheck disable=SC2086
+            exe=$(CARGO_TARGET_DIR=$1-target cargo test --locked $TARGET --no-run --message-format=json 2> "$1.log" |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
+            [ -n "$exe" ] || { grep -A12 '^error' "$1.log" | head -120 >&2; exit 1; }
+            echo "$exe"
+          }
+
+          cat > "$RUNNER_TEMP/runs.sh" <<'RUNS'
+          # exe crate-dir out runs nice loops
+          export exe=$1 out=$3 nice=$5
+          cd "$2"; mkdir -p "$out"
+          loops=()
+          for _ in $(seq "$6"); do nice -n 5 sh -c 'while :; do :; done' & loops+=("$!"); done
+          seq "$4" | xargs -P 8 -I{} bash -c \
+            'nice -n "$nice" timeout 500 "$exe" $FILTER > "$out/{}.txt" 2>&1; code=$?; grep -q "^running 0 tests" "$out/{}.txt" && code=99; echo "$code" > "$out/{}.code"'
+          kill "${loops[@]}"
+          RUNS
+
+          load() { # label tree exe runs name quota period nice loops
+            local out=$RUNNER_TEMP/$1-$5 began=$SECONDS failed
+            local limit=(-p "CPUQuota=$6" -p "CPUQuotaPeriodSec=$7")
+            [ "$6" != none ] || limit=()
+            sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" "${limit[@]}" \
+              env FILTER="$FILTER" bash "$RUNNER_TEMP/runs.sh" "$3" "$2/$CRATE" "$out" "$4" "$8" "$9" || true
+            failed=$(($4 - $(cat "$out"/*.code | grep -cx 0 || true)))
+            echo "RESULT $ID $1 load=$5 failed $failed/$4 in $((SECONDS - began)) s" | tee -a "$RUNNER_TEMP/results"
+            for run in $(seq "$4"); do
+              [ "$(cat "$out/$run.code")" != 0 ] || continue
+              grep -A2 'panicked at' "$out/$run.txt" | grep -v '^--$\|RUST_BACKTRACE' | cut -c1-420 | sed "s/^/MSG $1 $5 run $run: /" ||
+                echo "MSG $1 $5 run $run: exit $(cat "$out/$run.code") without a panic"
+            done | head -40 || true
+          }
+
+          ladder() { # label tree exe runs
+            load "$1" "$2" "$3" "$4" frozen100of200 200% 200ms 0 8
+            load "$1" "$2" "$3" "$4" frozen200of400 200% 400ms 0 8
+            [ "$ID" = samsung ] || load "$1" "$2" "$3" "$4" frozen350of500 120% 500ms 0 8
+            [ "$ID" = samsung ] || load "$1" "$2" "$3" "$4" nice19 none none 19 32
+          }
+
+          repo=$PWD
+          git worktree add -q "$RUNNER_TEMP/after" HEAD
+          exe=$(build "$RUNNER_TEMP/after")
+          ladder after "$RUNNER_TEMP/after" "$exe" 40
+          if [ -n "$FILE" ]; then
+            cp -r "$RUNNER_TEMP/after" "$RUNNER_TEMP/unguarded"
+            FROM=$(printf '%b' "$FROM.") TO=$(printf '%b' "$TO.") python3 - "$RUNNER_TEMP/unguarded/$CRATE/$FILE" <<'PY'
+          import os, sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          old, new = os.environ["FROM"][:-1], os.environ["TO"][:-1]
+          assert text.count(old) == 1, text.count(old)
+          open(path, "w", encoding="utf-8").write(text.replace(old, new))
+          PY
+            exe=$(build "$RUNNER_TEMP/unguarded")
+            load unguarded "$RUNNER_TEMP/unguarded" "$exe" 16 frozen100of200 200% 200ms 0 8
+          fi
+          cd "$repo"
+          echo; cat "$RUNNER_TEMP/results"
+
+  hard:
+    name: hard check broken
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: An app that breaks the spacing in every third run
+        run: |
+          build() { # tree
+            local exe
+            cd "$1/airplay"
+            exe=$(CARGO_TARGET_DIR=$1-target cargo test --locked --test staggered_connects --no-run --message-format=json 2> "$1.log" |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
+            [ -n "$exe" ] || { grep -A12 '^error' "$1.log" | head -120 >&2; exit 1; }
+            echo "$exe"
+          }
+
+          for tree in old:d6c9c75e2 new:HEAD; do
+            dir=$RUNNER_TEMP/${tree%%:*}
+            git worktree add -q "$dir" "${tree#*:}"
+            python3 - "$dir/airplay/src/connects.rs" <<'PY'
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          def put(old, new):
+              global text
+              assert text.count(old) == 1, (text.count(old), old)
+              text = text.replace(old, new)
+          # The first run in the process, its seven connects, keeps half the spacing.
+          put("        self.last_connect.map(|last| last + CONNECT_SPACING)\n",
+              "        let early = std::env::var_os(\"BREAK_ONCE\").is_some()\n"
+              "            && CONNECTS.load(std::sync::atomic::Ordering::SeqCst) < 7;\n"
+              "        self.last_connect\n"
+              "            .map(|last| last + if early { CONNECT_SPACING / 2 } else { CONNECT_SPACING })\n")
+          line = "        self.last_connect = Some(self.last_connect.map_or(at, |last| last.max(at)));\n"
+          put(line, line + "        CONNECTS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);\n")
+          text += "\nstatic CONNECTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);\n"
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+            exe=$(build "$dir")
+            red=()
+            for run in $(seq 30); do
+              if [ $((run % 3)) = 0 ]; then export BREAK_ONCE=1; else unset BREAK_ONCE; fi
+              env -C "$dir/airplay" timeout 300 "$exe" "$FILTER" > "$dir-$run.txt" 2>&1 || red+=("$run")
+            done
+            echo "RESULT hard ${tree%%:*} red ${#red[@]}/30, broken in every third: runs ${red[*]}"
+            for run in "${red[@]}"; do
+              grep -A1 'panicked at' "$dir-$run.txt" | grep -v 'panicked at\|^--$' | tail -1 | cut -c1-300 | sed "s/^/MSG hard ${tree%%:*} run $run: /" || true
+            done
+          done
+
+  busy:
+    name: six starts, busy
+    needs: hard
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: Runs under a load that ends
+        env:
+          ID: frozen200of400
+          QUOTA: 200%
+          PERIOD: 400ms
+          NICE: 0
+          LOOPS: 8
+        run: |
+          build() { # tree
+            local exe
+            cd "$1/airplay"
+            exe=$(CARGO_TARGET_DIR=$1-target cargo test --locked --test staggered_connects --no-run --message-format=json 2> "$1.log" |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
+            [ -n "$exe" ] || { grep -A12 '^error' "$1.log" | head -120 >&2; exit 1; }
+            echo "$exe"
+          }
+
+          cat > "$RUNNER_TEMP/batch.sh" <<'BATCH'
+          # exe crate-dir out first last: the runs of one batch at once, the loops for 30 s
+          exe=$1 out=$3
+          cd "$2"; mkdir -p "$out"
+          loops=()
+          for _ in $(seq "$LOOPS"); do nice -n 5 sh -c 'while :; do :; done' & loops+=("$!"); done
+          tests=()
+          for run in $(seq "$4" "$5"); do
+            (
+              began=$(date +%s)
+              nice -n "$NICE" timeout 400 "$exe" "$FILTER" > "$out/$run.txt" 2>&1; code=$?
+              grep -q '^running 0 tests' "$out/$run.txt" && code=99
+              echo "$code" > "$out/$run.code"; echo $(($(date +%s) - began)) > "$out/$run.took"
+            ) & tests+=("$!")
+          done
+          sleep "$LASTS"
+          kill "${loops[@]}"
+          wait "${tests[@]}"
+          BATCH
+
+          load() { # label tree exe runs
+            local out=$RUNNER_TEMP/$1-runs first=1 last unit limit=() failed
+            [ "$QUOTA" = none ] || limit=(-p "CPUQuota=$QUOTA" -p "CPUQuotaPeriodSec=$PERIOD")
+            while [ "$first" -le "$4" ]; do
+              last=$((first + 7)); [ "$last" -le "$4" ] || last=$4
+              unit=load-$1-$first.scope
+              if [ "$QUOTA" != none ]; then
+                (
+                  sleep 5; echo "QUOTA $unit at 5 s: $(systemctl show -p CPUQuotaPerSecUSec --value "$unit")"
+                  sleep $((LASTS - 5)); sudo systemctl set-property --runtime "$unit" CPUQuota=
+                  echo "QUOTA $unit at $LASTS s: $(systemctl show -p CPUQuotaPerSecUSec --value "$unit")"
+                ) &
+              fi
+              sudo systemd-run --quiet --scope --unit="$unit" --uid="$(id -u)" --gid="$(id -g)" "${limit[@]}" \
+                env FILTER="$FILTER" NICE="$NICE" LOOPS="$LOOPS" LASTS="$LASTS" \
+                bash "$RUNNER_TEMP/batch.sh" "$3" "$2/airplay" "$out" "$first" "$last" || true
+              wait
+              first=$((last + 1))
+            done
+            failed=$(($4 - $(cat "$out"/*.code | grep -cx 0 || true)))
+            echo "RESULT six $1 load=$ID failed $failed/$4, seconds per run: $(cat "$out"/*.took | sort -n | tr '\n' ' ')" |
+              tee -a "$RUNNER_TEMP/results"
+            echo "RERUNS $1: $(cat "$out"/*.txt | grep -c '^rerun after' || true)"
+            for run in $(seq "$4"); do
+              [ "$(cat "$out/$run.code")" != 0 ] || continue
+              grep -A2 'panicked at' "$out/$run.txt" | grep -v '^--$\|RUST_BACKTRACE\|panicked at' | tail -1 |
+                cut -c1-420 | sed "s/^/MSG $1 $ID run $run: /"
+            done || true
+          }
+
+          repo=$PWD
+          git worktree add -q "$RUNNER_TEMP/after" HEAD
+          exe=$(build "$RUNNER_TEMP/after")
+          LASTS=30 load ends "$RUNNER_TEMP/after" "$exe" 40
+          LASTS=180 load stays "$RUNNER_TEMP/after" "$exe" 8
+          cd "$repo"
+          echo; cat "$RUNNER_TEMP/results"
