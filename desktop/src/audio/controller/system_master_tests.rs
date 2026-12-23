@@ -4053,6 +4053,40 @@ fn what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S496
+#[test]
+fn what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start() {
+    let mut backend = backend(true);
+    let _fakes = with_stand_in(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.delay_volume_writes();
+    backend.stop();
+    backend.hold_ui_loop(LATE_WRITE / 5);
+    backend.set_output_level(SPEAKERS, 0.5);
+    backend.follow_volumes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.stop();
+    backend.set_output_level(SPEAKERS, 0.3);
+    backend.mute_output(SPEAKERS, true);
+    backend.follow_volumes();
+    // The first session's level and mute show only now, the second one's
+    // after the next start.
+    for _ in 0..2 {
+        assert!(backend.apply_late_write());
+    }
+    near(level(&mut backend, CABLE), 0.33);
+    backend.hold_ui_loop(LATE_WRITE * 9 / 10);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    while backend.apply_late_write() {
+        backend.follow_volumes();
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.3, true));
+    }
+    all_show(&mut backend);
+    assert_eq!(volume(&mut backend, SPEAKERS), (0.3, true));
+    assert_eq!(volume(&mut backend, CABLE), (0.3, true));
+}
+
 /// Starts with a fold that shows only after half a second, and leaves the
 /// stand-in on the level from before it, which it shows as late.
 fn late_fold_behind_a_stand_in(backend: &mut MockBackend) {
