@@ -29,6 +29,11 @@ name: System volume proof
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<branch>
 #
+# rows may also be the matrix itself, a runner an entry, which nothing counts: the headphones pulled out (rows
+# 12-headphones-out, -no-silent-output and -call) and the computer's output against the receiver (row 15, 30 starts).
+#
+#   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<ref> -f rows='[{"rows":"15","take":1,"cards":1},{"rows":"12-headphones-out","take":1,"cards":1,"cable":true}]'
+#
 # With real_apps, the music is mpv's and the call is a WebRTC call in the Chrome the
 # runner image has, its microphone at Chrome's defaults, in place of the script's
 # stand-ins. mpv (GPL-2.0-or-later) is downloaded, checked by hash, and run on the
@@ -225,7 +230,7 @@ jobs:
         # `only` leaves out the script's recorders, which AudioSync captures as apps.
         # A count has a runner to spare: 15 of its 16 give 90 calls of each kind, and 2 of the 3 of 12-mic-first its 60.
         include: >-
-          ${{ fromJSON(inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
+          ${{ fromJSON(startsWith(inputs.rows, '[') && inputs.rows || inputs.hole_count && inputs.rows && format('[{{"rows":"{0}","take":1,"cards":1,"cable":{1}}}]', inputs.rows, contains(inputs.rows, '12-')) || inputs.hole_count && '[
           {"rows":"12k","take":1,"cards":1},{"rows":"12k","take":2,"cards":1},{"rows":"12k","take":3,"cards":1},{"rows":"12k","take":4,"cards":1},
           {"rows":"12k","take":5,"cards":1},{"rows":"12k","take":6,"cards":1},{"rows":"12k","take":7,"cards":1},{"rows":"12k","take":8,"cards":1},
           {"rows":"12k","take":9,"cards":1},{"rows":"12k","take":10,"cards":1},{"rows":"12k","take":11,"cards":1},{"rows":"12k","take":12,"cards":1},
@@ -334,7 +339,7 @@ jobs:
   hole-count:
     name: Calls counted, ${{ inputs.hole_count }}
     needs: [windows]
-    if: ${{ always() && inputs.hole_count }}
+    if: ${{ always() && inputs.hole_count && !startsWith(inputs.rows, '[') }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

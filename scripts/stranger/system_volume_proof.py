@@ -55,6 +55,7 @@ import operator
 import os
 import re
 import shutil
+import socket
 import statistics
 import struct
 import subprocess
@@ -230,6 +231,26 @@ def self_test():
     # A counted row with the stand-ins measured nothing, one refusal a session (run 51175730718).
     rows = {"12-own-output": True, "12-mic-first": True, "12k1": True, "12j": True, "12": False, "12n": False, "6": False}
     wrong += [f"row {row} with the stand-ins" for row, refused in rows.items() if bool(needs_real_apps(["8", row])) != refused]
+    # Packets of 352 frames written as each one's first is due, up to 2 ms late, one of them read in two parts.
+    class Pipe:
+        def __init__(self):
+            samples = array.array("h", [round(32767 * s) for s in click_second(44100) for _ in range(2)]).tobytes() * 6
+            packets = [(100 + p * 352 / 44100 + 0.002 * (p * 7919 % 100) / 100, samples[1408 * p:1408 * (p + 1)]) for p in range(740)]
+            at, packet = packets[300]
+            self.parts = [*packets[:300], (at, packet[:1001]), (at, packet[1001:]), *packets[301:], (at, b"")]
+
+        def read1(self, _):
+            global now
+            at, data = self.parts.pop(0)
+            now = lambda: at
+            return data
+
+    global now
+    clicks, clock_before = Clicks("R", 44100), now
+    clicks_pipe(clicks, Pipe())
+    now = clock_before
+    off = [1000 * (clicks.placed(frame) - 100 - n) for n, frame in enumerate(clicks.heard)]
+    wrong += [f"clicks ({[round(ms, 2) for ms in off]})"] if len(off) != 6 or max(map(abs, off)) > 0.1 else []
     print("self-test: " + (f"wrong for {', '.join(wrong)}" if wrong else f"{len(cases) + len(rows)} cases right"))
     return 1 if wrong else 0
 
@@ -343,6 +364,75 @@ class Recording:
 
     def peak(self, start, end):
         return max(self.span(start, end), default=SILENT)
+
+
+def click_second(rate):
+    """A second of the click train: 20 ms of the tone, then the tone 50 dB down, so no silence is taken for a pause."""
+    return [TONE_PEAK * (1 if i < rate // 50 else 0.003) * math.sin(2 * math.pi * MUSIC_HZ * i / rate) for i in range(rate)]
+
+
+class Clicks(Recording):
+    """A recording whose clicks are timed to the frame."""
+
+    def __init__(self, name, rate):
+        super().__init__(name)
+        self.rate = rate
+        self.frames = 0
+        self.dues = collections.deque(maxlen=20000)
+        self.heard = []
+        self.loud = -rate
+
+    def add(self, at, samples, left):
+        if max(map(abs, left), default=0.0) > TONE_PEAK / 4:
+            for i, sample in enumerate(left):
+                if abs(sample) > TONE_PEAK / 4:
+                    if self.frames + i - self.loud > 0.3 * self.rate:
+                        self.heard.append(self.frames + i)
+                    self.loud = self.frames + i
+        self.frames += len(left)
+
+    def due(self, at, frame):
+        """`frame` was played by `at`, never later: what came soonest after its own frame places the rest."""
+        self.dues.append((at, frame))
+
+    def placed(self, frame):
+        return min((at + (frame - due) / self.rate for at, due in list(self.dues) if abs(due - frame) <= self.rate), default=math.nan)
+
+
+def clicks_pipe(recording, stream):
+    """The receiver's 16-bit stereo, whose sender writes a packet of 352 frames as its first one is due. Half a packet says
+    nothing of when, nor does the one after it."""
+    held, whole = b"", False
+    while data := stream.read1(1 << 16):
+        at, before = now(), whole
+        whole = len(data) % 1408 == 0
+        if whole and before:
+            recording.due(at, recording.frames + len(held) // 4)
+        held += data
+        size = len(held) // 4 * 4
+        recording.add(at, None, [sample / 32768 for sample in array.array("h", held[:size])[0::2]])
+        held = held[size:]
+
+
+def tell_wire(port):
+    """What the Scream card sends as it plays, over UDP to this computer: its clicks' times."""
+    from scream_window import HEADER, to_s16_stereo
+
+    sock, heard = socket.socket(socket.AF_INET, socket.SOCK_DGRAM), Clicks("wire", 48000)
+    sock.bind(("127.0.0.1", port))
+    while True:
+        packet, at = sock.recv(65536), now()
+        if len(packet) <= HEADER:
+            continue
+        rate, pcm = to_s16_stereo(packet)
+        if rate != 48000:
+            print(f"the card runs at {rate} Hz", flush=True)
+            continue
+        heard.add(at, None, [sample / 32768 for sample in array.array("h", pcm)[0::2]])
+        # A packet comes once its last frame is played.
+        heard.due(at, heard.frames)
+        while heard.heard and heard.frames - heard.heard[0] > heard.rate:
+            print(f"onset {heard.placed(heard.heard.pop(0)):.6f}", flush=True)
 
 
 def record_pipe(recording, stream, rate, kind):
@@ -686,8 +776,11 @@ class Host:
             return
         log = open(os.path.join(self.options.work, f"receiver-{self.options.rows}.log"), "ab")
         self.receiver = subprocess.Popen(self.options.receiver, shell=True, stdout=subprocess.PIPE, stderr=log)
-        threading.Thread(target=record_pipe, args=(self.recordings.setdefault("R", Recording("R")), self.receiver.stdout, 44100, "h"),
-                         daemon=True).start()
+        receiver = self.recordings.setdefault("R", Recording("R"))
+        if isinstance(receiver, Clicks):
+            threading.Thread(target=clicks_pipe, args=(receiver, self.receiver.stdout), daemon=True).start()
+            return
+        threading.Thread(target=record_pipe, args=(receiver, self.receiver.stdout, 44100, "h"), daemon=True).start()
 
     def played(self, name, seconds=2.0):
         if name in self.ids and not self.mute_recorded and self.muted(self.ids[name]):
@@ -1117,11 +1210,13 @@ def make_windows():
     # "play", "pause" with the stream kept, or "close" with none open.
     wanted = ["play"]
 
-    def play(fixed=None, tells=False, peak=TONE_PEAK, hz=MUSIC_HZ):
+    def play(fixed=None, tells=False, peak=TONE_PEAK, hz=MUSIC_HZ, clicks=False):
         """The tone on the default output, moving with it as apps do: in front left and right as
         Windows places a stereo app, or in every channel while `every_channel` is set. On the
         output `fixed` when given."""
         cycle, phase, enumerator = [peak * math.sin(2 * math.pi * hz * i / 48000) for i in range(480)], 0, devices()
+        if clicks:
+            cycle = click_second(48000)
         while True:
             while wanted[0] == "close":
                 time.sleep(0.005)
@@ -1150,12 +1245,12 @@ def make_windows():
                     frames = min(size.value, 2400) - padding.value
                     if frames > 0:
                         sounding = channels if every_channel.is_set() else 2
-                        samples = array.array("f", [cycle[(phase + i) % 480] if c < sounding else 0.0
+                        samples = array.array("f", [cycle[(phase + i) % len(cycle)] if c < sounding else 0.0
                                                     for i in range(frames) for c in range(channels)])
                         call(render, 3, c_uint(frames), byref(data))
                         ctypes.memmove(data, samples.tobytes(), len(samples) * 4)
                         call(render, 4, c_uint(frames), c_ulong(0))
-                        phase = (phase + frames) % 480
+                        phase = (phase + frames) % len(cycle)
                         wrote += frames
                         total += frames
                     time.sleep(0.005)
@@ -1268,6 +1363,19 @@ def make_windows():
             os._exit(0)
 
         threading.Thread(target=obey, daemon=True).start()
+        if kind == "onsets":
+            class Told(Clicks):
+                def add(self, at, samples, left):
+                    # Windows stamps what an output plays, so its blocks bear their own time.
+                    first = self.frames
+                    super().add(at, samples, left)
+                    for frame in self.heard:
+                        print(f"onset {at + (frame - first) / 48000:.6f}", flush=True)
+                    self.heard.clear()
+
+            record(Told(sink, 48000), sink)
+        if kind == "wire":
+            tell_wire(int(sink))
         if kind == "record":
             class Printed(Recording):
                 def add(self, at, samples, left):
@@ -1289,6 +1397,8 @@ def make_windows():
             while True:
                 time.sleep(60)
         wanted[0] = sink or "play"
+        if kind == "play-clicks":
+            play(tells=True, clicks=True)
         play(tells=True, hz=SECOND_HZ if kind == "play-second" else MUSIC_HZ)
 
     def start_helper(*words, env=None, python=sys.executable):
@@ -1315,6 +1425,20 @@ def make_windows():
 
         threading.Thread(target=read, daemon=True).start()
         return process
+
+    def told_onsets(kind, where):
+        """The process that times clicks, and the list it fills."""
+        process, onsets = start_helper(kind, where), []
+
+        def read():
+            for line in process.stdout:
+                if line.startswith("onset "):
+                    onsets.append(float(line.split()[1]))
+                elif not line.startswith("status "):
+                    print(f"{kind}: {line.strip()}", flush=True)
+
+        threading.Thread(target=read, daemon=True).start()
+        return process, onsets
 
     METER = "{C02216F6-8C67-4B5B-9D00-D008E73E0064}"
 
@@ -1373,32 +1497,52 @@ def make_windows():
             self.recorders = [(name, process) for name, process in self.recorders if name not in names]
 
         def be_there(self, name, there):
-            """An endpoint's own device enabled or disabled, which every stream on it notices as an unplugged one."""
+            """An endpoint gone or back, which every stream on it notices as an unplugged one: the way that did it, and when it
+            was asked. First as the Sound window's Disable has it; pnputil answered 0 for the endpoint's own device and Windows
+            still listed it (run 51312605297), so last comes the device of its driver, with all that one's outputs."""
             sink = self.ids[name]
 
-            def active():
-                device, state = c_void_p(), c_ulong()
+            def state():
+                device, found = c_void_p(), c_ulong()
                 call(self.enumerator, 5, c_wchar_p(sink), byref(device))
-                call(device, 6, byref(state))
+                call(device, 6, byref(found))
                 release(device)
-                return state.value == 1
+                return found.value
 
-            word, device = "enable" if there else "disable", f"SWD\\MMDEVAPI\\{sink}"
-            for way in (["pnputil", f"/{word}-device", device],
-                        ["pwsh", "-NoProfile", "-Command", f"{word}-PnpDevice -InstanceId '{device}' -Confirm:$false"]):
-                done = subprocess.run(way, capture_output=True, text=True, timeout=60)
-                if until(10, lambda: active() == there):
-                    return
-                print(f"{way[0]} {word}: {done.returncode} {done.stdout.strip()} {done.stderr.strip()}", flush=True)
+            def visible():
+                # Undocumented, the slot after the one that sets the default.
+                policy = create("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}")
+                return f"0x{call(policy, 14, c_wchar_p(sink), c_int(there), check=False) & 0xFFFFFFFF:08X}"
+
+            def pnputil(device):
+                done = subprocess.run(["pnputil", f"/{'enable' if there else 'disable'}-device", device], capture_output=True,
+                                      text=True, timeout=60)
+                return f"{done.returncode} {done.stdout.strip()} {done.stderr.strip()}"
+
+            def driver():
+                script = (f"(Get-PnpDeviceProperty -InstanceId 'SWD\\MMDEVAPI\\{sink}' -KeyName "
+                          "'DEVPKEY_Device_Parent').Data")
+                found = subprocess.run(["pwsh", "-NoProfile", "-Command", script], capture_output=True, text=True, timeout=60)
+                return pnputil(found.stdout.strip())
+
+            for way, act in (("policy", visible), ("endpoint-device", lambda: pnputil(f"SWD\\MMDEVAPI\\{sink}")),
+                             ("driver-device", driver)):
+                asked = now()
+                said = act()
+                gone = until(10, lambda: (state() == 1) == there)
+                print(f"{name} {'back' if there else 'out'} by {way}: {said}, state {state()}", flush=True)
+                if gone:
+                    return way, asked
             raise RuntimeError(f"{name} is {'not back' if there else 'still there'}")
 
         def unplug(self, name):
             self.stop_recorders(name)
-            self.be_there(name, False)
+            return self.be_there(name, False)
 
-        def plug(self, name):
+        def plug(self, name, record=True):
             self.be_there(name, True)
-            self.start_recorders()
+            if record:
+                self.start_recorders()
 
         def drop_receiver(self):
             """The receiver ends in the middle of the stream. Its container stays, whose processes this machine sees as its own."""
@@ -1438,6 +1582,16 @@ def make_windows():
                             print(line.strip(), flush=True)
 
                 threading.Thread(target=read, daemon=True).start()
+
+        def time_clicks(self, kind, where):
+            return told_onsets(kind, where)
+
+        def click(self):
+            """The click train in the place of the music, which follows the default as the music does."""
+            self.player.kill()
+            self.player.wait(10)
+            self.player = start_helper("play-clicks", "play")
+            threading.Thread(target=self.player.stdout.read, daemon=True).start()
 
         def silence(self):
             self.player.kill()
@@ -2999,6 +3153,150 @@ class Proof:
                  moved_ms=1000 * (moved - began), told_ms=1000 * told, write_heard_ms=1000 * (lower - wrote),
                  spare_ms=1000 * (original - moved - (lower - wrote)))
 
+    def headphones_out(self, silent):
+        """The headphones in use (C, turned down from 70 to 40) leave while A, an extra speaker, plays AudioSync's copy: every
+        10 ms window of A's first 3 s against its level before, and of the 3 s before as the measure's own. With `silent`
+        AudioSync has its silent output, else none is free for it, as on a computer without one. Then Stop."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        self.round += 1
+        self.set_up(0.7)
+        if silent:
+            # Its recorder is an app on the cable, whose other output AudioSync then leaves alone.
+            host.stop_recorders("C")
+        host.launch()
+
+        def called(sink):
+            return {a: "A", c: "C", None: "none"}.get(sink, "silent_output")
+
+        first = host.default()
+        host.set_volume(c, 0.7)
+        host.set_default(c)
+        time.sleep(SETTLE)
+        host.set_volume(c, 0.4)
+        time.sleep(SETTLE)
+        moves = []
+
+        def watch():
+            end = now() + 40
+            while host.default() == c and now() < end:
+                time.sleep(0.002)
+            moves.append(now())
+
+        threading.Thread(target=watch, daemon=True).start()
+        before = {name: host.recordings[name].level() for name in "AR"}
+        way, began = host.unplug("C")
+        try:
+            time.sleep(max(0, began + 4 - now()))
+            default, found = host.default(), {}
+            for name in "AR":
+                for tag, start in (("", began), ("_as_before", began - 3.1)):
+                    blocks = [(1000 * (at - start), db) for at, db in list(host.recordings[name].blocks) if start <= at < start + 3]
+                    off = [(ms, db - before[name]) for ms, db in blocks if abs(db - before[name]) > 1]
+                    loud = [ms for ms, by in off if by > 1]
+                    key = name.lower()
+                    found |= {f"{key}_most{tag}": max((db for _, db in blocks), default=SILENT) - before[name],
+                              f"{key}_loud_ms{tag}": 10 * len(loud), f"{key}_soft_ms{tag}": 10 * (len(off) - len(loud)),
+                              f"{key}_missing_ms{tag}": 3000 - 10 * len(blocks)}
+                    if not tag:
+                        found |= {f"{key}_loud_from_ms": min(loud, default=math.nan), f"{key}_loud_until_ms": max(loud, default=math.nan)}
+                found[f"{name.lower()}_after"] = host.recordings[name].level(1.0)
+            host.stream(False)
+            time.sleep(3)
+            stopped = {"a_stopped": host.recordings["A"].level(1.0), "default_stopped": called(host.default())}
+        finally:
+            host.plug("C", record=False)
+        self.row(f"12-headphones-out{'' if silent else '-no-silent-output'}-{self.round}",
+                 [("a_not_within_1_db", not found["a_loud_ms"] + found["a_soft_ms"])], way=way,
+                 default_at_start=called(first), default_after=called(default),
+                 moved_ms=1000 * (moves[0] - began) if moves else math.nan,
+                 a_before=before["A"], r_before=before["R"], **found, **stopped)
+
+    def headphones_out_with_a_silent_output(self):
+        self.headphones_out(True)
+
+    def headphones_out_without_one(self):
+        self.headphones_out(False)
+
+    def headphones_out_in_a_call(self):
+        """The headphones a call is heard on leave and come back five times: the caller goes to A and never to the receiver."""
+        host, c = self.host, self.host.ids["C"]
+        steady = self.start_for_a_call(lambda: host.set_volume(c, 0.7))["R"]
+        host.set_default(c)
+        time.sleep(SETTLE)
+        self.begin_call()
+        for _ in range(5):
+            self.changed("headphones-out", "A")
+            host.unplug("C")
+            time.sleep(4)
+            self.changed("headphones-back", "C")
+            host.plug("C")
+            host.set_default(c)
+            time.sleep(4)
+        self.end_call("headphones-out-call", steady)
+
+    def output_latency(self):
+        """The computer's own output against the receiver, six starts of streaming from one launch: when each click of a train
+        is heard on R after A, by A's loopback and by what the test card sends as it plays. The measure's own error is A's
+        clicks read by two recorders, and how far from a second apart one place hears two clicks played a second apart."""
+        host, a, receiver = self.host, self.host.ids["A"], self.host.recordings["R"]
+        self.round += 1
+        self.set_up(1.0)
+        host.stop_recorders()
+        host.click()
+        (first, a1), (second, a2), (wire, card) = timers = [host.time_clicks("onsets", a), host.time_clicks("onsets", a),
+                                                            host.time_clicks("wire", "4010")]
+        try:
+            host.launch()
+            print(f"default: {'A' if host.default() == a else 'silent output'}", flush=True)
+            for start in range(1, 7):
+                if start > 1:
+                    host.stream(False)
+                    time.sleep(2)
+                    host.stream(True)
+                    time.sleep(SETTLE)
+                began, known = now(), len(receiver.heard)
+                time.sleep(6.5)
+                ended = now() - 1.2
+                r = [t for t in map(receiver.placed, receiver.heard[known:]) if began <= t < ended]
+                heard = {"loop": [t for t in a1 if began - 0.5 <= t < ended + 0.5], "again": [t for t in a2 if began - 0.5 <= t < ended + 0.5],
+                         "card": [t for t in card if began - 0.5 <= t < ended + 0.5]}
+
+                def after(ones, others):
+                    """How long after its nearest of `others` each of `ones` is, in ms."""
+                    return [1000 * (t - min(others, key=lambda o: abs(o - t))) for t in ones if others]
+
+                def apart(times):
+                    return [1000 * (later - at - round(later - at)) for at, later in zip(times, times[1:])]
+
+                gaps = {"r_after_loop": after(r, heard["loop"]), "r_after_card": after(r, heard["card"]),
+                        "card_after_loop": after(heard["card"], heard["loop"]), "loop_twice": after(heard["loop"], heard["again"]),
+                        "r_apart": apart(r), "loop_apart": apart(heard["loop"]), "card_apart": apart(heard["card"])}
+                self.line(f"LATENCY round={self.round} start={start} clicks={len(r)}/{len(heard['loop'])}/{len(heard['card'])} "
+                          + " ".join(f"{key}={statistics.median(values):.3f} {key}_worst={max(values, key=abs):.3f}"
+                                     for key, values in gaps.items() if values))
+        finally:
+            host.silence()
+            for process, _ in timers:
+                process.kill()
+
+    def pipe_delay(self):
+        """How long a line takes into the receiver's container and back: what the receiver's sound may be read late by."""
+        shell = subprocess.Popen(["docker", "exec", "-i", "stranger-rx", "cmd", "/q", "/k", "echo ready"], stdin=subprocess.PIPE,
+                                 stdout=subprocess.PIPE, text=True, bufsize=1)
+        while "ready" not in shell.stdout.readline():
+            pass
+        trips = []
+        for n in range(60):
+            asked = now()
+            shell.stdin.write(f"echo trip{n}\n")
+            shell.stdin.flush()
+            while f"trip{n}" not in shell.stdout.readline():
+                pass
+            trips.append(1000 * (now() - asked))
+            time.sleep(0.05)
+        shell.kill()
+        self.line(f"PIPE there_and_back_ms median={statistics.median(trips):.3f} least={min(trips):.3f} most={max(trips):.3f}")
+
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
         runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
@@ -3761,6 +4059,8 @@ class Proof:
         if WINDOWS:
             self.begin("outputs")
             self.outputs()
+        if rows == ["15"]:
+            self.host.recordings["R"] = Clicks("R", 44100)
         self.host.start_receiver()
         if "R" in self.host.recordings:
             self.names.append("R")
@@ -3806,6 +4106,10 @@ class Proof:
                  "12-own-after-default": [[self.outputs_of_its_own_after_a_new_default]],
                  "12-default-return": [[self.default_returns]] * 4,
                  "12-default-unplugged": [[self.default_unplugged]] * 10,
+                 "12-headphones-out": [[self.headphones_out_with_a_silent_output]] * 10,
+                 "12-headphones-out-no-silent-output": [[self.headphones_out_without_one]] * 10,
+                 "12-headphones-out-call": [[self.headphones_out_in_a_call]] * 2,
+                 "15": [[self.pipe_delay]] + [[self.output_latency]] * 5,
                  "12-own-after-default-call": [[self.outputs_of_its_own_after_a_new_default_in_a_call]],
                  "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
