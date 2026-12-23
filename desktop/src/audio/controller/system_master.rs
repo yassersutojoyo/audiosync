@@ -586,12 +586,12 @@ impl<D: Driver> Controller<D> {
             let master = self.waiting_master(&heard.output);
             self.system_master.fold_waits = master.map(|master| Wait { master, began });
         }
+        if held && (!streaming || reading.is_ok()) {
+            self.system_master.holds_the_others();
+        }
         if !streaming || self.system_master.fold_waits.is_some() {
             heard.streaming = false;
             let first = (renews && !held) || self.system_master.live.is_none();
-            if held {
-                self.system_master.holds_the_others();
-            }
             self.master_rests(heard, reading, first);
             return;
         }
