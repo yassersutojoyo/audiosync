@@ -5200,6 +5200,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_mute_of_the_stand_in_mutes_the_speaker_and_silences_the_others_until_the_unmute (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S494 |
 | a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back (`desktop/src/audio/controller/system_master_tests.rs`) | S497, S491 |
 | the_silent_endpoints_own_level_reaches_no_speaker_once_the_default_has_left_it (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S497 |
+| a_move_of_the_stand_in_reaches_the_speaker_from_the_moment_the_default_is_on_it (`desktop/src/audio/controller/system_master_tests.rs`) | S469, S496 |
+| the_volume_keys_move_the_speakers_where_the_default_is_silent_without_the_switch (`desktop/src/audio/controller/system_master_tests.rs`) | S470, S494, S500 |
+| the_volume_keys_move_the_computers_speakers_from_the_first_sound_of_a_network_speaker (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S469, S496 |
 | a_record_a_crash_left_puts_the_stand_ins_level_back_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S497 |
 | the_first_start_after_the_update_folds_once_and_keeps_every_level (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S507, S494 |
 | a_start_with_every_speaker_off_folds_nothing_until_the_first_one_is_switched_on (`desktop/src/audio/controller/system_master_tests.rs`) | S469, S502 |
