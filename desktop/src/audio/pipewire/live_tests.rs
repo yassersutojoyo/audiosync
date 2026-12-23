@@ -1029,7 +1029,13 @@ fn an_outputs_own_mute_is_followed_and_undone() {
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
     use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::controller::Driver;
     use crate::audio::default_output::tests::{Calls, Store};
+    // Read through the backend's own connection: another one makes a second
+    // sink of the own sink's name, and the lower node number answers for it.
+    let volume_of = |backend: &mut super::driver::PipeWireBackend, id: &str| {
+        backend.driver_mut().endpoint_volume(id).unwrap()
+    };
     set_default("as-a");
     let speaker = node_id("as-a").to_string();
     for muted in [true, false] {
@@ -1038,13 +1044,6 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
             run("wpctl", &["set-mute", &speaker, "1"]);
         } else {
             run("wpctl", &["set-volume", &speaker, "0"]);
-        }
-        // Numbers under the own sink's, free again when the observers start.
-        for room in 0..4 {
-            let props = format!(
-                "{{ factory.name=support.null-audio-sink node.name=ci-room-{room} media.class=Audio/Source/Virtual object.linger=true }}"
-            );
-            run("pw-cli", &["create-node", "adapter", &props]);
         }
         wait();
         let mut backend = super::open().unwrap();
@@ -1063,25 +1062,8 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
             }
         };
         settle(&mut backend);
-        let own = node_id(graph::OWN_SINK);
-        for room in 0..4 {
-            let room = node_id(&format!("ci-room-{room}")).to_string();
-            run("pw-cli", &["destroy", &room]);
-        }
-        // Each makes a sink of the own sink's name; one gets a lower number.
-        let mut observers = Vec::new();
-        let observer = loop {
-            let observer = Registry::start().unwrap();
-            wait();
-            let first = observer.graph().unwrap().named(graph::OWN_SINK).unwrap().0;
-            if u64::from(first) < own {
-                break observer;
-            }
-            observers.push(observer);
-            assert!(observers.len() < 20, "no number under {own} was free");
-        };
-        let own = own.to_string();
-        let found = volume_of(&observer, graph::OWN_SINK);
+        let own = node_id(graph::OWN_SINK).to_string();
+        let found = volume_of(&mut backend, graph::OWN_SINK);
         assert_eq!((found.muted, found.level > 0.0), (muted, muted));
         if muted {
             run("wpctl", &["set-mute", &own, "0"]);
@@ -1089,14 +1071,14 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
             run("wpctl", &["set-volume", &own, "0.7"]);
         }
         settle(&mut backend);
-        let heard = volume_of(&observer, "as-a");
+        let heard = volume_of(&mut backend, "as-a");
         assert!(
             !heard.muted && (heard.level - 0.7).abs() < 0.01,
             "{heard:?}"
         );
         backend.stop();
         settle(&mut backend);
-        let left = volume_of(&observer, "as-a");
+        let left = volume_of(&mut backend, "as-a");
         assert!(!left.muted && (left.level - 0.7).abs() < 0.01, "{left:?}");
     }
     run("wpctl", &["set-volume", &speaker, "1"]);
