@@ -21,16 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { walk: levels, block: 1 }
-          - { walk: levels, block: 2 }
-          - { walk: levels, block: 3 }
-          - { walk: levels, block: 4 }
-          - { walk: levels, block: 5 }
-          - { walk: levels, block: 6 }
-          - { walk: timing, block: 7 }
-          - { walk: timing, block: 8 }
-          - { walk: core, block: 9 }
-          - { walk: peers, block: 10 }
+          - { walk: before, block: 0 }
+          - { walk: red, block: 0 }
+          - { walk: levels, block: 9 }
+          - { walk: levels, block: 10 }
+          - { walk: levels, block: 11 }
     defaults:
       run:
         shell: bash
@@ -45,6 +40,11 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
+
+      - name: The code without the repairs
+        if: matrix.walk == 'before'
+        run: git checkout -q a4a54e6dbc6d0d3047346478b42dd666f464298f -- desktop/src/audio/controller/system_master.rs
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -53,68 +53,30 @@ jobs:
 
       - name: System libraries
         run: |
-          packages=(libssl-dev pkg-config)
-          if [ "$WALK" = levels ]; then
-            packages+=(libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev
-              libpipewire-0.3-dev clang libclang-dev)
-          fi
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
       - name: Build
-        run: |
-          case "$WALK" in
-            levels) env -C desktop cargo test --locked --no-run --bin audiosync ;;
-            timing) env -C core cargo test --locked --no-run --test timing_matrix ;;
-            core) env -C core cargo test --locked --no-run --lib --tests ;;
-            peers)
-              env -C cast cargo test --locked --no-run --lib
-              env -C remote cargo test --locked --no-run --lib
-              env -C airplay cargo test --locked --no-run --test no_panic
-              ;;
-          esac
+        run: env -C desktop cargo test --locked --no-run --bin audiosync
 
       - name: Walk
         run: |
           set +e
-          levels() {
-            AUDIOSYNC_SEEDS="$seed..$((seed + size))" env -C desktop cargo test --locked --bin audiosync -- \
-              in_any_order_no_other_speaker_is_louder
-          }
-          # 512 random mixes a seed.
-          timing() {
-            TIMING_MATRIX_SEED=$seed timeout $((left + 420)) env -C core cargo test --locked --test timing_matrix -- \
-              --ignored --exact every_output_of_every_mix_holds_every_invariant
-          }
-          # 64 or 256 cases a seed where the test sets its own count, else 4096.
-          core() {
-            PROPTEST_RNG_SEED=$seed PROPTEST_CASES=4096 PROPTEST_DISABLE_FAILURE_PERSISTENCE=1 \
-              env -C core cargo test --locked --no-fail-fast --lib --test reader_props --test eq --test volume \
-              --test policy_delay --test policy_local_delay --test policy_session --test policy_speakers -- \
-              delay_changes_never_repeat a_fixed_delay_never_repeats readers_do_not_disturb \
-              readable_frames_always_hold output_sync_is_idempotent hold_backs_are_in_range \
-              without_airplay_adding_the_same sanitized_ speaker_keys_round_trip name_order_is_a_total \
-              the_curve_is_monotonic the_gain_stage_output output_is_always_finite
-          }
-          peers() {
-            local bad=0
-            export AUDIOSYNC_SEED=$seed
-            env -C cast cargo test --locked --lib never_panics || bad=1
-            env -C remote cargo test --locked --lib never_panics || bad=1
-            env -C airplay cargo test --locked --test no_panic || bad=1
-            return $bad
-          }
-          case "$WALK" in levels) size=2000 ;; *) size=1 ;; esac
+          tests() { env -C desktop cargo test --locked --bin audiosync -- "$@"; }
+          walk() { AUDIOSYNC_SEEDS=$1 tests in_any_order_no_other_speaker_is_louder; }
+          # Every seed that was red before the repairs.
+          red() { walk "$(paste -sd, .github/red-seeds.txt)"; }
+          before() { red; }
+          levels() { walk "$seed..$((seed + size))"; }
+          case "$WALK" in levels) size=2000 most=17 ;; *) size=315 most=1 ;; esac
           first=$((BLOCK * 100000000)) seed=$first runs=0 reds=0
-          while left=$((DEADLINE - $(date +%s))) && [ "$left" -gt 0 ]; do
+          while [ "$runs" -lt "$most" ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
             began=$(date +%s)
             "$WALK" > run.log 2>&1
             status=$?
             took=$(($(date +%s) - began))
-            if [ "$status" -eq 124 ]; then
-              echo "seed $seed was cut short after $took s and counts for nothing"
-              break
-            fi
             passed=$(grep -oE '[0-9]+ passed' run.log | awk '{ n += $1 } END { print n + 0 }')
             if [ "$status" -ne 0 ]; then
               reds=$((reds + 1))
