@@ -5202,6 +5202,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_call_on_its_way_to_a_picked_output_keeps_the_one_the_user_gave_its_app (`desktop/src/audio/controller/own_output_tests.rs`) | S486, S509 |
 | a_call_the_user_moved_on_its_way_to_a_picked_output_stays_there_once_a_speaker_plays (`desktop/src/audio/controller/own_output_tests.rs`) | S486, S509 |
 | a_call_on_its_way_to_a_picked_output_keeps_its_pin_while_the_default_cant_be_read (`desktop/src/audio/controller/own_output_tests.rs`) | S486 |
+| a_call_that_missed_its_pin_to_a_picked_output_is_pinned_again_as_soon_as_that_is_due (`desktop/src/audio/controller/own_output_tests.rs`) | S486 |
+| a_call_that_fell_silent_on_its_way_to_a_picked_output_is_left_to_the_regular_looks (`desktop/src/audio/controller/own_output_tests.rs`) | S486 |
 | a_call_app_with_an_output_of_its_own_goes_back_to_it_as_another_is_picked (`desktop/src/audio/controller/own_output_tests.rs`) | S471, S486 |
 | a_call_on_the_communications_output_stays_there_as_the_default_comes_back (`desktop/src/audio/controller/own_output_tests.rs`) | S162, S486, S509 |
 | a_pinned_call_stays_on_its_output_when_one_listing_misses_it (`desktop/src/audio/controller/own_output_tests.rs`) | S469, S486, S509 |
