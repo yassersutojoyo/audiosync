@@ -1293,6 +1293,15 @@ mod tests {
 
     // covers: S174, S381
     #[test]
+    fn a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink() {
+        assert_eq!(
+            card_reference(Some("internal")).as_deref(),
+            Some(CARD_SPEAKER)
+        );
+    }
+
+    // covers: S174, S381
+    #[test]
     fn sinks_without_a_form_factor_leave_no_reference() {
         assert_eq!(card_reference(None), None, "every output has a delay");
     }

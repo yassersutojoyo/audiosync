@@ -1306,6 +1306,29 @@ mod tests {
         policy.params(id).delay_frames / 48
     }
 
+    // covers: S174, S175
+    #[test]
+    fn a_speaker_that_becomes_the_reference_keeps_its_saved_delay_unused() {
+        let speaker = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+        let jack = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
+        let mut policy = OutputPolicy::new(AirPlay::Unavailable);
+        policy.set_listed(&[
+            endpoint_of(jack, OutputKind::BuiltIn),
+            endpoint_of(speaker, OutputKind::BuiltIn),
+            endpoint_of("usb", OutputKind::Usb),
+        ]);
+        // The jack was the reference until 0.9.5, so the speaker's row took a delay.
+        for (id, delay_ms) in [(speaker, 30.0), (jack, 0.0), ("usb", 150.0)] {
+            policy.set_delay_ms(id, delay_ms);
+            policy.set_enabled(id, true);
+        }
+        assert_eq!(policy.reference(), Some(speaker));
+        let held = [speaker, jack, "usb"].map(|id| held_ms(&policy, id));
+        assert_eq!(held, [0, 0, 150]);
+        let saved = [speaker, jack, "usb"].map(|id| policy.settings(id).delay_ms);
+        assert_eq!(saved, [30.0, 0.0, 150.0]);
+    }
+
     // covers: S174, S176
     #[test]
     fn hold_backs_follow_the_offsets_of_the_outputs_taking_part() {

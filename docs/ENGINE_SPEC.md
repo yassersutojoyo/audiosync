@@ -1746,6 +1746,10 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | local delay: the built-in speakers are the reference | S173 |
 | local delay: the built-in headphone output doesn't take the reference from the built-in speakers | S173 |
 | local delay: a lone built-in output that reports no speaker terminal is the reference | S173 |
+| local delay: a Mac Studio's own speaker is the reference, and its headphone jack and display have a delay | S173, S181 |
+| local delay: a Mac Studio's headphone jack that says so isn't the reference, whatever its speaker says | S173 |
+| local delay: a Mac Studio's own speaker is the reference when neither built-in output says what it is | S173 |
+| local delay: a speaker that becomes the reference stops using its saved delay, and the others keep theirs | S173, S175 |
 | local delay: no built-in output, no reference | S173 |
 | local delay: a switched-off reference is still the reference | S173 |
 | local delay: AirPlay chosen adds the AirPlay delay on top | S176, S178 |
@@ -3409,6 +3413,7 @@ The checks for S172 to S179 in the Rust core, test functions with `// covers:` m
 | headphones_on_the_pc_jack_are_not_the_reference | S174 |
 | a_desktops_jack_and_display_dont_take_the_reference_from_its_speaker | S174 |
 | no_built_in_output_means_no_reference | S174 |
+| a_speaker_that_becomes_the_reference_keeps_its_saved_delay_unused | S174, S175 |
 | hold_backs_follow_the_offsets_of_the_outputs_taking_part | S174, S176 |
 | the_bus_tells_bluetooth_usb_and_software_devices (`desktop/src/audio/outputs.rs`) | S174 |
 | the_reference_is_always_an_output_the_microphone_hears (`desktop/src/audio/outputs.rs`) | S174, S235 |
@@ -6112,6 +6117,7 @@ S231 has no Windows test: Windows reads no device latency.
 | sinks_are_listed_by_node_name_with_the_default_marked (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | hands_free_and_airplay_sinks_are_left_out_with_a_note (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | kinds_come_from_bus_form_factor_and_name (`desktop/src/audio/pipewire/graph.rs`) | S381 |
+| a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | sinks_without_a_form_factor_leave_no_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | calibration_leaves_out_worn_and_virtual_sinks (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | removing_a_sink_says_the_listing_changed (`desktop/src/audio/pipewire/graph.rs`) | S381 |

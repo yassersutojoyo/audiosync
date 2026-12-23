@@ -10443,6 +10443,23 @@ do {
             && [headphones.uid, tv].allSatisfy { LocalDelay.shownOffset($0, reference: r, offsets: [:]) == 0 },
           "local delay: a Mac Studio's own speaker is the reference, and its headphone jack and display have a delay",
           "\(studioRead)")
+    let studioJackRead = studioReferences(speaker: nil, jack: headphoneTerminal)
+        + studioReferences(speaker: 0x0301, jack: 0x0302)   // IOKit's codes for a speaker and for headphones
+    check(studioJackRead.allSatisfy { $0 == r },
+          "local delay: a Mac Studio's headphone jack that says so isn't the reference, whatever its speaker says",
+          "\(studioJackRead)")
+    let studioUnread = studioReferences(speaker: nil, jack: nil)
+    check(studioUnread.allSatisfy { $0 == r },
+          "local delay: a Mac Studio's own speaker is the reference when neither built-in output says what it is",
+          "\(studioUnread)")
+    // The jack was the reference here until 0.9.5, so the speaker's row took a delay.
+    let studioSaved: [String: Double] = [r: 30, usb: 150]
+    let studioNow = LocalDelay.reference(in: [device(headphones.uid, builtIn), device(r, builtIn), usbDevice])
+    let studioHolds = holds([r, headphones.uid, usb], reference: studioNow, offsets: studioSaved)
+    let studioShown = [r, headphones.uid, usb].map { LocalDelay.shownOffset($0, reference: studioNow, offsets: studioSaved) }
+    check(studioHolds == [r: 0, headphones.uid: 0, usb: 150] && studioShown == [nil, 0, 150],
+          "local delay: a speaker that becomes the reference stops using its saved delay, and the others keep theirs",
+          "\(studioHolds), \(studioShown)")
     // Switched off, R isn't among those taking part; the choice ignores the switches.
     check(LocalDelay.reference(in: [speakers, usbDevice, btDevice]) == r
             && holds([usb, bt]) == [usb: 400, bt: 0]
