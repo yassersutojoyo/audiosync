@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: [main]
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every

@@ -1885,11 +1885,40 @@ def make_windows():
         def default(self):
             return default_id(self.enumerator)
 
-        def set_default(self, sink):
+        def set_default(self, sink, roles=range(3)):
             # Undocumented, as windows_default_device.ps1 has it.
             policy = create("{870AF99C-171D-4F9E-AF0D-E63DF40C2BC9}", "{F8679F50-850A-41CF-9C72-430F290290C8}")
-            for role in range(3):
+            for role in roles:
                 call(policy, 13, c_wchar_p(sink), c_int(role))
+
+        def per_app_library(self, path=None):
+            """Where Windows loads the interface from that gives an app its own output; with `path`, moved there first. Only
+            the right to restore files may write that key."""
+            import winreg
+            key = r"SOFTWARE\Microsoft\WindowsRuntime\ActivatableClassId\Windows.Media.Internal.AudioPolicyConfig"
+            if path:
+                advapi32, kernel32 = ctypes.WinDLL("advapi32", use_last_error=True), ctypes.WinDLL("kernel32")
+                kernel32.GetCurrentProcess.restype = c_void_p
+                token, opened = c_void_p(), c_void_p()
+                if not advapi32.OpenProcessToken(c_void_p(kernel32.GetCurrentProcess()), 0x28, byref(token)):
+                    raise ctypes.WinError(ctypes.get_last_error())
+                for right in ("SeBackupPrivilege", "SeRestorePrivilege"):
+                    wanted = ctypes.create_string_buffer(struct.pack("<IQI", 1, 0, 2))
+                    if not advapi32.LookupPrivilegeValueW(None, c_wchar_p(right), byref(wanted, 4)):
+                        raise ctypes.WinError(ctypes.get_last_error())
+                    advapi32.AdjustTokenPrivileges(token, 0, wanted, 0, None, None)
+                    if ctypes.get_last_error():
+                        raise ctypes.WinError(ctypes.get_last_error())
+                # REG_OPTION_BACKUP_RESTORE.
+                failed = advapi32.RegCreateKeyExW(c_void_p(winreg.HKEY_LOCAL_MACHINE), c_wchar_p(key), 0, None, 4, 0x2, None, byref(opened), None)
+                if failed:
+                    raise ctypes.WinError(failed)
+                failed = advapi32.RegSetValueExW(opened, c_wchar_p("DllPath"), 0, 1, c_wchar_p(path), 2 * len(path) + 2)
+                advapi32.RegCloseKey(opened)
+                if failed:
+                    raise ctypes.WinError(failed)
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, key) as found:
+                return winreg.QueryValueEx(found, "DllPath")[0]
 
         def volume(self, sink):
             level = c_float()
@@ -3238,6 +3267,69 @@ class Proof:
             time.sleep(4)
         self.end_call("headphones-out-call", steady)
 
+    def end_cable_call(self, kind, steady):
+        """Ends a call with the cable as the default: each time, the caller on the output named from 3 s after the change."""
+        self.changed()
+        checks = [(what, 10 * len(self.host.recordings[output].call_heard(at + 3, end)) >= 900 * (end - at - 3))
+                  for at, _, what, output, end in self.changes]
+        self.end_call(kind, steady, checks=checks)
+
+    def cable_call_on_a_headset(self):
+        """The cable is the default since before AudioSync started and the headset (B) is the output for calls: it is pulled
+        out in the call and comes back."""
+        host = self.host
+        steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
+                                                host.set_default(host.ids["B"], (2,))))["R"]
+        self.begin_call()
+        self.changed("headset", "B")
+        time.sleep(8)
+        self.changed("headset-out", "A")
+        host.unplug("B")
+        try:
+            time.sleep(8)
+            self.changed("headset-back", "B")
+        finally:
+            host.plug("B")
+        time.sleep(8)
+        self.end_cable_call("cable-call-headset", steady)
+
+    def cable_call_as_its_recorder_stops(self):
+        """An app plays the cable on to A, as an equalizer does, so the call is heard there; it stops during the call."""
+        host = self.host
+        steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
+                                                host.set_default(host.ids["A"], (2,)),
+                                                host.relay(host.microphone(), host.ids["A"])), own=False)["R"]
+        try:
+            self.begin_call()
+            self.changed("through-the-recorder")
+            time.sleep(8)
+            self.changed("recorder-stopped")
+        finally:
+            host.relay_app.kill()
+            host.relay_app.wait(10)
+            host.relay_app = None
+        time.sleep(8)
+        self.end_cable_call("cable-call-recorder", steady)
+
+    def cable_call_after_a_failed_start(self):
+        """Windows can't give the interface for an app's own output as AudioSync starts, and can again before the call."""
+        host = self.host
+        library = host.per_app_library()
+        try:
+            steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
+                                                    host.per_app_library(library + ".gone")))["R"]
+        finally:
+            print(f"the interface's library: {host.per_app_library(library)}", flush=True)
+        with open(host.log, encoding="utf-8", errors="replace") as log:
+            told = [line.strip() for line in log if "the per-app interface failed" in line]
+        if not told:
+            raise RuntimeError("AudioSync had the interface at its start")
+        print(f"app log: {told[0]}", flush=True)
+        self.begin_call()
+        self.changed("after-a-failed-start")
+        time.sleep(8)
+        self.end_cable_call("cable-call-failed-start", steady)
+
     def output_latency(self):
         """The computer's own output against the receiver, six starts of streaming from one launch: when each click of a train
         is heard on R after A, by A's loopback and by what the test card sends as it plays. The measure's own error is A's
@@ -4079,6 +4171,9 @@ class Proof:
                 "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped),
                 "12-own-output": (6, self.own_output_beside_the_receiver),
                 "12-sound-after-call": (12, self.sound_after_a_call)}
+        cable_calls = {"12-cable-call-headset": self.cable_call_on_a_headset,
+                       "12-cable-call-recorder": self.cable_call_as_its_recorder_stops,
+                       "12-cable-call-failed-start": self.cable_call_after_a_failed_start}
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
@@ -4106,6 +4201,8 @@ class Proof:
                  "12j": [[self.apps_after_a_stall]] * 12,
                  "12j1": [[self.apps_after_a_stall]],
                  **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
+                 **{row: [[step]] * 6 for row, step in cable_calls.items()},
+                 **{f"{row}-once": [[step]] for row, step in cable_calls.items()},
                  "12-sound-after-call-earlier": [[self.sound_after_a_call_with_a_speaker_on]] * 12,
                  "12-own-after-default": [[self.outputs_of_its_own_after_a_new_default]],
                  "12-default-return": [[self.default_returns]] * 4,
