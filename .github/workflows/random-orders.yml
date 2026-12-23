@@ -21,11 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { walk: before, block: 0 }
-          - { walk: red, block: 0 }
-          - { walk: levels, block: 12 }
-          - { walk: levels, block: 13 }
-          - { walk: levels, block: 14 }
+          - { walk: fresh, block: 0 }
     defaults:
       run:
         shell: bash
@@ -43,7 +39,7 @@ jobs:
           fetch-depth: 0
 
       - name: The code without the repairs
-        if: matrix.walk == 'before'
+        if: matrix.walk == 'before' || matrix.walk == 'fresh'
         run: git checkout -q a4a54e6dbc6d0d3047346478b42dd666f464298f -- desktop/src/audio/controller/system_master.rs
 
       - name: Rust toolchain (1.100.1)
@@ -69,6 +65,8 @@ jobs:
           # Every seed that was red before the repairs.
           red() { walk "$(paste -sd, .github/red-seeds.txt)"; }
           before() { red; }
+          # Red among the fresh orders with the repairs: were they before them too?
+          fresh() { walk "$(paste -sd, .github/fresh-red-seeds.txt)"; }
           levels() { walk "$seed..$((seed + size))"; }
           case "$WALK" in levels) size=2000 most=17 ;; *) size=315 most=1 ;; esac
           first=$((BLOCK * 100000000)) seed=$first runs=0 reds=0
