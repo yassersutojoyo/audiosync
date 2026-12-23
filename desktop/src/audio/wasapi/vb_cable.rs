@@ -146,16 +146,7 @@ pub fn add_for_installer() -> i32 {
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let platform = WindowsPlatform {
-        user_agent: crate::updater::fetch::user_agent(
-            "Windows",
-            env!("CARGO_PKG_VERSION"),
-            std::env::consts::ARCH,
-        ),
-        data_folder: beside.clone(),
-        kept: kept_file(),
-        rights: Rights::OWN,
-    };
+    let platform = WindowsPlatform::for_installer(beside.clone());
     let result = crate::audio::silent_output::install(&platform, &mut |_| {});
     if let Some(folder) = beside.map(|beside| beside.join(FOLDER_NAME))
         && folder.exists()
@@ -207,6 +198,22 @@ pub struct WindowsPlatform {
     pub kept: Option<PathBuf>,
     /// What that file is read and written with.
     pub rights: Rights,
+}
+
+impl WindowsPlatform {
+    /// The installer's step (VC25), which extracts next to its exe.
+    pub fn for_installer(beside: Option<PathBuf>) -> WindowsPlatform {
+        WindowsPlatform {
+            user_agent: crate::updater::fetch::user_agent(
+                "Windows",
+                env!("CARGO_PKG_VERSION"),
+                std::env::consts::ARCH,
+            ),
+            data_folder: beside,
+            kept: kept_file(),
+            rights: Rights::OWN,
+        }
+    }
 }
 
 const KEPT_FILE_NAME: &str = "silent-output-defaults.json";
