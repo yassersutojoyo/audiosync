@@ -21,12 +21,23 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # The capture before the repair is 5322ae01. The test commits are
+        # c0857819 (the second connection always gets the lower number) and
+        # 4bdcd335 (no second connection).
         include:
-          - name: with
-          - name: without
+          - name: suite-with
+            suite: 'yes'
+          - name: suite-without
+            suite: 'yes'
             ref: 5322ae01482f1550d28feba39799c1866f606f9f
-          - name: with-log
-            log: '3,pw.node:5,spa.audioadapter:5,spa.audioconvert:5'
+          - name: low-with
+            tests: c0857819e91fc1d52b55db9f3b620167e150cee4
+          - name: low-without
+            tests: c0857819e91fc1d52b55db9f3b620167e150cee4
+            ref: 5322ae01482f1550d28feba39799c1866f606f9f
+          - name: one-with
+            suite: 'yes'
+            tests: 4bdcd335fae93b4609865d3204cd71c1463518cd
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -37,6 +48,13 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+
+      - name: The test's commit
+        if: matrix.tests
+        working-directory: .
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: git checkout -q "$TESTS" -- desktop
 
       - name: The capture before the repair
         if: matrix.ref
@@ -62,7 +80,8 @@ jobs:
 
       - name: The mute test, ten times
         env:
-          DAEMON_LOG: ${{ matrix.log }}
+          DAEMON_LOG: ''
+          SUITE: ${{ matrix.suite }}
         run: |
           cargo test --locked --bin audiosync --no-run
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-outputs"
@@ -78,6 +97,9 @@ jobs:
             sleep 1
             wpctl status
             status=0
+            if [ "$SUITE" = yes ]; then
+              cargo test --locked --bin audiosync -- --ignored --test-threads 1 audio::pipewire::live_tests:: 2>&1 | tee -a ../periods.txt || status=$?
+            fi
             for round in $(seq 10); do
               echo "round $round" | tee -a ../periods.txt
               cargo test --locked --bin audiosync -- --ignored --test-threads 1 --nocapture a_speaker_found_muted 2>&1 | tee -a ../periods.txt || status=$?
