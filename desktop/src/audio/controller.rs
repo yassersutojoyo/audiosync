@@ -10456,6 +10456,18 @@ mod tests {
         backend.poll();
         assert_eq!(call_output(&apps), "");
         assert_eq!(store.0.borrow().record, None);
+        // So is the cable itself, which the user set for the app by hand.
+        let cable = render_interface(switch_fakes::CABLE);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("call.exe", role, &cable);
+        }
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert_eq!(call_output(&apps), cable);
         backend.stop();
     }
 
@@ -10557,6 +10569,125 @@ mod tests {
         backend.set_default_output(HEADPHONES);
         backend.poll();
         assert_eq!(call_output(&apps), render_interface(HEADPHONES));
+        backend.stop();
+    }
+
+    /// Windows sends a call whose pinned output leaves to the default, where
+    /// its app reads "Default" again.
+    fn headset_leaves(
+        backend: &mut MockBackend,
+        switch: &switch_fakes::Shared<switch_fakes::Fake>,
+        apps: &app_fakes::Shared<app_fakes::Fake>,
+    ) -> Candidate {
+        let headset = switch.0.borrow_mut().endpoints.remove(1);
+        backend.disconnect_output(&headset.id);
+        for role in [Role::Console, Role::Multimedia] {
+            apps.0.borrow_mut().put("call.exe", role, "");
+        }
+        backend.move_session(CALL_PID, &headset.id, switch_fakes::CABLE);
+        backend.poll();
+        headset
+    }
+
+    // covers: S509, S545
+    #[test]
+    fn a_call_off_the_cable_is_pinned_again_once_its_only_output_is_back() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::HEADSET, "Headset");
+        let (switch, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                all[1].communications = true;
+            });
+        let headset = render_interface(switch_fakes::HEADSET);
+        assert_eq!(call_output(&apps), headset);
+        backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::HEADSET);
+        let back = headset_leaves(&mut backend, &switch, &apps);
+        assert_eq!(call_output(&apps), "");
+        switch.0.borrow_mut().endpoints.push(back);
+        backend.connect_output(switch_fakes::HEADSET, "Headset");
+        backend.poll();
+        assert_eq!(call_output(&apps), headset, "nobody hears the caller");
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+        assert_eq!(call_output(&apps), "");
+    }
+
+    // covers: S509, S545
+    #[test]
+    fn a_call_off_the_cable_goes_back_to_the_output_for_calls_unless_the_user_moved_it() {
+        for by_hand in [false, true] {
+            let mut backend = backend();
+            backend.connect_output(switch_fakes::HEADSET, "Headset");
+            let (switch, (apps, _)) = in_a_call_on_a_cable_that_was_the_default(
+                &mut backend,
+                switch_fakes::CABLE,
+                |all| {
+                    all[0].id = SPEAKERS.to_owned();
+                    let mut headphones = all[1].clone();
+                    headphones.id = HEADPHONES.to_owned();
+                    all.push(headphones);
+                    all[1].communications = true;
+                },
+            );
+            backend.move_session(CALL_PID, switch_fakes::CABLE, switch_fakes::HEADSET);
+            let back = headset_leaves(&mut backend, &switch, &apps);
+            let mut heard = render_interface(SPEAKERS);
+            assert_eq!(call_output(&apps), heard);
+            backend.move_session(CALL_PID, switch_fakes::CABLE, SPEAKERS);
+            if by_hand {
+                heard = render_interface(HEADPHONES);
+                for role in [Role::Console, Role::Multimedia] {
+                    apps.0.borrow_mut().put("call.exe", role, &heard);
+                }
+                backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+            } else {
+                heard = render_interface(switch_fakes::HEADSET);
+            }
+            switch.0.borrow_mut().endpoints.push(back);
+            backend.connect_output(switch_fakes::HEADSET, "Headset");
+            backend.poll();
+            assert_eq!(call_output(&apps), heard, "moved by hand: {by_hand}");
+            backend.poll();
+            assert_eq!(call_output(&apps), heard, "moved by hand: {by_hand}");
+            backend.stop();
+        }
+    }
+
+    // covers: S486, S545
+    #[test]
+    fn a_failed_per_app_probe_is_tried_again_for_a_call_on_a_cable_that_calls_use() {
+        let mut backend = backend();
+        let (switch, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                on_in_audiosync(all);
+                all[2].recorders = vec![None];
+            });
+        assert!(backend.default_switch.holds_out_default());
+        // As if the interface had failed its check at launch.
+        let mut outputs = backend.app_output.take();
+        backend.set_app_output_retry(Box::new(move || outputs.take()));
+        switch.0.borrow_mut().endpoints[2].recorders.clear();
+        backend.call_outputs = None;
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
+        backend.stop();
+    }
+
+    // covers: S545
+    #[test]
+    fn a_call_leaves_the_cable_once_the_app_that_recorded_it_stops() {
+        let mut backend = backend();
+        let (switch, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                on_in_audiosync(all);
+                all[2].recorders = vec![Some(9_000)];
+            });
+        assert_eq!(call_output(&apps), "");
+        switch.0.borrow_mut().endpoints[2].recorders.clear();
+        // Windows' notice comes for a session that ends too.
+        backend.open_session(CALL_PID, switch_fakes::CABLE);
+        backend.follow_new_sessions();
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
         backend.stop();
     }
 
