@@ -30,9 +30,10 @@ pub(super) fn top_in(top: f64, height: f64, work_area: Bounds, scale: f64) -> f6
 }
 
 /// The point of a window at `at`, `width` wide, that says which monitor it is
-/// on; all in physical pixels.
-pub(super) fn monitor_point(at: slint::PhysicalPosition, _width: u32) -> (f64, f64) {
-    (at.x.into(), at.y.into())
+/// on: the middle of its top, as the corner lies in the resize border nobody
+/// sees, past the edge of the screen; all in physical pixels.
+pub(super) fn monitor_point(at: slint::PhysicalPosition, width: u32) -> (f64, f64) {
+    (f64::from(at.x) + f64::from(width) / 2.0, at.y.into())
 }
 
 fn monitor_of(window: &slint::Window) -> Option<(Bounds, f64)> {
