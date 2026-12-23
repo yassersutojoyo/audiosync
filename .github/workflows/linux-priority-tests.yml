@@ -1,0 +1,48 @@
+name: Linux priority tests
+
+# Temporary, never merged: the tests of the priority request before and after
+# it is wired in.
+on:
+  push:
+    branches: [wip/linux-audio-priority-red-1224]
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    name: tests before and after
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          rustup default 1.100.1
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev dbus dbus-user-session
+      - name: Before and after
+        run: |
+          run() { # label commit
+            git checkout -q "$2"
+            git ls-files -z | xargs -0 touch
+            local code=0
+            env -C cast dbus-run-session -- cargo test --locked --lib audio_priority > "$1.txt" 2>&1 || code=$?
+            env -C desktop dbus-run-session -- cargo test --locked -- driver_thread realtime_kit >> "$1.txt" 2>&1 || code=$?
+            echo "== $1: exit $code"
+            grep -a "^error\|^test .*\(\.\.\. \)\|left:\|right:\|panicked at\|^test result: F" "$1.txt" || true
+          }
+          run before "$(git log -1 --format=%H --grep='^Test that the threads that feed')"
+          run after "$(git log -1 --format=%H --grep='^Ask RealtimeKit')"
+          env -C desktop cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -5
+          env -C cast cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -5
