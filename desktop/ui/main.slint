@@ -3092,8 +3092,6 @@ export component MainWindow inherits Window {
     in property <[MixAppItem]> mix-apps;
     in property <bool> mix-all-except;
     in property <float> master-volume;
-    // MasterView::epoch.
-    in property <int> master-epoch;
     in property <int> master-volume-waves;
     in property <MasterSilent> master-silent;
     // Whose volume the master is, under it while nothing is silent.
@@ -3223,7 +3221,7 @@ export component MainWindow inherits Window {
     callback input-pair-selected(int);
     callback mix-app-toggled(int);
     callback mix-mode-selected(bool);
-    callback master-volume-changed(float, int);
+    callback master-volume-changed(float);
     callback master-mute-toggled();
     callback computer-unmuted();
     callback equalizer-requested();
@@ -3899,7 +3897,6 @@ export component MainWindow inherits Window {
                             padding-left: -2px;
                             spacing: -2px;
                             volume: root.master-volume;
-                            epoch: root.master-epoch;
                             waves: root.master-volume-waves;
                             mute-toggled => {
                                 root.master-mute-toggled();
@@ -3908,7 +3905,7 @@ export component MainWindow inherits Window {
                                 root.control-focus-changed(MainControl.master-volume, self.slider-focused);
                             }
                             changed(value) => {
-                                root.master-volume-changed(value, root.master-epoch);
+                                root.master-volume-changed(value);
                             }
                         }
 

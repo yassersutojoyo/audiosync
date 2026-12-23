@@ -1486,8 +1486,7 @@ fn master(request: &Request, shared: &Shared) -> Answer {
             if change.unmute && !shared.deliver(&Command::Unmute) {
                 return error(text::not_ready());
             }
-            let epoch = change.epoch;
-            accepted(&Command::Master { volume, epoch }, shared)
+            accepted(&Command::Master { volume }, shared)
         }
         None => accepted(&Command::Unmute, shared),
     }

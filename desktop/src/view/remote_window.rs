@@ -570,9 +570,8 @@ impl App {
                             Action::Delay { id, ms } => backend.set_speaker_delay(&id, ms),
                             Action::AirPlayDelay { ms } => backend.set_airplay_delay(ms),
                             Action::UnmuteMaster => backend.mute_master(false),
-                            Action::Master { volume, epoch } => {
-                                let epoch = epoch.unwrap_or_else(|| backend.master_epoch());
-                                backend.slide_master_volume(volume, epoch, MasterSource::Remote);
+                            Action::Master { volume } => {
+                                backend.set_master_volume_by(volume, MasterSource::Remote);
                             }
                             Action::ToggleZone { id, keep_off } => {
                                 backend.toggle_zone_from_phone(&id, &keep_off);
@@ -1376,10 +1375,7 @@ mod tests {
             })
             .expect("sent");
         sender
-            .send(audiosync_remote::Command::Master {
-                volume: 40.0,
-                epoch: None,
-            })
+            .send(audiosync_remote::Command::Master { volume: 40.0 })
             .expect("sent");
         sender
             .send(audiosync_remote::Command::Speaker {
@@ -1397,31 +1393,6 @@ mod tests {
         assert_eq!(turned.volume, 20.0);
         assert!(state.running, "turning a speaker on starts streaming");
         assert_eq!(state.master_volume, 40.0);
-    }
-
-    // covers: S502
-    #[test]
-    fn a_master_the_phone_took_before_the_app_put_it_on_another_number_moves_nothing() {
-        let app = over_loopback(MockBackend::new());
-        let sender = {
-            let (sender, receiver) = std::sync::mpsc::channel();
-            app.remote.borrow_mut().commands = Some(receiver);
-            sender
-        };
-        app.update(|b| b.set_master_volume(70.0));
-        let taken = app.snapshot().master.epoch;
-        app.update(|b| b.renumber_master(21.0));
-        let slide = |volume, epoch| {
-            let command = audiosync_remote::Command::Master { volume, epoch };
-            sender.send(command).expect("sent");
-            app.poll_remote();
-            app.snapshot().master_volume
-        };
-        assert_eq!(slide(68.0, Some(taken)), 21.0);
-        let now = app.snapshot().master.epoch;
-        assert_eq!(slide(20.0, Some(now)), 20.0);
-        // Anything but a slider asks for the level it names.
-        assert_eq!(slide(30.0, None), 30.0);
     }
 
     #[test]

@@ -7,7 +7,6 @@ use audiosync_core::policy::system_volume::{
 use audiosync_core::volume::gain_for_position;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 use crate::audio::backend::{AudioBackend, BackendError, OutputKind, SourceId};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
@@ -1655,157 +1654,6 @@ fn a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker() 
     }
 }
 
-// covers: S502
-#[test]
-fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()
- {
-    for stand_in in [false, true] {
-        // Only Windows' tag still tells a write from the user's move after half a second.
-        for (untagged, wait) in [(true, 210), (false, 210), (false, 600)] {
-            for to in [90.0, 10.0] {
-                let mut backend = updated(50.0);
-                backend.read_decibels(untagged);
-                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-                backend.delay_volume_writes();
-                backend.set_master_volume(to);
-                backend.follow_volumes();
-                backend.hold_ui_loop(Duration::from_millis(300));
-                backend.follow_volumes();
-                backend.start(&SourceId::WholeSystem).unwrap();
-                backend.apply_late_writes_to(CABLE);
-                backend.follow_volumes();
-                let others = row_db(60.0, position_db(50.0));
-                near(gain_db(&backend, DESK), others);
-                while backend.apply_late_write() {
-                    backend.follow_volumes();
-                    backend.hold_ui_loop(Duration::from_millis(wait));
-                    backend.follow_volumes();
-                    let case = format!("stand-in {stand_in}, untagged {untagged}, {to}, {wait} ms");
-                    let now = gain_db(&backend, DESK);
-                    assert!((now - others).abs() < 0.02, "{case}: {now}, not {others}");
-                    let shown = backend.master_volume();
-                    assert!(shown < 70.1, "{case}: the slider at {shown}");
-                }
-                assert!(level(&mut backend, SPEAKERS) < 0.3);
-                near(
-                    backend.master_volume(),
-                    level(&mut backend, SPEAKERS) * 100.0,
-                );
-            }
-        }
-    }
-}
-
-// covers: S502
-#[test]
-fn a_master_move_from_before_the_first_start_that_shows_after_the_next_one_raises_no_other_speaker()
-{
-    for stand_in in [false, true] {
-        for untagged in [false, true] {
-            for part in [0.4, 0.9, 1.1] {
-                let mut backend = updated(50.0);
-                backend.read_decibels(untagged);
-                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-                backend.delay_volume_writes();
-                backend.set_master_volume(90.0);
-                backend.follow_volumes();
-                backend.start(&SourceId::WholeSystem).unwrap();
-                backend.apply_late_writes_to(CABLE);
-                backend.follow_volumes();
-                let (shown, others) = (backend.master_volume(), gain_db(&backend, DESK));
-                backend.set_master_volume(shown * part);
-                backend.apply_late_writes_to(CABLE);
-                let (from, to) = (position_db(shown), position_db(shown * part));
-                let moved = if part > 1.0 && shown > 69.0 {
-                    // Above a level the output still had, the others reach 0 dB with it (S500).
-                    position_db(50.0) * (to / from - 1.0)
-                } else {
-                    to - from
-                };
-                let case =
-                    format!("stand-in {stand_in}, untagged {untagged}, from {shown}, x{part}");
-                while backend.apply_late_write() {
-                    backend.follow_volumes();
-                    let now = gain_db(&backend, DESK) - others;
-                    assert!(now < moved.max(0.0) + 0.8, "{case}: louder by {now} dB");
-                }
-                all_show(&mut backend);
-                let now = gain_db(&backend, DESK) - others;
-                assert!((now - moved).abs() < 0.8, "{case}: by {now} dB");
-                let to = backend.master_volume();
-                assert!((to - shown * part).abs() < 0.6, "{case}: at {to}");
-            }
-        }
-    }
-}
-
-// covers: S496, S502
-#[test]
-fn a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker() {
-    let mut backend = updated(50.0);
-    backend.set_output_level(SPEAKERS, 0.15);
-    backend.delay_volume_writes();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    let others = gain_db(&backend, DESK);
-    backend.set_output_level(SPEAKERS, 0.135);
-    backend.follow_volumes();
-    let now = gain_db(&backend, DESK) - others;
-    near(now, position_db(13.5) - position_db(15.0));
-    near(backend.master_volume(), 13.5);
-}
-
-// covers: S502
-#[test]
-fn only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing() {
-    for stand_in in [false, true] {
-        for (untagged, late) in [(false, false), (false, true), (true, false), (true, true)] {
-            let case = format!("stand-in {stand_in}, untagged {untagged}, late {late}");
-            let mut backend = updated(50.0);
-            backend.connect_output(HEADSET, "Headset");
-            backend.set_output_level(HEADSET, 0.5);
-            backend.list_outputs().unwrap();
-            backend.read_decibels(untagged);
-            let fakes = stand_in.then(|| with_stand_in(&mut backend));
-            if late {
-                backend.delay_volume_writes();
-            }
-            let taken = |backend: &MockBackend| backend.master_view().epoch;
-            follow_default(&mut backend);
-            let held = taken(&backend);
-            backend.start(&SourceId::WholeSystem).unwrap();
-            // Windows shows the lower number only once the output does.
-            let shows = !late || untagged;
-            assert_eq!(taken(&backend) != held, shows, "{case}: the start");
-            all_show(&mut backend);
-            assert_ne!(taken(&backend), held, "{case}: the fold");
-            let held = taken(&backend);
-            backend.set_master_volume(40.0);
-            all_show(&mut backend);
-            backend.set_output_level(if stand_in { CABLE } else { SPEAKERS }, 0.3);
-            backend.follow_volumes();
-            all_show(&mut backend);
-            backend.mute_master(true);
-            all_show(&mut backend);
-            backend.mute_master(false);
-            all_show(&mut backend);
-            backend.stop();
-            backend.poll();
-            all_show(&mut backend);
-            backend.start(&SourceId::WholeSystem).unwrap();
-            all_show(&mut backend);
-            assert_eq!(taken(&backend), held, "{case}: the user's moves");
-            backend.set_default_output(HEADSET);
-            if let Some((fake, _)) = &fakes {
-                fake.0.borrow_mut().console = Some(HEADSET.to_owned());
-                fake.0.borrow_mut().multimedia = Some(HEADSET.to_owned());
-            }
-            follow_default(&mut backend);
-            all_show(&mut backend);
-            assert_ne!(taken(&backend), held, "{case}: another default output");
-        }
-    }
-}
-
 // covers: S496, S506
 #[test]
 fn our_own_late_write_ends_no_wait_of_the_others() {
@@ -2969,6 +2817,8 @@ struct Walk {
     /// The settings file of a launch that couldn't read it yet.
     file: Option<(StoredMaster, f64)>,
     late: bool,
+    /// How long the oldest write may have waited, in ms.
+    waited: u64,
     streams: bool,
     default: &'static str,
     jack: usize,
@@ -2982,13 +2832,7 @@ struct Walk {
     wanted: (f32, bool),
     /// The level of a fold's write that hasn't shown.
     folding: Option<f32>,
-    /// The highest level the slider showed since the last fold, or was moved
-    /// to: a move from before it may still show, and counts for nothing.
-    since_fold: Option<f32>,
     offset: Offset,
-    /// A slider the user has held since the last step: the epoch it was taken
-    /// at and the offset then, `None` at 0, where no offset counts.
-    held: Option<(u32, f64)>,
     /// The others' last gain above position 0, in dB.
     kept: f64,
     /// The last default output went muted or at 0, and the user hasn't moved
@@ -3042,6 +2886,7 @@ impl Walk {
             disk,
             file: None,
             late,
+            waited: 0,
             streams: false,
             default: SPEAKERS,
             jack: 0,
@@ -3050,9 +2895,7 @@ impl Walk {
             folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             folding: None,
-            since_fold: None,
             offset: Offset::default(),
-            held: None,
             kept: position_db(50.0),
             silent: false,
             unplugged: false,
@@ -3116,15 +2959,12 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        // The user's last move hasn't shown as the session starts.
-        let mut waits = false;
         self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
-                waits = self.late && self.random.coin();
-                if self.folding.is_none() && !waits {
+                if self.folding.is_none() {
                     self.lands_first(self.default);
                     self.backend.follow_volumes();
                     let asked = (self.backend.master_volume() / 100.0) as f32;
@@ -3249,9 +3089,8 @@ impl Walk {
                     let stored = self.backend.stored_master().unwrap();
                     let gain = stored.gain_db.unwrap_or(f64::NEG_INFINITY).min(0.0);
                     let slack = 3.0 * STEP_DB;
-                    // Before a raise that hasn't shown they may be quieter.
                     assert!(
-                        gain <= gains[0] + slack && (self.late || gain >= least - slack),
+                        gain <= gains[0] + slack && gain >= least - slack,
                         "the others keep {gain} dB where the law gives {least} to {gains:?}"
                     );
                     // Which came first may not show, and then the quieter counts.
@@ -3299,17 +3138,16 @@ impl Walk {
                 arrived = self.streams;
             }
             9 | 10 => {
-                let span = Duration::from_millis(self.random.below(800));
-                self.steps.push(format!("{span:?} pass"));
-                // A write later than that counts as never shown.
-                let shows = |age: Duration| age + span >= LATE_WRITE;
-                while self.backend.oldest_late_write().is_some_and(shows) {
-                    self.backend.apply_late_write();
-                    self.fold_lands();
-                    self.backend.follow_volumes();
+                let span = self.random.below(800);
+                self.steps.push(format!("{span} ms pass"));
+                self.waited += span;
+                if self.waited >= 500 {
+                    // A write later than that counts as never shown.
+                    self.land_writes();
                 }
                 self.backend.follow_volumes();
-                self.backend.hold_ui_loop(span);
+                self.backend
+                    .hold_ui_loop(std::time::Duration::from_millis(span));
             }
             11 if self.streams && self.default == SPEAKERS && self.shown() == CABLE => {
                 self.unplugs_under_the_stand_in();
@@ -3337,17 +3175,12 @@ impl Walk {
         if self.random.coin() {
             self.backend.poll();
         }
-        // An output the system won't give up keeps its row for a later stream
+        // Speakers the system won't give up keep their row for a later stream
         // to fold (S470, S502).
-        let kept = self.fake.is_some() && self.shown() != CABLE;
+        let kept = self.fake.is_some() && self.default == SPEAKERS && self.shown() != CABLE;
         let first = arrived && !kept && self.folded.insert(self.default);
         let fold = self.written((left, before), first.then_some(found));
         if arrived {
-            self.since_fold = fold.map(|_| (self.backend.master_volume() / 100.0) as f32);
-            // The fold takes the place of a move that hasn't shown.
-            if let Some(shown) = self.since_fold.filter(|_| waits) {
-                self.wanted.0 = shown;
-            }
             self.arrives(fold.or(jack));
         }
         self.check();
@@ -3392,8 +3225,7 @@ impl Walk {
         }
         self.streams = false;
         self.folding = None;
-        self.since_fold = None;
-        self.held = None;
+        self.waited = 0;
         self.wanted = volume(&mut self.backend, self.default);
         self.note();
     }
@@ -3426,8 +3258,6 @@ impl Walk {
     fn reads_the_file(&mut self) -> bool {
         self.steps.push("the settings file is read late".to_owned());
         self.lands();
-        // Its offset is the user's own, whatever this launch began with.
-        self.held = None;
         let (file, in_app) = self.file.take().unwrap();
         let port = self.backend.stored_master().and_then(|stored| stored.port);
         let another_port = file.port.is_some() && port.is_some() && file.port != port;
@@ -3452,7 +3282,6 @@ impl Walk {
 
     /// The default output is about to go, or its jack to change.
     fn leaves(&mut self) {
-        self.since_fold = None;
         let (position, muted) = volume(&mut self.backend, self.default);
         if (muted || position == 0.0) && (self.streams || self.last.is_some()) {
             self.silent = true;
@@ -3620,6 +3449,7 @@ impl Walk {
             self.fold_lands();
             self.backend.follow_volumes();
         }
+        self.waited = 0;
     }
 
     /// Every write waiting shows, and has had its time.
@@ -3716,7 +3546,6 @@ impl Walk {
     fn ends(&mut self) {
         self.lands();
         self.steps.push("the last move to 0.4".to_owned());
-        self.since_fold = None;
         let id = self.shown();
         self.backend.set_output_level(id, 0.4);
         self.silent = false;
@@ -3741,13 +3570,9 @@ impl Walk {
             self.kept,
             self.wanted,
             self.folding,
-            self.backend.stored_master().map(|stored| (
-                stored.gain_db,
-                stored.k_db,
-                stored.silent,
-                stored.folded,
-                self.shown()
-            )),
+            self.backend
+                .stored_master()
+                .map(|stored| (stored.gain_db, stored.k_db, stored.silent)),
         );
         if let Some(step) = self.steps.last_mut() {
             step.push_str(&state);
@@ -3757,7 +3582,6 @@ impl Walk {
     fn check(&mut self) {
         self.note();
         let (position, muted) = volume(&mut self.backend, self.default);
-        self.since_fold = self.since_fold.map(|top| top.max(self.wanted.0));
         self.fold_lands();
         if !self.streams {
             return;
@@ -3773,11 +3597,9 @@ impl Walk {
         let held = self.backend.master_view().silence == MasterSilence::Held;
         // The device's rounding, at the arrival and now.
         let slack = 3.0 * STEP_DB;
-        let older = |top: f32| position > top + ROUNDED;
-        let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
-            self.kept
-        } else {
-            self.law(muted)
+        let law = match self.folding {
+            Some(_) if !muted => self.kept,
+            _ => self.law(muted),
         };
         assert!(
             others <= law + slack,
@@ -3788,21 +3610,6 @@ impl Walk {
                 law == others || others >= law - slack,
                 "the others play at only {others} dB where the law gives {law}"
             );
-        }
-        // What a held slider sends next is a move from the number it was
-        // taken at, or counts for nothing.
-        if self.folding.is_none() {
-            let (epoch, k_db) = (self.backend.master_view().epoch, self.offset.k_db);
-            let louder = self
-                .held
-                .filter(|held| held.0 == epoch)
-                .map(|held| k_db - held.1);
-            assert!(
-                louder.is_none_or(|louder| louder <= slack),
-                "a held slider plays the others {louder:?} dB louder"
-            );
-            let on = self.backend.master_volume() > 0.0;
-            self.held = on.then_some((epoch, k_db));
         }
         // A level the user left before it showed is none the others had, nor
         // is one while they wait, which the windows call muted while it is.

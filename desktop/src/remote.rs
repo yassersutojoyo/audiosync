@@ -269,7 +269,6 @@ pub fn snapshot(
     State {
         computer_name: computer_name.to_owned(),
         master_volume: volume(state.master_volume),
-        master_epoch: state.master.epoch,
         master_silence: match state.master.silence {
             MasterSilence::None => audiosync_remote::MasterSilence::None,
             MasterSilence::Muted => audiosync_remote::MasterSilence::Muted,
@@ -392,7 +391,6 @@ pub enum Action {
     },
     Master {
         volume: f64,
-        epoch: Option<u32>,
     },
     /// A click on the zone, as the core's click plan carries it out;
     /// `keep_off` are the members that would ask for a code.
@@ -485,12 +483,8 @@ pub fn actions(
                 keep_off: keep_off(state, &preset.members),
             }])
         }
-        Command::Master {
-            volume: position,
-            epoch,
-        } => Ok(vec![Action::Master {
+        Command::Master { volume: position } => Ok(vec![Action::Master {
             volume: volume(*position),
-            epoch: *epoch,
         }]),
         Command::Unmute => Ok(vec![Action::UnmuteMaster]),
         Command::Source { id } => {
@@ -1298,18 +1292,8 @@ pub(crate) mod tests {
             }])
         );
         assert_eq!(
-            actions(
-                &Command::Master {
-                    volume: 0.0,
-                    epoch: Some(2)
-                },
-                &state,
-                not_virtual
-            ),
-            Ok(vec![Action::Master {
-                volume: 0.0,
-                epoch: Some(2)
-            }])
+            actions(&Command::Master { volume: 0.0 }, &state, not_virtual),
+            Ok(vec![Action::Master { volume: 0.0 }])
         );
     }
 
@@ -1868,12 +1852,10 @@ pub(crate) mod tests {
     // covers: S257
     #[test]
     fn a_phone_master_volume_outside_0_to_100_is_clamped() {
-        let epoch = None;
-        let master = |volume| actions(&Command::Master { volume, epoch }, &state(), not_virtual);
-        let taken = |volume| Ok(vec![Action::Master { volume, epoch }]);
-        assert_eq!(master(150.0), taken(100.0));
-        assert_eq!(master(-1.0), taken(0.0));
-        assert_eq!(master(f64::NAN), taken(0.0));
+        let master = |volume| actions(&Command::Master { volume }, &state(), not_virtual);
+        assert_eq!(master(150.0), Ok(vec![Action::Master { volume: 100.0 }]));
+        assert_eq!(master(-1.0), Ok(vec![Action::Master { volume: 0.0 }]));
+        assert_eq!(master(f64::NAN), Ok(vec![Action::Master { volume: 0.0 }]));
     }
 
     // covers: S257
@@ -1939,10 +1921,7 @@ pub(crate) mod tests {
         state.calibration.busy = true;
         assert!(snapshot(&state, not_virtual, None, "Desk PC", &Text).calibrating);
         let commands = [
-            Command::Master {
-                volume: 50.0,
-                epoch: None,
-            },
+            Command::Master { volume: 50.0 },
             speaker_command(
                 "desk",
                 SpeakerChange {
