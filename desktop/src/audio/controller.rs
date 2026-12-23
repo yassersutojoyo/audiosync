@@ -7329,6 +7329,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
     }
 
     fn poll(&mut self) -> Vec<BackendEvent> {
+        let traced = super::mix::TRACE.lock().map(|mut lines| std::mem::take(&mut *lines));
+        for line in traced.unwrap_or_default() {
+            self.log.log(|| line.clone());
+        }
         self.polls += 1;
         self.follow_power();
         // A busy or stalled output's next try comes a poll closer.

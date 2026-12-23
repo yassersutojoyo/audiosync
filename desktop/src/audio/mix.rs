@@ -65,6 +65,29 @@ const FIRST_SOUND_WAIT_HNS: u64 = 1_000_000;
 const QUIET_FRAMES: usize = SESSION_RATE as usize / 100;
 const QUIET_LEVEL: f32 = 1e-4;
 
+/// What the mix did, for the log of a measuring build only.
+pub static TRACE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+fn trace(line: &str) {
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let (s, ms) = (at.as_secs() % 86_400, at.subsec_millis());
+    if let Ok(mut lines) = TRACE.lock() {
+        lines.push(format!(
+            "mix {:02}:{:02}:{:02}.{ms:03} {line}",
+            s / 3600,
+            s / 60 % 60,
+            s % 60
+        ));
+    }
+}
+
+/// `frames` in ms.
+fn ms(frames: usize) -> f64 {
+    frames as f64 / 48.0
+}
+
 /// One stream's frames waiting to be mixed, stereo, in a ring buffer.
 struct Lane {
     samples: Box<[f32]>,
@@ -200,6 +223,7 @@ pub struct StreamMixer {
     filled: Box<[bool]>,
     /// Whether some streams are still to be read at this wake.
     reading: bool,
+    cuts: usize,
 }
 
 impl StreamMixer {
@@ -210,6 +234,7 @@ impl StreamMixer {
             out: vec![0.0; CONVERT_CHUNK * 2].into_boxed_slice(),
             filled: vec![false; CONVERT_CHUNK].into_boxed_slice(),
             reading: false,
+            cuts: 0,
         }
     }
 
@@ -319,10 +344,27 @@ impl StreamMixer {
             .unwrap_or(0);
         let backlog = if self.reading { BACKLOG_FRAMES } else { 0 };
         if lead > MAX_LAG_FRAMES + backlog {
+            self.cuts += 1;
+            let lanes: Vec<String> = (self.lanes.iter().enumerate())
+                .filter(|(_, lane)| lane.open)
+                .map(|(index, lane)| {
+                    format!(
+                        "{index}: holds {:.1} owes {:.1} missed {:.1} paces {} gain {}>{}",
+                        ms(lane.len),
+                        ms(lane.owed),
+                        ms(lane.missed / KEPT_PER_MISSED),
+                        lane.paces,
+                        lane.gain,
+                        lane.target
+                    )
+                })
+                .collect();
+            trace(&format!("cut, lead {:.1}: {}", ms(lead), lanes.join("; ")));
             self.emit(lead - TARGET_LAG_FRAMES, sink);
             // A lane this keeps silent gives up its place in time to be heard again.
             for lane in self.lanes.iter_mut() {
                 if lane.missed >= LET_BACK_FRAMES * KEPT_PER_MISSED {
+                    trace(&format!("let back, owed {:.1}", ms(lane.owed)));
                     lane.owed = 0;
                     lane.missed = 0;
                 }
@@ -501,6 +543,9 @@ pub struct MixLanes<S> {
     /// The frames of the mix below [`QUIET_LEVEL`] in a row, up to
     /// [`QUIET_FRAMES`].
     quiet: usize,
+    wakes: std::collections::VecDeque<String>,
+    cuts: usize,
+    tail: usize,
 }
 
 impl<S: LaneStream> MixLanes<S> {
@@ -524,6 +569,9 @@ impl<S: LaneStream> MixLanes<S> {
             leave: Leave::InTime,
             withheld: false,
             quiet: QUIET_FRAMES,
+            wakes: std::collections::VecDeque::new(),
+            cuts: 0,
+            tail: 0,
         }
     }
 
@@ -670,6 +718,7 @@ impl<S: LaneStream> MixLanes<S> {
                 };
             }
         }
+        trace(&format!("heard {wanted:x?}"));
         self.heard = wanted;
         self.switch_since = None;
         self.fading = false;
@@ -718,6 +767,7 @@ impl<S: LaneStream> MixLanes<S> {
     pub fn adopt(&mut self, opened: Box<Opened<S>>, now: u64) -> Result<(), Box<Opened<S>>> {
         let again = |slot: &&mut Slot<S>| slot.opened.pid == opened.pid;
         if let Some(slot) = self.slots.iter_mut().flatten().find(again) {
+            trace(&format!("again {:x}", opened.pid));
             slot.gaps = slot.gaps.taken_over(opened.rate, now);
             return Err(std::mem::replace(&mut slot.opened, opened));
         }
@@ -738,6 +788,21 @@ impl<S: LaneStream> MixLanes<S> {
             since: now,
         });
         self.mixer.open_lane(index + 1);
+        let pid = self.slots[index].as_ref().map_or(0, |slot| slot.opened.pid);
+        trace(&format!(
+            "lane {} joins, {pid:x}: due {:.1} ms ago, holds {:.1}, last read {:.1} ms ago, frame of {:.1} ms ago",
+            index + 1,
+            now.saturating_sub(self.joins_at(now)) as f64 / 1e4,
+            ms(self.mixer.lanes[index + 1].len),
+            now.saturating_sub(self.read_at) as f64 / 1e4,
+            now.saturating_sub(
+                self.slots[index]
+                    .as_ref()
+                    .and_then(|slot| slot.gaps.end())
+                    .unwrap_or(now)
+            ) as f64
+                / 1e4,
+        ));
         let due = self.leave == Leave::Hold || self.heard != self.effective();
         if self.selected.is_some() {
             // It may bring what the streams heard until the switch play already.
@@ -875,15 +940,24 @@ impl<S: LaneStream> MixLanes<S> {
             self.mixer.push_silence(0, fill, sink);
         }
         let mut failure = None;
+        let mut wake = format!("wake {:.1}", now as f64 / 1e4 % 1e6);
         self.mixer.reading = true;
         for index in 0..self.slots.len() {
             let Some(slot) = self.slots[index].as_mut() else {
                 continue;
             };
             let mixer = &mut self.mixer;
+            let pid = slot.opened.pid;
+            let behind = |gaps: &GapFill| {
+                gaps.end()
+                    .map_or(0.0, |end| (now as f64 - end as f64) / 1e4)
+            };
+            let was = behind(&slot.gaps);
             let Opened { stream, input, .. } = &mut *slot.opened;
             let (gaps, sounded) = (&mut slot.gaps, &mut slot.sounded);
+            let mut came = String::new();
             let mut deliver = |data: &[u8], frames: usize, silent: bool| {
+                came += &format!("{}{:.1} ", if silent { "~" } else { "" }, ms(frames));
                 input.convert(data, frames, silent, &mut |stereo: &[f32], filled: bool| {
                     if !*sounded && !filled {
                         *sounded = stereo.iter().any(|&v| v != 0.0);
@@ -906,9 +980,35 @@ impl<S: LaneStream> MixLanes<S> {
                     self.retire(index, retired);
                 }
             }
+            let after = (self.slots[index].as_ref()).map_or(0.0, |slot| behind(&slot.gaps));
+            let lane = &self.mixer.lanes[index + 1];
+            wake += &format!(
+                " | {} {pid:x} behind {was:.1}>{after:.1} came [{}] holds {:.1} owes {:.1}{}",
+                index + 1,
+                came.trim_end(),
+                ms(lane.len),
+                ms(lane.owed),
+                if lane.paces { "" } else { " unheard" }
+            );
         }
         self.mixer.reading = false;
         self.mixer.mix(sink);
+        if self.mixer.cuts != self.cuts {
+            self.cuts = self.mixer.cuts;
+            if self.tail == 0 {
+                self.wakes.drain(..).for_each(|line| trace(&line));
+            }
+            self.tail = 12;
+        }
+        if self.tail > 0 {
+            self.tail -= 1;
+            trace(&wake);
+        } else {
+            if self.wakes.len() == 12 {
+                self.wakes.pop_front();
+            }
+            self.wakes.push_back(wake);
+        }
         self.quiet = quiet;
         match failure {
             Some(code) if !self.any_open() => Err(code),
@@ -918,6 +1018,7 @@ impl<S: LaneStream> MixLanes<S> {
 
     fn retire(&mut self, index: usize, retired: &mut impl FnMut(Box<Opened<S>>)) {
         if let Some(slot) = self.slots[index].take() {
+            trace(&format!("lane {} leaves, {:x}", index + 1, slot.opened.pid));
             retired(slot.opened);
         }
         self.mixer.close_lane(index + 1);
