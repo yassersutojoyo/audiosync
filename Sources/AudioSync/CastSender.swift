@@ -96,7 +96,6 @@ final class CastSender {
             var refused: Int32 = ASC_CAST_REFUSED_CLOSED
             let attempt = self?.handle.map { asc_cast_start($0, id, &refused) } ?? 0
             if attempt != 0, let level, let handle = self?.handle { _ = asc_cast_set_volume(handle, level) }
-            if attempt != 0, muted, let handle = self?.handle { _ = asc_cast_set_muted(handle, true) }
             DispatchQueue.main.async { completion(attempt, refused) }
         }
     }

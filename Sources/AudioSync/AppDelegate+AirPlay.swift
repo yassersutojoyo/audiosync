@@ -217,7 +217,6 @@ extension AppDelegate {
         DebugTrace.log("[AudioSync] woke from sleep")
         macAsleep = false
         nativeAirPlay?.model.asleep = false
-        nativeAirPlay?.setAsleep(false)
         castModel.asleep = false
         engine.macWoke()
         let now = Date()
