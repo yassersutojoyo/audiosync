@@ -23520,6 +23520,22 @@ do {
         slow.mac.deliver()
         check(near(own(slow) * 100, 20) && near(slow.others, heard),
               "system master: a level still on its way when that output is the default again moves no other speaker", "\(slow.others) \(heard)")
+
+        // covers: S524, S525
+        let backSoon = playsOn()
+        backSoon.mac.late = true
+        _ = backSoon.master.set(0, by: .mute)
+        backSoon.mac.deliver(1)   // the headphones' mute, which mutes the speakers
+        let isOnItsWay = backSoon.mac.outputs[41]?.muted == false && backSoon.mac.waiting > 0
+        backSoon.master.follow(speakers)
+        check(isOnItsWay && backSoon.loudness(of: "built-in") == 0,
+              "system master: an output that is the default again before its mute shows makes no sound", "\(isOnItsWay) \(backSoon.loudness(of: "built-in"))")
+        backSoon.mac.deliver()
+        let isMutedNow = backSoon.mac.outputs[41]?.muted == true
+        backSoon.master.unmute()
+        backSoon.mac.deliver()
+        check(isMutedNow && backSoon.mac.outputs[41]?.muted == false && near(backSoon.loudness(of: "built-in"), 100) && near(own(backSoon) * 100, 50),
+              "system master: and plays at its user's level once unmuted", "\(isMutedNow) \(backSoon.loudness(of: "built-in")) \(own(backSoon))")
     }
 
     // covers: S499, S506 (a muted default output that goes)
