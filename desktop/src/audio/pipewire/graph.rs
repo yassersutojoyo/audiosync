@@ -1252,6 +1252,7 @@ mod tests {
     fn kinds_come_from_bus_form_factor_and_name() {
         let node = |pairs: &[(&str, &str)]| Node {
             props: props(pairs),
+            described: true,
             ..Node::default()
         };
         let device = ("device.id", "7");
@@ -1306,6 +1307,7 @@ mod tests {
             let mut extra = vec![("node.name", name), ("device.id", "7")];
             extra.extend(form_factor.map(|form| ("device.form-factor", form)));
             sink(&mut graph, id, &extra);
+            info(&mut graph, id, &[]);
         }
         reference_output(&graph.listing().endpoints).map(str::to_owned)
     }
@@ -1575,6 +1577,7 @@ mod tests {
             let mut extra = vec![("node.name", *name), ("device.id", "42")];
             extra.extend_from_slice(props);
             sink(&mut graph, id, &extra);
+            info(&mut graph, id, &[]);
         }
         graph.listing().endpoints
     }
@@ -1608,6 +1611,35 @@ mod tests {
             Some(OutputKind::BuiltIn),
         ),
     ];
+
+    // A display's sink says what it is in its info, which follows the sink.
+    // covers: S174, S381
+    #[test]
+    fn a_sink_is_not_the_computers_own_before_its_info() {
+        const DISPLAY: &str = "alsa_output.pci-0000_01_00.1.pro-output-0";
+        let mut graph = Graph::default();
+        let kinds = |graph: &Graph| -> Vec<OutputKind> {
+            let listed = graph.listing().endpoints;
+            listed.iter().map(|endpoint| endpoint.kind).collect()
+        };
+        for (id, name) in [(1, CARD_SPEAKER), (2, DISPLAY)] {
+            let sink = [
+                ("media.class", SINK_CLASS),
+                ("node.name", name),
+                ("device.id", "42"),
+            ];
+            graph.add(id, Kind::Node, props(&sink));
+        }
+        assert_eq!(kinds(&graph), [OutputKind::Other; 2]);
+        assert_eq!(reference_output(&graph.listing().endpoints), None);
+        info(&mut graph, 2, &[("alsa.id", "HDMI 0")]);
+        assert_eq!(kinds(&graph), [OutputKind::Other, OutputKind::Hdmi]);
+        // The output list is read again, also when the info adds no property.
+        let same = graph.nodes[&1].props.clone();
+        assert!(graph.described(1, same.clone()));
+        assert!(!graph.described(1, same));
+        assert_eq!(kinds(&graph), [OutputKind::BuiltIn, OutputKind::Hdmi]);
+    }
 
     // covers: S174, S381
     #[test]
