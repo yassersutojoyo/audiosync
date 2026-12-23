@@ -24365,7 +24365,7 @@ pub(crate) mod tests {
         };
         assert_eq!(
             notice_text(&app.strings(), &pair_first),
-            "Unknown device stayed off. Pair it on this PC first."
+            "Unknown device stayed off. It asks for a code: turn it on in AudioSync on this PC."
         );
     }
 

@@ -2077,7 +2077,7 @@ struct UIStrings {
     let remoteTurnOnInApp = "Asks for a code: turn it on in AudioSync on the Mac"
     /// A zone or preset turned on from the phone left out a speaker that asks
     /// for a code: its prompt would wait on the Mac with nobody there.
-    func remotePairFirst(_ speaker: String) -> String { "\(speaker) stayed off. Pair it on this Mac first." }
+    func remotePairFirst(_ speaker: String) -> String { "\(speaker) stayed off. It asks for a code: turn it on in AudioSync on this Mac." }
 
     // MARK: Guide
 

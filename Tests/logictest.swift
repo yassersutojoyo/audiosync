@@ -17559,6 +17559,9 @@ do {
     check(loungePlan(.zone(id: "z5", toggle: true, volume: nil)) == [.toggleZone(id: "z5", keepOff: ["ap:lounge"])]
             && loungePlan(.preset(id: "p5")) == [.recallPreset(id: "p5", keepOff: ["ap:lounge"])],
           "web remote: a zone or preset from the phone keeps a pair whose member asks for a password off")
+    // covers: S257
+    check(UIStrings().remotePairFirst("Kitchen") == "Kitchen stayed off. It asks for a code: turn it on in AudioSync on this Mac.",
+          "web remote: a speaker a zone or preset left off says it asks for a code and where to turn it on")
 
     // covers: S258
     let duringRun = [zoneCommand, presetCommand, "{\"type\":\"master\",\"volume\":20}",

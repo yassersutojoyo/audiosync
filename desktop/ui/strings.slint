@@ -867,7 +867,7 @@ export global Strings {
     // A zone or preset turned on from the web remote left out a speaker that
     // asks for a code: the prompt would wait on the PC with nobody there.
     public pure function notice-pair-first(speaker: string) -> string {
-        return @tr("{} stayed off. Pair it on this PC first.", speaker);
+        return @tr("{} stayed off. It asks for a code: turn it on in AudioSync on this PC.", speaker);
     }
 
     // A member of the stereo pair or home theater group `target` stays off
