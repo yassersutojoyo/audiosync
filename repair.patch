@@ -1,0 +1,15 @@
+diff --git a/desktop/src/audio/controller/system_master.rs b/desktop/src/audio/controller/system_master.rs
+index 8921ea15d..535d5385a 100644
+--- a/desktop/src/audio/controller/system_master.rs
++++ b/desktop/src/audio/controller/system_master.rs
+@@ -1176,7 +1176,9 @@ impl<D: Driver> Controller<D> {
+     /// arrival goes on, and nothing is written again.
+     fn resume_fold(&mut self, heard: &Heard, found: MasterReading) -> Option<Live> {
+         let fold = self.system_master.fold?;
+-        let level = if found.level == fold.arrival.found {
++        // Only just back, the system may show another level there first.
++        let passes = fold.returns(self.driver.awake_clock()) && !fold.shows(found.level);
++        let level = if passes || found.level == fold.arrival.found {
+             fold.settled_on
+         } else {
+             self.system_master.fold = None;
