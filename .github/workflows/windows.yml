@@ -11,8 +11,8 @@ env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
   AUDIOSYNC_LAN_TESTS: '1'
-  RED: 4c9b96916374d47b3a0f71103611e75713f2e7f7
-  FIX: 5cf7da2145fd089ef07bc194183eaae2c3b1b443
+  RED: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
+  FIX: 4895c08caaabd34b32e4bfb9d8d7b35125bdfbf8
 
 jobs:
   linux:
@@ -89,28 +89,15 @@ jobs:
           key: ${{ steps.skia.outputs.key }}
           fail-on-cache-miss: true
 
-      - name: Red (Setup on a small screen, Tab stops that show nothing)
+      - name: Red (a focused control cut off where a window scrolls)
         run: |
-          git checkout -q "$FIX"
-          git checkout "$RED" -- ui
+          git checkout -q "$RED"
           status=0
           cargo test --locked view::on_demand:: 2>&1 | tee ../red.log || status=$?
           [ "$status" -ne 0 ]
-          grep -q "setup_keeps_done_on_a_1080p_screen_and_scrolls_its_rows_only_when_it_must ... FAILED" ../red.log
-          grep -q "every_tab_stop_shows_the_focus_in_every_window ... FAILED" ../red.log
-          grep -q "Done is off the screen" ../red.log
-          grep -q "settings: Tab " ../red.log
-          grep -q "; 2 failed;" ../red.log
-
-      - name: Red (Done stretched, the first repair's fault)
-        if: ${{ !cancelled() }}
-        run: |
-          git checkout -q -f "$FIX~1"
-          status=0
-          cargo test --locked view::on_demand::tests::setup 2>&1 | tee ../red2.log || status=$?
-          [ "$status" -ne 0 ]
-          grep -q "x: Done is .* px high" ../red2.log
-          grep -q "; 2 failed;" ../red2.log
+          grep -q "tab_shows_the_whole_control_it_reaches_where_a_window_scrolls ... FAILED" ../red.log
+          grep -q " shows of " ../red.log
+          grep -q "; 1 failed;" ../red.log
 
       - name: Green (the same tests on the repairs)
         if: ${{ !cancelled() }}
@@ -136,35 +123,47 @@ jobs:
           $env:AUDIOSYNC_PREVIEW_SETUP = '1'
           $element = [System.Windows.Automation.AutomationElement]
           $scope = [System.Windows.Automation.TreeScope]
-          foreach ($size in @(1920, 1080), @(1024, 768), @(800, 600)) {
-            try { Set-DisplayResolution -Width $size[0] -Height $size[1] -Force } catch { "the screen stays: $($_.Exception.Message)" }
-            Start-Sleep 5
-            $app = Start-Process target/debug/audiosync.exe -PassThru
-            Start-Sleep 20
-            $area = [System.Windows.Forms.SystemInformation]::WorkingArea
-            $screen = [System.Windows.Forms.SystemInformation]::PrimaryMonitorSize
-            "== asked for $($size -join ' x '), the screen is $($screen.Width) x $($screen.Height), its work area ends at $($area.Bottom)"
-            $mine = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
-            foreach ($window in $element::RootElement.FindAll($scope::Children, $mine)) {
-              $box = $window.Current.BoundingRectangle
-              "window '$($window.Current.Name)': top $($box.Top), bottom $($box.Bottom), height $($box.Height)"
-              $named = [System.Windows.Automation.PropertyCondition]::new($element::NameProperty, 'Done')
-              foreach ($done in $window.FindAll($scope::Descendants, $named)) {
-                $box = $done.Current.BoundingRectangle
-                "  Done: top $($box.Top), bottom $($box.Bottom), $(if ($box.Bottom -le $area.Bottom) { 'on the screen' } else { 'OFF the screen' })"
-              }
-              # The main window opens in front of Setup.
-              if ($window.Current.Name -eq 'AudioSync') {
-                $window.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState('Minimized')
-              }
-            }
-            Start-Sleep 2
-            $shot =[System.Drawing.Bitmap]::new($screen.Width, $screen.Height)
-            [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen(0, 0, 0, 0, $shot.Size)
-            $shot.Save((Join-Path (Resolve-Path ../photos) "app-$($screen.Width)x$($screen.Height).png"))
-            Stop-Process -Id $app.Id -Force
+          try { Set-DisplayResolution -Width 800 -Height 600 -Force } catch { "the screen stays: $($_.Exception.Message)" }
+          Start-Sleep 5
+          $app = Start-Process target/debug/audiosync.exe -PassThru
+          Start-Sleep 20
+          $photos = Resolve-Path ../photos
+          $mine = [System.Windows.Automation.PropertyCondition]::new($element::ProcessIdProperty, $app.Id)
+          function Get-Named([string] $Name) {
+            $element::RootElement.FindAll($scope::Children, $mine) | Where-Object { $_.Current.Name -eq $Name } | Select-Object -First 1
+          }
+          function Show([string] $State) {
+            (Get-Named 'AudioSync').GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).SetWindowVisualState($State)
             Start-Sleep 2
           }
+          # Each key, then the focused control's place in its window and a picture.
+          function Walk([string] $Name, [string[]] $Keys) {
+            $window = Get-Named $Name
+            if (-not $window) { "no window '$Name'"; return }
+            $window.SetFocus()
+            Start-Sleep 1
+            $box = $window.Current.BoundingRectangle
+            "== $Name is $($box.Height) px high, from $($box.Top) to $($box.Bottom)"
+            $n = 0
+            foreach ($key in $Keys) {
+              [System.Windows.Forms.SendKeys]::SendWait($key)
+              Start-Sleep 2
+              $n++
+              $at = $element::FocusedElement.Current
+              "$Name $n $key '$($at.Name)': top $($at.BoundingRectangle.Top), bottom $($at.BoundingRectangle.Bottom)"
+              $shot = [System.Drawing.Bitmap]::new([int] $box.Width, [int] $box.Height)
+              [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen([int] $box.Left, [int] $box.Top, 0, 0, $shot.Size)
+              $shot.Save((Join-Path $photos ('app-{0}-{1:00}.png' -f $Name, $n)))
+            }
+          }
+          Show 'Minimized'
+          Walk 'Setup' (@('{TAB}') * 4)
+          Show 'Normal'
+          (Get-Named 'AudioSync').SetFocus()
+          [System.Windows.Forms.SendKeys]::SendWait('^,')
+          Start-Sleep 4
+          Walk 'Settings' (@('{TAB}') * 9 + @('+{TAB}') * 9)
+          Stop-Process -Id $app.Id -Force
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
