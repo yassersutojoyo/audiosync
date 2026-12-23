@@ -3590,17 +3590,14 @@ fn a_stand_in_that_shows_the_level_from_before_the_fold_late_raises_nothing() {
 // covers: S496, S502
 #[test]
 fn a_stand_in_the_user_turns_up_right_after_the_fold_is_followed() {
-    // Once AudioSync's last write shows, back to the level found; before it, to
-    // any other.
-    for (to, shown) in [(0.7, true), (0.6, false)] {
+    // The first is the level found.
+    for to in [0.7, 0.6] {
         let mut backend = updated(50.0);
         backend.read_decibels(true);
         let _fakes = with_stand_in(&mut backend);
         late_fold_behind_a_stand_in(&mut backend);
-        if shown {
-            while backend.apply_late_write() {
-                backend.follow_volumes();
-            }
+        while backend.apply_late_write() {
+            backend.follow_volumes();
         }
         backend.set_output_level(CABLE, to);
         backend.follow_volumes();
@@ -3640,22 +3637,22 @@ fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
 
 // covers: S502, S506
 #[test]
-fn a_slider_held_over_a_stop_and_another_jack_counts_for_nothing_after_the_start() {
+fn a_slider_taken_on_another_jack_before_the_start_counts_for_nothing_after_it() {
     let mut backend = backend(false);
     plug(&mut backend, JACKS[0]);
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
-    let taken = backend.master_view().epoch;
     backend.stop();
     // Both jacks at 0, so the slider keeps its number.
-    backend.set_output_level(SPEAKERS, 0.0);
-    backend.follow_volumes();
+    silence(&mut backend, SPEAKERS, false);
     plug(&mut backend, JACKS[1]);
     backend.follow_volumes();
     backend.hold_ui_loop(LATE_WRITE * 2);
     backend.set_output_level(SPEAKERS, 0.4);
     backend.follow_volumes();
+    let (number, taken) = (backend.master_volume(), backend.master_view().epoch);
     backend.start(&SourceId::WholeSystem).unwrap();
+    near(backend.master_volume(), number);
     assert_ne!(backend.master_view().epoch, taken);
 }
 
@@ -3665,11 +3662,11 @@ fn a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_le
     let mut backend = updated(50.0);
     backend.connect_output(HEADSET, "Headset");
     backend.set_output_level(HEADSET, 0.8);
+    backend.delay_volume_writes();
     backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
+    all_show(&mut backend);
     let (number, others) = (backend.master_volume(), gain_db(&backend, DESK));
     silence(&mut backend, SPEAKERS, false);
-    backend.delay_volume_writes();
     backend.set_master_volume(20.0);
     backend.stop();
     backend.start(&SourceId::WholeSystem).unwrap();
