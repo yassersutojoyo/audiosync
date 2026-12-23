@@ -989,7 +989,7 @@ impl CastSpeakers {
                 self.volumes.insert(id, volume);
             }
             // A playing session's level comes from its first status under the ID instead (S341).
-            if !(self.enabled == Some(manual) && self.attempt.is_some())
+            if !(self.enabled == Some(manual) && (self.attempt.is_some() || self.let_go))
                 && let Some(own) = self.levels.remove(&manual)
             {
                 self.levels.entry(id).or_insert(own);
@@ -999,19 +999,28 @@ impl CastSpeakers {
                     if attempt.heard_volume {
                         // It played: the restarted session's first status gives the own level that keeps it as loud (S341).
                         self.levels.remove(&id);
-                    } else if let Some(own) = self.own_of(manual) {
-                        // It still connects: the level its row shows goes along (S341).
-                        let from = self.zone_of(manual);
-                        let to = self.zones.get(&id).copied().unwrap_or(from);
-                        let kept = own_level(device_level(from, own), to, own);
-                        self.levels.insert(id, if from == to { own } else { kept });
+                    } else {
+                        self.take_level_along(manual, id);
                     }
                     self.stop_session();
+                } else if self.let_go {
+                    self.take_level_along(manual, id);
                 }
                 self.enabled = Some(id);
                 self.log
                     .log(|| format!("Cast: {from} stays on as {}", self.name(id)));
             }
+        }
+    }
+
+    /// The speaker on as `manual` still connects or is let go: the level its
+    /// row shows is what it starts at as `id` (S341).
+    fn take_level_along(&mut self, manual: DeviceId, id: DeviceId) {
+        if let Some(own) = self.own_of(manual) {
+            let from = self.zone_of(manual);
+            let to = self.zones.get(&id).copied().unwrap_or(from);
+            let kept = own_level(device_level(from, own), to, own);
+            self.levels.insert(id, if from == to { own } else { kept });
         }
     }
 
