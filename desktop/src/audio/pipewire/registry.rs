@@ -476,7 +476,9 @@ impl DefaultEndpoints for SinkDefaults {
             .clone()
             .filter(|name| ![name.as_str(), id].contains(&OWN_SINK) && graph.named(name).is_none());
         let Some(gone) = gone else {
-            return self.write(Some(id), |now| now == Some(id));
+            // The default never reads as one that has gone; naming it is enough.
+            let named = || locked(&self.shared.configured_sink).as_deref() == Some(id);
+            return self.write(Some(id), |now| now == Some(id) || named());
         };
         // Named again, the sink that has gone is used once it is back, and
         // until then the one configured last before it, now `id`.

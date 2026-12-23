@@ -718,6 +718,10 @@ impl DefaultSwitch {
             let target = if active {
                 previous.to_owned()
             } else if let Some(reference) = &reference {
+                if record.configured == Some(true) {
+                    // The user's own choice: named first, `set_default` keeps it for its return.
+                    let _ = endpoints.set_default(previous, role);
+                }
                 reference.clone()
             } else {
                 failed = true;
