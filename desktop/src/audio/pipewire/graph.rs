@@ -148,11 +148,7 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         form_factor,
         enumerator: enumerator.map(str::to_owned),
         vb_cable: false,
-        own_by_name: kind == OutputKind::BuiltIn
-            && !matches!(
-                node.prop("device.form-factor"),
-                Some("internal" | "speaker")
-            ),
+        own_by_name: kind == OutputKind::BuiltIn,
     }
 }
 
