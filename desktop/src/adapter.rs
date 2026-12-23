@@ -4498,6 +4498,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         off.push(id);
         let still_on = self.audio.enabled_airplay();
         for id in off.into_iter().filter(|id| !still_on.contains(id)) {
+            // Saved as on, a later listing would switch it on again.
+            self.airplay_unrestored.remove(&id);
             let by_hand = self.airplay_on_by_hand.remove(&id);
             if pairing_rules::stays_refused(OffReason::Cancelled, by_hand) {
                 self.airplay_refused.insert(id, problem);
