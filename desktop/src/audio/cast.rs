@@ -695,9 +695,6 @@ pub struct CastSpeakers {
     /// Its session ended on an outage while Quiet, not yet handed to the
     /// policy as waiting for sound (C141).
     waiting: bool,
-    /// Its device played, recovered or loaded again, not yet handed to the
-    /// policy (S482).
-    answered: bool,
 }
 
 impl CastSpeakers {
@@ -727,7 +724,6 @@ impl CastSpeakers {
             asleep: false,
             let_go: false,
             waiting: false,
-            answered: false,
             track: Some(CastTrack::default()),
             sent: None,
             log,
@@ -1446,14 +1442,6 @@ impl CastSpeakers {
     /// (C141, S482).
     pub fn take_waiting(&mut self) -> Option<String> {
         std::mem::take(&mut self.waiting)
-            .then(|| self.enabled_id())
-            .flatten()
-    }
-
-    /// The device that is on, once after it played, recovered or loaded
-    /// again: it answered since the wake (S482).
-    pub fn take_answered(&mut self) -> Option<String> {
-        std::mem::take(&mut self.answered)
             .then(|| self.enabled_id())
             .flatten()
     }
@@ -2228,7 +2216,6 @@ impl CastSpeakers {
                     }
                     .to_owned()
                 });
-                self.answered = true;
                 self.set_status(CastStatus::Playing);
             }
             SessionEvent::Recovering(reason) => {
@@ -2251,11 +2238,7 @@ impl CastSpeakers {
                     return;
                 }
                 // A group with no address yet waits for its records (C81).
-                // Nor does a failure of our own network (C80).
-                if (group && matches!(error, ConnectError::NoAddress))
-                    || error.own_network()
-                    || self.asleep
-                {
+                if (group && matches!(error, ConnectError::NoAddress)) || self.asleep {
                     return;
                 }
                 attempt.connect_failures += 1;
@@ -3005,6 +2988,14 @@ pub mod tests {
         }
     }
 
+    /// A connect that failed on the computer's own network.
+    pub fn network_down() -> ConnectError {
+        ConnectError::Tcp {
+            address: "192.0.2.1:8009".parse().unwrap(),
+            error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
+        }
+    }
+
     // covers: C80
     #[test]
     fn a_new_attempt_counts_its_connect_failures_afresh() {
@@ -3050,25 +3041,21 @@ pub mod tests {
 
     // covers: C80
     #[test]
-    fn a_start_while_our_own_network_is_down_keeps_retrying_while_on() {
+    fn a_start_while_our_own_network_is_down_goes_off_at_its_third_failure() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(KITCHEN, true).unwrap();
-        for _ in 0..5 {
-            let error = ConnectError::Tcp {
-                address: "192.0.2.1:8009".parse().unwrap(),
-                error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
-            };
-            fake.report(connect_failed(1, KITCHEN, error));
+        let not_responding = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::NotResponding,
+        };
+        let mut notices = Vec::new();
+        for _ in 0..3 {
+            fake.report(connect_failed(1, KITCHEN, network_down()));
+            notices.push(cast.poll().contains(&not_responding));
         }
-        let events = cast.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::CastFailed { .. }))
-        );
-        assert!(cast.speakers()[1].enabled);
-        assert_eq!(status(&cast, KITCHEN), CastStatus::Connecting);
+        assert_eq!(notices, [false, false, true]);
+        assert!(!cast.speakers()[1].enabled);
     }
 
     // covers: C80
