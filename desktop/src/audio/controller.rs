@@ -6064,7 +6064,8 @@ impl<D: Driver> Controller<D> {
     /// to an output and may follow the default again (S486), counted on the
     /// one captured, since its call may sound there any moment; one that only
     /// ever listened counts for [`LISTENS_ONLY_AFTER`], and one that played
-    /// there for [`CALL_GONE_AFTER`] more (S480).
+    /// there, or on the endpoint captured before and may follow to this one,
+    /// for [`CALL_GONE_AFTER`] more (S480).
     fn with_awaited_calls(
         &mut self,
         endpoints: &[EndpointAudio],
@@ -6088,20 +6089,28 @@ impl<D: Driver> Controller<D> {
             .find(|endpoint| endpoint.is_captured(named));
         if let Some(captured) = captured {
             let relays = relays(endpoints, processes);
-            let there = |pid: u32| captured.active_pids.contains(&pid) && !relays.contains(&pid);
+            let plays_on = |exe: &str, id: &str| {
+                let on = |endpoint: &&EndpointAudio| endpoint.id == id;
+                let pids = endpoints.iter().filter(on).flat_map(|on| &on.active_pids);
+                let mut pids = pids.filter(|pid| !relays.contains(pid));
+                pids.any(|&pid| processes.running(exe).any(|own| own == pid))
+            };
             for exe in self.call_listeners.left_out() {
-                if processes.running(exe).any(there) {
+                if plays_on(exe, &captured.id) {
                     let since = (captured.id.clone(), f64::INFINITY);
                     self.calls_there.insert(exe.to_owned(), since);
                 } else if plays(exe)
-                    && let Some((_, gone)) = self.calls_there.get_mut(exe)
+                    && let Some((id, gone)) = self.calls_there.get_mut(exe)
+                    && !plays_on(exe, id)
                 {
                     *gone = gone.min(now);
                 }
             }
             let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
+            // A call keeps the output it is on as the switch moves the default.
+            let kept = self.default_switch.switched();
             self.calls_there
-                .retain(|exe, (id, _)| *id == captured.id && left_out(exe));
+                .retain(|exe, (id, _)| left_out(exe) && (*id == captured.id || !kept));
         }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
@@ -9527,6 +9536,51 @@ mod tests {
             Some(&Some(HEADPHONES.to_owned()))
         );
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    /// The user makes `id` the default during that call. The music follows
+    /// first, and the call still plays on the speakers.
+    #[cfg(windows)]
+    fn the_music_follows_to(backend: &mut MockBackend, id: &str) {
+        backend.set_default_output(id);
+        backend.pause_on(PLAYER_PID, SPEAKERS);
+        backend.open_session(PLAYER_PID, id);
+        backend.follow_new_sessions();
+        backend.follow_outputs();
+        assert!(!playing(backend).iter().any(|on| on == id));
+    }
+
+    // covers: S470, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_that_follows_the_music_to_a_speaker_made_the_default_stays_out() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        the_music_follows_to(&mut backend, HEADPHONES);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        call_was_never_captured(&backend, before);
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_that_follows_the_music_to_an_output_without_a_copy_stays_out() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        the_music_follows_to(&mut backend, TV);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        // However long it takes.
+        backend.calls_clock -= Duration::from_millis(250);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.move_session(CALL_PID, SPEAKERS, TV);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        call_was_never_captured(&backend, before);
     }
 
     /// Its old stream sounds on for a moment as the one on the other output
