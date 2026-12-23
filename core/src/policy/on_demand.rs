@@ -89,6 +89,8 @@ pub struct OnDemand<K> {
     released: bool,
     speakers: BTreeMap<K, Status>,
     asleep_since: Option<Seconds>,
+    /// No sound has lasted since the last noticed wake.
+    woke: bool,
     /// Speakers on at a noticed wake, each with the receivers (a pair's
     /// members, or the speaker itself) that answered or closed since: a
     /// receiver's close before its own first answer is the sleep's loss (S482).
@@ -113,6 +115,7 @@ impl<K: Ord + Clone> OnDemand<K> {
             released: false,
             speakers: BTreeMap::new(),
             asleep_since: None,
+            woke: false,
             unproven: BTreeMap::new(),
             closed_at: BTreeMap::new(),
             windows_open: BTreeMap::new(),
@@ -173,6 +176,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         let slept = now - noticed.unwrap_or(self.last_window);
         self.idle_from = (self.idle_from + slept.max(0.0)).min(now);
         if noticed.is_some() {
+            self.woke = true;
             self.unproven = self
                 .speakers
                 .keys()
@@ -221,16 +225,16 @@ impl<K: Ord + Clone> OnDemand<K> {
     }
 
     /// The Cast sender found the device idle after an outage while Quiet
-    /// and launched nothing (C141): a sleep's loss starts again, anything
-    /// else waits for sound (S482).
-    pub fn quiet_end(&mut self, key: &K, now: Seconds) -> Option<Action<K>> {
-        if self.asleep_since.is_none() && !self.unproven_until_now(key, key) {
-            self.taken(key, now);
-            return None;
-        }
-        let status = self.speakers.get_mut(key)?;
-        *status = Status::Active;
-        Some(Action::Start(key.clone()))
+    /// and launched nothing (C141): it waits for sound. Music that plays on
+    /// over a sleep reads as Quiet until it has lasted after the wake, so
+    /// until then sound that began before this end counts as fresh (S482).
+    pub fn quiet_end(&mut self, key: &K, now: Seconds) {
+        let since = if self.woke {
+            Seconds::NEG_INFINITY
+        } else {
+            now
+        };
+        self.taken(key, since);
     }
 
     /// The evidence window of the receiver `member` of `key`, `key` itself
@@ -315,6 +319,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         let lasting = self.lasting();
         if lasting {
             self.playing = true;
+            self.woke = false;
         } else if self.playing
             && self
                 .last_audible

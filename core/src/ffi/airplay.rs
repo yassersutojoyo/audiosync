@@ -3774,9 +3774,8 @@ pub unsafe extern "C" fn asc_airplay_demand_switched_on(
 }
 
 /// The host's own speaker `id` ended on an outage while Quiet (C141): it
-/// waits for fresh lasting sound or the user's switch, or comes back as a
-/// take-back event when the sleep cut it (S482). NULL or a null `id` does
-/// nothing.
+/// waits for fresh lasting sound or the user's switch (S482). NULL or a
+/// null `id` does nothing.
 ///
 /// # Safety
 ///
@@ -3793,32 +3792,7 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
     unsafe {
         live(airplay, (), |airplay| {
             let now = airplay.demand_now(Instant::now());
-            let action = airplay.on_demand.quiet_end(&id.to_owned(), now);
-            airplay.carry_out(action.into_iter().collect());
-        })
-    }
-}
-
-/// The host's own speaker `id` plays, recovered or loaded again: its
-/// device answered since the wake (S482). NULL or a null `id` does
-/// nothing.
-///
-/// # Safety
-///
-/// `airplay` is null or a live handle, called under the threading
-/// contract; `id` is null or a NUL-terminated string.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn asc_airplay_demand_answered(airplay: *mut AscAirPlay, id: *const c_char) {
-    // SAFETY: by the caller's contract null or a NUL-terminated string.
-    let Some(id) = (unsafe { host_text(id) }) else {
-        return;
-    };
-    // SAFETY: by the caller's contract null or a live handle that no other
-    // call uses now.
-    unsafe {
-        live(airplay, (), |airplay| {
-            let id = id.to_owned();
-            airplay.on_demand.answered(&id, &id);
+            airplay.on_demand.quiet_end(&id.to_owned(), now);
         })
     }
 }

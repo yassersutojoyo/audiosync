@@ -2298,16 +2298,9 @@ void asc_airplay_demand_switched_on(AscAirPlay *airplay, const char *id);
 /*
  * The host's own speaker `id` ended on an outage while Quiet
  * (ASC_CAST_END_QUIET): it waits for fresh lasting sound or the user's switch
- * (S482), or comes back as a TAKE_BACK event when the sleep cut it. NULL or
- * a NULL `id` does nothing.
+ * (S482). NULL or a NULL `id` does nothing.
  */
 void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
-
-/*
- * The host's own speaker `id` plays, recovered or loaded again: its device
- * answered since the wake (S482). NULL or a NULL `id` does nothing.
- */
-void asc_airplay_demand_answered(AscAirPlay *airplay, const char *id);
 
 /*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
