@@ -9,7 +9,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::audio::{AudioReader, Codec, StreamFormat};
 use crate::channel::{Event, PlaybackEnd, new_volume_ask};
@@ -46,6 +46,8 @@ pub const MAX_SESSION_EVENTS: usize = 64;
 /// instead of reloading it again (C86).
 pub const FINISHED_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SLICE: Duration = Duration::from_millis(50);
+/// How long a click holds for a start that is still connecting (C151).
+const CLICK_HOLDS: Duration = Duration::from_secs(30);
 /// How long an app that lists no media is asked again before its media
 /// counts as ended: another sender may stand between its `LAUNCH` and its
 /// `LOAD` (C81).
@@ -572,6 +574,8 @@ impl CastSession {
         clicked: bool,
         on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
+        // The wall clock goes on through a sleep, `Instant` doesn't everywhere.
+        let asked_at = SystemTime::now();
         let group = config.group.clone();
         let records = group.clone().or_else(|| config.records.clone());
         if let Some(auth) = &mut config.auth {
@@ -603,6 +607,7 @@ impl CastSession {
             .status()
             .filter(|status| status.volume.has_level)
             .map(|status| (status.volume.level, false));
+        let clicked = clicked && asked_at.elapsed().is_ok_and(|ago| ago < CLICK_HOLDS);
         let app = match launch(&mut client, clicked) {
             Ok(app) => app,
             Err(error) => {
