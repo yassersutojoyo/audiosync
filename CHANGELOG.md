@@ -98,7 +98,7 @@ On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Progra
 - On the Mac, Windows and Linux, a Google Cast speaker you added by address is found again after it gets a new address, if it also shows up on your network by itself or you added it by its host name. AudioSync used to keep trying the old address.
 - On the Mac, Windows and Linux, a Google Cast speaker that got a new address no longer shows twice in the list after you add it by that address.
 - On the Mac, Windows and Linux, a Google Cast group you added by address shows which speakers are in it once it plays, and AudioSync still finds it after it moves to another speaker's address. On Windows and Linux, the notice that a group went off names the group instead of showing a long code.
-- On Windows and Linux, a Google Cast speaker that leaves the network while nothing plays goes off once its connection ends. It used to stay on without a row in the list, so you couldn't switch on another Cast speaker.
+- On the Mac, Windows and Linux, a Google Cast speaker that leaves the network while AudioSync streams and nothing plays, such as a TV that goes to sleep, stays on and plays with the music again once it is back. Until then you can switch on another Cast speaker in its place.
 - On Linux, streaming goes on after PipeWire restarts, with your computer's outputs still switched on.
 - On Linux, a Bluetooth headset that switches to hands-free for a call stays in the stream. It used to drop out, and the other speakers were lined up again 10 seconds later and once more when it came back.
 - On Linux, an output PipeWire stops asking for sound is opened again after 2 seconds, instead of staying silent.

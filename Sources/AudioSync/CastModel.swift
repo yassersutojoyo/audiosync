@@ -629,7 +629,8 @@ struct CastModel {
                 return .changed
             }
             // One added by address leaves only when a browse finds it, which moves it to its ID (C18).
-            if enabled == id, !isLive(id), removed?.manual != true {
+            // Let go, it stays on for the sound to start once it is listed again (S339, S483).
+            if enabled == id, !isLive(id), !letGo, removed?.manual != true {
                 enabled = nil
                 leftOn = removed.map { (device: $0, at: now) }
                 return .turnedOff(id, problem: .notResponding)
@@ -899,8 +900,12 @@ struct CastModel {
         return texts
     }
 
-    /// Whether a device is on and its session isn't reconnecting (S162).
-    var canBeHeard: Bool { enabled.map { status(of: $0) != .reconnecting } ?? false }
+    /// The device that is on; nil while it is neither listed nor in a session,
+    /// as then it keeps no other one off (C2, S339).
+    var present: String? { enabled.flatMap { devices[$0] != nil || isLive($0) ? $0 : nil } }
+
+    /// Whether a device is on and present, and its session isn't reconnecting (S162).
+    var canBeHeard: Bool { present.map { status(of: $0) != .reconnecting } ?? false }
 
     /// The device that is on while its session plays, a group included: the
     /// one Cast row a calibration run measures.
@@ -915,7 +920,7 @@ struct CastModel {
     /// The user turns `id` on, a group like any device: refused while
     /// another one is on, a member of the group that is on included (C2, C99).
     mutating func turnOn(_ id: String) -> CastProblem? {
-        if let other = enabled, other != id { return .busy }
+        if let other = present, other != id { return .busy }
         enabled = id
         leftOn = nil
         savedOn = nil

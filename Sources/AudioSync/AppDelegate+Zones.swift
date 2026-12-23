@@ -68,7 +68,7 @@ extension AppDelegate {
     /// What outside zone `keys` a click on it has to respect: a Cast speaker
     /// that is on, and an AirPlay 2 speaker that plays (S246, P169).
     private func zoneSituation(_ keys: Set<String>) -> (castOnElsewhere: Bool, airPlay2PlayingElsewhere: Bool) {
-        let castElsewhere = castModel.enabled.map { !keys.contains(CastID.key($0)) } ?? false
+        let castElsewhere = castModel.present.map { !keys.contains(CastID.key($0)) } ?? false
         guard engine.isRunning, let model = nativeAirPlay?.model else { return (castElsewhere, false) }
         let airPlay2Elsewhere = enabledAirPlay.contains(where: { id in
             guard !keys.contains(SpeakerKey.make(id: id, kind: .airplay)),
@@ -225,7 +225,7 @@ extension AppDelegate {
             target = AppModel.ZoneTarget(key: SpeakerKey.make(id: targetID, kind: .airplay), name: targetName)
         } else if !member.facts.listed {
             note = text.zoneMemberNotFound
-        } else if member.kind == .cast, !member.facts.on, zoneOn, castModel.enabled != nil {
+        } else if member.kind == .cast, !member.facts.on, zoneOn, castModel.present != nil {
             note = text.castStayedOff
         }
         return AppModel.ZoneMember(key: member.key, name: name, symbol: memberSymbol(member, name: name),

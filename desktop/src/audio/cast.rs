@@ -1374,8 +1374,14 @@ impl CastSpeakers {
         self.enabled.or(self.saved_on).map(|id| id.to_string())
     }
 
+    /// Whether the device `id` that is on is neither listed nor in a session.
+    fn away(&self, id: DeviceId) -> bool {
+        self.attempt.is_none() && self.entry(id).is_none()
+    }
+
     /// Turns a device or group on or off. A second one is refused while one
-    /// is on (C2), a member of the group that plays included (C99).
+    /// is on (C2), a member of the group that plays included (C99); one that
+    /// is away gives way (S339).
     pub fn set_enabled(&mut self, id: &str, on: bool) -> Result<(), CastProblem> {
         let Some(device) = DeviceId::parse(id) else {
             return Ok(());
@@ -1394,7 +1400,10 @@ impl CastSpeakers {
             }
             return Ok(());
         }
-        if let Some(other) = self.enabled.filter(|&other| other != device) {
+        if let Some(other) = self
+            .enabled
+            .filter(|&other| other != device && !self.away(other))
+        {
             self.log.log(|| {
                 format!(
                     "Cast: {} refused, {} is on (one Cast speaker at a time)",
@@ -2066,9 +2075,13 @@ impl CastSpeakers {
     }
 
     /// A browsed device that is on with no session and left the list goes
-    /// off at once, so it never refuses another while unlisted (C2, S339).
+    /// off at once (S339); one let go stays on, for the sound to start once
+    /// it is listed again (S482, S483).
     /// A speaker added by address that no browse found is never reported gone.
     fn off_when_gone(&mut self, id: DeviceId) {
+        if self.let_go {
+            return;
+        }
         // One a browse found stays listed under its ID through its address row (S341).
         if self.enabled != Some(id) || self.manual.iter().any(|manual| manual.found == Some(id)) {
             return;
@@ -2163,7 +2176,6 @@ impl CastSpeakers {
                 self.held = None;
                 self.unanswered.clear();
                 self.feed.hand(None);
-                let listed = self.list.get(key).is_some();
                 self.list.set_in_session(key, false);
                 self.log
                     .log(|| format!("Cast: {} ended: {}", self.name(device), describe_end(&end)));
@@ -2171,12 +2183,6 @@ impl CastSpeakers {
                     end,
                     SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet))
                 ) {
-                    if listed && self.list.get(key).is_none() {
-                        self.off_when_gone(device);
-                    }
-                    if self.enabled.is_none() {
-                        return;
-                    }
                     self.let_go = true;
                     self.waiting = true;
                     self.pending.push(BackendEvent::CastChanged);
@@ -3216,9 +3222,9 @@ pub mod tests {
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
     }
 
-    // covers: C2, C17, S339
+    // covers: C2, C17, S339, S482
     #[test]
-    fn a_group_whose_row_went_offline_goes_off_when_its_session_ends_while_quiet() {
+    fn a_group_whose_row_went_offline_waits_for_sound_when_its_session_ends_while_quiet() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(ATTIC, true).unwrap();
@@ -3233,14 +3239,36 @@ pub mod tests {
         });
         let events = cast.poll();
         assert!(
-            events.contains(&BackendEvent::CastFailed {
-                id: ATTIC.to_owned(),
-                problem: CastProblem::NotResponding,
-            }),
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
             "{events:?}"
         );
-        assert!(!cast.is_on());
+        assert_eq!(cast.take_waiting().as_deref(), Some(ATTIC));
+        cast.set_let_go(false);
+        assert_eq!(fake.state().started, [id(ATTIC)], "not before it is back");
+        fake.announce(ATTIC, "Attic", 32_123);
+        cast.poll();
+        assert_eq!(fake.state().started, [id(ATTIC), id(ATTIC)]);
+    }
+
+    // covers: C2, S339
+    #[test]
+    fn a_let_go_speaker_that_left_the_list_gives_way_to_another() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_let_go(true);
+        assert_eq!(cast.set_enabled(LIVING, true), Err(CastProblem::Busy));
+        fake.withdraw(KITCHEN, "Kitchen");
+        cast.poll();
+        assert_eq!(cast.enabled_id().as_deref(), Some(KITCHEN));
+        assert!(!cast.can_be_heard(), "the computer's own output plays on");
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+        assert_eq!(fake.state().started, [id(KITCHEN), id(LIVING)]);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(cast.enabled_id().as_deref(), Some(LIVING));
     }
 
     // Partly C141 (pending): the end while nothing plays.

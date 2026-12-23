@@ -18223,7 +18223,11 @@ do {
     asleepLounge.apply(.appeared(CastDevice(id: realID, name: "Lounge"), offsetMs: nil))
     _ = asleepLounge.turnOn(realID)
     asleepLounge.letGo = true
+    let asleepLoungeBusy = asleepLounge.turnOn(manualID)
     let asleepLoungeGone = asleepLounge.apply(.gone(id: realID))
+    let asleepLoungeSilent = !asleepLounge.canBeHeard && asleepLounge.enabled == realID
+    var otherLounge = asleepLounge
+    let otherLoungeOn = otherLounge.turnOn(manualID)
     asleepLounge.letGo = false
     let asleepLoungeAway = asleepLounge.plan(streaming: true)
     asleepLounge.apply(.appeared(CastDevice(id: realID, name: "Lounge"), offsetMs: nil))
@@ -18232,6 +18236,10 @@ do {
             && asleepLounge.plan(streaming: true) == .start(realID),
           "cast model: a let-go speaker that left the network stays on and plays again once it is back",
           "\(String(describing: asleepLoungeGone)) \(asleepLounge.plan(streaming: true))")
+    // covers: C2, S162, S339
+    check(asleepLoungeBusy == .busy && asleepLoungeSilent && otherLoungeOn == nil && otherLounge.enabled == manualID
+            && !otherLounge.letGo,
+          "cast model: a let-go speaker that left the network gives way to another and leaves the Mac's own output playing")
     var silentZone = rekeyedModel(zones: [realID: 0])
     let silent = silentZone.takeLevelDue()
     // covers: S341
