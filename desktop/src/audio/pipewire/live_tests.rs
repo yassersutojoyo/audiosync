@@ -1039,6 +1039,13 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         } else {
             run("wpctl", &["set-volume", &speaker, "0"]);
         }
+        // Numbers under the own sink's, free again when the observers start.
+        for room in 0..4 {
+            let props = format!(
+                "{{ factory.name=support.null-audio-sink node.name=ci-room-{room} media.class=Audio/Source/Virtual object.linger=true }}"
+            );
+            run("pw-cli", &["create-node", "adapter", &props]);
+        }
         wait();
         let mut backend = super::open().unwrap();
         wait();
@@ -1056,9 +1063,24 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
             }
         };
         settle(&mut backend);
-        let own = node_id(graph::OWN_SINK).to_string();
-        let observer = Registry::start().unwrap();
-        wait();
+        let own = node_id(graph::OWN_SINK);
+        for room in 0..4 {
+            let room = node_id(&format!("ci-room-{room}")).to_string();
+            run("pw-cli", &["destroy", &room]);
+        }
+        // Each makes a sink of the own sink's name; one gets a lower number.
+        let mut observers = Vec::new();
+        let observer = loop {
+            let observer = Registry::start().unwrap();
+            wait();
+            let first = observer.graph().unwrap().named(graph::OWN_SINK).unwrap().0;
+            if u64::from(first) < own {
+                break observer;
+            }
+            observers.push(observer);
+            assert!(observers.len() < 20, "no number under {own} was free");
+        };
+        let own = own.to_string();
         let found = volume_of(&observer, graph::OWN_SINK);
         assert_eq!((found.muted, found.level > 0.0), (muted, muted));
         if muted {
