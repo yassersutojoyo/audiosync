@@ -369,7 +369,7 @@ pub fn start_setup(
     let linked = plan.filter.is_some();
     let whole_system = matches!(plan.filter, Some(Filter::Except(_)));
     let asked = CaptureAttempt {
-        format: if whole_system {
+        format: if whole_system && std::env::var_os("TWO_CHANNELS").is_none() {
             format::WHOLE_SYSTEM_FORMAT
         } else {
             setup.format
@@ -592,7 +592,7 @@ fn serve(
         properties.insert(TARGET_KEY, serial.as_str());
         properties.insert("node.dont-fallback", "true");
     }
-    if asked != CAPTURE_FORMAT {
+    if asked != CAPTURE_FORMAT && std::env::var_os("MIXED").is_none() {
         // Channels copied in order, so the pair is the device's own.
         properties.insert("channelmix.disable", "true");
     }
@@ -601,7 +601,7 @@ fn serve(
 
     let feed = Rc::new(RefCell::new(Feed {
         converter,
-        ahead: matches!(plan.filter, Some(Filter::Except(_))).then(Ahead::new),
+        ahead: (asked == format::WHOLE_SYSTEM_FORMAT).then(Ahead::new),
         block_align: asked.block_align(),
         gaps: GapFill::started(CAPTURE_FORMAT.rate, timing::monotonic_hns()),
         clock: PacketClock::new(CAPTURE_FORMAT.rate),

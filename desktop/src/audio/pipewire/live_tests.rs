@@ -1022,6 +1022,21 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
 }
 
+/// Prints the state, mute and volumes PipeWire has for node `id`.
+fn show(when: &str, id: &str) {
+    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[id])).unwrap();
+    let info = &objects[0]["info"];
+    let props = &info["params"]["Props"][0];
+    eprintln!(
+        "{:.1} {when}: {} mute {} soft {} volumes {}",
+        super::timing::monotonic_hns() as f64 / 1e4,
+        info["state"],
+        props["mute"],
+        props["softMute"],
+        props["channelVolumes"]
+    );
+}
+
 /// The default output is found muted or at 0, then the desktop unmutes or
 /// raises AudioSync's own sink in its place.
 // covers: S495, S496, S497
@@ -1062,11 +1077,15 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         let found = volume_of(&observer, graph::OWN_SINK);
         assert_eq!((found.muted, found.level > 0.0), (muted, muted));
         if muted {
+            show("before", &own);
             run("wpctl", &["set-mute", &own, "0"]);
         } else {
+            show("before", &own);
             run("wpctl", &["set-volume", &own, "0.7"]);
         }
+        show("after", &own);
         settle(&mut backend);
+        show("settled", &own);
         let heard = volume_of(&observer, "as-a");
         assert!(
             !heard.muted && (heard.level - 0.7).abs() < 0.01,

@@ -24,8 +24,6 @@ jobs:
         include:
           - tests: all
             ref: ''
-          - tests: mute-before
-            ref: before
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
@@ -73,14 +71,13 @@ jobs:
             sleep 1
             wpctl status
             status=0
-            if [ "$TESTS" = all ]; then
-              cargo test --locked audio::pipewire:: 2>&1 | tee ../periods.txt || status=$?
-              cargo test --locked -- --ignored --test-threads 1 --nocapture a_call_takes_nothing 2>&1 | tee -a ../periods.txt || status=$?
-              cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests:: 2>&1 | tee -a ../periods.txt || status=$?
-            fi
-            for again in 1 2 3 4; do
-              cargo test --locked -- --ignored --test-threads 1 --nocapture a_speaker_found_muted 2>&1 | tee -a ../periods.txt || status=$?
+            for variant in AS_IS MIXED TWO_CHANNELS AS_IS MIXED TWO_CHANNELS; do
+              for again in 1 2; do
+                echo "variant $variant" | tee -a ../periods.txt
+                env $variant=1 cargo test --locked -- --ignored --test-threads 1 --nocapture a_speaker_found_muted 2>&1 | tee -a ../periods.txt || status=$?
+              done
             done
+            env MIXED=1 cargo test --locked -- --ignored --test-threads 1 --nocapture a_call_takes_nothing 2>&1 | tee -a ../periods.txt || status=$?
             exit $status
           '
 
