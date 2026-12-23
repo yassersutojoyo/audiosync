@@ -171,20 +171,23 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// The host's sleep notice (`true`) or a wake (S412). A close while
     /// asleep, or after a noticed wake before the receiver answered, is the
     /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
-    /// is no idle time (S483) and no silence that ends Playing (S481), on a
-    /// clock that counts it too.
+    /// is no idle time (S483) and no silence (S481, S482), on a clock that
+    /// counts it too.
     pub fn set_asleep(&mut self, asleep: bool, now: Seconds) {
         if asleep {
             self.asleep_since.get_or_insert(now);
             return;
         }
         let noticed = self.asleep_since.take();
-        // Unnoticed, it slept at most since the last window.
-        let slept = (now - noticed.unwrap_or(self.last_window)).max(0.0);
+        // Unnoticed, or noticed only with the wake, it slept at most since the
+        // last window.
+        let from = noticed.map_or(self.last_window, |at| at.min(self.last_window));
+        let slept = (now - from).max(0.0);
         self.idle_from = (self.idle_from + slept).min(now);
         if self.playing {
             self.last_audible = self.last_audible.map(|at| (at + slept).min(now));
         }
+        self.quiet_since = self.quiet_since.map(|at| (at + slept).min(now));
         self.windows = 0;
         self.woke = true;
         if noticed.is_some() {
@@ -235,17 +238,11 @@ impl<K: Ord + Clone> OnDemand<K> {
         }
     }
 
-    /// The Cast sender found the device idle after an outage while Quiet
-    /// and launched nothing (C141): it waits for sound. After a sleep, or
-    /// when sound has lasted before this end was heard, any lasting sound
-    /// starts it, also sound that began before the end (S482).
-    pub fn quiet_end(&mut self, key: &K, now: Seconds) {
-        let since = if self.playing || self.woke || self.asleep_since.is_some() {
-            Seconds::NEG_INFINITY
-        } else {
-            now
-        };
-        self.taken(key, since);
+    /// The Cast sender launched nothing after an outage while Quiet (C141):
+    /// it waits for sound. Any lasting sound starts it, also sound that began
+    /// before this end (S482).
+    pub fn quiet_end(&mut self, key: &K) {
+        self.taken(key, Seconds::NEG_INFINITY);
     }
 
     /// The evidence window of the receiver `member` of `key`, `key` itself
@@ -663,7 +660,7 @@ mod tests {
         now += 3600.0;
         policy.set_asleep(false, now);
         feed(&mut policy, &mut now, 3.0, 0.0);
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
         assert_eq!(feed(&mut policy, &mut now, 2.1, LOUD), []);
@@ -691,7 +688,7 @@ mod tests {
         feed(&mut policy, &mut now, 10.0, 0.0);
         assert!(!policy.playing());
         feed(&mut policy, &mut now, 3.0, LOUD);
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert!(matches!(policy.status(&"tv"), Some(Status::Waiting { .. })));
         assert_eq!(feed(&mut policy, &mut now, 1.9, LOUD), []);
         assert_eq!(
@@ -711,7 +708,7 @@ mod tests {
             policy.switched_on("tv");
             feed(&mut policy, &mut now, 30.0, 0.0);
             feed(&mut policy, &mut now, began, LOUD);
-            policy.quiet_end(&"tv", now);
+            policy.quiet_end(&"tv");
             assert_eq!(feed(&mut policy, &mut now, 4.9 - began, LOUD), []);
             assert_eq!(
                 feed(&mut policy, &mut now, 0.1, LOUD),
@@ -780,11 +777,11 @@ mod tests {
     fn a_loud_first_reading_after_a_wake_starts_a_tv_only_when_the_music_goes_on() {
         for (notice, counts) in WAKES {
             let (mut policy, mut now) = wake_with_old_sound(notice, counts);
-            policy.quiet_end(&"tv", now);
+            policy.quiet_end(&"tv");
             assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
 
             let (mut policy, mut now) = wake_with_old_sound(notice, counts);
-            policy.quiet_end(&"tv", now);
+            policy.quiet_end(&"tv");
             assert_eq!(feed(&mut policy, &mut now, 4.8, LOUD), []);
             assert_eq!(
                 feed(&mut policy, &mut now, 0.1, LOUD),
@@ -803,7 +800,7 @@ mod tests {
         let (mut policy, mut now) = wake_with_old_sound(Notice::InTime, false);
         assert_eq!(feed(&mut policy, &mut now, 5.2, LOUD), []);
         assert!(policy.playing());
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert_eq!(
             feed(&mut policy, &mut now, 0.1, LOUD),
             [Action::Start("tv")]
@@ -820,7 +817,7 @@ mod tests {
         policy.switched_on("tv");
         feed(&mut policy, &mut now, 8.0, LOUD);
         policy.set_asleep(true, now);
-        policy.quiet_end(&"tv", now);
+        policy.quiet_end(&"tv");
         assert_eq!(feed(&mut policy, &mut now, 3.0, LOUD), []);
         policy.set_asleep(false, now);
         assert_eq!(feed(&mut policy, &mut now, 4.9, LOUD), []);

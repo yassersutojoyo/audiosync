@@ -3798,7 +3798,7 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
 }
 
 /// [`asc_airplay_demand_taken`] for a speaker that ended on an outage while
-/// Quiet (C141), which waits for lasting sound after a wake too (S482).
+/// Quiet (C141), which any lasting sound starts again (S482).
 ///
 /// # Safety
 ///
@@ -3813,8 +3813,7 @@ pub unsafe extern "C" fn asc_airplay_demand_quiet_end(airplay: *mut AscAirPlay, 
     // call uses now.
     unsafe {
         live(airplay, (), |airplay| {
-            let now = airplay.demand_now(Instant::now());
-            airplay.on_demand.quiet_end(&id.to_owned(), now);
+            airplay.on_demand.quiet_end(&id.to_owned());
         })
     }
 }
