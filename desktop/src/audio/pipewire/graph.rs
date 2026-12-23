@@ -673,14 +673,15 @@ impl Graph {
 
     /// The links a capture keeps, `takes` saying which streams it records:
     /// for the whole system (`whole_system`) the default output's monitor
-    /// while it holds none of AudioSync's streams, else each stream's own
-    /// links. The whole system never takes a filter's playback (S479).
+    /// while it holds none of AudioSync's streams, and beside it, on ports of
+    /// their own, each stream's own links (S521). The whole system never
+    /// takes a filter's playback (S479).
     pub fn capture_links(
         &self,
         capture: u32,
         whole_system: bool,
         takes: impl Fn(u32) -> bool,
-    ) -> BTreeSet<Link> {
+    ) -> CaptureLinks {
         self.links_taken(capture, whole_system, whole_system, takes)
     }
 
@@ -692,7 +693,7 @@ impl Graph {
         whole_system: bool,
         monitor: bool,
         takes: impl Fn(u32) -> bool,
-    ) -> BTreeSet<Link> {
+    ) -> CaptureLinks {
         // A filter's output side (an equalizer sink's playback) shares a link
         // group with its sink or reads the sink's monitor: it plays audio
         // that arrives once already, a call or AudioSync's own copy with it.
@@ -729,10 +730,22 @@ impl Graph {
                 })
         };
         let takes = |id: u32| takes(id) && !waits(id) && !(whole_system && filter(id));
-        if monitor && let Some(links) = self.monitor_links(capture, &takes, &waits) {
-            return links;
+        if !whole_system {
+            return CaptureLinks {
+                links: self.wanted_links(capture, takes),
+                front: true,
+            };
         }
-        self.wanted_links(capture, takes)
+        let monitor = monitor
+            .then(|| self.monitor_links(capture, &takes, &waits))
+            .flatten();
+        let front = monitor.is_some();
+        // Beside the monitor a new player waits for its output: linked here
+        // first, it would play its first frames to nobody.
+        let plays = |id: u32| !front || sinks.iter().any(|&sink| self.linked_into(id, sink));
+        let mut links = self.stream_links(capture, STREAM_PORTS, |id| takes(id) && plays(id));
+        links.extend(monitor.unwrap_or_default());
+        CaptureLinks { links, front }
     }
 
     /// Takes info `props` for node `id`: all its properties. Whether they
@@ -785,8 +798,8 @@ impl Graph {
     /// [`Graph::capture_links`] without the streams owned by `left_out`: a
     /// call plays on its own output and nowhere else (S485, S487). While one
     /// of them is in the default output or names no other, or an app of
-    /// `awaited` plays nowhere yet, each other stream is linked instead of
-    /// that output's monitor, which would carry the call.
+    /// `awaited` plays nowhere yet, only the other streams are linked: that
+    /// output's monitor would carry the call.
     pub fn capture_links_leaving_out(
         &self,
         capture: u32,
@@ -795,7 +808,7 @@ impl Graph {
         left_out: &[u32],
         awaited: &[u32],
         processes: &ProcessTable,
-    ) -> BTreeSet<Link> {
+    ) -> CaptureLinks {
         let streams = self.streams_of(left_out, processes);
         let silent = |&pid: &u32| self.plays_nowhere(pid, processes);
         let monitor = whole_system
@@ -846,7 +859,7 @@ impl Graph {
         let (default, node) = self.named(self.default_sink.as_deref()?)?;
         let serial = node.prop("object.serial");
         let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
-        let mut links = self.channel_links(default, true, capture);
+        let mut links = self.channel_links(default, true, capture, MONITOR_PORTS);
         if links.is_empty() {
             return None;
         }
@@ -859,7 +872,7 @@ impl Graph {
                 .collect();
             if takes(stream) {
                 if !outputs.is_empty() && !outputs.contains(&default) {
-                    links.extend(self.channel_links(stream, false, capture));
+                    links.extend(self.channel_links(stream, false, capture, MONITOR_PORTS));
                 }
                 continue;
             }
@@ -880,17 +893,34 @@ impl Graph {
     }
 
     /// The links that bring every stream `takes` accepts into `capture`'s
-    /// input ports, channel to channel ([`input_channels`]).
+    /// front ports, channel to channel ([`input_channels`]).
     pub fn wanted_links(&self, capture: u32, takes: impl Fn(u32) -> bool) -> BTreeSet<Link> {
+        self.stream_links(capture, FRONT_PORTS, takes)
+    }
+
+    /// [`Graph::wanted_links`] into the capture's ports `into`, left and right.
+    fn stream_links(
+        &self,
+        capture: u32,
+        into: [&str; 2],
+        takes: impl Fn(u32) -> bool,
+    ) -> BTreeSet<Link> {
         self.streams()
             .filter(|&id| id != capture && takes(id))
-            .flat_map(|stream| self.channel_links(stream, false, capture))
+            .flat_map(|stream| self.channel_links(stream, false, capture, into))
             .collect()
     }
 
     /// The links from `source`'s output ports, its monitor ports for
-    /// `monitor`, into `capture`'s input ports, channel to channel.
-    fn channel_links(&self, source: u32, monitor: bool, capture: u32) -> BTreeSet<Link> {
+    /// `monitor`, into `capture`'s input ports `into`, left and right,
+    /// channel to channel.
+    fn channel_links(
+        &self,
+        source: u32,
+        monitor: bool,
+        capture: u32,
+        into: [&str; 2],
+    ) -> BTreeSet<Link> {
         let inputs: Vec<(u32, &Port)> = self
             .ports
             .iter()
@@ -904,8 +934,8 @@ impl Graph {
             .filter(|(_, port)| port.node == source && port.output && port.monitor == monitor);
         for (&output_port, port) in outputs {
             for channel in input_channels(&port.channel) {
-                for &(input_port, _) in inputs.iter().filter(|(_, input)| input.channel == *channel)
-                {
+                let named = into[usize::from(*channel == "FR")];
+                for &(input_port, _) in inputs.iter().filter(|(_, input)| input.channel == named) {
                     links.insert(Link {
                         output_node: source,
                         output_port,
@@ -918,6 +948,23 @@ impl Graph {
         links
     }
 }
+
+/// The links of a capture.
+pub struct CaptureLinks {
+    pub links: BTreeSet<Link>,
+    /// Whether the first pair of ports holds all it records: the streams of
+    /// chosen apps or the default output's monitor. Else only
+    /// [`STREAM_PORTS`] do.
+    pub front: bool,
+}
+
+/// The input ports of a capture of apps, left and right.
+const FRONT_PORTS: [&str; 2] = ["FL", "FR"];
+
+/// The whole system's capture has a pair for the default output's monitor
+/// and one for the apps' own streams (S521).
+const MONITOR_PORTS: [&str; 2] = ["AUX0", "AUX1"];
+const STREAM_PORTS: [&str; 2] = ["AUX2", "AUX3"];
 
 /// The capture's stereo channels a stream's channel goes to: front and
 /// centre or mono to both, sides and rears to their own side; LFE and the
@@ -1825,7 +1872,8 @@ mod tests {
                 ("node.name", "audiosync-capture"),
             ]),
         );
-        for (index, channel) in ["FL", "FR"].into_iter().enumerate() {
+        let ports = [MONITOR_PORTS, STREAM_PORTS, FRONT_PORTS].concat();
+        for (index, channel) in ports.into_iter().enumerate() {
             graph.add(
                 900 + index as u32,
                 Kind::Port,
@@ -1914,11 +1962,21 @@ mod tests {
         (graph, processes)
     }
 
+    /// The links of `kept` into the pair that plays.
+    fn heard(graph: &Graph, kept: CaptureLinks) -> BTreeSet<Link> {
+        let mut links = kept.links;
+        links.retain(|link| {
+            let port = graph.ports[&link.input_port].channel.as_str();
+            STREAM_PORTS.contains(&port) != kept.front
+        });
+        links
+    }
+
     fn routed(graph: &Graph, processes: &ProcessTable, filter: &Filter) -> BTreeSet<u32> {
-        graph
-            .capture_links(90, matches!(filter, Filter::Except(_)), |id| {
-                filter.takes(graph.owner_pid(id, processes), processes)
-            })
+        let kept = graph.capture_links(90, matches!(filter, Filter::Except(_)), |id| {
+            filter.takes(graph.owner_pid(id, processes), processes)
+        });
+        heard(graph, kept)
             .into_iter()
             .map(|link| link.output_node)
             .collect()
@@ -1928,9 +1986,10 @@ mod tests {
     #[test]
     fn the_whole_system_takes_the_default_outputs_monitor_while_audiosync_plays_elsewhere() {
         let (graph, processes) = monitored_graph();
-        let links = graph.capture_links(90, true, |id| {
+        let kept = graph.capture_links(90, true, |id| {
             Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes)
         });
+        let links = heard(&graph, kept);
         let pairs: BTreeSet<(u32, u32)> = links
             .iter()
             .map(|link| (link.output_port, link.input_port))
@@ -2092,7 +2151,8 @@ mod tests {
         );
         // Its first minute over, it is a recorder.
         let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
-        let links = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
+        let kept = graph.capture_links_leaving_out(90, true, takes, &[70], &[], &processes);
+        let links = heard(&graph, kept);
         assert!(links.iter().all(|link| link.output_node == 1));
     }
 
@@ -2207,18 +2267,55 @@ mod tests {
         left_out: &[u32],
         processes: &ProcessTable,
     ) -> BTreeSet<u32> {
-        graph
-            .capture_links_leaving_out(
-                90,
-                true,
-                |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
-                left_out,
-                left_out,
-                processes,
-            )
+        let kept = graph.capture_links_leaving_out(
+            90,
+            true,
+            |id| Filter::Except(50).takes(graph.owner_pid(id, processes), processes),
+            left_out,
+            left_out,
+            processes,
+        );
+        heard(graph, kept)
             .iter()
             .map(|link| link.output_node)
             .collect()
+    }
+
+    // A link carries nothing for a period after it is made, so the streams a
+    // call leaves the capture with are linked before there is one.
+    // covers: S521
+    #[test]
+    fn the_apps_own_streams_are_linked_before_a_call_and_the_call_never_with_one() {
+        let (graph, processes) = monitored_graph();
+        let kept = |left_out: &[u32]| {
+            let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
+            graph.capture_links_leaving_out(90, true, takes, left_out, left_out, &processes)
+        };
+        let before = kept(&[]);
+        assert!(before.front, "the monitor plays");
+        let own = |links: &BTreeSet<Link>| -> BTreeSet<(u32, u32)> {
+            let own = links.iter().filter(|link| link.output_node != 1);
+            own.map(|link| (link.output_port, link.input_port))
+                .collect()
+        };
+        let other = BTreeSet::from([(230, 902), (231, 903)]);
+        let mut all = BTreeSet::from([(220, 902), (221, 903)]);
+        all.extend(&other);
+        assert_eq!(own(&before.links), all);
+        let during = kept(&[60]);
+        assert!(!during.front);
+        assert_eq!(own(&during.links), other);
+        assert!(during.links.is_subset(&before.links), "none is made now");
+    }
+
+    // covers: S521
+    #[test]
+    fn a_new_player_reaches_its_output_before_the_capture() {
+        let (mut graph, processes) = monitored_graph();
+        graph.links.retain(|_, link| link.output_node != 22);
+        let takes = |id| Filter::Except(50).takes(graph.owner_pid(id, &processes), &processes);
+        let kept = graph.capture_links(90, true, takes);
+        assert!(kept.links.iter().all(|link| link.output_node != 22));
     }
 
     // An equalizer sink that was the default: its playback stream, the other
