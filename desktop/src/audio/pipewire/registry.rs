@@ -1128,7 +1128,38 @@ fn follow_defaults(
 
 #[cfg(test)]
 mod tests {
-    use super::Slot;
+    use super::*;
+
+    // covers: S469, S477
+    #[test]
+    fn a_configured_sink_that_is_gone_reads_as_the_one_in_use() {
+        let shared = Arc::new(Shared::default());
+        shared.synced.store(true, Ordering::Release);
+        let sink = |name: &str| {
+            [("media.class", "Audio/Sink"), ("node.name", name)]
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        };
+        {
+            let mut graph = locked(&shared.graph);
+            graph.add(1, Kind::Node, sink("speakers").into());
+            graph.add(2, Kind::Node, sink("headphones").into());
+            graph.default_sink = Some("speakers".to_owned());
+        }
+        *locked(&shared.configured_sink) = Some("headphones".to_owned());
+        let (commands, _receiver) = pw::channel::channel();
+        let mut defaults = SinkDefaults {
+            shared: Arc::clone(&shared),
+            commands,
+        };
+        let mut read = || defaults.default_id(Role::Console).unwrap();
+        assert_eq!(read().as_deref(), Some("headphones"));
+        locked(&shared.graph).remove(2);
+        assert_eq!(read().as_deref(), Some("speakers"));
+        // A crash leaves the own sink configured, and a restore needs to know
+        // even before the sink is back.
+        *locked(&shared.configured_sink) = Some(OWN_SINK.to_owned());
+        assert_eq!(read().as_deref(), Some(OWN_SINK));
+    }
 
     #[test]
     fn a_slot_lets_go_only_of_its_own_global_and_then_takes_the_next() {
