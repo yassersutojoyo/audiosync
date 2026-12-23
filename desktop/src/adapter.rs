@@ -4485,22 +4485,22 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.airplay_cant_play(id, problem);
     }
 
-    /// The user cancelled the prompt of the speaker `id`: it, and the pair or
-    /// group that asked for it as a member, stay off until the user turns
-    /// them on (S520).
+    /// The user cancelled the prompt of the speaker `id`: it stays off until
+    /// the user turns it on, or, for a member, its pair or group does (S520).
     fn cancel_prompt(&mut self, id: String, problem: AirPlayProblem) {
-        let mut off = self.audio.enabled_airplay();
+        let owner = self
+            .audio
+            .airplay_holding_target(&id)
+            .map_or_else(|| id.clone(), |target| target.id);
         if problem == AirPlayProblem::NeedsPin {
             self.audio.cancel_airplay_pairing(&id);
         } else {
             self.audio.cancel_airplay_password(&id);
         }
-        off.push(id);
-        let still_on = self.audio.enabled_airplay();
-        for id in off.into_iter().filter(|id| !still_on.contains(id)) {
-            let by_hand = self.airplay_on_by_hand.remove(&id);
+        if !self.audio.enabled_airplay().contains(&owner) {
+            let by_hand = self.airplay_on_by_hand.remove(&owner);
             if pairing_rules::stays_refused(OffReason::Cancelled, by_hand) {
-                self.airplay_refused.insert(id, problem);
+                self.airplay_refused.insert(owner, problem);
             }
         }
         self.stop_if_idle();
