@@ -17981,6 +17981,7 @@ do {
     letGoFound.addedManually(manualID, address: lounge)
     letGoFound.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
     _ = letGoFound.turnOn(manualID)
+    _ = letGoFound.takePick(streaming: true)   // as the start it had before it was let go
     letGoFound.letGo = true
     letGoFound.apply(.gone(id: manualID))
     let letGoFoundOutcome = browsed.flatMap { letGoFound.apply($0) }
