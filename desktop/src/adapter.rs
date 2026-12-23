@@ -18051,9 +18051,9 @@ mod tests {
 
         adapter.set_speaker_volume(&key(SPEAKERS), 50.0);
         adapter.poll();
-        adapter.set_speaker_volume(&key(SPEAKERS), 60.0);
+        adapter.set_speaker_volume(&key(SPEAKERS), 70.0);
         assert!(adapter.save_settings(), "both saves ended");
-        assert_eq!(saved_volume(&path), Some(60.0));
+        assert_eq!(saved_volume(&path), Some(70.0));
     }
 
     // covers: S351
