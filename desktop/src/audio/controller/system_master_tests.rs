@@ -3544,6 +3544,143 @@ fn the_stand_in_comes_to_a_level_set_back_right_before_the_start() {
     }
 }
 
+/// Starts with a fold that shows only after half a second, and leaves the
+/// stand-in on the level from before it, which it shows as late.
+fn late_fold_behind_a_stand_in(backend: &mut MockBackend) {
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.follow_volumes();
+    while level(backend, SPEAKERS) > 0.3 {
+        assert!(backend.apply_late_write(), "the fold never shows");
+        backend.follow_volumes();
+    }
+    while level(backend, CABLE) < 0.6 {
+        assert!(backend.apply_late_write(), "no level from before the fold");
+        backend.follow_volumes();
+    }
+}
+
+// covers: S496, S502
+#[test]
+fn a_stand_in_that_shows_the_level_from_before_the_fold_late_raises_nothing() {
+    for muted in [false, true] {
+        let mut backend = updated(50.0);
+        backend.read_decibels(true);
+        let _fakes = with_stand_in(&mut backend);
+        late_fold_behind_a_stand_in(&mut backend);
+        let others = gain_db(&backend, DESK);
+        if muted {
+            backend.mute_master(true);
+        }
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        all_show(&mut backend);
+        for id in [SPEAKERS, CABLE] {
+            let (at, mute) = volume(&mut backend, id);
+            assert!(at < 0.3, "{id} is at {at}, muted {muted}");
+            assert_eq!(mute, muted, "{id}");
+        }
+        if !muted {
+            near(gain_db(&backend, DESK), others);
+        }
+    }
+}
+
+// covers: S496, S502
+#[test]
+fn a_stand_in_the_user_turns_up_right_after_the_fold_is_followed() {
+    // The first is the level found.
+    for to in [0.7, 0.6] {
+        let mut backend = updated(50.0);
+        backend.read_decibels(true);
+        let _fakes = with_stand_in(&mut backend);
+        late_fold_behind_a_stand_in(&mut backend);
+        while backend.apply_late_write() {
+            backend.follow_volumes();
+        }
+        backend.set_output_level(CABLE, to);
+        backend.follow_volumes();
+        all_show(&mut backend);
+        near(level(&mut backend, SPEAKERS), f64::from(to));
+    }
+}
+
+// covers: S212, S502, S506
+#[test]
+fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.8);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    backend.delay_volume_writes();
+    backend.set_stored_master(Some(StoredMaster {
+        output: Some(SPEAKERS.to_owned()),
+        system_volume: true,
+        gain_db: Some(-20.0),
+        position: 0.7,
+        folded: [SPEAKERS.to_owned()].into(),
+        ..StoredMaster::default()
+    }));
+    follow_default(&mut backend);
+    assert!(backend.oldest_late_write().is_some(), "no fold on its way");
+    assert_eq!(gain_of(&backend, DESK), Some(0.0), "before the stop");
+    backend.stop();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_taken_on_another_jack_before_the_start_counts_for_nothing_after_it() {
+    let mut backend = backend(false);
+    plug(&mut backend, JACKS[0]);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.stop();
+    // Both jacks at 0, so the slider keeps its number.
+    silence(&mut backend, SPEAKERS, false);
+    plug(&mut backend, JACKS[1]);
+    backend.follow_volumes();
+    backend.hold_ui_loop(LATE_WRITE * 2);
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.follow_volumes();
+    let (number, taken) = (backend.master_volume(), backend.master_view().epoch);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    near(backend.master_volume(), number);
+    assert_ne!(backend.master_view().epoch, taken);
+}
+
+// covers: S502, S506
+#[test]
+fn a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_level() {
+    let mut backend = updated(50.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.8);
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    let (number, others) = (backend.master_volume(), gain_db(&backend, DESK));
+    silence(&mut backend, SPEAKERS, false);
+    backend.set_master_volume(20.0);
+    backend.stop();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    let others = others + position_db(20.0) - position_db(number);
+    near(gain_db(&backend, DESK), others);
+    backend.hold_ui_loop(Duration::from_secs(10));
+    backend.follow_volumes();
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    all_show(&mut backend);
+    near(gain_db(&backend, DESK), others);
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
@@ -4321,7 +4458,13 @@ impl Walk {
         let (found, ..) = self.folded_at;
         let shown = (self.backend.master_volume() / 100.0) as f32;
         let at_found = |at: f32| (at - found).abs() < ROUNDED;
-        if self.folding.is_some() && at_found(shown) && !at_found(to) {
+        if self.folding.is_none() || at_found(shown) == at_found(to) {
+            return;
+        }
+        if at_found(to) {
+            // From now on the slider is there by the user's own move.
+            self.folded_at.0 = f32::NAN;
+        } else {
             self.folding = None;
             self.arrives(Some(found));
         }
@@ -4500,7 +4643,9 @@ impl Walk {
         let slack = 3.0 * STEP_DB;
         let older = |top: f32| position > top + ROUNDED;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
-            self.kept
+            // The level they had, or the one the user's own number gives.
+            let own = f64::from(self.wanted.0);
+            self.kept.max(self.law_at(own, muted))
         } else {
             self.law(muted)
         };
