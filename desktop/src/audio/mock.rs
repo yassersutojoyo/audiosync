@@ -137,12 +137,14 @@ impl VolumeRecord {
     }
 }
 
+type Look = Box<dyn FnMut(&VolumeWrite) + Send>;
+
 /// The outputs' own volumes, besides their mute and volume themselves.
 #[derive(Default)]
 struct DeviceVolumes {
     record: VolumeRecord,
     /// Called at every write, before it takes effect.
-    look: Option<Box<dyn FnMut(&VolumeWrite) + Send>>,
+    look: Option<Look>,
     /// The followed outputs whose mute or volume changed since the backend
     /// last asked.
     changed: BTreeMap<String, bool>,
