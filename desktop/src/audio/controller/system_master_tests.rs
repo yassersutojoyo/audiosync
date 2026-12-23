@@ -3915,6 +3915,35 @@ impl Walk {
         assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
     }
 
+    /// The default output, the others in dB, the stand-in and the slider.
+    fn heard(&mut self) -> String {
+        let mut at = |id| {
+            let (position, muted) = volume(&mut self.backend, id);
+            format!("{position:.3}{}", if muted { "M" } else { "" })
+        };
+        let (own, stand_in) = (at(self.default), at(CABLE));
+        let others = gain_of(&self.backend, DESK)
+            .map(|gain| 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0));
+        let number = self.backend.master_volume() / 100.0;
+        format!("{own} {others:.1?} {stand_in} {number:.3}")
+    }
+
+    /// What is heard from a failure on: at each write that still shows, and
+    /// a second later, twice.
+    fn after(&mut self) -> String {
+        let mut trail = vec![self.heard()];
+        for _ in 0..2 {
+            while self.backend.apply_late_write() {
+                self.backend.follow_volumes();
+                trail.push(self.heard());
+            }
+            self.backend.hold_ui_loop(LATE_WRITE * 2);
+            self.backend.follow_volumes();
+            trail.push(format!("1s {}", self.heard()));
+        }
+        trail.join(" | ")
+    }
+
     /// What the last step left, for the log of a failure.
     fn note(&mut self) {
         let (position, muted) = volume(&mut self.backend, self.default);
@@ -4019,12 +4048,20 @@ impl Walk {
     }
 }
 
-/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end`, else the first 1000.
-fn walk_seeds() -> std::ops::Range<u64> {
-    std::env::var("AUDIOSYNC_SEEDS").map_or(0..1000, |text| {
-        let (first, end) = text.split_once("..").expect("first..end");
-        first.parse().unwrap()..end.parse().unwrap()
-    })
+/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end` blocks and single seeds
+/// with commas between, else the first 1000.
+fn walk_seeds() -> Vec<u64> {
+    let Ok(text) = std::env::var("AUDIOSYNC_SEEDS") else {
+        return (0..1000).collect();
+    };
+    let block = |part: &str| match part.split_once("..") {
+        Some((first, end)) => first.parse().unwrap()..end.parse().unwrap(),
+        None => {
+            let seed = part.parse::<u64>().unwrap();
+            seed..seed + 1
+        }
+    };
+    text.split(',').flat_map(block).collect()
 }
 
 // covers: S496, S500, S502, S506
@@ -4033,7 +4070,7 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     let failed = std::sync::Mutex::new(Vec::new());
     let range = walk_seeds();
     let seeds = |first: usize| {
-        for seed in range.clone().skip(first).step_by(4) {
+        for seed in range.iter().copied().skip(first).step_by(4) {
             let mut walk = Walk::new(seed);
             let steps = std::panic::AssertUnwindSafe(|| {
                 for _ in 0..40 {
@@ -4044,6 +4081,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
             if let Err(panic) = std::panic::catch_unwind(steps) {
                 let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
                 let why = panic.downcast_ref::<String>().cloned().or(words);
+                let after = std::panic::AssertUnwindSafe(|| walk.after());
+                let after = std::panic::catch_unwind(after).unwrap_or_default();
+                eprintln!("after seed {seed}: {after}");
                 failed.lock().unwrap().push((walk.steps, seed, why));
             }
         }
@@ -4072,7 +4112,7 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         eprintln!("red seed {seed}: {words} after {order}");
     }
     eprintln!("{kinds:#?}");
-    let all = range.end - range.start;
+    let all = range.len();
     assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
