@@ -1,6 +1,6 @@
 name: Batch orders
 
-# A mute, Stop, an unmute in the system and Start: on the batch as it stands, and on v0.9.4.
+# A mute, Stop, an unmute in the system and Start: on the batch as it stands, and with the repairs.
 on:
   push:
     branches: [ci/batch-orders-1224]
@@ -20,7 +20,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        version: [batch, v0.9.4]
+        version: [batch, ci/random-orders-1224]
     defaults:
       run:
         shell: bash
@@ -38,12 +38,10 @@ jobs:
           ref: ${{ matrix.version }}
           path: before
 
-      - name: The order in the older version's rig
+      - name: The order in the other branch's rig
         if: matrix.version != 'batch'
         run: |
-          file=before/desktop/src/audio/controller.rs
-          sed -i '$ d' "$file"
-          cat .github/mute-094.rs >> "$file"
+          cat .github/mute-now.rs >> before/desktop/src/audio/controller/system_master_tests.rs
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -69,5 +67,5 @@ jobs:
       - name: The log in full
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: mute-${{ matrix.version }}
+          name: mute-${{ matrix.version == 'batch' && 'batch' || 'repaired' }}
           path: mute.log

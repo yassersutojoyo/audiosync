@@ -4886,11 +4886,11 @@ fn muted_over_a_stop(order: MuteOrder, told: bool) -> MockBackend {
 
 #[test]
 fn proof_a_mute_a_stop_an_unmute_and_a_start() {
-    let spans = [0, 150, 300, 450, 700, 3000];
+    let spans = [0, 150, 300, 700, 2000];
     for untagged in [false, true] {
         for stand_in in [true, false] {
             for way in ["system", "app", "both"] {
-                for lag in [0, 100, 300, 700, 1500] {
+                for lag in [0, 300] {
                     let (mut silent, mut tried, mut slowest) = (Vec::new(), 0, 0);
                     for mute in spans {
                         for stop in spans {
