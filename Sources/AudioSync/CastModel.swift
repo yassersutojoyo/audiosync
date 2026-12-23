@@ -956,7 +956,7 @@ struct CastModel {
 
     /// Whether the user asked for the start that is due now. A pick is for
     /// now: a device listed later is looked at first (C151).
-    mutating func takePick(streaming: Bool) -> Bool {
+    mutating func takePick(streaming: Bool, at now: ContinuousClock.Instant = .now) -> Bool {
         guard streaming, !letGo, attempt == nil, starting == nil else { return false }
         defer { picked = false }
         return picked

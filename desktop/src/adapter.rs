@@ -19301,13 +19301,13 @@ mod tests {
         }
     }
 
-    // While another speaker plays on, the TV's row says In use or Standby and
-    // the user picks it. The zone click needs a member to switch on.
+    // The TV's row says In use or Standby and the user picks it, while another
+    // speaker plays on or none does. The zone click needs a member to switch on.
     // covers: S246, S482, C151, C152
     #[test]
-    fn a_pick_while_streaming_starts_a_tv_that_waits() {
+    fn a_pick_starts_a_tv_that_waits() {
         type Pick = fn(&mut AudioAdapter<MockBackend>);
-        let picks: [(&str, bool, Pick); 3] = [
+        let picks: [(&str, bool, Pick); 4] = [
             ("Only This Speaker", true, |adapter| {
                 adapter.only_this_speaker(&cc(CAST_KITCHEN));
             }),
@@ -19315,6 +19315,11 @@ mod tests {
                 Backend::recall_preset(adapter, "preset:1");
             }),
             ("its zone", false, |adapter| adapter.toggle_zone("zone:1")),
+            ("Only This Speaker with the stream off", true, |adapter| {
+                adapter.set_running(false);
+                assert!(speaker_of(adapter, &cc(CAST_KITCHEN)).waiting.is_some());
+                adapter.only_this_speaker(&cc(CAST_KITCHEN));
+            }),
         ];
         let said = || "active input false, standby true, no app".to_owned();
         let mut left_waiting = Vec::new();

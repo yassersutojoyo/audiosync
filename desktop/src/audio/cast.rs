@@ -4903,6 +4903,42 @@ pub mod tests {
         }
     }
 
+    // The start of one pick failed, and another speaker starts the stream
+    // much later; the session of the other goes on under the ID a browse found.
+    // covers: C18, C151
+    #[test]
+    fn a_pick_from_long_ago_looks_at_the_device_first() {
+        let (failed, mut picked) = listed();
+        picked.set_enabled(KITCHEN, true).unwrap();
+
+        let by_address = FakeCast::default();
+        let mut found = CastSpeakers::new(by_address.link(), DebugLog::default());
+        found.set_probe(|_| true);
+        found.set_streaming(true);
+        found.add_address(address("192.0.2.30"));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while found.speakers()[0].offline && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(5));
+            found.poll();
+        }
+        let manual = address("192.0.2.30").device_id().to_string();
+        found.set_enabled(&manual, true).unwrap();
+
+        thread::sleep(Duration::from_secs(31));
+        picked.set_streaming(true);
+        by_address.announce_at(
+            KITCHEN,
+            "Kitchen",
+            DEVICE_PORT,
+            Ipv4Addr::new(192, 0, 2, 30),
+        );
+        found.poll();
+        assert_eq!(
+            [&failed, &by_address].map(|fake| fake.state().clicked.clone()),
+            [vec![false], vec![true, false]]
+        );
+    }
+
     // covers: C18, C77
     #[test]
     fn a_browse_moves_the_offset_over_a_zero_but_not_over_an_offset_the_id_has() {
