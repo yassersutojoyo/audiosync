@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: ['ci/call-music-gap-2-1224']
+    branches: ['ci/call-music-gap-2b-1224']
 
 concurrency:
   group: windows.yml-${{ github.ref }}
@@ -21,23 +21,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The capture before the repair is 5322ae01. The test commits are
-        # c0857819 (the second connection always gets the lower number) and
-        # 4bdcd335 (no second connection).
+        # The capture before the repair is 5322ae01; in the test at 0413004f
+        # the second connection always gets the lower number.
         include:
-          - name: suite-with
-            suite: 'yes'
-          - name: suite-without
-            suite: 'yes'
-            ref: 5322ae01482f1550d28feba39799c1866f606f9f
           - name: low-with
-            tests: c0857819e91fc1d52b55db9f3b620167e150cee4
+            tests: 0413004f0
           - name: low-without
-            tests: c0857819e91fc1d52b55db9f3b620167e150cee4
+            tests: 0413004f0
             ref: 5322ae01482f1550d28feba39799c1866f606f9f
-          - name: one-with
-            suite: 'yes'
-            tests: 4bdcd335fae93b4609865d3204cd71c1463518cd
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     defaults:
