@@ -29,6 +29,18 @@ pub(super) fn top_in(top: f64, height: f64, work_area: Bounds, scale: f64) -> f6
     fit_window(outer, work_area, true).y
 }
 
+/// The point of a window at `at`, `width` wide, that says which monitor it is
+/// on: the middle of its top, as the corner lies in the resize border nobody
+/// sees, past the edge of the screen; all in physical pixels.
+pub(super) fn monitor_point(at: slint::PhysicalPosition, width: u32) -> (f64, f64) {
+    (f64::from(at.x) + f64::from(width) / 2.0, at.y.into())
+}
+
+fn monitor_of(window: &slint::Window) -> Option<(Bounds, f64)> {
+    let (x, y) = monitor_point(window.position(), window.size().width);
+    crate::platform::monitor_at(x, y)
+}
+
 /// Windows leaves a window that sizes itself where its top is, its end under
 /// the taskbar or off the screen.
 pub(super) fn keep_end_on_screen(window: &slint::Window) {
@@ -37,7 +49,7 @@ pub(super) fn keep_end_on_screen(window: &slint::Window) {
         return;
     }
     let at = window.position();
-    if let Some((work_area, scale)) = crate::platform::monitor_at(at.x.into(), at.y.into()) {
+    if let Some((work_area, scale)) = monitor_of(window) {
         let top = top_in(at.y.into(), size.height.into(), work_area, scale).round() as i32;
         if top != at.y {
             window.set_position(slint::PhysicalPosition::new(at.x, top));
@@ -135,9 +147,7 @@ impl App {
     /// changes.
     pub(super) fn fit_rooms(&self) {
         let room = |window: &slint::Window| {
-            let at = window.position();
-            crate::platform::monitor_at(at.x.into(), at.y.into())
-                .map(|(work_area, scale)| room_in(work_area.height, scale))
+            monitor_of(window).map(|(work_area, scale)| room_in(work_area.height, scale))
         };
         if let Some(settings) = self.settings.built()
             && let Some(room) = room(settings.window())
