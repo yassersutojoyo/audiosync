@@ -25412,14 +25412,19 @@ do {
                 return problem
             }
         }
-        var louder: [(steps: [String], why: String)] = []
+        var louder: [(steps: [String], kind: String, why: String)] = []
         for seed in 1...UInt64(3_000) {
             let walk = PlayingOn(seed: seed)
-            if let why = walk.run() { louder.append((walk.steps, "seed \(seed): \(why), after \(walk.steps.joined(separator: "; "))")) }
+            if let why = walk.run() { louder.append((walk.steps, why.filter { !"0123456789.-".contains($0) }, "seed \(seed): \(why), after \(walk.steps.joined(separator: "; "))")) }
+        }
+        var ofAKind: [String: Int] = [:]
+        let shortest = louder.sorted { $0.steps.count < $1.steps.count }.filter { order in
+            ofAKind[order.kind, default: 0] += 1
+            return ofAKind[order.kind] ?? 0 <= 2
         }
         check(louder.isEmpty,
               "system master: in 3000 random orders of default changes no output is louder than its user set it (\(louder.count) are)",
-              louder.sorted { $0.steps.count < $1.steps.count }.prefix(6).map { $0.why }.joined(separator: "\n"))
+              (shortest.map(\.why) + ["\(ofAKind)"]).joined(separator: "\n"))
     }
 
     // covers: S503 (the row of a speaker switched on for the first time)

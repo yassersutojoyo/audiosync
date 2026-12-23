@@ -50,6 +50,8 @@ final class MasterFollowers {
         var sent: [KeptFollower.Level] = []
         var from: [Double] = []
         var write = 0
+        /// AudioSync wrote to it since it was left.
+        var wentDown = false
         /// What AudioSync's gain takes of the way down (S527).
         var gainDb: Double
         var muteRefused = false
@@ -121,7 +123,7 @@ final class MasterFollowers {
             let read = access.reading(device, controls)
             let ownDb = access.db(at: kept.own.position, device, controls) ?? last?.ownDb ?? 0
             var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: read?.db ?? ownDb, gainDb: -.infinity)
-            if let last { (now.sent, now.from, now.write) = (last.sent, last.from, last.write) }
+            if let last { (now.sent, now.from, now.write, now.wentDown) = (last.sent, last.from, last.write, last.wentDown) }
             following[uid] = now
             listen(uid)
             // Back from an unplug it may read anything; else its user may have set it since it last played.
@@ -145,14 +147,15 @@ final class MasterFollowers {
     }
 
     /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
-    /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written and doesn't show yet.
+    /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written beside the other
+    /// and doesn't show yet.
     func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?)? {
         guard let kept = kept[uid] else { return nil }
         stopListening(uid)
         self.kept[uid] = nil
         guard let last = following.removeValue(forKey: uid) else { return (0, nil) }
         let gainDb = last.asked.map { !$0.silent ? last.gainDb : last.muteRefused ? -.infinity : 0 }
-        return (gainDb ?? 0, last.sent.isEmpty ? nil : kept.reads)
+        return (gainDb ?? 0, last.sent.isEmpty || !last.wentDown ? nil : kept.reads)
     }
 
     /// Output `uid` no longer plays through AudioSync, so it gets its own level and mute back; not one that
@@ -167,7 +170,7 @@ final class MasterFollowers {
             return self.kept[uid] = kept
         }
         let waits = last?.sent.isEmpty == false
-        guard kept.wrote != nil || waits else { return }
+        guard kept.wrote != nil else { return }
         let controls = DeviceVolumeControls.find(on: device, access)
         guard let read = access.reading(device, controls) else { return }
         if !waits { kept.takes(read, gainDb: lastGainDb()) }
@@ -229,7 +232,10 @@ final class MasterFollowers {
         now.asked = asked
         now.gainDb = before
         now.muteRefused = silent && !tookMute
-        if movesLevel && tookLevel || movesMute && tookMute { sends(&now, uid, to, over: read.levels) }
+        if movesLevel && tookLevel || movesMute && tookMute {
+            now.wentDown = true
+            sends(&now, uid, to, over: read.levels)
+        }
         following[uid] = now
         self.kept[uid]?.leaves(to)
         if !tookLevel || now.muteRefused, before > -1 {   // once, not at each step of a drag
