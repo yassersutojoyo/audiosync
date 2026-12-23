@@ -290,6 +290,10 @@ final class SystemMaster {
     private var askedShown = false
     /// The default output was muted while it played beside another and doesn't show it yet: no sound until then (S524).
     private var mutes: Int?
+    /// AudioSync itself muted the default output then, so that mute isn't its user's (S525).
+    private var ownMute = false
+    /// The mute the user set in AudioSync, until the output shows it.
+    private var askedMute: Bool?
     private var writes = 0
     private var writing = false
     private var folds = 0
@@ -428,7 +432,9 @@ final class SystemMaster {
 
     /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S527), and a
     /// level it was written and doesn't show yet counts as there.
-    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
+    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?, ownMute: Bool),
+                        _ now: Reading?) -> Reading? {
+        ownMute = back.ownMute
         if back.gainDb < 0, let row = host.row(next.uid) {
             host.setRow(next.uid, asc_master_follower_row(row, back.gainDb))
         }
@@ -506,6 +512,7 @@ final class SystemMaster {
             leaves()
             asked = nil
             mutes = nil
+            (askedMute, ownMute) = (nil, false)
             afterSwap = nil
         }
         let found = next.map { DeviceVolumeControls.find(on: $0.device, access) } ?? DeviceVolumeControls()
@@ -571,7 +578,8 @@ final class SystemMaster {
         closeFold()
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
         let levels = wasFolding ? reading.levels : unseen ?? shows?.levels ?? reading.levels
-        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: mutes != nil || shows?.muted ?? reading.muted),
+        let isMuted = askedMute ?? (!ownMute && (mutes != nil || shows?.muted ?? reading.muted))
+        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: isMuted),
                    shows.flatMap { $0.levels == levels ? nil : $0.levels })
     }
 
@@ -678,6 +686,7 @@ final class SystemMaster {
             reading = read() ?? now
         }
         streaming = false
+        ownMute = false
         waiting = nil
         turnedFrom = nil
         afterSwap = nil
@@ -840,9 +849,11 @@ final class SystemMaster {
     /// `mutedBefore`: what counts while the mute doesn't answer.
     private func read(mutedBefore: Bool = false, arrives: Bool = false) -> Reading? {
         guard var now = readOutput(mutedBefore) else { return nil }
+        if now.muted == askedMute { askedMute = nil }
         if mutes != nil {
             if now.muted { mutes = nil } else { now.muted = true }
         }
+        if !now.muted, !arrives { ownMute = false }
         guard !arrives, let reading, isOlder(now.levels, than: reading.levels) else {
             passed = nil
             return now
@@ -867,6 +878,7 @@ final class SystemMaster {
         var wrote = false
         if source == .mute, level == 0, !controls.mute.isEmpty {
             wrote = write(mute: true, device)
+            if wrote { (askedMute, ownMute) = (true, false) }
         } else {
             if source == .mute, level == 0, asc_master_unmute_keeps(now.position * 100, true) { heard(now.position * 100) }
             let levels = channelLevels(level / 100)
@@ -879,7 +891,7 @@ final class SystemMaster {
                 settle(fold, fold.found)
                 if reading != nil, now.levels != fold.found.levels { (reading, epoch) = (now, epoch + 1) }
             }
-            if wrote, now.muted, level > 0 { _ = write(mute: false, device) }
+            if wrote, now.muted, level > 0, write(mute: false, device) { askedMute = false }
         }
         // A press of mute is no move that ends the held silence.
         wroteByUser(now, endsHold: wrote && (level > 0 || source != .mute))
@@ -969,7 +981,9 @@ final class SystemMaster {
             }
             return
         }
-        wroteByUser(now, endsHold: write(mute: false, device))
+        let wrote = write(mute: false, device)
+        if wrote { askedMute = false }
+        wroteByUser(now, endsHold: wrote)
     }
 
     private func heard(_ level: Double) {

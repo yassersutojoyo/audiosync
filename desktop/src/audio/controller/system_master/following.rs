@@ -203,6 +203,7 @@ impl<D: Driver> Controller<D> {
             sent,
         } = leaving;
         let state = &mut self.system_master;
+        let ours = state.own_mute.take().as_ref() == Some(&last);
         let following = Following {
             echo,
             asked: sent.map(|_| (level.db, false)),
@@ -213,7 +214,7 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let mut kept = StoredFollower {
-            muted,
+            muted: muted && !ours,
             gain_db: stored.gain_db,
             ..StoredFollower::default()
         };
@@ -238,12 +239,11 @@ impl<D: Driver> Controller<D> {
         let unseen = self.system_master.unseen_level(id);
         let state = &mut self.system_master;
         let stored = state.stored.as_mut();
-        if stored
-            .and_then(|stored| stored.followers.remove(id))
-            .is_none()
-        {
+        let Some(kept) = stored.and_then(|stored| stored.followers.remove(id)) else {
             return;
-        }
+        };
+        let ours = !kept.muted && kept.lowered.is_some_and(|(_, muted)| muted);
+        state.own_mute = ours.then(|| id.to_owned());
         self.policy.set_follower(id, None);
         let Some(following) = state.following.remove(id) else {
             return;
@@ -630,6 +630,8 @@ impl<D: Driver> Controller<D> {
     /// AudioSync, but not of the one the system's sound goes to (S526). It
     /// waits while an output fades or the default isn't back yet.
     pub(in crate::audio::controller) fn release_followers(&mut self) {
+        // What the default output has from here is its user's (S526).
+        self.system_master.own_mute = None;
         if !self.retiring.is_empty() || self.leaves_system_outputs {
             return;
         }

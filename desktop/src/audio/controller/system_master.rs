@@ -165,6 +165,9 @@ fn quieter(a: f64, b: f64) -> f64 {
 
 /// The master's state in the controller.
 pub(super) struct SystemMaster {
+    /// The default output AudioSync itself muted while it played beside
+    /// another, until it shows no mute: that one isn't its user's (S525).
+    own_mute: Option<String>,
     /// None until the first start after the update.
     pub(super) stored: Option<StoredMaster>,
     /// AudioSync's own master, 0 to 100, for an output without a readable
@@ -230,6 +233,7 @@ impl Default for SystemMaster {
             fold: None,
             holds: BTreeMap::new(),
             since_fold: None,
+            own_mute: None,
             asked: None,
             doubted: None,
             echo: Mirror::default(),
@@ -2198,10 +2202,12 @@ impl<D: Driver> Controller<D> {
         {
             let last = stored.gain_db;
             stored.keep(master.saved(stored.saved()));
-            // Nor has a level the user may have left on the stand-in already, unless it is quieter.
+            // Nor has a level the user may have left on the stand-in already.
             let left =
                 |(ignored, _)| !same(ignored, reading_at(master.level.position, master.muted));
-            if live.late || live.ignored.is_some_and(left) {
+            if live.ignored.is_some_and(left) {
+                stored.gain_db = last;
+            } else if live.late {
                 stored.gain_db = last.map(|last| quieter(last, stored.gain_db.unwrap_or(last)));
             }
         }
@@ -2228,6 +2234,9 @@ impl<D: Driver> Controller<D> {
             let default_output = if state.asked.is_some_and(unmuted) {
                 0.0
             } else {
+                if !master.muted {
+                    state.own_mute = None;
+                }
                 gains.default_output
             };
             // The slider position with that gain on S71's curve.
@@ -2378,7 +2387,10 @@ impl<D: Driver> Controller<D> {
     /// Mutes or unmutes the computer. The position stays, but unmuting at 0
     /// without a mute brings back a level it had.
     pub(super) fn mute_system_master(&mut self, muted: bool) {
-        let state = &self.system_master;
+        let state = &mut self.system_master;
+        if muted {
+            state.own_mute = None;
+        }
         let Some(live) = &state.live else {
             return;
         };
