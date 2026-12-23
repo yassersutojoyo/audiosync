@@ -746,6 +746,21 @@ fn a_value_written_twice_is_ours_each_time_it_shows() {
 
 // covers: S496
 #[test]
+fn a_level_from_before_our_writes_forgets_none_of_them() {
+    let [shown, first, second] = [0.33, 0.5, 0.3].map(|position| slider(position, false));
+    let mut mirror = Mirror::default();
+    mirror.wrote(first, NOW);
+    mirror.still_reads(shown, NOW);
+    mirror.wrote(second, NOW);
+    assert!(mirror.echoes(shown, NOW));
+    for ours in [shown, first, second] {
+        assert_eq!(mirror.seen(ours, false, NOW), None);
+    }
+    assert_eq!(mirror.seen(shown, false, NOW), Some(shown));
+}
+
+// covers: S496
+#[test]
 fn a_write_that_never_showed_takes_no_later_move_of_the_user() {
     let ours = slider(0.5, false);
     let mut mirror = Mirror::default();
@@ -842,7 +857,7 @@ fn a_long_linux_drag_whose_events_lag_never_takes_its_own_write_for_the_users() 
     for n in 1..=20u32 {
         let now = NOW + frame * n;
         let written = slider(0.30 + f64::from(n) / 100.0, false);
-        mirror.wrote(shown, now);
+        mirror.still_reads(shown, now);
         mirror.wrote(written, now);
         writes.push((written, now));
     }

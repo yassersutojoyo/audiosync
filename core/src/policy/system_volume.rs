@@ -547,6 +547,13 @@ impl Mirror {
         self.written.push((value, now));
     }
 
+    /// As AudioSync writes, the slider still reads `value`: older than every
+    /// write that may still show, so reading it again forgets none of them.
+    pub fn still_reads(&mut self, value: DeviceVolume, now: Duration) {
+        self.forget_old(now);
+        self.written.insert(0, (value, now));
+    }
+
     /// The stand-in reads `value` at `now`: what to copy, or `None` for
     /// AudioSync's own write, `tagged` so on Windows or equal to one written
     /// on Linux in the last [`LATE_WRITE`] that no later one was seen after.

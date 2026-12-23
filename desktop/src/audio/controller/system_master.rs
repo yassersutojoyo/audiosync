@@ -1575,8 +1575,8 @@ impl<D: Driver> Controller<D> {
         };
         let now = self.driver.awake_clock();
         let written = reading_at(f64::from(level), muted);
-        if shown != DeviceVolume::UNKNOWN && shown != written {
-            echo.wrote(shown, now);
+        if shown != DeviceVolume::UNKNOWN {
+            echo.still_reads(shown, now);
         }
         if echo.may_show_mute(!muted, now) {
             echo.wrote(reading_at(f64::from(level), !muted), now);
