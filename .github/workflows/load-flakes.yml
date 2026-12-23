@@ -1,0 +1,84 @@
+name: Load flakes
+
+# Temporary, never merged: runs the tests known to fail only on a busy machine
+# 40 times each on a runner with every core taken.
+on:
+  push:
+    branches: [ci/load-flakes-1224]
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    name: Load (${{ matrix.crate }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - crate: cast
+            tests: |
+              stall_across_resume a_rebuffer_the_channel_drop_cut_short
+              playback the_start_up_buffering_after_a_load_is_neither
+              playback a_device_whose_reload_held_gets_the_first_spacing_again
+              pause_resume a_pause_that_captures_nothing_then_a_resume
+          - crate: airplay
+            tests: |
+              staggered_connects six_starts_connect_in_turn
+              ap2_samsung
+          - crate: core
+            tests: |
+              lib a_poll_on_another_thread_reads_every_band_of_a_capture
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ matrix.crate }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: 40 runs of each test under load
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          cores=$(nproc)
+          # name, busy loops, niceness of the test, copies at once
+          loads=("even $((cores * 4)) 0 4" "starved $((cores * 2)) 10 4")
+          while read -r target filter; do
+            [ -n "$target" ] || continue
+            if [ "$target" = lib ]; then pick=(--lib); else pick=(--test "$target"); fi
+            exe=$(cargo test --locked "${pick[@]}" --no-run --message-format=json 2> build.log |
+              jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
+            [ -n "$exe" ] || { tail -60 build.log; exit 1; }
+            for load in "${loads[@]}"; do
+              read -r name busy nice copies <<< "$load"
+              out=$RUNNER_TEMP/$target-$filter-$name
+              mkdir -p "$out"
+              loops=()
+              for _ in $(seq "$busy"); do sh -c 'while :; do :; done' & loops+=("$!"); done
+              export exe filter nice out
+              began=$SECONDS
+              seq 40 | xargs -P "$copies" -I{} bash -c \
+                'nice -n "$nice" timeout 400 "$exe" $filter > "$out/{}.txt" 2>&1 && ! grep -q "^running 0 tests" "$out/{}.txt" && touch "$out/{}.ok"' || true
+              kill "${loops[@]}"; wait "${loops[@]}" 2> /dev/null || true
+              failed=$((40 - $(find "$out" -name '*.ok' | wc -l)))
+              echo "RESULT $target $filter load=$name failed $failed/40 in $((SECONDS - began)) s" | tee -a "$RUNNER_TEMP/results"
+              for run in $(seq 40); do
+                [ -e "$out/$run.ok" ] && continue
+                echo "-- run $run: $(grep -E '^test .* FAILED$' "$out/$run.txt" | sort -u | tr '\n' ' ')"
+                grep -A3 'panicked at' "$out/$run.txt" | cut -c1-500 | head -12
+              done | head -160 || true
+            done
+          done <<< "$TESTS"
+          echo; cat "$RUNNER_TEMP/results"
