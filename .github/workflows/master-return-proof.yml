@@ -1,0 +1,119 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: Without the repair, its test must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/(level.db < target_db).then_some(level)/(level.db < target_db \&\& target_db > 1e9).then_some(level)/' src/audio/controller/system_master.rs
+          git diff --stat --exit-code && exit 1
+          dbus-run-session -- cargo test --locked --no-fail-fast a_master_turned_down_right_before_the_first_start 2>&1 | tee ../extra.log || true
+          git checkout -- src/audio/controller/system_master.rs
+          grep -q 'running 1 test' ../extra.log
+          grep -q '^test result: FAILED' ../extra.log
+      - name: The timed steps with the repair
+        if: ${{ !cancelled() }}
+        run: |
+          (echo; cat ../times.rs) >> src/audio/controller/system_master_tests.rs
+          dbus-run-session -- cargo test --locked --no-fail-fast the_time 2>&1 | grep 'TIMES\|^error\|panicked\|^test ' || true
+
+  mac:
+    name: Mac app (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/build_core.sh
+      - run: |
+          python3 - <<'E'
+          s = open('Tests/run-tests.sh').read()
+          s = s[:s.index('only=${AUDIOSYNC_TESTS_ONLY:-}')].replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")"')
+          s += """
+          SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
+          "$OUT/logic/run" > logic.log 2>&1 || true
+          grep -E 'FAIL|right before the first start' logic.log
+          grep -c PASS logic.log
+          finished=1
+          """
+          open('only.sh', 'w').write(s)
+          E
+          echo "== with the repair"
+          bash only.sh
+          cp logic.log good.log
+          echo "== without it"
+          sed -i '' 's/if left == nil, asked.writes, !asked.to_zero, !askedShown/if left == nil, folds < 0, !asked.to_zero, !askedShown/' Sources/AudioSync/SystemMaster.swift
+          git diff --stat --exit-code && exit 1
+          bash only.sh
+          grep 'FAIL.*right before the first start' logic.log
+          grep 'PASS.*right before the first start' good.log
+          test "$(grep -c FAIL good.log)" = 0
+      - run: swift build -c release
