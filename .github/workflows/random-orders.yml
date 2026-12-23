@@ -23,9 +23,9 @@ jobs:
         include:
           - { walk: red, block: 0 }
           - { walk: fresh, block: 0 }
-          - { walk: levels, block: 15 }
-          - { walk: levels, block: 16 }
-          - { walk: levels, block: 17 }
+          - { walk: levels, block: 18 }
+          - { walk: levels, block: 19 }
+          - { walk: levels, block: 20 }
     defaults:
       run:
         shell: bash
