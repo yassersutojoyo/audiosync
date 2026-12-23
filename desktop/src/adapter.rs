@@ -18351,6 +18351,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A start right after a stop waits until the old session has faded out.
+    fn poll_until_cast_starts(
+        adapter: &mut AudioAdapter<MockBackend>,
+        fake: &FakeCast,
+        count: usize,
+    ) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while fake.state().started.len() < count && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            adapter.poll();
+        }
+    }
+
     /// The two outputs, and Kitchen and Living Room as Google Cast speakers.
     fn cast_adapter() -> (AudioAdapter<MockBackend>, FakeCast) {
         let mut audio = MockBackend::empty();
@@ -18512,7 +18525,7 @@ mod tests {
         adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
         adapter.set_running(false);
         turn_on(&mut adapter, SPEAKERS);
-        adapter.poll();
+        poll_until_cast_starts(&mut adapter, &fake, 2);
         assert_eq!(
             fake.state().clicked,
             [true, false],
@@ -18520,7 +18533,7 @@ mod tests {
         );
         adapter.set_running(false);
         adapter.set_running(true);
-        adapter.poll();
+        poll_until_cast_starts(&mut adapter, &fake, 3);
         assert_eq!(
             fake.state().clicked,
             [true, false, true],
@@ -18849,8 +18862,7 @@ mod tests {
             adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
             assert_eq!(waiting(&adapter), None, "off");
             adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
-            adapter.poll();
-            adapter.poll();
+            poll_until_cast_starts(&mut adapter, &fake, 2);
             assert_eq!(waiting(&adapter), None, "on again");
             assert_eq!(fake.state().clicked, [true, true]);
         }
