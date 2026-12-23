@@ -716,7 +716,7 @@ class Host:
         return sys.executable
 
     def open_call_app(self, silent=False, late=False):
-        kind = "call-late" if late else ("realcall-silent" if silent else "realcall") if REAL_APPS else "call"
+        kind = f"call-{late}" if late else ("realcall-silent" if silent else "realcall") if REAL_APPS else "call"
         self.call_app = subprocess.Popen([self.call_python(), "-I", "-u", os.path.abspath(__file__), "--helper", kind, self.ids.get("B", "")],
                                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         # What the call app says, kept with when it came, so a row can tell when its microphone heard sound.
@@ -1189,9 +1189,13 @@ def make_windows():
         release(capture)
         release(client)
 
-    moves = []
+    moves, kept = [], {}
 
-    def call_tone_late(on, tell):
+    def call_tone_kept(on, tell):
+        """The same, but the stream it leaves is only stopped, and plays on when the app comes back to that output."""
+        call_tone_late(on, tell, kept)
+
+    def call_tone_late(on, tell, streams=None):
         """The call on the default output's own stream, which it leaves for a new default only after 0.3 or 1 s."""
         enumerator = devices()
         while on.is_set():
@@ -1203,15 +1207,21 @@ def make_windows():
                     moves.append(sink)
                 return on.is_set() and not (left and now() >= left[0])
 
-            call_tone(on, tell, sink, stays)
+            call_tone(on, tell, sink, stays, streams)
             if left:
                 print(f"call app: left {sink} {1000 * (now() - left[0]):.0f} ms past its wait, at {clock()}", flush=True)
 
-    def call_tone(on, tell, sink=None, stays=None):
-        client, rate, channels = open_stream(sink, 0, None if sink else activate_default_path())
+    def call_tone(on, tell, sink=None, stays=None, streams=None):
+        if streams and sink in streams:
+            client, rate, channels, render = streams[sink]
+            # What it had not played when it stopped.
+            call(client, 12)
+        else:
+            client, rate, channels = open_stream(sink, 0, None if sink else activate_default_path())
+            render = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}")
         if rate != 48000:
             raise OSError(f"the default path runs at {rate} Hz")
-        render, size, wave, phase = service(client, "{F294ACFC-3146-4483-A7BF-ADDCA7C260E2}"), c_uint(), call_wave(), 0
+        size, wave, phase = c_uint(), call_wave(), 0
         call(client, 4, byref(size))
         call(client, 10)
         tell()
@@ -1228,6 +1238,9 @@ def make_windows():
                 phase = (phase + frames) % 480
             time.sleep(0.005)
         call(client, 11)
+        if streams is not None:
+            streams[sink] = client, rate, channels, render
+            return
         release(render)
         release(client)
 
@@ -1272,6 +1285,9 @@ def make_windows():
         if kind == "call-late":
             print("call app: ready at once", flush=True)
             run_call_app(mic=call_mic, tone=call_tone_late)
+        if kind == "call-kept":
+            print("call app: ready at once", flush=True)
+            run_call_app(mic=call_mic, tone=call_tone_kept)
         if kind.startswith("realcall"):
             real_call_app(kind.endswith("silent"))
         if kind == "relay":
@@ -3051,17 +3067,21 @@ class Proof:
             self.changed(f"default-to-{name}", name)
             host.set_default(host.ids[name])
             time.sleep(wait)
-        self.end_call("call-after-the-music" if late else "call-new-default", steady)
+        self.end_call({"late": "call-after-the-music", "kept": "call-kept-stream"}.get(late, "call-new-default"), steady)
 
     def call_after_the_music(self):
         """The same with a call that keeps its old stream for 0.3 or 1 s, while the music has moved."""
-        self.call_through_new_defaults(late=True, wait=3)
+        self.call_through_new_defaults(late="late", wait=3)
+
+    def call_on_a_kept_stream(self):
+        """The same with an app that plays on in the stream it kept on an output it comes back to."""
+        self.call_through_new_defaults(late="kept", wait=3)
 
     def call_with_the_cable_as_the_default(self):
         """Twenty seconds of a call with the cable as Windows' default output since before AudioSync started: on which
         outputs the caller and the music are heard."""
         host = self.host
-        self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"])), late=True)
+        self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"])), late="late")
         began, at, said = now(), clock(), len(self.routes_told())
         mic = self.in_a_call()
         host.tell_call("tone on")
@@ -3744,6 +3764,7 @@ class Proof:
                 "12-call-new-default": (15, self.call_through_new_defaults),
                 "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped),
                 "12-call-after-the-music": (6, self.call_after_the_music),
+                "12-call-kept-stream": (6, self.call_on_a_kept_stream),
                 "12-call-cable-default": (3, self.call_with_the_cable_as_the_default),
                 "12-own-output": (6, self.own_output_beside_the_receiver),
                 "12-sound-after-call": (12, self.sound_after_a_call)}
