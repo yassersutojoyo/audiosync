@@ -4421,8 +4421,9 @@ struct Walk {
     /// the one before may not have left yet.
     taken: f32,
     /// What AudioSync wrote before the start, where the user has put the
-    /// slider back since: the stand-in may show it for half a second.
-    put_back: Option<f32>,
+    /// slider or the mute back since: the stand-in may show it for half a
+    /// second (S496).
+    put_back: Option<(f32, bool)>,
     /// The highest level of another jack's channel in this step.
     passed: f32,
     writes: usize,
@@ -4555,8 +4556,10 @@ impl Walk {
                         self.backend.follow_volumes();
                     }
                     let asked = (self.backend.master_volume() / 100.0) as f32;
-                    let reads = level(&mut self.backend, self.default) as f32;
-                    self.put_back = Some(asked).filter(|asked| (asked - reads).abs() > 0.005);
+                    let mutes = self.backend.master_view().silence == MasterSilence::Muted;
+                    let reads = volume(&mut self.backend, self.default);
+                    let apart = (asked - reads.0).abs() > 0.005 || mutes && !reads.1;
+                    self.put_back = apart.then_some((asked, mutes));
                 }
                 found = level(&mut self.backend, self.default) as f32;
                 self.taken = level(&mut self.backend, CABLE) as f32;
@@ -4709,7 +4712,9 @@ impl Walk {
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
-                    self.swapped |= order > 1 || order == 1 && channel.is_some();
+                    // Over the stand-in the output's own level is no move (S496).
+                    let first = order > 1 || order == 1 && channel.is_some();
+                    self.swapped |= first && self.shown() != CABLE;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
@@ -5172,12 +5177,12 @@ impl Walk {
         // A move taken for AudioSync's own is copied only now.
         self.land_writes();
         if self.put_back.take().is_some() && self.streams && self.shown() == CABLE {
-            let shown = level(&mut self.backend, CABLE);
-            let heard = level(&mut self.backend, self.default);
-            let same = (shown - heard).abs() <= f64::from(ROUNDED);
+            let shown = volume(&mut self.backend, CABLE);
+            let heard = volume(&mut self.backend, self.default);
+            let same = (shown.0 - heard.0).abs() <= ROUNDED && shown.1 == heard.1;
             assert!(
                 same,
-                "the stand-in stays at {shown} where the output is at {heard}"
+                "the stand-in stays at {shown:?} where the output is at {heard:?}"
             );
         }
         self.check();
@@ -5203,7 +5208,7 @@ impl Walk {
                         .any(|user| (user - level).abs() < ROUNDED);
                     // It may be at a level of the user's by chance.
                     let folds = id == self.default
-                        && (fold.is_none() || by_chance && !users)
+                        && fold.is_none_or(|last| by_chance && *level < last)
                         && found.is_some_and(|found| *level < found);
                     if folds {
                         fold = Some(*level);
@@ -5214,7 +5219,8 @@ impl Walk {
                     let highest = self.wanted.0.max(before.0).max(now.0).max(self.passed);
                     // Until the fold shows, the slider is where it was found.
                     let shows = self.folding.map(|_| self.folded_at.0);
-                    let given = [0.33, self.taken].into_iter().chain(self.put_back);
+                    let given = [0.33, self.taken].into_iter();
+                    let given = given.chain(self.put_back.map(|(asked, _)| asked));
                     let mut given = given.chain(shows);
                     let given_back = given.any(|given| (given - level).abs() < ROUNDED);
                     assert!(
@@ -5355,7 +5361,9 @@ impl Walk {
             others <= law + slack,
             "the others play at {others} dB where the law gives {law}"
         );
-        if !self.late && !self.silent {
+        // The mute the user undid right before the start may still show.
+        let mutes = self.shown() == CABLE && self.put_back.is_some_and(|(_, muted)| muted);
+        if !self.late && !self.silent && !mutes {
             assert!(
                 law == others || others >= law - slack,
                 "the others play at only {others} dB where the law gives {law}"
