@@ -1,6 +1,6 @@
 name: Batch orders
 
-# Eight red volume orders on the batch as it stands, with what is heard from each red on.
+# A mute, Stop, an unmute in the system and Start: on the batch as it stands, and on v0.9.4.
 on:
   push:
     branches: [ci/batch-orders-1224]
@@ -8,21 +8,42 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   orders:
-    name: Eight orders
+    name: Mute orders (${{ matrix.version }})
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [batch, v0.9.4]
     defaults:
       run:
         shell: bash
     env:
       SLINT_COMPILER_DENY_WARNINGS: '1'
-      AUDIOSYNC_SEEDS: '620000340,610001374,610005127,610002479,620003192,620001072,400022110,300011916'
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        if: matrix.version != 'batch'
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.version }}
+          path: before
+
+      - name: The order in the older version's rig
+        if: matrix.version != 'batch'
+        run: |
+          file=before/desktop/src/audio/controller.rs
+          sed -i '$ d' "$file"
+          cat .github/mute-094.rs >> "$file"
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -36,15 +57,17 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -y --no-install-recommends "${packages[@]}"
 
-      - name: Walk
+      - name: Orders
+        env:
+          TREE: ${{ matrix.version == 'batch' && 'desktop' || 'before/desktop' }}
         run: |
           set +e
-          env -C desktop cargo test --locked --bin audiosync -- --nocapture in_any_order_no_other_speaker_is_louder proof_a_low_speaker > reds.log 2>&1
-          grep -aE '^error|^red seed|^after seed|^PROOF|test result' reds.log
+          env -C "$TREE" cargo test --locked --bin audiosync -- --nocapture proof_a_mute > mute.log 2>&1
+          grep -aE -A8 '^error|MUTE|test result' mute.log
           true
 
-      - name: The reds in full
+      - name: The log in full
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
-          name: reds-batch
-          path: reds.log
+          name: mute-${{ matrix.version }}
+          path: mute.log

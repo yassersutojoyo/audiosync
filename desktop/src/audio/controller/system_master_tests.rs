@@ -4793,62 +4793,182 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(gain_db(&backend, DESK), others);
 }
 
-/// Prints what is heard over a stop and a quick start whose writes each show
-/// `lag` after they were made.
-#[test]
-fn proof_a_low_speaker_over_a_stop_and_a_quick_start() {
+/// A mute, Stop, an unmute in the system and Start, `gaps` ms apart.
+#[derive(Clone, Copy, Debug)]
+struct MuteOrder {
+    untagged: bool,
+    stand_in: bool,
+    way: &'static str,
+    lag: u64,
+    gaps: [u64; 3],
+}
+
+fn goes_by(backend: &mut MockBackend, span: u64, lag: u64) {
     let ms = Duration::from_millis;
-    for (number, gap, lag) in [
-        (5.0, 390, 927),
-        (5.0, 100, 600),
-        (5.0, 1000, 1500),
-        (5.0, 390, 300),
-        (77.2, 390, 927),
-    ] {
-        let mut backend = backend(true);
-        let _fakes = with_stand_in(&mut backend);
-        backend.start(&SourceId::WholeSystem).unwrap();
+    for at in (0..span).step_by(50) {
+        while backend
+            .oldest_late_write()
+            .is_some_and(|age| age >= ms(lag))
+        {
+            backend.apply_late_write();
+            backend.follow_volumes();
+        }
+        if at % 500 == 0 {
+            backend.default_checked = None;
+            backend.system_master.check_soon();
+        }
+        backend.follow_volumes();
         backend.poll();
-        backend.set_master_volume(number);
-        backend.follow_volumes();
-        backend.hold_ui_loop(LATE_WRITE * 2);
-        backend.follow_volumes();
+        backend.hold_ui_loop(ms(50));
+    }
+}
+
+fn plays(backend: &MockBackend) -> bool {
+    gain_of(backend, DESK).is_some_and(|gain| gain > 0.0)
+}
+
+fn seen(backend: &mut MockBackend) -> String {
+    let (speakers, stand_in) = (volume(backend, SPEAKERS), volume(backend, CABLE));
+    let others = gain_of(backend, DESK).map(|gain| 20.0 * gain.log10());
+    format!(
+        "others {others:.1?}, speakers {:.2} muted {}, stand-in {:.2} muted {}, screen {:.0} {:?}",
+        speakers.0,
+        speakers.1,
+        stand_in.0,
+        stand_in.1,
+        backend.master_volume(),
+        backend.master_view().silence
+    )
+}
+
+/// Plays `order`, printing each step with `told`.
+fn muted_over_a_stop(order: MuteOrder, told: bool) -> MockBackend {
+    let mut backend = backend(order.untagged);
+    if order.stand_in {
+        drop(with_stand_in(&mut backend));
+    }
+    let shown = if order.stand_in { CABLE } else { SPEAKERS };
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_master_volume(47.0);
+    backend.follow_volumes();
+    goes_by(&mut backend, 3000, 0);
+    if order.lag > 0 {
         backend.delay_volume_writes();
-        let mut last = String::new();
-        let mut heard = |backend: &mut MockBackend, when: String| {
-            let (speakers, stand_in) = (volume(backend, SPEAKERS), volume(backend, CABLE));
-            let others = gain_of(backend, DESK).map(|gain| 20.0 * gain.log10() + 13.31);
-            let now = format!("{:.3} {others:.1?} {:.3}", speakers.0, stand_in.0);
-            if now != last {
-                println!("PROOF {number} gap {gap} lag {lag} | {when}: {now}");
-                last = now;
+    }
+    let tell = |backend: &mut MockBackend, step: &str| {
+        backend.follow_volumes();
+        if told {
+            println!("MUTE   {step}: {}", seen(backend));
+        }
+    };
+    tell(&mut backend, "before");
+    if order.way != "app" {
+        backend.mute_output(shown, true);
+        tell(&mut backend, "mute in the system");
+    }
+    if order.way != "system" {
+        backend.mute_master(true);
+        tell(&mut backend, "mute in the app");
+    }
+    goes_by(&mut backend, order.gaps[0], order.lag);
+    backend.stop();
+    tell(&mut backend, "stop");
+    goes_by(&mut backend, order.gaps[1], order.lag);
+    backend.mute_output(SPEAKERS, false);
+    tell(&mut backend, "unmute in the system");
+    goes_by(&mut backend, order.gaps[2], order.lag);
+    tell(&mut backend, "right before start");
+    backend.start(&SourceId::WholeSystem).unwrap();
+    tell(&mut backend, "start");
+    backend
+}
+
+#[test]
+fn proof_a_mute_a_stop_an_unmute_and_a_start() {
+    let spans = [0, 150, 300, 450, 700, 3000];
+    for untagged in [false, true] {
+        for stand_in in [true, false] {
+            for way in ["system", "app", "both"] {
+                for lag in [0, 100, 300, 700, 1500] {
+                    let (mut silent, mut tried, mut slowest) = (Vec::new(), 0, 0);
+                    for mute in spans {
+                        for stop in spans {
+                            for unmute in spans {
+                                let order = MuteOrder {
+                                    untagged,
+                                    stand_in,
+                                    way,
+                                    lag,
+                                    gaps: [mute, stop, unmute],
+                                };
+                                let mut backend = muted_over_a_stop(order, false);
+                                tried += 1;
+                                let mut waited = 0;
+                                while !plays(&backend) && waited < 5000 {
+                                    goes_by(&mut backend, 50, lag);
+                                    waited += 50;
+                                }
+                                goes_by(&mut backend, 3000, lag);
+                                if plays(&backend) {
+                                    slowest = slowest.max(waited);
+                                } else {
+                                    silent.push(order);
+                                }
+                            }
+                        }
+                    }
+                    let took = |order: &MuteOrder| order.gaps.iter().sum::<u64>();
+                    let longest = silent.iter().copied().max_by_key(took);
+                    println!(
+                        "MUTE {} stand-in {stand_in} by {way} lag {lag}: {} of {tried} stay \
+                         silent, longest {:?}; the others play {slowest} ms after start at the \
+                         latest",
+                        if untagged { "Linux" } else { "Windows" },
+                        silent.len(),
+                        longest.map(|order| order.gaps)
+                    );
+                    if let Some(order) = longest {
+                        brings_back(order);
+                    }
+                }
             }
-        };
-        heard(&mut backend, "before".to_owned());
-        backend.stop();
-        for at in (0..4000).step_by(10) {
-            if at == gap {
+        }
+    }
+}
+
+fn brings_back(order: MuteOrder) {
+    let mut backend = muted_over_a_stop(order, true);
+    goes_by(&mut backend, 8000, order.lag);
+    println!("MUTE   8 s on: {}", seen(&mut backend));
+    let shown = if order.stand_in { CABLE } else { SPEAKERS };
+    for way in [
+        "Master one step up",
+        "the system's slider one step up",
+        "mute and unmute in the system",
+        "unmute in the app",
+        "Stop and Start",
+    ] {
+        let mut backend = muted_over_a_stop(order, false);
+        goes_by(&mut backend, 8000, order.lag);
+        match way {
+            "Master one step up" => backend.set_master_volume(48.0),
+            "the system's slider one step up" => backend.set_output_level(shown, 0.49),
+            "mute and unmute in the system" => {
+                let muted = volume(&mut backend, shown).1;
+                for muted in [!muted, muted] {
+                    backend.mute_output(shown, muted);
+                    goes_by(&mut backend, 1000, order.lag);
+                }
+            }
+            "unmute in the app" => backend.mute_master(false),
+            _ => {
+                backend.stop();
+                goes_by(&mut backend, 2000, order.lag);
                 backend.start(&SourceId::WholeSystem).unwrap();
             }
-            while backend
-                .oldest_late_write()
-                .is_some_and(|age| age >= ms(lag))
-            {
-                backend.apply_late_write();
-                backend.follow_volumes();
-                heard(&mut backend, format!("{at} ms"));
-            }
-            backend.follow_volumes();
-            if at % 500 == 0 {
-                backend.poll();
-            }
-            heard(&mut backend, format!("{at} ms"));
-            backend.hold_ui_loop(ms(10));
         }
-        heard(&mut backend, "end".to_owned());
-        println!(
-            "PROOF {number} gap {gap} lag {lag} | at the end: {:?}",
-            volume(&mut backend, SPEAKERS)
-        );
+        goes_by(&mut backend, 3000, order.lag);
+        println!("MUTE   after {way}: {}", seen(&mut backend));
     }
 }
