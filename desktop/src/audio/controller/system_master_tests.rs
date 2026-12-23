@@ -14,7 +14,7 @@ use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, 
 use crate::audio::local_volume::LocalVolumes;
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::outputs::{DeviceTraits, form_factor};
-use crate::audio::system_master::{MasterNotice, MasterSilence, StoredMaster};
+use crate::audio::system_master::{MasterNotice, MasterSilence, RowFold, StoredMaster};
 use crate::audio::test_cells::SyncRefCell;
 
 const DESK: &str = "desk";
@@ -1797,6 +1797,12 @@ fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_t
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+impl MockBackend {
+    fn fold_on_its_way(&self) -> Option<RowFold> {
+        self.folds_on_their_way().into_iter().next()
+    }
+}
+
 /// The first start after the update, on speakers that lose the fold's write,
 /// with the plug where `unplugged`.
 fn loses_its_fold(source: &SourceId, unplugged: bool) -> MockBackend {
@@ -2030,6 +2036,359 @@ fn a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker
                         ));
                     }
                 }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The first start after the update, with the fold still on its way.
+fn folding(source: &SourceId, stand_in: bool) -> MockBackend {
+    let mut backend = updated(50.0);
+    backend.read_decibels(true);
+    backend.connect_output(HEADSET, "Headset");
+    backend.add_app(4242, "player.exe");
+    backend.list_outputs().unwrap();
+    if stand_in {
+        with_stand_in(&mut backend);
+    }
+    backend.delay_volume_writes();
+    backend.start(source).unwrap();
+    stand_in_shows(&mut backend);
+    backend
+}
+
+/// The speakers are unplugged for `away`, and what was on its way to them is
+/// lost.
+fn unplugs(backend: &mut MockBackend, away: Duration) {
+    backend.disconnect_output(SPEAKERS);
+    backend.delay_volume_writes();
+    follow_default(backend);
+    stand_in_shows(backend);
+    passes(backend, away);
+    stand_in_shows(backend);
+}
+
+/// They are back at `at`, as the default output again.
+fn comes_back(backend: &mut MockBackend, at: f64, stand_in: bool) {
+    plugs_in(backend, at);
+    if !stand_in {
+        backend.set_default_output(SPEAKERS);
+    }
+    backend.poll();
+    stand_in_shows(backend);
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_moved_right_before_the_plug_is_pulled_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for (source, stand_in) in [
+        (SourceId::WholeSystem, false),
+        (SourceId::App { root_pid: 4242 }, false),
+        (SourceId::WholeSystem, true),
+    ] {
+        for away in [1, 6] {
+            for slider in [10.0, 60.0] {
+                for quits in [false, true] {
+                    let mut backend = folding(&source, stand_in);
+                    backend.set_master_volume(slider);
+                    stand_in_shows(&mut backend);
+                    unplugs(&mut backend, Duration::from_secs(away));
+                    if quits {
+                        backend = next_launch(&mut backend);
+                    } else {
+                        comes_back(&mut backend, 0.7, stand_in);
+                        passes(&mut backend, Duration::from_secs(1));
+                    }
+                    let now = output_db(&mut backend, SPEAKERS);
+                    let others = gain_db(&backend, DESK);
+                    if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{source:?}, stand-in {stand_in}, the slider at {slider}, {away} s \
+                             away, quits {quits}: {now:.2} dB, not {chosen:.2}, and the desk \
+                             {others:.2}, not {desk:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S500
+#[test]
+fn a_slider_move_the_speaker_took_before_the_unplug_counts_for_every_speaker_once_it_is_back() {
+    let (_, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    let mut wrong = Vec::new();
+    for away in [1, 6] {
+        for slider in [10.0, 60.0] {
+            // PipeWire may show full volume first.
+            for first in [slider / 100.0, 1.0] {
+                let mut backend = folding(&SourceId::WholeSystem, false);
+                backend.set_master_volume(slider);
+                unplugs(&mut backend, Duration::from_secs(away));
+                comes_back(&mut backend, first, false);
+                backend.set_output_level(SPEAKERS, (slider / 100.0) as f32);
+                backend.follow_volumes();
+                passes(&mut backend, Duration::from_secs(1));
+                let own = position_db(slider);
+                // The others reach full at most (S500).
+                let by = (own - folded).min(-position_db(50.0));
+                let now = output_db(&mut backend, SPEAKERS);
+                let others = gain_db(&backend, DESK);
+                if (now - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                    wrong.push(format!(
+                        "the slider at {slider}, {away} s away, first at {first}: {now:.2} dB, \
+                         not {own:.2}, and the desk {others:.2}, not {:.2}",
+                        desk + by
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S500
+#[test]
+fn a_slider_move_before_the_unplug_and_a_stop_while_away_raise_no_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    let mut wrong = Vec::new();
+    for slider in [10.0, 60.0] {
+        let took = slider / 100.0;
+        for (first, then) in [
+            (1.0, 1.0),
+            (0.4, 0.4),
+            (1.0, 0.7),
+            (1.0, took),
+            (took, took),
+        ] {
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.set_master_volume(slider);
+            unplugs(&mut backend, Duration::from_millis(600));
+            backend.stop();
+            passes(&mut backend, Duration::from_secs(1));
+            comes_back(&mut backend, first, false);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.set_output_level(SPEAKERS, then as f32);
+            backend.follow_volumes();
+            passes(&mut backend, Duration::from_secs(1));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            passes(&mut backend, Duration::from_secs(1));
+            let (own, by) = if then == took {
+                let own = position_db(slider);
+                (own, (own - folded).min(-position_db(50.0)))
+            } else {
+                (chosen, 0.0)
+            };
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                wrong.push(format!(
+                    "the slider at {slider}, back at {first} and then {then}: {now:.2} dB, not \
+                     {own:.2}, and the desk {others:.2}, not {:.2}",
+                    desk + by
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// The speakers right as they are back without their fold: behind a stand-in,
+/// or with another default output since.
+fn back_without_its_fold(stand_in: bool) -> MockBackend {
+    let mut backend = folding(&SourceId::WholeSystem, stand_in);
+    if stand_in {
+        unplugs(&mut backend, Duration::from_secs(1));
+    } else {
+        backend.disconnect_output(SPEAKERS);
+        backend.delay_volume_writes();
+        picks_default(&mut backend, None, HEADSET);
+        passes(&mut backend, Duration::from_secs(1));
+    }
+    plugs_in(&mut backend, 0.7);
+    backend
+}
+
+/// AudioSync sees them at once and again a second later.
+fn is_back_for_a_second(backend: &mut MockBackend) {
+    for span in [Duration::ZERO, Duration::from_secs(1)] {
+        passes(backend, span);
+        stand_in_shows(backend);
+    }
+}
+
+// covers: S502
+#[test]
+fn a_speaker_whose_volume_is_restored_only_later_is_no_louder_without_its_fold() {
+    let (chosen, _) = chosen_db();
+    let mut wrong = Vec::new();
+    for stand_in in [true, false] {
+        for first in [0.4, 1.0] {
+            let mut backend = back_without_its_fold(stand_in);
+            backend.set_output_level(SPEAKERS, first);
+            is_back_for_a_second(&mut backend);
+            backend.set_output_level(SPEAKERS, 0.7);
+            backend.follow_volumes();
+            passes(&mut backend, Duration::from_secs(1));
+            // As the default output it is at its own volume, else under the others' gain.
+            let wanted = chosen + if stand_in { 0.0 } else { position_db(50.0) };
+            let now = output_db(&mut backend, SPEAKERS);
+            if now - wanted > 0.8 {
+                wrong.push(format!(
+                    "stand-in {stand_in}, at {first} and later 0.7: {now:.2} dB, not {wanted:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S505
+#[test]
+fn a_speaker_back_without_a_readable_volume_has_the_lost_fold_in_its_row() {
+    let row = row_db(60.0, position_db(50.0));
+    for stand_in in [true, false] {
+        let mut backend = back_without_its_fold(stand_in);
+        backend.hide_output_volume(SPEAKERS);
+        is_back_for_a_second(&mut backend);
+        let own = row_db(backend.policy.settings(SPEAKERS).volume, 0.0);
+        assert!(
+            (own - row).abs() < 0.8,
+            "stand-in {stand_in}: its row {own:.2} dB, not {row:.2}"
+        );
+        let now = gain_db(&backend, SPEAKERS);
+        let under = row + position_db(50.0);
+        assert!(
+            (now - under).abs() < 0.8,
+            "stand-in {stand_in}: {now:.2} dB, not {under:.2}"
+        );
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn a_speaker_back_at_a_third_volume_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = level(&mut prompt, SPEAKERS);
+    let mut wrong = Vec::new();
+    for stand_in in [true, false] {
+        for away in [1, 6] {
+            for third in [0.4, 1.0] {
+                for then in [folded, 0.7, third] {
+                    let mut backend = folding(&SourceId::WholeSystem, stand_in);
+                    unplugs(&mut backend, Duration::from_secs(away));
+                    comes_back(&mut backend, third, stand_in);
+                    let first = output_db(&mut backend, SPEAKERS);
+                    passes(&mut backend, Duration::from_millis(100));
+                    backend.set_output_level(SPEAKERS, then as f32);
+                    backend.follow_volumes();
+                    stand_in_shows(&mut backend);
+                    passes(&mut backend, Duration::from_secs(1));
+                    stand_in_shows(&mut backend);
+                    let now = output_db(&mut backend, SPEAKERS);
+                    let others = gain_db(&backend, DESK);
+                    // Its row counts from the level found, so it may rest below.
+                    let rests = if stand_in && then == 0.4 {
+                        position_db(40.0) - position_db(70.0)
+                    } else {
+                        0.0
+                    };
+                    if first - chosen > 0.8
+                        || (now - chosen - rests).abs() > 0.8
+                        || (others - desk).abs() > 0.8
+                    {
+                        wrong.push(format!(
+                            "stand-in {stand_in}, {away} s away, at {third} and then {then:.2}: \
+                             {first:.2} dB and then {now:.2}, not {chosen:.2}, and the desk \
+                             {others:.2}, not {desk:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S506
+#[test]
+fn a_speaker_back_as_the_default_at_another_volume_first_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for away in [1, 6] {
+        for first in [0.4, 1.0] {
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.disconnect_output(SPEAKERS);
+            backend.delay_volume_writes();
+            picks_default(&mut backend, None, HEADSET);
+            passes(&mut backend, Duration::from_secs(away));
+            plugs_in(&mut backend, first);
+            picks_default(&mut backend, None, SPEAKERS);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.set_output_level(SPEAKERS, 0.7);
+            backend.follow_volumes();
+            passes(&mut backend, Duration::from_secs(1));
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                wrong.push(format!(
+                    "{away} s away, at {first} and then 0.7: {now:.2} dB, not {chosen:.2}, and \
+                     the desk {others:.2}, not {desk:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_moved_down_around_the_return_of_a_speaker_stays_down_for_every_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for away in [1, 6] {
+        // The slider stands at 50 while the speaker is away, and then at its volume.
+        for (while_away, at, to) in [(true, 0.7, 35.0), (false, 1.0, 50.0)] {
+            let mut backend = folding(&SourceId::WholeSystem, true);
+            unplugs(&mut backend, Duration::from_secs(away));
+            if while_away {
+                backend.set_master_volume(to);
+                stand_in_shows(&mut backend);
+            }
+            comes_back(&mut backend, at, true);
+            passes(&mut backend, Duration::from_millis(100));
+            if !while_away {
+                backend.set_master_volume(to);
+                all_show(&mut backend);
+            }
+            passes(&mut backend, Duration::from_secs(1));
+            let (own, by) = if while_away {
+                (0.0, position_db(to) - position_db(50.0))
+            } else {
+                (position_db(to), position_db(to))
+            };
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - chosen - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                wrong.push(format!(
+                    "{away} s away, the slider to {to}, while away {while_away}: {now:.2} dB, \
+                     not {:.2}, and the desk {others:.2}, not {:.2}",
+                    chosen + own,
+                    desk + by
+                ));
             }
         }
     }
@@ -3652,6 +4011,108 @@ fn a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_le
     near(gain_db(&backend, DESK), others);
 }
 
+// covers: S496
+#[test]
+fn what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in() {
+    let mut wrong = Vec::new();
+    for (mute, untagged) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("mute {mute}, untagged {untagged}");
+        let mut backend = backend(untagged);
+        let _fakes = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let others = gain_db(&backend, DESK);
+        // Both moves arrive as one, with the stop between them.
+        if mute {
+            backend.mute_master(true);
+            backend.stop();
+            backend.mute_output(SPEAKERS, false);
+        } else {
+            backend.set_master_volume(30.0);
+            backend.stop();
+            backend.set_output_level(SPEAKERS, 0.7);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        // Until its half second is over, the write may still be on its way.
+        backend.hold_ui_loop(LATE_WRITE);
+        backend.follow_volumes();
+        let (level, muted) = volume(&mut backend, CABLE);
+        let written = if mute { 0.7 } else { 0.3 };
+        if (level - written).abs() > 0.01 || muted != mute {
+            wrong.push(format!("{case}: too early at {level:.2}, muted {muted}"));
+        }
+        backend.hold_ui_loop(Duration::from_millis(1));
+        backend.follow_volumes();
+        for id in [SPEAKERS, CABLE] {
+            let (level, muted) = volume(&mut backend, id);
+            if (level - 0.7).abs() > 0.01 || muted {
+                wrong.push(format!("{case}: {id} at {level:.2}, muted {muted}"));
+            }
+        }
+        let now = gain_db(&backend, DESK);
+        if (now - others).abs() > 0.1 {
+            wrong.push(format!("{case}: the desk {now:.2} dB, not {others:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S496
+#[test]
+fn a_write_that_shows_after_its_half_second_counts_after_all() {
+    type Act = fn(&mut MockBackend);
+    let nothing: Act = |_| {};
+    let mute: Act = |backend| backend.mute_master(true);
+    let unmute: Act = |backend| backend.mute_master(false);
+    let lower: Act = |backend| backend.set_master_volume(30.0);
+    let ends = |untagged: bool, before: Act, act: Act, stops: bool, late: bool| {
+        let mut backend = backend(untagged);
+        let _fakes = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        before(&mut backend);
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        if late {
+            backend.delay_volume_writes();
+        }
+        act(&mut backend);
+        if stops {
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }
+        stand_in_shows(&mut backend);
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        stand_in_shows(&mut backend);
+        all_show(&mut backend);
+        (
+            volume(&mut backend, SPEAKERS),
+            volume(&mut backend, CABLE),
+            gain_db(&backend, DESK),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (name, before, act) in [
+        ("a mute", nothing, mute),
+        ("an unmute", mute, unmute),
+        ("0.7 to 0.3", nothing, lower),
+    ] {
+        for (untagged, stops) in [(false, true), (true, true), (false, false), (true, false)] {
+            let at_once = ends(untagged, before, act, stops, false);
+            let late = ends(untagged, before, act, stops, true);
+            let near = |a: f64, b: f64| a == b || (a - b).abs() < 0.1;
+            let same = |a: (f32, bool), b: (f32, bool)| (a.0 - b.0).abs() < 0.01 && a.1 == b.1;
+            if !same(late.0, at_once.0) || !same(late.1, at_once.1) || !near(late.2, at_once.2) {
+                wrong.push(format!(
+                    "{name}, untagged {untagged}, stops {stops}: {late:?}, not {at_once:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
@@ -4738,4 +5199,158 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     backend.poll();
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
+}
+
+/// How the first start's fold, a stop, a replug at another level and a start
+/// left the speakers and the desk.
+struct Replug {
+    untagged: bool,
+    /// The fold shows before the plug goes, so none is lost.
+    shown: bool,
+    /// Between the start and the unplug, and between the unplug and the plug.
+    away: [Duration; 2],
+    /// From the plug back in to the start.
+    starts: Duration,
+    at: f64,
+}
+
+impl Replug {
+    fn started(&self) -> MockBackend {
+        let mut backend = updated(50.0);
+        backend.read_decibels(self.untagged);
+        if !self.shown {
+            backend.delay_volume_writes();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        passes(&mut backend, self.away[0]);
+        backend.disconnect_output(SPEAKERS);
+        if !self.shown {
+            // What was on its way is lost with the plug.
+            backend.delay_volume_writes();
+        }
+        follow_default(&mut backend);
+        backend.stop();
+        passes(&mut backend, self.away[1]);
+        plugs_in(&mut backend, self.at);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        passes(&mut backend, self.starts);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend
+    }
+
+    fn heard(&self) -> (f64, f64) {
+        let mut backend = self.started();
+        passes(&mut backend, Duration::from_secs(8));
+        (output_db(&mut backend, SPEAKERS), gain_db(&backend, DESK))
+    }
+}
+
+const REPLUG: Replug = Replug {
+    untagged: true,
+    shown: false,
+    away: [Duration::ZERO, Duration::from_secs(1)],
+    starts: Duration::from_millis(100),
+    at: 1.0,
+};
+
+// covers: S502
+#[test]
+fn a_fold_lost_with_the_plug_and_a_start_right_after_the_replug_raise_no_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for untagged in [true, false] {
+        for at in [0.4, 1.0] {
+            let (now, others) = Replug {
+                untagged,
+                at,
+                ..REPLUG
+            }
+            .heard();
+            if now - chosen > 0.8 || others - desk > 0.8 {
+                wrong.push(format!(
+                    "untagged {untagged}, back at {at}: {now:.2} dB, not {chosen:.2}, and the \
+                     desk {others:.2}, not {desk:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502, S500
+#[test]
+fn a_speaker_back_at_its_folded_volume_right_before_a_start_is_followed_at_once() {
+    let (_, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = level(&mut prompt, SPEAKERS);
+    let by = position_db(10.0) - position_db(folded * 100.0);
+    for untagged in [true, false] {
+        let mut backend = Replug {
+            untagged,
+            at: folded,
+            ..REPLUG
+        }
+        .started();
+        let started = gain_db(&backend, DESK);
+        assert!((started - desk).abs() < 0.8, "{untagged}: {started:.2} dB");
+        backend.set_output_level(SPEAKERS, 0.1);
+        backend.follow_volumes();
+        for span in [Duration::ZERO, Duration::from_secs(1)] {
+            passes(&mut backend, span);
+            let others = gain_db(&backend, DESK);
+            assert!(
+                (others - desk - by).abs() < 0.8,
+                "untagged {untagged}, {span:?} later: {others:.2} dB, not {:.2}",
+                desk + by
+            );
+        }
+        let now = output_db(&mut backend, SPEAKERS);
+        assert!(
+            (now - position_db(10.0)).abs() < 0.8,
+            "untagged {untagged}: {now:.2} dB"
+        );
+    }
+}
+
+// covers: S502, S500
+#[test]
+fn a_start_right_after_the_replug_never_raises_a_speaker_over_a_move_before_it() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    let mut wrong = Vec::new();
+    for slider in [10.0, 60.0] {
+        let took = slider / 100.0;
+        for shown in [1.0, 0.7, 0.4, took] {
+            let (own, others) = if shown == took {
+                let own = position_db(slider);
+                (own, desk + (own - folded).min(-position_db(50.0)))
+            } else {
+                (chosen, desk)
+            };
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.set_master_volume(slider);
+            unplugs(&mut backend, Duration::from_millis(600));
+            backend.stop();
+            passes(&mut backend, Duration::from_secs(1));
+            comes_back(&mut backend, shown, false);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            for wait in [0, 300, 2000] {
+                passes(&mut backend, Duration::from_millis(wait));
+                let now = output_db(&mut backend, SPEAKERS) - own;
+                let desk = gain_db(&backend, DESK) - others;
+                if now > 0.8 || desk > 0.8 || (wait == 2000 && now.min(desk) < -0.8) {
+                    wrong.push(format!(
+                        "the slider at {slider}, back at {shown}, {wait} ms on: {now:+.2} dB and \
+                         the desk {desk:+.2}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
