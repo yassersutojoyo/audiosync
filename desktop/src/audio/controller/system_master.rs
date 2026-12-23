@@ -691,6 +691,34 @@ impl<D: Driver> Controller<D> {
         first: bool,
     ) {
         let number = self.shown_master();
+        if let Some(fold) = self.system_master.fold
+            && !fold.closed
+            && heard.stand_in.is_none()
+            && self.system_master.asked.is_none()
+            && fold.settled_on != fold.arrival.found
+            && reading
+                .as_ref()
+                .is_ok_and(|now| now.level == fold.arrival.found)
+        {
+            // The slider goes back to the level found, and a move counts from there.
+            let found = fold.arrival.found;
+            let stored = self.system_master.stored.as_ref();
+            let silent = stored.is_some_and(|stored| stored.silent);
+            self.settle_on(
+                &heard.output,
+                fold.arrival,
+                Some(found),
+                Some(fold.settled_on),
+            );
+            let state = &mut self.system_master;
+            if let Some(stored) = &mut state.stored {
+                stored.silent = silent;
+            }
+            state.fold = Some(Fold {
+                settled_on: found,
+                ..fold
+            });
+        }
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
         state.rests_in_call = reading.as_ref().is_ok_and(|reading| reading.hands_free);
