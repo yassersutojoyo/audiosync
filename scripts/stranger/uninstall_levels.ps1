@@ -12,8 +12,8 @@ param(
   [Parameter(Mandatory)] [string] $Work,
   [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS',
   [ValidateSet('A', 'AB')] [string] $Play = 'A',
-  # The rows below, or those of uninstall_folders.ps1.
-  [ValidateSet('levels', 'folders')] [string] $Part = 'levels'
+  # The rows below, or those of uninstall_folders.ps1 or uninstall_own.ps1.
+  [ValidateSet('levels', 'folders', 'own')] [string] $Part = 'levels'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this installs a driver and changes volumes: GitHub runners only' }
@@ -109,10 +109,11 @@ function Get-On {
   @($saved.PSObject.Properties | Where-Object { $_.Value.enabled } | ForEach-Object { Get-Letter $_.Name } | Sort-Object)
 }
 
+function Start-App { Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru }
 function Start-Playing {
   Step 'launch'
   $env:AUDIOSYNC_DEBUG = '1'
-  $script:app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+  $script:app = Start-App
   Remove-Item Env:AUDIOSYNC_DEBUG
   $null = $script:app.Handle
   for ($i = 0; $i -lt 40 -and -not (Get-Toggles); $i++) { Start-Sleep -Seconds 1 }
@@ -136,8 +137,8 @@ function Start-Playing {
 $table = @()
 $failed = 0
 $n = 0
-if ($Part -eq 'folders') {
-  . (Join-Path $PSScriptRoot 'uninstall_folders.ps1')
+if ($Part -ne 'levels') {
+  . (Join-Path $PSScriptRoot "uninstall_$Part.ps1")
   exit [int]($failed -gt 0)
 }
 # "Updated" rows start from the settings an earlier version left, with A's own

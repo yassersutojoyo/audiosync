@@ -1,0 +1,67 @@
+# Starts a program as an ordinary start does on a PC whose account is an
+# administrator: administrators disabled in its token, medium integrity.
+Add-Type -IgnoreWarnings -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+public static class Ordinary {
+  [StructLayout(LayoutKind.Sequential)] struct Label { public IntPtr Sid; public uint Attributes; }
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] struct Startup {
+    public int cb; public string reserved, desktop, title;
+    public int x, y, width, height, columns, rows, fill, flags; public short show, reserved2;
+    public IntPtr reserved3, input, output, error;
+  }
+  [StructLayout(LayoutKind.Sequential)] struct Started { public IntPtr process, thread; public int pid, tid; }
+
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr process, uint access, out IntPtr token);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool CreateRestrictedToken(IntPtr token, uint flags, uint a, IntPtr b, uint c, IntPtr d, uint e, IntPtr f, out IntPtr lowered);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool ConvertStringSidToSidW([MarshalAs(UnmanagedType.LPWStr)] string text, out IntPtr sid);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref Label label, int size);
+  [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool CreateProcessAsUserW(IntPtr token, string app, string line, IntPtr a, IntPtr b, bool inherit, uint flags, IntPtr environment, string folder, ref Startup startup, out Started started);
+  [DllImport("kernel32.dll")] static extern uint WaitForSingleObject(IntPtr handle, uint ms);
+  [DllImport("kernel32.dll")] static extern bool GetExitCodeProcess(IntPtr process, out int code);
+
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool SetTokenInformation(IntPtr token, int what, ref IntPtr value, int size);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW([MarshalAs(UnmanagedType.LPWStr)] string text, uint revision, out IntPtr descriptor, IntPtr size);
+  [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
+
+  static void Must(bool ok) { if (!ok) throw new Win32Exception(); }
+
+  // Starts a command line with administrators disabled and at medium integrity;
+  // returns the process handle.
+  public static IntPtr Start(string line, string folder) {
+    IntPtr own, lowered, medium;
+    Must(OpenProcessToken(GetCurrentProcess(), 0x8B, out own));
+    Must(CreateRestrictedToken(own, 4, 0, IntPtr.Zero, 0, IntPtr.Zero, 0, IntPtr.Zero, out lowered));
+    Must(ConvertStringSidToSidW("S-1-16-8192", out medium));
+    var label = new Label { Sid = medium, Attributes = 0x20 };
+    Must(SetTokenInformation(lowered, 25, ref label, Marshal.SizeOf(label)));
+    // What an ordinary start makes belongs to the account and is open to it.
+    string account = System.Security.Principal.WindowsIdentity.GetCurrent().User.Value;
+    IntPtr owner, descriptor, dacl;
+    bool present, defaulted;
+    Must(ConvertStringSidToSidW(account, out owner));
+    Must(SetTokenInformation(lowered, 4, ref owner, IntPtr.Size));
+    Must(ConvertStringSecurityDescriptorToSecurityDescriptorW("D:(A;;GA;;;" + account + ")(A;;GA;;;SY)", 1, out descriptor, IntPtr.Zero));
+    Must(GetSecurityDescriptorDacl(descriptor, out present, out dacl, out defaulted));
+    Must(SetTokenInformation(lowered, 6, ref dacl, IntPtr.Size));
+    var startup = new Startup();
+    startup.cb = Marshal.SizeOf(startup);
+    Started started;
+    Must(CreateProcessAsUserW(lowered, null, line, IntPtr.Zero, IntPtr.Zero, false, 0, IntPtr.Zero, folder, ref startup, out started));
+    Pid = started.pid;
+    return started.process;
+  }
+
+  // The last start's process ID.
+  public static int Pid;
+
+  // The exit code, or -1 when it still runs after that time.
+  public static int Wait(IntPtr process, uint ms) {
+    int code;
+    return WaitForSingleObject(process, ms) == 0 && GetExitCodeProcess(process, out code) ? code : -1;
+  }
+}
+'@
