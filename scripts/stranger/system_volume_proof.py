@@ -3057,6 +3057,25 @@ class Proof:
         """The same with a call that keeps its old stream for 0.3 or 1 s, while the music has moved."""
         self.call_through_new_defaults(late=True, wait=3)
 
+    def call_with_the_cable_as_the_default(self):
+        """Twenty seconds of a call with the cable as Windows' default output since before AudioSync started: on which
+        outputs the caller and the music are heard."""
+        host = self.host
+        self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"])), late=True)
+        began, at, said = now(), clock(), len(self.routes_told())
+        mic = self.in_a_call()
+        host.tell_call("tone on")
+        time.sleep(20)
+        heard = {name: host.recordings[name] for name in self.names}
+        steps = {f"{name.lower()}_{what}_ms": ms for name, one in heard.items()
+                 for what, ms in (("call", 10 * len(one.call_heard(began, now()))), ("music", one.music_played(began, now())))}
+        default = [name for name, sink in host.ids.items() if sink == host.default()]
+        host.tell_call("tone off")
+        host.tell_call("mic off")
+        time.sleep(5)
+        self.row(f"12-call-cable-default-{self.round}", [], at=at, mic_ms=mic, default="+".join(default) or "other", **steps)
+        self.tell_routes(said)
+
     def call_after_the_only_speaker_dropped(self):
         """A call AudioSync sent to the computer's output, the only speaker dropping out of it, then another default
         output; the speaker comes back, and the default changes twice more."""
@@ -3725,6 +3744,7 @@ class Proof:
                 "12-call-new-default": (15, self.call_through_new_defaults),
                 "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped),
                 "12-call-after-the-music": (6, self.call_after_the_music),
+                "12-call-cable-default": (3, self.call_with_the_cable_as_the_default),
                 "12-own-output": (6, self.own_output_beside_the_receiver),
                 "12-sound-after-call": (12, self.sound_after_a_call)}
         # Each list goes on from the session its first row started.
