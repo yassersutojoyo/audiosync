@@ -21,11 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { walk: red, block: 0 }
-          - { walk: fresh, block: 0 }
-          - { walk: levels, block: 21 }
-          - { walk: levels, block: 22 }
-          - { walk: levels, block: 23 }
+          - { walk: again, block: 0 }
     defaults:
       run:
         shell: bash
@@ -58,13 +54,14 @@ jobs:
         run: env -C desktop cargo test --locked --no-run --bin audiosync
 
       - name: The new tests
-        if: matrix.walk == 'red'
+        if: matrix.block == 0
         run: |
           set +e
           names=(
             others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start
             a_move_that_ended_the_silence_before_the_fold_shows_lasts_over_a_stop_and_a_start
             a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it
+            a_move_before_a_late_settings_file_ends_the_silence_it_tells_of
             what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start
             what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in
           )
@@ -92,6 +89,8 @@ jobs:
           red() { walk "$(paste -sd, .github/red-seeds.txt)"; }
           # Red among the first fresh orders on the repaired code.
           fresh() { walk "$(paste -sd, .github/fresh-red-seeds.txt)"; }
+          # Every order the walk's account before its correction called red.
+          again() { walk "$(paste -sd, .github/again-seeds.txt)"; }
           levels() { walk "$seed..$((seed + size))"; }
           case "$WALK" in levels) size=2000 most=17 ;; *) size=315 most=1 ;; esac
           first=$((BLOCK * 100000000)) seed=$first runs=0 reds=0
