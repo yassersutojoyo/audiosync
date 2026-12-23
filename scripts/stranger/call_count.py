@@ -162,7 +162,8 @@ def takeovers(way, calls, returns, stretches):
     begins = {name: numbers(calls, key) for name, key in (("A", "a_start_gap_ms"), ("R", "start_gap_ms"))}
     moved = numbers(returns, "a_gap_ms")
     on_a = [values for line in stretches if (values := dict(part.split("=", 1) for part in line.split() if "=" in part))["output"] == "A"]
-    both = [round(float(values["for_ms"]), -1) for values in on_a if values["what"] == "music"]
+    # The blocks follow each other without a gap, though they arrive in bursts, which `for_ms` counts too.
+    both = [float(values["blocks_ms"]) for values in on_a if values["what"] == "music"]
     taken = len(returns or calls)
     print(f"TAKEN OVER {way}: as the call began, music silent on A {share(begins['A'])}, on R {share(begins['R'])}\n"
           + (f"  at a move to A, music silent on A {share(moved)}\n" if returns else "")
@@ -352,7 +353,7 @@ def self_test():
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
                 out.writelines(f"{fault} at=00:00:00.000Z words=tone-on\n" for fault in faults)
-                out.writelines(f"OVER row=12-{way}-1 output=A what={what} for_ms={ms}\n" for way, what, ms in over)
+                out.writelines(f"OVER row=12-{way}-1 output=A what={what} blocks_ms={ms}\n" for way, what, ms in over)
 
                 def row(start, kind, side, n, **values):
                     if (differs := change(kind, side, n)) is not None:
@@ -449,7 +450,7 @@ def self_test():
 
         def every(**values):
             return lambda k, s, n: values if (k, s) == (way, "call") else {}
-        cases += [(f"copy and original for 21 ms in {few} of {way}", verdict(over=[(way, "music", 21)] * few), True),
+        cases += [(f"copy and original for 20 ms in {few} of {way}", verdict(over=[(way, "music", 20)] * few), True),
                   (f"copy and original in one more of {way}", verdict(over=[(way, "music", 10)] * (few + 1)), False),
                   (f"copy and original for 30 ms in one of {way}", verdict(over=[(way, "music", 30)]), False),
                   (f"a caller too loud on A in one of {way}", verdict(over=[(way, "call", 10)]), False),
