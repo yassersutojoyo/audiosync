@@ -17266,6 +17266,39 @@ mod tests {
         );
     }
 
+    // covers: S174, S181
+    #[test]
+    fn a_delay_typed_in_0_9_4_for_a_card_without_a_form_factor_stays_in_its_row() {
+        use crate::audio::pipewire::graph::{Node, sink_kind, sink_traits};
+        let (adapter, path) = launch_tuned("adapter-own-output-tuned", 120.0, &["bluetooth"]);
+        drop(adapter);
+        let launched = || {
+            let mut audio = tuned_audio(&["bluetooth"]);
+            for name in [CARD_JACK, CARD_SPEAKER] {
+                let mut node = Node::default();
+                for (key, value) in [("node.name", name), ("device.id", "42")] {
+                    node.props.insert(key.to_owned(), value.to_owned());
+                }
+                audio.connect_output_as(name, name, sink_kind(&node));
+                audio.set_output_traits(name, sink_traits(&node));
+            }
+            launch(audio, &path)
+        };
+        let mut adapter = launched();
+        assert_eq!(
+            shown_delays(&adapter, &TUNED),
+            [Some(0.0), Some(120.0), Some(-150.0)]
+        );
+        // Saved at 0, it is the reference from the next launch on.
+        adapter.set_speaker_delay(&key(CARD_SPEAKER), 0.0);
+        adapter.save_settings();
+        drop(adapter);
+        assert_eq!(
+            shown_delays(&launched(), &TUNED),
+            [Some(0.0), None, Some(-150.0)]
+        );
+    }
+
     // covers: S174
     #[test]
     fn an_output_unplugged_at_the_launch_comes_back_to_the_same_reference() {

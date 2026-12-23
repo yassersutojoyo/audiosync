@@ -1612,6 +1612,38 @@ mod tests {
         assert!(kinds.eq([MicKind::Headphones, MicKind::Speaker]));
     }
 
+    // covers: S174, S175
+    #[test]
+    fn a_delay_saved_on_the_computers_own_output_before_it_was_known_stays() {
+        use crate::audio::outputs::{AirPlay, OutputPolicy};
+        const BUDS: &str = "bluez_output.00_00_5E_00_53_01.1";
+        let buds = (BUDS, MACHINES[10].sinks[0].1, None);
+        let card = [
+            (CARD_SPEAKER, MACHINES[1].sinks[1].1, None),
+            (CARD_JACK, MACHINES[1].sinks[1].1, None),
+        ];
+        // The last one is a laptop that lists its speaker or its jack, whichever plays.
+        for (own, sinks) in [
+            (CARD_SPEAKER, vec![card[0], buds]),
+            (CARD_SPEAKER, vec![card[0], card[1], buds]),
+            (MACBOOK[0].0, vec![MACBOOK[0], MACBOOK[1], buds]),
+            (CARD_JACK, vec![card[1], buds]),
+        ] {
+            for tuned in [120.0, -200.0] {
+                let mut policy = OutputPolicy::new(AirPlay::Unavailable);
+                for (id, delay_ms) in [(own, tuned), (BUDS, -150.0)] {
+                    policy.set_delay_ms(id, delay_ms);
+                    policy.set_enabled(id, true);
+                }
+                policy.set_listed(&listed(&sinks));
+                assert_eq!(policy.reference(), None, "{own} at {tuned} ms");
+                let first = f64::min(tuned, -150.0);
+                assert_eq!(policy.hold_back_ms(own), tuned - first, "{own}");
+                assert_eq!(policy.hold_back_ms(BUDS), -150.0 - first, "{own}");
+            }
+        }
+    }
+
     // covers: S381
     #[test]
     fn calibration_leaves_out_a_cards_headphone_sink() {

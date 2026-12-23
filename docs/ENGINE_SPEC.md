@@ -3426,6 +3426,8 @@ The checks for S172 to S179 in the Rust core, test functions with `// covers:` m
 | no_built_in_output_means_no_reference | S174 |
 | a_delay_saved_on_the_speaker_before_0_9_5_leaves_every_output_where_it_played | S174, S175 |
 | a_delay_saved_on_the_speaker_in_0_9_4_stays_and_so_does_the_file (`desktop/src/adapter.rs`) | S174 |
+| a_delay_typed_in_0_9_4_for_a_card_without_a_form_factor_stays_in_its_row (`desktop/src/adapter.rs`) | S174, S181 |
+| a_delay_saved_on_the_computers_own_output_before_it_was_known_stays (`desktop/src/audio/pipewire/graph.rs`) | S174, S175 |
 | the_speakers_delay_field_stays_while_its_user_moves_it_through_0 (`desktop/src/adapter.rs`) | S174, S181 |
 | an_output_unplugged_at_the_launch_comes_back_to_the_same_reference (`desktop/src/adapter.rs`) | S174 |
 | hold_backs_follow_the_offsets_of_the_outputs_taking_part | S174, S176 |
