@@ -717,7 +717,12 @@ struct CastModel {
             let from = zone(of: old), to = zoneLevels[new] ?? from
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
-        if enabled == old { enabled = new }
+        if enabled == old {
+            // A pick stays one under the new ID (C151).
+            let pick = picked
+            enabled = new
+            picked = pick
+        }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
         // A level the ID already has stays only when the speaker is off (S341).
