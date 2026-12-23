@@ -8177,6 +8177,18 @@ mod tests {
 
     // covers: S162
     #[test]
+    fn a_first_install_turns_a_cards_speaker_on_not_its_jack() {
+        let dir = test_dir("adapter-first-install-card");
+        let mut audio = tuned_audio(&[CARD_JACK, CARD_SPEAKER, "tv"]);
+        audio.set_default_output("tv");
+        let mut adapter = launch(audio, &dir.join(settings::FILE_NAME));
+        adapter.poll();
+        assert_eq!(adapter.audio.enabled_outputs(), [CARD_SPEAKER]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S162
+    #[test]
     fn a_config_from_before_turns_nothing_on() {
         let dir = test_dir("adapter-existing-config");
         let path = dir.join(settings::FILE_NAME);

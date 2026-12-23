@@ -1296,16 +1296,309 @@ mod tests {
     // covers: S174, S381
     #[test]
     fn a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink() {
-        assert_eq!(
-            card_reference(Some("internal")).as_deref(),
-            Some(CARD_SPEAKER)
-        );
+        for form_factor in [Some("internal"), None] {
+            let reference = card_reference(form_factor);
+            assert_eq!(reference.as_deref(), Some(CARD_SPEAKER), "{form_factor:?}");
+        }
+    }
+
+    type Props = &'static [(&'static str, &'static str)];
+
+    /// A computer in a public report. Each sink is its node name, its
+    /// properties there and the kind it is listed as, `None` when left out;
+    /// product names and addresses are made up. No sink had a form factor.
+    struct Machine {
+        report: &'static str,
+        sinks: &'static [(&'static str, Props, Option<OutputKind>)],
+        reference: Option<&'static str>,
+    }
+
+    const MACHINES: [Machine; 12] = [
+        // A tablet PC, PipeWire 0.3.60; its card has no form factor either.
+        Machine {
+            report: "github.com/seltzered/pw-dump_hp-elite-x2-g4",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp_3__sink",
+                    &[("device.api", "alsa"), ("alsa.id", "HDMI1 (*)")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp__sink",
+                    &[("device.api", "alsa"), ("alsa.id", "HDA Analog (*)")],
+                    Some(OutputKind::BuiltIn),
+                ),
+            ],
+            reference: Some(
+                "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp__sink",
+            ),
+        },
+        // A laptop with two USB sound cards; its own card has no form factor.
+        Machine {
+            report: "github.com/BrucePerens/hams_open, audio_fixtures/devbox/pw-dump.json",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__HDMI1__sink",
+                    &[("device.api", "alsa"), ("alsa.id", "HDMI1 (*)")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
+                    &[("device.api", "alsa"), ("alsa.id", "HDA Analog (*)")],
+                    Some(OutputKind::BuiltIn),
+                ),
+                (
+                    "alsa_output.usb-Example_Codec-00.analog-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "USB Audio")],
+                    Some(OutputKind::Other),
+                ),
+            ],
+            reference: Some(
+                "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__Speaker__sink",
+            ),
+        },
+        // A laptop, PipeWire 1.5.85: its card says "internal", the sink doesn't.
+        Machine {
+            report: "github.com/pop-os/cosmic-settings/issues/1841",
+            sinks: &[(
+                "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                &[
+                    ("device.api", "alsa"),
+                    ("device.bus", "pci"),
+                    ("alsa.id", "ALC1220 Analog"),
+                ],
+                Some(OutputKind::BuiltIn),
+            )],
+            reference: Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        },
+        // PipeWire 1.6.6: no card has a form factor.
+        Machine {
+            report: "github.com/RobbyV2/Tributary, fixtures/pipewire/pw-dump-a2dp-streaming.json",
+            sinks: &[(
+                "alsa_output.pci-0000_06_00.6.analog-stereo",
+                &[
+                    ("device.api", "alsa"),
+                    ("device.bus", "pci"),
+                    ("alsa.id", "Generic_1"),
+                ],
+                Some(OutputKind::BuiltIn),
+            )],
+            reference: Some("alsa_output.pci-0000_06_00.6.analog-stereo"),
+        },
+        // A desktop with a display and a USB headset.
+        Machine {
+            report: "github.com/erkantaylan/motherapp, tools/audio/test/fixtures/pw-dump-monitor.txt",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_00_1f.3.analog-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "ALC1220 Analog")],
+                    Some(OutputKind::BuiltIn),
+                ),
+                (
+                    "alsa_output.pci-0000_01_00.1.hdmi-stereo-extra1",
+                    &[("device.api", "alsa"), ("alsa.id", "Example Monitor")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.usb-Example_Headset-01.analog-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "Example Headset")],
+                    Some(OutputKind::Other),
+                ),
+            ],
+            reference: Some("alsa_output.pci-0000_00_1f.3.analog-stereo"),
+        },
+        // A desktop with surround speakers, a display and a USB sound card.
+        Machine {
+            report: "github.com/SirJsus/ELENA, tests/datos/pw-dump-con-apps.json",
+            sinks: &[
+                (
+                    "alsa_output.usb-Example_Codec-00.analog-stereo-output",
+                    &[
+                        ("device.api", "alsa"),
+                        ("device.bus", "usb"),
+                        ("alsa.id", "CODEC"),
+                    ],
+                    Some(OutputKind::Usb),
+                ),
+                (
+                    "alsa_output.pci-0000_2d_00.1.hdmi-stereo-extra3",
+                    &[
+                        ("device.api", "alsa"),
+                        ("device.bus", "pci"),
+                        ("alsa.id", "HDMI"),
+                    ],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.pci-0000_2f_00.4.analog-surround-51",
+                    &[
+                        ("device.api", "alsa"),
+                        ("device.bus", "pci"),
+                        ("alsa.id", "Generic"),
+                    ],
+                    Some(OutputKind::BuiltIn),
+                ),
+            ],
+            reference: Some("alsa_output.pci-0000_2f_00.4.analog-surround-51"),
+        },
+        // PipeWire 1.0.5: the computer's own card, "internal", plays to a
+        // display, so only its sink's name tells the two apart.
+        Machine {
+            report: "github.com/wwmm/easyeffects/issues/3976",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_00_1f.3.hdmi-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "PCH")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.usb-Example_DAC-00.analog-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "DAC")],
+                    Some(OutputKind::Other),
+                ),
+            ],
+            reference: None,
+        },
+        // A desktop whose own sound chip is on the USB bus, PipeWire 1.6.8.
+        Machine {
+            report: "github.com/VeigaPunk/shokunin-game-audio, corpus/live/r88-scout/raw/pw-dump-full.json",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_01_00.1.hdmi-stereo",
+                    &[
+                        ("device.api", "alsa"),
+                        ("device.bus", "pci"),
+                        ("alsa.id", "NVidia"),
+                    ],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.usb-Generic_USB_Audio-00.HiFi__Speaker__sink",
+                    &[
+                        ("device.api", "alsa"),
+                        ("device.bus", "usb"),
+                        ("alsa.id", "Audio"),
+                    ],
+                    Some(OutputKind::Usb),
+                ),
+            ],
+            reference: None,
+        },
+        // A desktop in the Pro Audio profile, PipeWire 1.2.3. The NVidia sink
+        // is made up: a display whose ALSA ID doesn't say HDMI.
+        Machine {
+            report: "bbs.archlinux.org/viewtopic.php?id=299232",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_01_00.1.pro-output-8",
+                    &[("device.api", "alsa"), ("alsa.id", "NVidia")],
+                    Some(OutputKind::Other),
+                ),
+                (
+                    "alsa_output.pci-0000_0a_00.1.pro-output-8",
+                    &[("device.api", "alsa"), ("alsa.id", "HDMI")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.pci-0000_0c_00.3.pro-output-0",
+                    &[("device.api", "alsa"), ("alsa.id", "Generic")],
+                    Some(OutputKind::BuiltIn),
+                ),
+            ],
+            reference: Some("alsa_output.pci-0000_0c_00.3.pro-output-0"),
+        },
+        // A desktop on its S/PDIF output.
+        Machine {
+            report: "bbs.archlinux.org/viewtopic.php?id=265566",
+            sinks: &[
+                (
+                    "alsa_output.pci-0000_0d_00.1.hdmi-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "HDMI 0")],
+                    Some(OutputKind::Hdmi),
+                ),
+                (
+                    "alsa_output.pci-0000_0f_00.4.iec958-stereo",
+                    &[("device.api", "alsa"), ("alsa.id", "ALC1220 Digital")],
+                    Some(OutputKind::Other),
+                ),
+            ],
+            reference: None,
+        },
+        // A Bluetooth headset, "headset" on its card only, playing music.
+        Machine {
+            report: "gitlab.gnome.org/GNOME/gnome-control-center/-/issues/2475",
+            sinks: &[(
+                "bluez_output.00_00_5E_00_53_01.1",
+                &[
+                    ("device.api", "bluez5"),
+                    ("factory.name", "api.bluez5.a2dp.sink"),
+                ],
+                Some(OutputKind::Bluetooth),
+            )],
+            reference: None,
+        },
+        // Another one, in call mode.
+        Machine {
+            report: "bugs.launchpad.net/ubuntu/+source/pipewire/+bug/1993668",
+            sinks: &[(
+                "bluez_output.00_00_5E_00_53_02.1",
+                &[
+                    ("device.api", "bluez5"),
+                    ("factory.name", "api.bluez5.sco.sink"),
+                ],
+                None,
+            )],
+            reference: None,
+        },
+    ];
+
+    fn listed(sinks: &[(&str, Props, Option<OutputKind>)]) -> Vec<Endpoint> {
+        let mut graph = Graph::default();
+        for (id, (name, props, _)) in (1..).zip(sinks) {
+            let mut extra = vec![("node.name", *name), ("device.id", "42")];
+            extra.extend_from_slice(props);
+            sink(&mut graph, id, &extra);
+        }
+        graph.listing().endpoints
     }
 
     // covers: S174, S381
     #[test]
-    fn sinks_without_a_form_factor_leave_no_reference() {
-        assert_eq!(card_reference(None), None, "every output has a delay");
+    fn the_computers_own_output_is_the_reference_without_a_form_factor() {
+        for machine in MACHINES {
+            let listed = listed(machine.sinks);
+            for (name, _, kind) in machine.sinks {
+                let endpoint = listed.iter().find(|endpoint| endpoint.id == *name);
+                let told = endpoint.map(|endpoint| endpoint.kind);
+                assert_eq!(told, *kind, "{name}, {}", machine.report);
+            }
+            let reference = reference_output(&listed);
+            assert_eq!(reference, machine.reference, "{}", machine.report);
+        }
+    }
+
+    /// The sinks of a MacBook under Linux, PipeWire 1.2.4, whose card has no
+    /// form factor (github.com/wwmm/easyeffects/issues/3402).
+    const MACBOOK: [(&str, Props, Option<OutputKind>); 2] = [
+        (
+            "alsa_output.pci-0000_e6_00.3.Speakers",
+            &[("device.api", "alsa"), ("alsa.id", "Audio")],
+            Some(OutputKind::BuiltIn),
+        ),
+        (
+            "alsa_output.pci-0000_e6_00.3.Headphones",
+            &[("device.api", "alsa"), ("alsa.id", "Audio")],
+            Some(OutputKind::BuiltIn),
+        ),
+    ];
+
+    // covers: S174, S381
+    #[test]
+    fn a_macbooks_headphone_sink_is_told_from_its_speakers() {
+        let listed = listed(&MACBOOK);
+        assert_eq!(reference_output(&listed), Some(MACBOOK[0].0));
+        let kinds = listed.iter().map(|sink| sink.traits.mic_kind());
+        assert!(kinds.eq([MicKind::Headphones, MicKind::Speaker]));
     }
 
     // covers: S381

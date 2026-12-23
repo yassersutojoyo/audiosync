@@ -3349,6 +3349,7 @@ The decisions the hosts take from the core: sources and capture, session start a
 | streaming_stops_when_the_only_cast_speaker_on_ends_its_session (`desktop/src/adapter.rs`) | S162 |
 | a_cast_speaker_that_leaves_the_list_while_reconnecting_keeps_streaming (`desktop/src/adapter.rs`) | S162 |
 | a_config_from_before_turns_nothing_on (`desktop/src/adapter.rs`) | S162 |
+| a_first_install_turns_a_cards_speaker_on_not_its_jack (`desktop/src/adapter.rs`) | S162 |
 | a_first_install_turns_the_pc_speakers_on_once (`desktop/src/adapter.rs`) | S162 |
 | a_session_with_no_speaker_yet_waits_through_a_source_switch (`desktop/src/adapter.rs`) | S162 |
 | a_speaker_that_fails_to_start_leaves_a_session_with_no_speaker_waiting (`desktop/src/adapter.rs`) | S162 |
@@ -6174,7 +6175,8 @@ S231 has no Windows test: Windows reads no device latency.
 | hands_free_and_airplay_sinks_are_left_out_with_a_note (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | kinds_come_from_bus_form_factor_and_name (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
-| sinks_without_a_form_factor_leave_no_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
+| the_computers_own_output_is_the_reference_without_a_form_factor (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
+| a_macbooks_headphone_sink_is_told_from_its_speakers (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | calibration_leaves_out_a_cards_headphone_sink (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | calibration_leaves_out_worn_and_virtual_sinks (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | removing_a_sink_says_the_listing_changed (`desktop/src/audio/pipewire/graph.rs`) | S381 |
