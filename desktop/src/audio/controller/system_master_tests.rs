@@ -2138,13 +2138,8 @@ fn a_slider_move_the_speaker_took_before_the_unplug_counts_for_every_speaker_onc
                 backend.follow_volumes();
                 passes(&mut backend, Duration::from_secs(1));
                 let own = position_db(slider);
-                let by = own - folded;
-                // On the way up the others reach full with the default output (S500).
-                let by = if by > 0.0 {
-                    position_db(50.0) * by / folded
-                } else {
-                    by
-                };
+                // The others reach full at most (S500).
+                let by = (own - folded).min(-position_db(50.0));
                 let now = output_db(&mut backend, SPEAKERS);
                 let others = gain_db(&backend, DESK);
                 if (now - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
