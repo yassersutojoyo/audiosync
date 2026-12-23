@@ -6715,8 +6715,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         })
     }
 
-    fn fold_on_its_way(&self) -> Option<RowFold> {
-        self.late_fold()
+    fn folds_on_their_way(&self) -> Vec<RowFold> {
+        self.late_folds()
     }
 
     fn take_row_folds(&mut self) -> Vec<RowFold> {

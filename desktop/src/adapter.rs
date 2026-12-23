@@ -1185,13 +1185,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
         let (default_unread, apps_unread) = self.audio.records_unread();
-        let fold = self.audio.fold_on_its_way();
-        let row = |id: &str, row: f64| match &fold {
-            Some(fold) if fold.output == id => fold.own.1,
-            _ => row,
+        let folds = self.audio.folds_on_their_way();
+        let row = |id: &str, row: f64| {
+            let fold = folds.iter().find(|fold| fold.output == id);
+            fold.map_or(row, |fold| fold.own.1)
         };
         let mut presets = self.presets.clone();
-        if let Some(fold) = &fold {
+        for fold in &folds {
             let last = self.preset_folds.get(&fold.output);
             Self::fold_into(&mut presets, &self.zones, last, fold);
         }

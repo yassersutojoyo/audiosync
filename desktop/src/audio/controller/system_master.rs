@@ -1174,38 +1174,38 @@ impl<D: Driver> Controller<D> {
         self.settle_on(output, arrival, Some(target), Some(last))
     }
 
-    /// The fold still on its way, as it will be once the output shows it: a
-    /// save counts on that (S502), but for an unplugged output, which may have
-    /// lost it.
-    pub(super) fn late_fold(&self) -> Option<RowFold> {
+    /// The folds still on their way, as they will be once the outputs show
+    /// them: a save counts on that (S502), but for an unplugged output, which
+    /// may have lost it.
+    pub(super) fn late_folds(&self) -> Vec<RowFold> {
         let state = &self.system_master;
-        let lost = state.holds.iter().find(|(_, fold)| fold.gone.is_some());
-        let (output, fold, last, now) = if let Some((output, fold)) = lost {
-            (output, *fold, fold.target, fold.arrival.found)
-        } else {
-            let waits =
-                |fold: &Fold| !fold.closed && fold.gone.is_none() && fold.settled_on != fold.target;
-            let fold = state.fold.filter(waits)?;
-            let output = state.written_to.as_ref()?;
-            (output, fold, fold.settled_on, fold.target)
+        let lost = state.holds.iter().filter(|(_, fold)| fold.gone.is_some());
+        let lost = lost.map(|(output, fold)| (output, *fold, fold.target, fold.arrival.found));
+        let waits =
+            |fold: &Fold| !fold.closed && fold.gone.is_none() && fold.settled_on != fold.target;
+        let waiting = state.fold.filter(waits).zip(state.written_to.as_ref());
+        let waiting = waiting.map(|(fold, output)| (output, fold, fold.settled_on, fold.target));
+        let as_saved = |(output, fold, last, now): (&String, Fold, Level, Level)| {
+            let row = self.policy.settings(output).volume;
+            RowFold {
+                output: output.clone(),
+                arrival: fold.arrival,
+                read_back: Some(now),
+                own: (row, fold.arrival.moved_row(row, last, now)),
+            }
         };
-        let row = self.policy.settings(output).volume;
-        Some(RowFold {
-            output: output.clone(),
-            arrival: fold.arrival,
-            read_back: Some(now),
-            own: (row, fold.arrival.moved_row(row, last, now)),
-        })
+        lost.chain(waiting).map(as_saved).collect()
     }
 
-    /// [`Self::late_fold`] where the master is that output's volume.
+    /// The one of [`Self::late_folds`] where the master is that output's volume.
     pub(super) fn late_master(&self) -> Option<RowFold> {
         let state = &self.system_master;
         let on_its_way =
             |fold: &Fold| !fold.closed && (fold.gone.is_some() || fold.settled_on != fold.target);
         state.fold.filter(on_its_way)?;
-        self.late_fold()
-            .filter(|fold| state.written_to.as_ref() == Some(&fold.output))
+        self.late_folds()
+            .into_iter()
+            .find(|fold| state.written_to.as_ref() == Some(&fold.output))
     }
 
     /// Another output is heard: what was written to the last one is done.

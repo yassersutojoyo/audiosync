@@ -14,7 +14,7 @@ use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, 
 use crate::audio::local_volume::LocalVolumes;
 use crate::audio::mock::{MockBackend, VolumeWrite};
 use crate::audio::outputs::{DeviceTraits, form_factor};
-use crate::audio::system_master::{MasterNotice, MasterSilence, StoredMaster};
+use crate::audio::system_master::{MasterNotice, MasterSilence, RowFold, StoredMaster};
 use crate::audio::test_cells::SyncRefCell;
 
 const DESK: &str = "desk";
@@ -1795,6 +1795,12 @@ fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_t
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+impl MockBackend {
+    fn fold_on_its_way(&self) -> Option<RowFold> {
+        self.folds_on_their_way().into_iter().next()
+    }
 }
 
 /// The first start after the update, on speakers that lose the fold's write,

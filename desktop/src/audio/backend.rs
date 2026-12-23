@@ -1083,8 +1083,8 @@ pub trait AudioBackend {
     /// still on its way counted as through (S502).
     fn stored_master(&self) -> Option<StoredMaster>;
 
-    /// That fold, for the rows to save with it.
-    fn fold_on_its_way(&self) -> Option<RowFold>;
+    /// Every fold on its way, for the rows to save with them.
+    fn folds_on_their_way(&self) -> Vec<RowFold>;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
