@@ -203,6 +203,9 @@ pub struct Behavior {
     pub away_after: Option<(usize, Duration)>,
     /// The `Server` header of every answer.
     pub server: Option<String>,
+    /// Asked for its volume, it gives the one it was last set to on that
+    /// connection, as a real speaker does, in place of a fixed -20 dB.
+    pub keeps_volume: bool,
 }
 
 impl Default for Behavior {
@@ -225,6 +228,7 @@ impl Default for Behavior {
             dies_on: None,
             away_after: None,
             server: None,
+            keeps_volume: false,
         }
     }
 }
@@ -603,6 +607,12 @@ fn serve(shared: Arc<Shared>, mut stream: TcpStream, peer: SocketAddr) {
                         .push((Instant::now(), request.clone()));
                     if request.method == Method::Setup {
                         on_setup(&shared, &request, peer);
+                    }
+                    if request.method == Method::SetParameter
+                        && request.body.starts_with(b"volume:")
+                        && lock(&shared.behavior).keeps_volume
+                    {
+                        fake.volume_answer = String::from_utf8_lossy(&request.body).into_owned();
                     }
                     let deaths = shared.deaths.load(Ordering::SeqCst);
                     if let Some(death) = dies_on.filter(|dies_on| dies_on.is(&request, deaths)) {

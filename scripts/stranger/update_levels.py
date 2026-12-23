@@ -71,6 +71,7 @@ class Update(rig.Proof):
         self.found = {"old": {}, "new": {}}
         self.blocks = {"old": {}, "new": {}}
         self.notices = []
+        self.reads = {}
         self.keys = {"A": f"lc:{host.ids['A']}"}
         self.heard = list(ROWS)
         self.hidden = f"lc:{host.ids['B']}" if "B" in host.ids else "ap:0200DEADBEEF"
@@ -157,6 +158,7 @@ class Update(rig.Proof):
         host, end = self.host, now()
         levels = {name: self.steady(name) for name in self.heard}
         self.found[version][step] = levels
+        self.reads[version, step] = round(100 * host.volume(host.default()))
         self.blocks[version][step] = {name: [] if self.unheard(name) else self.loud(name, since, end)
                                       for name in self.heard}
         default, state = host.default(), host.state()
@@ -234,8 +236,8 @@ class Update(rig.Proof):
             if not self.speaker(state, name).get("on"):
                 self.line(f"OFF case={self.case} version={version} step={step} speaker={name}: switched on by hand")
                 self.set(name, on=True)
-        heard = version == "old" or self.case not in ("0", "muted")
-        if not WINDOWS and heard and all(self.steady(name, 2.0) <= rig.SILENT_BELOW for name in self.heard):
+        waits = any("Waiting for audio" in str(text) for text in state["notices"])
+        if not WINDOWS and (waits or version == "old" and all(self.steady(name, 2.0) <= rig.SILENT_BELOW for name in self.heard)):
             # A player on PipeWire 1.0.5 can go silent as the quantum changes.
             self.line(f"PLAYER case={self.case} version={version} step={step}: nothing heard, the player starts again")
             self.host.play_again()
@@ -400,6 +402,8 @@ class Update(rig.Proof):
         state = self.host.state()
         shown = {f"delay-{name}": self.speaker(state, name).get("delay_ms") for name in self.heard}
         shown |= {f"on-{name}": self.speaker(state, name).get("on") for name in self.heard}
+        # The computer's own output may show 100 beside a lower Master.
+        shown |= {f"row-{name}": self.speaker(state, name).get("volume") for name in self.heard[1:]}
         return shown | {
             "zones": [(zone["name"], zone["volume"], sorted(zone["members"])) for zone in state["zones"]],
             "presets": [preset["name"] for preset in state["presets"]],
@@ -417,16 +421,20 @@ class Update(rig.Proof):
         shown = self.settings_shown()
         for what, had in self.had.items():
             self.judge_kept(what, had, shown[what])
-        for name in self.heard[1:]:
-            self.judge_kept(f"row-{name}", ROWS[name], self.speaker(self.host.state(), name).get("volume"))
 
     def files_kept(self, old, new):
         self.judge_kept("hidden-file", old["hidden_speakers"], new.get("hidden_speakers"))
 
         def presets(settings):
-            return [[p["name"], [m["key"] for m in p["members"]], p["zones"], p["gains_db"]] for p in settings["speaker_presets"]]
+            # "folded" marks a preset whose own master went into its speakers.
+            return [[p["name"], [m["key"] for m in p["members"]], [z for z in p["zones"] if z["id"] != "folded"], p["gains_db"]]
+                    for p in settings["speaker_presets"]]
 
         self.judge_kept("presets-file", presets(old), presets(new))
+        for was, now_has in zip(old["speaker_presets"], new["speaker_presets"]):
+            for name, key in self.keys.items():
+                saved = [next((m["volume"] for m in preset["members"] if m["key"] == key), None) for preset in (was, now_has)]
+                self.line(f"PRESET case={self.case} name={was['name']} speaker={name} saved={saved[0]} now={saved[1]}")
         self.line(f"NEW case={self.case} system_master={json.dumps(new.get('system_master'))}")
 
     def update(self):
@@ -466,9 +474,11 @@ class Update(rig.Proof):
         new = self.leave()
         self.files_kept(old, new)
         shown = [start - first + 1 for start, text in self.notices if text.startswith(NOTICE)]
-        self.failed |= shown != [1]
-        self.line(f"NOTICES case={self.case} verdict={'PASS' if shown == [1] else 'FAIL'} about_the_volume_at_starts={shown} "
-                  f"all={json.dumps([text for _, text in self.notices])}")
+        # Nothing to tell when Master reads the number it read before.
+        want = [] if self.reads.get(("new", "start")) == MASTER else [1]
+        self.failed |= shown != want
+        self.line(f"NOTICES case={self.case} verdict={'PASS' if shown == want else 'FAIL'} "
+                  f"about_the_volume_at_starts={shown} want={want} all={json.dumps([text for _, text in self.notices])}")
 
     def allowed(self, step, before, base, name):
         """The most a speaker may play in a step of the new build: 0.9.4's level in it, or in the step before, whose sound the

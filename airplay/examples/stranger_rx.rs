@@ -101,7 +101,11 @@ fn main() {
     } else {
         Duration::ZERO
     };
-    let receiver = NetReceiver::start_at(ip, Behavior::default()).unwrap_or_else(|error| {
+    let behavior = Behavior {
+        keeps_volume: true,
+        ..Behavior::default()
+    };
+    let receiver = NetReceiver::start_at(ip, behavior).unwrap_or_else(|error| {
         eprintln!("stranger_rx: can't listen on {ip}: {error}");
         std::process::exit(1);
     });
