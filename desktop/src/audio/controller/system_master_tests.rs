@@ -4793,40 +4793,62 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(gain_db(&backend, DESK), others);
 }
 
-/// Prints what is heard over a stop and a quick start whose writes show late.
+/// Prints what is heard over a stop and a quick start whose writes each show
+/// `lag` after they were made.
 #[test]
 fn proof_a_low_speaker_over_a_stop_and_a_quick_start() {
-    for (gap, muted) in [(0, false), (100, false), (450, false), (100, true)] {
+    let ms = Duration::from_millis;
+    for (number, gap, lag) in [
+        (5.0, 390, 927),
+        (5.0, 100, 600),
+        (5.0, 1000, 1500),
+        (5.0, 390, 300),
+        (77.2, 390, 927),
+    ] {
         let mut backend = backend(true);
         let _fakes = with_stand_in(&mut backend);
         backend.start(&SourceId::WholeSystem).unwrap();
         backend.poll();
-        backend.set_master_volume(5.0);
-        backend.mute_master(muted);
+        backend.set_master_volume(number);
         backend.follow_volumes();
         backend.hold_ui_loop(LATE_WRITE * 2);
         backend.follow_volumes();
         backend.delay_volume_writes();
-        let heard = |backend: &mut MockBackend, when: &str| {
+        let mut last = String::new();
+        let mut heard = |backend: &mut MockBackend, when: String| {
             let (speakers, stand_in) = (volume(backend, SPEAKERS), volume(backend, CABLE));
             let others = gain_of(backend, DESK).map(|gain| 20.0 * gain.log10() + 13.31);
-            println!("PROOF {gap} ms {muted} {when}: {speakers:?} {others:.1?} {stand_in:?}");
-        };
-        heard(&mut backend, "before");
-        backend.stop();
-        backend.hold_ui_loop(Duration::from_millis(gap));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        heard(&mut backend, "started");
-        for second in 1..=3 {
-            while backend.apply_late_write() {
-                heard(&mut backend, "shows");
-                backend.follow_volumes();
-                heard(&mut backend, "followed");
+            let now = format!("{:.3} {others:.1?} {:.3}", speakers.0, stand_in.0);
+            if now != last {
+                println!("PROOF {number} gap {gap} lag {lag} | {when}: {now}");
+                last = now;
             }
-            backend.hold_ui_loop(LATE_WRITE * 2);
+        };
+        heard(&mut backend, "before".to_owned());
+        backend.stop();
+        for at in (0..4000).step_by(10) {
+            if at == gap {
+                backend.start(&SourceId::WholeSystem).unwrap();
+            }
+            while backend
+                .oldest_late_write()
+                .is_some_and(|age| age >= ms(lag))
+            {
+                backend.apply_late_write();
+                backend.follow_volumes();
+                heard(&mut backend, format!("{at} ms"));
+            }
             backend.follow_volumes();
-            backend.poll();
-            heard(&mut backend, &format!("{second} s"));
+            if at % 500 == 0 {
+                backend.poll();
+            }
+            heard(&mut backend, format!("{at} ms"));
+            backend.hold_ui_loop(ms(10));
         }
+        heard(&mut backend, "end".to_owned());
+        println!(
+            "PROOF {number} gap {gap} lag {lag} | at the end: {:?}",
+            volume(&mut backend, SPEAKERS)
+        );
     }
 }
