@@ -6276,7 +6276,7 @@ S231 has no Windows test: Windows reads no device latency.
 | a_quit_stops_waiting_for_a_disk_that_never_ends_a_save (`desktop/src/adapter.rs`) | S351 |
 | a_slow_save_that_fails_is_told_once_it_ends (`desktop/src/adapter.rs`) | S385 |
 | a_record_written_during_a_slow_save_is_not_lost (`desktop/src/settings.rs`) | S385, S469 |
-| a_settings_save_of_5_s_stops_neither_the_polls_nor_the_tv (`desktop/src/audio/airplay.rs`) | S385 |
+| a_slow_settings_save_stops_neither_the_polls_nor_the_tv (`desktop/src/audio/airplay.rs`) | S385 |
 | a_failed_write_keeps_the_old_file_whole (`desktop/src/data_folder.rs`) | S385 |
 | a_corrupted_file_is_ignored_and_replaced_by_the_next_save (`desktop/src/settings.rs`) | S385, S515 |
 | a_save_that_fails_keeps_the_last_file_whole (`desktop/src/settings.rs`) | S385 |

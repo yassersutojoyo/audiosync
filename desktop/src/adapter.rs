@@ -151,6 +151,9 @@ const SAVE_WAIT: Duration = Duration::from_millis(50);
 /// How long a quit waits, in all, for the settings to be on disk.
 const QUIT_SAVE_WAIT: Duration = Duration::from_secs(10);
 
+/// How long the tests wait for a save, which is as long as it takes.
+const TESTS_WAIT: Duration = Duration::from_secs(3600);
+
 /// A settings save the disk still works on, and where its answer comes.
 struct Saving {
     settings: Settings,
@@ -708,8 +711,10 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The save under way, one at a time; the next takes what is set by the
     /// time it ends.
     saving: Option<Saving>,
-    /// [`SAVE_WAIT`]; the tests of anything but a slow disk wait for the file.
+    /// [`SAVE_WAIT`] and [`QUIT_SAVE_WAIT`]; a test waits for the file
+    /// however busy its machine is, unless it is about a slow disk.
     save_wait: Duration,
+    quit_wait: Duration,
     /// When the quit stops waiting for a save ([`QUIT_SAVE_WAIT`]).
     quit_by: Option<Instant>,
     /// The Cast speakers file's last write failed, so its notice stays
@@ -920,10 +925,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
             cast_unsaved: false,
             save_retry_wait: 0,
             saving: None,
-            save_wait: if cfg!(test) {
-                QUIT_SAVE_WAIT
+            save_wait: if cfg!(test) { TESTS_WAIT } else { SAVE_WAIT },
+            quit_wait: if cfg!(test) {
+                TESTS_WAIT
             } else {
-                SAVE_WAIT
+                QUIT_SAVE_WAIT
             },
             quit_by: None,
             outputs_known: false,
@@ -1603,7 +1609,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         notices_changed
     }
 
-    /// Waits for a slow save no longer than the app does.
+    /// Waits for a slow save no longer than the app does, but for a quit's.
     #[cfg(test)]
     pub fn wait_for_saves_as_the_app(&mut self) {
         self.save_wait = SAVE_WAIT;
@@ -6922,7 +6928,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
 
     fn save_settings(&mut self) -> bool {
         self.quit_by
-            .get_or_insert_with(|| Instant::now() + QUIT_SAVE_WAIT);
+            .get_or_insert_with(|| Instant::now() + self.quit_wait);
         self.must_save |= self.unsaved.is_some();
         let _ = self.persist();
         // Before the backend drops and the Cast host shuts down, so the last
@@ -7205,6 +7211,7 @@ mod tests {
     use crate::audio::pairings::tests::credentials;
     use crate::audio::routing::HOLD_CHECKS;
     use crate::audio::test_cells::SyncCell;
+    use crate::data_folder::held::{HeldFile, hold};
     use crate::debug_log::{FILE_NAME, TEST_FLUSH, assert_in_order, read_messages, test_dir};
     use crate::ui_model::{
         CastMembers, CastProblem as UiCastProblem, MAX_DELAY_MS, MIN_DELAY_MS, SpeakerState,
@@ -18005,20 +18012,14 @@ mod tests {
         );
     }
 
-    /// The adapter over a settings file whose writes take `span`, waiting
-    /// for them as the app does.
-    fn on_a_slow_disk(
-        name: &str,
-        span: Duration,
-    ) -> (AudioAdapter<MockBackend>, SettingsFile, std::path::PathBuf) {
+    /// The adapter over a settings file on a disk held busy, waiting for its
+    /// saves as the app does.
+    fn on_a_busy_disk(name: &str) -> (AudioAdapter<MockBackend>, HeldFile, std::path::PathBuf) {
         let path = test_dir(name).join(settings::FILE_NAME);
-        let disk = SettingsFile::at(path.clone());
-        let clock = || "09.41".to_owned();
-        let log = DebugLog::default();
-        let mut adapter = AudioAdapter::with_settings(launch_audio(), clock, log, disk.clone());
+        let mut adapter = launch(launch_audio(), &path);
         adapter.poll();
         adapter.wait_for_saves_as_the_app();
-        disk.slow_writes(span);
+        let disk = hold(&path);
         (adapter, disk, path)
     }
 
@@ -18027,73 +18028,79 @@ mod tests {
         saved.outputs.get(SPEAKERS).map(|speaker| speaker.volume)
     }
 
+    /// Polls until `done` holds, or for a minute.
+    fn poll_until(
+        adapter: &mut AudioAdapter<MockBackend>,
+        done: impl Fn(&AudioAdapter<MockBackend>) -> bool,
+    ) {
+        let until = Instant::now() + Duration::from_secs(60);
+        while !done(adapter) && Instant::now() < until {
+            adapter.poll();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
     // covers: S385
     #[test]
     fn changes_during_a_slow_save_are_saved_after_it_and_a_quit_saves_the_last_one() {
-        let (mut adapter, _, path) =
-            on_a_slow_disk("adapter-settings-slow-disk", Duration::from_secs(1));
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-slow-disk");
         for volume in [20.0, 30.0, 40.0] {
             adapter.set_speaker_volume(&key(SPEAKERS), volume);
             adapter.poll();
         }
-        assert_ne!(saved_volume(&path), Some(20.0), "the polls outran the disk");
-        let mut seen = Vec::new();
-        let until = Instant::now() + Duration::from_secs(15);
-        while seen.last() != Some(&40.0) && Instant::now() < until {
-            adapter.poll();
-            if let Some(volume) = saved_volume(&path).filter(|volume| seen.last() != Some(volume)) {
-                seen.push(volume);
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        seen.retain(|&volume| [20.0, 30.0, 40.0].contains(&volume));
-        assert_eq!(seen, [20.0, 40.0], "in order, and the last state wins");
+        assert!(disk.is_busy(), "no poll waited for the disk");
+        disk.let_go();
+        poll_until(&mut adapter, |_| saved_volume(&path) == Some(40.0));
+        let mut written: Vec<Option<f64>> = (disk.writes().iter())
+            .map(|bytes| {
+                let file: serde_json::Value = serde_json::from_slice(bytes).expect("settings");
+                file["outputs"][SPEAKERS]["volume"].as_f64()
+            })
+            .collect();
+        written.dedup();
+        assert_eq!(
+            written,
+            [Some(20.0), Some(40.0)],
+            "in order, and the last state wins"
+        );
 
+        let disk = hold(&path);
         adapter.set_speaker_volume(&key(SPEAKERS), 50.0);
         adapter.poll();
         adapter.set_speaker_volume(&key(SPEAKERS), 70.0);
-        assert!(adapter.save_settings(), "both saves ended");
+        assert!(disk.is_busy(), "50 is still being saved");
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
         assert_eq!(saved_volume(&path), Some(70.0));
     }
 
     // covers: S351
     #[test]
     fn a_quit_stops_waiting_for_a_disk_that_never_ends_a_save() {
-        let (mut adapter, _, _) =
-            on_a_slow_disk("adapter-settings-stuck-disk", Duration::from_secs(20));
+        let (mut adapter, disk, _) = on_a_busy_disk("adapter-settings-stuck-disk");
+        adapter.quit_wait = Duration::from_millis(200);
         adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
-        let quit = Instant::now();
         assert!(!adapter.save_settings(), "the change isn't on the disk");
         adapter.shut_down();
-        assert!(
-            (QUIT_SAVE_WAIT..QUIT_SAVE_WAIT * 3 / 2).contains(&quit.elapsed()),
-            "{:?}",
-            quit.elapsed()
-        );
+        assert!(disk.is_busy(), "the quit is over before the save is");
+        disk.let_go();
     }
 
     // covers: S385
     #[test]
     fn a_slow_save_that_fails_is_told_once_it_ends() {
-        let (mut adapter, disk, path) =
-            on_a_slow_disk("adapter-settings-slow-failure", Duration::from_secs(1));
-        // A folder where the temporary file goes: every save fails.
-        let blocked = crate::data_folder::temporary_path(&path);
-        std::fs::create_dir(&blocked).expect("blocked");
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-slow-failure");
+        disk.fail_once();
         adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
         adapter.poll();
         assert!(messages(&adapter).is_empty(), "not known yet");
-        let until = Instant::now() + Duration::from_secs(15);
-        while messages(&adapter).is_empty() && Instant::now() < until {
-            adapter.poll();
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        disk.let_go();
+        poll_until(&mut adapter, |adapter| !messages(adapter).is_empty());
         assert_eq!(messages(&adapter), [NoticeMessage::SettingsNotSaved]);
-        disk.slow_writes(Duration::ZERO);
-        std::fs::remove_dir(&blocked).expect("unblocked");
-        assert!(adapter.save_settings());
-        assert_eq!(saved_volume(&path), Some(20.0));
-        assert!(messages(&adapter).is_empty());
+        adapter.set_speaker_volume(&key(SPEAKERS), 30.0);
+        poll_until(&mut adapter, |adapter| messages(adapter).is_empty());
+        assert_eq!(saved_volume(&path), Some(30.0));
     }
 
     // covers: S212

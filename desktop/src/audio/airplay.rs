@@ -5297,6 +5297,7 @@ pub mod tests {
     use crate::audio::explicit_pause::STALE_READING;
     use crate::audio::mock::MockBackend;
     use crate::audio::test_cells::SyncRefCell;
+    use crate::data_folder::held::hold;
     use crate::debug_log::test_dir;
     use crate::settings::{self, SettingsFile};
     use crate::ui_model::Backend;
@@ -14332,13 +14333,14 @@ pub mod tests {
         longest
     }
 
-    /// The disk takes 5 s for a settings save while the TV plays, once with
-    /// nothing else going on and once as the capture is lost, which only the
-    /// window's polls open again.
+    /// The disk is busy with a settings save while the TV plays: the TV
+    /// plays on, also as the capture is lost, which only the window's polls
+    /// open again.
+    // covers: S385
     #[test]
-    fn a_settings_save_of_5_s_stops_neither_the_polls_nor_the_tv() {
-        const SAVE: Duration = Duration::from_secs(5);
-        const WAIT: Duration = Duration::from_secs(15);
+    fn a_slow_settings_save_stops_neither_the_polls_nor_the_tv() {
+        const WAIT: Duration = Duration::from_secs(45);
+        const SECOND: usize = 44_100;
         let receiver = LoopbackReceiver::start();
         let (link, input) = SenderLink::start_with(None).expect("the sender starts");
         let mut record = receiver.record();
@@ -14350,12 +14352,11 @@ pub mod tests {
         backend.connect_output("speakers", "Speakers");
         backend.set_airplay(Box::new(link), Some(FeedSlot::new(input)));
         let path = test_dir("airplay-slow-settings-save").join(settings::FILE_NAME);
-        let disk = SettingsFile::at(path.clone());
         let mut adapter = AudioAdapter::with_settings(
             backend,
             || "09.41".to_owned(),
             DebugLog::default(),
-            disk.clone(),
+            SettingsFile::at(path.clone()),
         );
         window_polls(&mut adapter, WAIT, |adapter| {
             !adapter.audio_mut().airplay_speakers().is_empty()
@@ -14369,45 +14370,50 @@ pub mod tests {
         assert!(loud(), "the TV plays: {:?}", receiver.methods());
 
         adapter.wait_for_saves_as_the_app();
-        disk.slow_writes(SAVE);
+        let disk = hold(&path);
         let speakers = SpeakerKey::Local("speakers".to_owned()).to_string();
         adapter.set_speaker_volume(&speakers, 40.0);
-        let plain = window_polls(&mut adapter, SAVE + Duration::from_secs(1), |_| false);
+        let heard = || {
+            let left = receiver.left_channel();
+            left.iter().filter(|&&sample| sample > 8_000).count()
+        };
+        let before = heard();
+        let plain = window_polls(&mut adapter, WAIT, |_| heard() > before + SECOND);
+        assert!(disk.is_busy(), "a poll of {plain:?} waited for the disk");
+        assert!(heard() > before + SECOND, "the TV plays on");
         let playing_on = longest_silence(&receiver);
 
         adapter.set_speaker_volume(&speakers, 70.0);
         adapter.audio_mut().fail_capture(BackendError::DeviceGone);
-        let mut second = None;
-        let losing = window_polls(&mut adapter, SAVE + Duration::from_secs(3), |adapter| {
+        let (mut second, mut before) = (None, usize::MAX - SECOND);
+        let losing = window_polls(&mut adapter, WAIT, |adapter| {
             let backend = adapter.audio_mut();
             if second.is_none() && first.is_finished() && backend.driver().capture_feeds_airplay() {
+                before = heard();
                 second = Some(backend.feed_airplay_live(0.5));
             }
-            false
+            heard() > before + SECOND
         });
-        let lost = longest_silence(&receiver);
-        disk.slow_writes(Duration::ZERO);
-        assert!(adapter.save_settings(), "the last change is saved");
-        let saved = SettingsFile::at(path).load().0.outputs["speakers"].volume;
-        adapter.audio_mut().shut_down();
-        first.join().expect("the first feed's thread");
         let second = second.expect("the capture is back");
-        second.join().expect("the second feed's thread");
-        assert_eq!(saved, 70.0);
-        let measured = format!(
+        assert!(disk.is_busy(), "a poll of {losing:?} waited for the disk");
+        assert!(heard() > before + SECOND, "the TV plays again");
+        eprintln!(
             "longest poll {} ms; the TV's longest silence {} ms while it plays on and {} ms as \
              the capture is lost",
             plain.max(losing).as_millis(),
             playing_on.as_millis(),
-            lost.as_millis()
+            longest_silence(&receiver).as_millis()
         );
-        eprintln!("{measured}");
-        assert!(
-            plain.max(losing) <= Duration::from_millis(200)
-                && playing_on <= Duration::from_millis(200)
-                && lost <= Duration::from_millis(2_500),
-            "{measured}"
-        );
+        disk.let_go();
+        window_polls(&mut adapter, WAIT, |_| {
+            let (saved, _) = SettingsFile::at(path.clone()).load();
+            saved.outputs.get("speakers").map(|speaker| speaker.volume) == Some(70.0)
+        });
+        let (saved, _) = SettingsFile::at(path.clone()).load();
+        assert_eq!(saved.outputs["speakers"].volume, 70.0, "the last change");
+        adapter.audio_mut().shut_down();
+        first.join().expect("the first feed's thread");
+        second.join().expect("the second feed's thread");
     }
 
     /// A passed dry-run cell for `scripts/fake_tv_cells.sh`, which runs

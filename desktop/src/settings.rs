@@ -1947,10 +1947,6 @@ pub struct SettingsFile {
     /// Polls left before [`SettingsFile::keep_ignored_aside_if_due`] tries
     /// again to keep that file aside.
     keep_aside_wait: Cell<u32>,
-    /// How many milliseconds each write takes, as on a busy disk; its
-    /// clones share it.
-    #[cfg(test)]
-    write_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SettingsFile {
@@ -1966,15 +1962,9 @@ impl SettingsFile {
     pub fn at(path: PathBuf) -> SettingsFile {
         SettingsFile {
             path: Some(path),
-            ..SettingsFile::default()
+            keep_aside: Cell::new(false),
+            keep_aside_wait: Cell::new(0),
         }
-    }
-
-    /// Makes every write of this file and its clones take `span`.
-    #[cfg(test)]
-    pub fn slow_writes(&self, span: std::time::Duration) {
-        let ms = span.as_millis() as u64;
-        self.write_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// No file: the settings last until the app quits.
@@ -2131,10 +2121,6 @@ impl SettingsFile {
             _ => None,
         };
         self.keep_aside.set(false);
-        #[cfg(test)]
-        std::thread::sleep(std::time::Duration::from_millis(
-            self.write_ms.load(std::sync::atomic::Ordering::SeqCst),
-        ));
         data_folder::write_atomically(path, settings.to_json().as_bytes())?;
         Ok(kept)
     }
@@ -4559,7 +4545,7 @@ mod tests {
     fn a_record_written_during_a_slow_save_is_not_lost() {
         let path = test_dir("settings-record-during-save").join(FILE_NAME);
         let file = SettingsFile::at(path.clone());
-        file.slow_writes(std::time::Duration::from_millis(500));
+        let disk = data_folder::held::hold(&path);
         let record = every_field().default_output;
         assert!(record.is_some());
         let settings = Settings {
@@ -4567,6 +4553,11 @@ mod tests {
             ..Settings::default()
         };
         let answer = file.save_beside(&settings);
+        let later = disk.clone();
+        thread::spawn(move || {
+            thread::sleep(std::time::Duration::from_millis(200));
+            later.let_go();
+        });
         DefaultRecordFile(Some(path.clone()))
             .save(record.as_ref())
             .expect("written");
