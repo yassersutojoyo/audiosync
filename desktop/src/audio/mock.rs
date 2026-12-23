@@ -1137,7 +1137,9 @@ impl Driver for MockDriver {
     ) -> Result<Level, BackendError> {
         let level = match lower {
             Lower::Zero => 0.0,
-            Lower::To(db) => 10f64.powf((db / 0.75).floor() * 0.75 / 60.0),
+            Lower::To(db) => 10f64.powf(
+                (db / 0.75).floor() * 0.75 / (60.0 * self.device_volumes.bend.unwrap_or(1.0)),
+            ),
         };
         self.set_endpoint_level(id, level as f32)?;
         if self.device_volumes.untagged {
