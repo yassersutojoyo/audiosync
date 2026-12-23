@@ -1,0 +1,63 @@
+name: Silent output step
+
+# The desktop tests of the installer's step for the silent output, at the commit
+# of its failing test and at the change, for this proof only.
+on:
+  push:
+    branches: ['ci/cable-step-rights-*']
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  BEFORE: bf73ecad68efec086bdb8cde977582df6f133041
+  AFTER: 438decbcd90975b889414b47a5727d404ca74e41
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.path }})
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [before, after]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          ref: ${{ matrix.path == 'before' && env.BEFORE || env.AFTER }}
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Format and clippy
+        if: matrix.path == 'after'
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: The tests
+        if: ${{ !cancelled() }}
+        working-directory: desktop
+        run: 'cargo test --locked -- restore_guard account_rights silent_output vb_cable'
