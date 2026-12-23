@@ -310,11 +310,16 @@ pub fn airplay2_auto_on() -> bool {
 
 /// The sender's AirPlay 2 path and preference (S312): the switch is
 /// `switch_env`, and the flag `auto` decides.
-/// On Windows the driver thread runs as a Pro Audio task (S323).
+/// The driver thread runs at audio priority (S323).
 pub fn airplay2_config(switch_env: Option<&str>, auto: bool) -> SenderConfig {
     SenderConfig {
         #[cfg(windows)]
         on_driver_thread: Some(super::wasapi::pro_audio_thread),
+        #[cfg(target_os = "linux")]
+        on_driver_thread: Some(|| {
+            super::pipewire::priority::raise_this_thread();
+            Box::new(())
+        }),
         host_answers_latency: true,
         receiver_key: Some(ReceiverKey::SHARED),
         ..SenderConfig::default()

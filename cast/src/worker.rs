@@ -65,9 +65,14 @@ fn at_audio_priority(body: impl FnOnce(), refused: impl FnOnce()) {
     let task = mmcss::ProAudioTask::join();
     #[cfg(windows)]
     let raised = task.is_some();
-    // An app has nothing to ask for on Linux.
+    // The answer comes later, to the host, which logs a refusal.
     #[cfg(not(any(windows, target_os = "macos")))]
-    let raised = true;
+    let raised = {
+        if let Some(raise) = RAISE.get() {
+            raise();
+        }
+        true
+    };
     #[cfg(test)]
     let raised = raised && !REFUSE.get();
     #[cfg(test)]

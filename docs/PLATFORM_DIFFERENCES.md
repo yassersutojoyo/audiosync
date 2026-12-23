@@ -133,7 +133,7 @@ Only Linux takes the latency a local output reports off its delay: without that,
 A game or a build can take the whole processor, and then everything else has to wait its turn, the audio for your network speakers too.
 
 - **Mac and Windows:** AudioSync sends that audio, for AirPlay and Google Cast, at the priority the system gives audio work, so it goes first.
-- **Linux:** it's sent at normal priority, because Linux doesn't let an ordinary app raise its own. A system service can do it for an app, and AudioSync doesn't ask for that yet. So on a computer that's busy all the time, a network speaker can have gaps on Linux that it doesn't have on the other two.
+- **Linux:** an ordinary app can't raise its own priority there, so AudioSync asks a system service, RealtimeKit, to do it. If that service isn't there or says no, the audio is sent at normal priority, and the debug log says so. Then a network speaker can have gaps on a computer that's busy all the time.
 
 ## The bad-network test switch
 

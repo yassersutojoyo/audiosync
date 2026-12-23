@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use zbus::blocking::Connection;
 use zbus::blocking::connection::Builder;
+use zbus::zvariant::OwnedValue;
 
 use crate::debug_log::DebugLog;
 
@@ -37,7 +38,24 @@ pub fn raise_this_thread() {
 
 /// Has RealtimeKit give `thread` the lowest nice value it grants.
 fn raise(bus: &Connection, thread: u64) -> zbus::Result<()> {
-    let _ = (bus, thread, OBJECT);
+    let lowest: i32 = bus
+        .call_method(
+            Some(SERVICE),
+            OBJECT,
+            Some("org.freedesktop.DBus.Properties"),
+            "Get",
+            &(SERVICE, "MinNiceLevel"),
+        )?
+        .body()
+        .deserialize::<OwnedValue>()?
+        .try_into()?;
+    bus.call_method(
+        Some(SERVICE),
+        OBJECT,
+        Some(SERVICE),
+        "MakeThreadHighPriority",
+        &(thread, lowest),
+    )?;
     Ok(())
 }
 
