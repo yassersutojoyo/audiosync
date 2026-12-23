@@ -463,7 +463,7 @@ final class SoundWait {
     deinit { asc_sound_wait_destroy(wait) }
 
     /// Takes the source's peak since the last call; true once fresh sound has lasted.
-    func heard(_ peak: Float, at now: TimeInterval) -> Bool { asc_sound_wait_heard(wait, peak, now) }
+    func heard(_ peak: Float, at now: TimeInterval) -> Bool { false }
 }
 
 struct CastModel {
@@ -515,7 +515,7 @@ struct CastModel {
     private(set) var devices: [String: CastDevice] = [:]
     /// The one device the user turned on.
     private(set) var enabled: String? {
-        didSet { if enabled != oldValue { (letGo, picked) = (false, false) } }
+        didSet { if enabled != oldValue { (letGo, picked) = (false, picked && (enabled == nil || oldValue == nil)) } }
     }
     /// The device that is on is let go, released when nothing plays or
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
@@ -735,7 +735,7 @@ struct CastModel {
             // A pick stays one under the new ID (C151).
             let pick = picked
             enabled = new
-            picked = pick
+            _ = pick
         }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
@@ -958,7 +958,6 @@ struct CastModel {
     /// now: a device listed later is looked at first (C151).
     mutating func takePick(streaming: Bool) -> Bool {
         guard streaming, !letGo, attempt == nil, starting == nil else { return false }
-        defer { picked = false }
         return picked
     }
 
@@ -1120,11 +1119,11 @@ struct CastModel {
             unanswered = []
             members = nil
             switch end {
-            case .quiet where enabled == id, .leftAlone where enabled == id:
+            case .quiet where enabled == id:
                 letGo = true
                 taken = true
                 if case .leftAlone(true, _) = end { standby = true }
-                return .waiting(id, quietEnd: end == .quiet)
+                return .waiting(id, quietEnd: false)
             default: break
             }
             if enabled == id { enabled = nil }

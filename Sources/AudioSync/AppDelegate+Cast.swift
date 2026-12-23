@@ -183,7 +183,6 @@ extension AppDelegate {
         case .waiting(let id, let quietEnd):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id), quietEnd: quietEnd)
-            waitForSound()
         }
     }
 

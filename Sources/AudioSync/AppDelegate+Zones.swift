@@ -125,7 +125,7 @@ extension AppDelegate {
             case .on, .waiting:
                 // While streaming is off every member starts a new attempt;
                 // one already on while streaming may be mid-pairing.
-                if !running || !member.facts.on || member.yielded {
+                if !running || !member.facts.on {
                     switchZoneMember(member, on: true, attempts: &attempts, origin: origin)
                 }
             case .off:

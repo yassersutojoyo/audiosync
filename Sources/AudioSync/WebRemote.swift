@@ -288,7 +288,7 @@ final class WebRemote {
                 availability: s.codeWait == nil ? s.availability : .open,
                 note: t.rowNote(cast: s.cast, waitingForAirPlay2: s.waitingForAirPlay2,
                                 waitingForPtp: s.waitingForPtp, reconnecting: s.reconnecting,
-                                taken: s.taken, codeWait: s.codeWait, name: s.name, unannounced: s.unannounced,
+                                taken: false, codeWait: s.codeWait, name: s.name, unannounced: s.unannounced,
                                 target: s.airPlayTarget, standby: s.standby),
                 key: s.key, waiting: s.enabled && (s.waitingForAirPlay2 || s.waitingForPtp), taken: s.taken,
                 streaming: model.running), text: t)

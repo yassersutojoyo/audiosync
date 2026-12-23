@@ -222,7 +222,7 @@ struct UIStrings {
                   name: String = "") -> String {
         let read = offline ? value(state) + ", " + notOnNetwork : value(state)
         guard taken, case .playing = state else { return read }
-        return read + ", " + (standby ? standbyTitle(name: name) : inUseByAnotherDevice)
+        return read + ", " + inUseByAnotherDevice
     }
 
     /// What clicking a speaker (or group) does, as its tooltip.
@@ -966,7 +966,7 @@ struct UIStrings {
                    unannounced: Bool, target: AirPlayTargetRow?, availability: SpeakerAvailability,
                    standby: Bool = false) -> RowStatus? {
         var now: (String, String?)?
-        if standby { now = (statusStandby, cast == nil ? detailStandby : nil) }
+        if standby { now = (statusStandby, detailStandby) }
         else if taken { now = (statusInUse, inUseByAnotherDevice + ".") }
         else if let cast {
             switch cast.status {
@@ -1777,7 +1777,7 @@ struct UIStrings {
     func rowNote(cast: CastRow?, waitingForAirPlay2: Bool, waitingForPtp: Bool = false, reconnecting: Bool = false,
                  taken: Bool = false, codeWait: NativeCodeWait? = nil, name: String = "",
                  unannounced: Bool, target: AirPlayTargetRow?, standby: Bool = false) -> String? {
-        if taken { return standby ? standbyTitle(name: name) : inUseByAnotherDevice }
+        if taken { return inUseByAnotherDevice }
         if let cast { return castNote(cast) }
         switch codeWait {
         case .password?: return waitingForPassword

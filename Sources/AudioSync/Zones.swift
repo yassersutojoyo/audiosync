@@ -462,7 +462,7 @@ enum ZoneLayout {
         guard let this = members.first(where: { $0.key == key }), this.listed else { return [] }
         if this.cast && this.busy && !this.on { return [] }
         let others = members.filter { $0.key != key && $0.listed && $0.on }
-        let comesOn = !this.on || this.yielded
+        let comesOn = !this.on
         var steps: [(key: String, on: Bool)] = []
         if comesOn && !this.cast { steps.append((key: key, on: true)) }
         for member in others where member.cast { steps.append((key: member.key, on: false)) }

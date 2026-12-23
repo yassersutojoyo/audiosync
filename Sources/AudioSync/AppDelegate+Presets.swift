@@ -116,7 +116,7 @@ extension AppDelegate {
 
         for (state, step) in zip(states, plan.steps) {
             guard let state, step == .on || step == .waiting else { continue }
-            if !running || !state.facts.on || state.yielded {
+            if !running || !state.facts.on {
                 switchZoneMember(state, on: true, attempts: &attempts, origin: source.origin)
             }
         }
