@@ -2570,7 +2570,7 @@ impl<D: Driver> Controller<D> {
         };
         // Out of the controller while the mirror's start uses it.
         let mut switch = std::mem::take(&mut self.default_switch);
-        if !whole_system || !switch.engaged() {
+        if !whole_system {
             // The next stream moves the default off that output itself (S469).
             self.new_default = None;
         }
