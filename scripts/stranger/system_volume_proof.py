@@ -1483,8 +1483,10 @@ def make_windows():
             self.play_again()
 
         def start_recorders(self):
+            # Two cards at work at once freeze the machine, so there C has the only recorder.
+            only = "C" if self.options.rows.startswith("win-level") else "ABC"
             self.recorders += [(name, start_recorder(self.recordings[name], sink)) for name, sink in self.ids.items()
-                               if name not in dict(self.recorders)]
+                               if name in only and name not in dict(self.recorders)]
 
         def record(self, recording, sink):
             return start_recorder(recording, sink)

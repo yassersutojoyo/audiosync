@@ -6,6 +6,10 @@ given back through the audio policy. At each step: the output Windows uses, and 
   win-back       AudioSync streams the whole system, C out, Stop, C in; every second take quits AudioSync before C is back
   win-back-none  the same steps without AudioSync
   win-picked     as win-back with no quit, and the user picks A, every second take S, after Stop and before C is back
+  win-level      win-back with C a second Scream card, whose own slider is read at each step: at 30 % before the stream,
+                 and last played through AudioSync at 80 %. The music plays on through the stream.
+  win-level-moved  the same with C's row at 50, which a newer AudioSync folds into the slider; then the user moves Master
+                 to 45 and the row to 80 in the stream, and Master to 90 once C is out
 
 The probes run without AudioSync, with the defaults it sets set here for the console role as it does, and then what the
 user picks before C is back, set for every role as the Sound settings do. S is the output AudioSync moves the default to.
@@ -22,6 +26,7 @@ import os
 import shutil
 import time
 import traceback
+import urllib.parse
 
 from remote import wait
 from system_volume_proof import RECEIVER, SILENT_BELOW, clock, until
@@ -34,7 +39,7 @@ NAMED = {f"win-probe-{how}-u{pick}": (named, pick) for how, named in (("first", 
 class Rest:
     def __init__(self, host, options):
         self.host, self.options, self.found = host, options, {}
-        self.with_app = options.rows in ("win-back", "win-picked")
+        self.with_app = options.rows not in NAMED and options.rows != "win-back-none"
         self.build = ("0.9.4" if options.update_to else "built") if self.with_app else "none"
         self.there = True
 
@@ -139,6 +144,73 @@ class Rest:
         time.sleep(6)
         self.read("back")
 
+    def sees(self, tag):
+        """The output in use, C's own slider and mute, and how loud the music is in C."""
+        host, c = self.host, self.host.ids["C"]
+        own = f"{100 * host.volume(c):.0f}%{'_muted' if host.muted(c) else ''}" if self.there else "away"
+        heard = host.played("C", 1.0) if self.there else SILENT_BELOW - 1
+        self.found[tag] = (self.in_use(), f"{own}_{f'{heard:.1f}dB' if heard > SILENT_BELOW else 'not_heard'}")
+        print(f"{clock()} {tag}: in use {self.found[tag][0]}, headphones {self.found[tag][1]}", flush=True)
+
+    def level(self, quits, moved):
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        if host.app:
+            host.quit()
+        if not self.there:
+            self.back(record=False)
+        for sink, level in ((a, 0.5), (c, 0.3)):
+            host.set_mute(sink, False)
+            host.set_volume(sink, level)
+        kept = {} if moved else {"remembered": {c: 0.8}, "found": {}, "left": {c: host.volume(c)}}
+        host.fresh({"version": 3, "show_virtual_devices": False, "master_volume": 100, "local_volumes": kept,
+                    "outputs": {a: {"enabled": False, "volume": 100, "delay_ms": 0},
+                                c: {"enabled": True, "volume": 50 if moved else 100, "delay_ms": 0}}})
+        host.start_recorders()
+        host.set_default(c)
+        host.play_again()
+        time.sleep(4)
+        self.sees("found")
+        if self.found["found"][0] != "headphones" or "not_heard" in self.found["found"][1]:
+            raise RuntimeError(f"the headphones were not in use before the row: {self.found['found']}")
+        host.start()
+        speaker = wait("the receiver", 60, lambda: host.speaker(RECEIVER))
+        if not speaker.get("on"):
+            host.turn(RECEIVER, True)
+            wait("the receiver on", 60, lambda: (host.speaker(RECEIVER) or {}).get("on"))
+        host.stream(True)
+        if not until(20, lambda: self.in_use() == "SILENT"):
+            raise RuntimeError(f"the default did not move for the stream: {self.in_use()}")
+        time.sleep(5)
+        self.sees("streaming")
+        if moved:
+            row = next(s for s in host.state()["speakers"] if c in s["id"])
+            path = "/api/speakers/" + urllib.parse.quote(row["id"], safe="")
+            said = [host.remote.call("POST", "/api/master", {"volume": 45})[0], host.remote.call("POST", path, {"volume": 80})[0]]
+            print(f"master to 45, the row to 80: {said}", flush=True)
+            time.sleep(3)
+            self.sees("moved")
+        self.out()
+        time.sleep(4)
+        if moved:
+            print(f"master to 90: {host.remote.call('POST', '/api/master', {'volume': 90})[0]}", flush=True)
+            time.sleep(2)
+        self.sees("pulled")
+        host.stream(False)
+        time.sleep(4)
+        self.sees("stopped")
+        if quits:
+            self.found["quit_by"] = (host.quit_as_a_person(), "-")
+            time.sleep(3)
+        self.back()
+        time.sleep(6)
+        self.sees("back")
+        if self.found["back"][0] != "headphones":
+            host.set_default(c)
+            time.sleep(4)
+            self.sees("picked_by_hand")
+        if os.path.exists(host.log):
+            shutil.copy(host.log, os.path.join(self.options.work, f"app-{self.options.rows}-{host.starts:02}.log"))
+
     def probe(self, names, pick):
         host = self.host
         self.picked()
@@ -168,7 +240,10 @@ class Rest:
             self.found, quits = {}, row not in NAMED and number % 2 == 0
             print(f"--- {row} take {number}{(' picks S' if row == 'win-picked' else ' with a quit') if quits else ''}", flush=True)
             try:
-                self.probe(*NAMED[row]) if row in NAMED else self.take(quits)
+                if row.startswith("win-level"):
+                    self.level(quits, row == "win-level-moved")
+                else:
+                    self.probe(*NAMED[row]) if row in NAMED else self.take(quits)
             except (Exception, SystemExit) as error:  # noqa: BLE001 - one take lost is not the row
                 traceback.print_exc()
                 lost += 1
