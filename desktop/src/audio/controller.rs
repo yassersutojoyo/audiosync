@@ -170,6 +170,11 @@ const CALL_GONE_AFTER: f64 = 0.25;
 /// it: longer than its stream takes to move to a new default (S480).
 const PLAYER_MOVES_WITHIN: f64 = 0.25;
 
+/// How long a pin to the output the user picked in a call has before the
+/// host looks whether the app plays there, and how often it is set (S486).
+const FOLLOWS_WITHIN: f64 = 0.4;
+const FOLLOW_TRIES: u32 = 5;
+
 /// How often a session of several apps looks for apps whose audio sessions
 /// came or went: each app is its own loopback in the running mix.
 const MIX_FOLLOW_INTERVAL: Duration = Duration::from_secs(2);
@@ -1198,6 +1203,9 @@ pub struct Controller<D: Driver> {
     calls_released: Vec<String>,
     /// Whether a call left out was sent to an output (S486, S487).
     calls_sent: bool,
+    /// The output the user picked that each pinned call is on its way to, how
+    /// often it was pinned there and when last, on the same clock (S486).
+    calls_following: BTreeMap<String, (String, u32, f64)>,
     /// When each app left out was first found listening, by executable, on
     /// the clock `calls_clock` starts; infinite once it played as it listened
     /// (S480).
@@ -1474,6 +1482,7 @@ impl<D: Driver> Controller<D> {
             calls_refused: Vec::new(),
             calls_released: Vec::new(),
             calls_sent: false,
+            calls_following: BTreeMap::new(),
             listened_since: BTreeMap::new(),
             calls_there: BTreeMap::new(),
             call_outputs: None,
@@ -2148,6 +2157,10 @@ impl<D: Driver> Controller<D> {
             now,
         );
         let returned = self.default_switch.record().is_none();
+        if !returned {
+            // Each pin is the switch's own again.
+            self.calls_following.clear();
+        }
         let default = match self.default_output.as_mut() {
             Some((endpoints, _)) if returned && self.calls_sent => {
                 endpoints.default_id(Role::Console).ok().flatten()
@@ -2155,7 +2168,9 @@ impl<D: Driver> Controller<D> {
             _ => None,
         };
         // As without AudioSync, a call then follows the default.
-        let picked_another = default.is_some_and(|default| self.default_switch.picked(&default));
+        let picked_another = default
+            .as_ref()
+            .is_some_and(|default| self.default_switch.picked(default));
         // A pin the rule no longer holds (an earlier run's, or one whose app
         // quit before it rejoined) is put back once the app runs.
         let leftover: Vec<String> = self
@@ -2167,7 +2182,9 @@ impl<D: Driver> Controller<D> {
                     .iter()
                     .map(|app| app.exe.clone())
                     .filter(|exe| {
-                        picked_another || !self.call_listeners.left_out().any(|out| out == exe)
+                        picked_another
+                            || self.calls_following.contains_key(exe)
+                            || !self.call_listeners.left_out().any(|out| out == exe)
                     })
                     .collect()
             })
@@ -2207,6 +2224,7 @@ impl<D: Driver> Controller<D> {
                     self.calls_stayed.retain(|stayed| *stayed != exe);
                     self.calls_refused.retain(|refused| *refused != exe);
                     self.calls_released.retain(|released| *released != exe);
+                    self.calls_following.remove(&exe);
                     // Not checked in this pass: its stream is still moving
                     // back and would be captured twice.
                     self.routing.default_moved_until = Some(Instant::now() + START_ROUTING_WINDOW);
@@ -2233,14 +2251,47 @@ impl<D: Driver> Controller<D> {
             for exe in leftover {
                 let mut running = running(&exe);
                 running.retain(|process| sessions.contains(&process.pid));
-                if !running.is_empty() {
-                    lines.extend(self.app_redirect.unpin(
-                        endpoints.as_mut(),
-                        store.as_mut(),
-                        &exe,
-                        &running,
-                    ));
+                let Some(process) = running.first() else {
+                    continue;
+                };
+                let (endpoints, store) = (endpoints.as_mut(), store.as_mut());
+                let in_call = self.call_listeners.left_out().any(|out| out == exe);
+                let picked = default
+                    .as_ref()
+                    .filter(|_| in_call && self.app_redirect.followed_default(&exe));
+                if let Some(picked) = picked {
+                    let (tries, since) = match self.calls_following.get(&exe) {
+                        Some((to, tries, since)) if to == picked => (*tries, *since),
+                        _ => (0, f64::NEG_INFINITY),
+                    };
+                    if now - since < FOLLOWS_WITHIN {
+                        continue;
+                    }
+                    let playing = |endpoint: &&EndpointAudio| {
+                        let mut pids = endpoint.active_pids.iter();
+                        pids.any(|pid| running.iter().any(|process| process.pid == *pid))
+                    };
+                    let arrived =
+                        tries > 0 && audio.iter().filter(playing).all(|on| on.id == *picked);
+                    if !arrived && tries < FOLLOW_TRIES {
+                        if let Some(said) = self.app_redirect.release(endpoints, store, process, "")
+                        {
+                            lines.extend(said);
+                            continue;
+                        }
+                        // Clearing a pin moves no playing sound, a new pin does.
+                        if tries > 0 {
+                            lines.extend(self.app_redirect.unpin(endpoints, store, &exe, &running));
+                        }
+                        let process = std::slice::from_ref(process);
+                        lines.extend(self.app_redirect.pin(endpoints, store, picked, process));
+                        let following = (picked.clone(), tries + 1, now);
+                        self.calls_following.insert(exe, following);
+                        continue;
+                    }
                 }
+                self.calls_following.remove(&exe);
+                lines.extend(self.app_redirect.unpin(endpoints, store, &exe, &running));
             }
         } else if picked_another {
             for exe in self.call_listeners.left_out() {

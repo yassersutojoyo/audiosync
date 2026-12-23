@@ -313,6 +313,12 @@ impl AppRedirect {
             })
     }
 
+    /// Whether `exe` is pinned and followed the default before (S486).
+    pub fn followed_default(&self, exe: &str) -> bool {
+        let mut calls = self.record.iter().flat_map(|record| &record.calls);
+        calls.any(|app| app.exe == exe && app.console.is_empty() && app.multimedia.is_empty())
+    }
+
     /// Drops the pin of `process`'s app when no role reads the pinned target
     /// any more and one reads a real endpoint other than `silent`, since the
     /// user moved it during the call, and says so; `None` otherwise, as for
