@@ -193,7 +193,8 @@ pub fn sink_kind(node: &Node) -> OutputKind {
     if name.contains("displayport") {
         return OutputKind::DisplayPort;
     }
-    if matches!(form, "internal" | "speaker") || onboard(&name) {
+    // A display's sink may say what it is only in its info, which follows it.
+    if node.described && (matches!(form, "internal" | "speaker") || onboard(&name)) {
         return OutputKind::BuiltIn;
     }
     OutputKind::Other
@@ -737,12 +738,12 @@ impl Graph {
     }
 
     /// Takes info `props` for node `id`: all its properties. Whether they
-    /// changed.
+    /// changed or are its first.
     pub fn described(&mut self, id: u32, props: BTreeMap<String, String>) -> bool {
         let Some(node) = self.nodes.get_mut(&id) else {
             return false;
         };
-        let changed = node.props != props;
+        let changed = !node.described || node.props != props;
         node.props = props;
         node.described = true;
         // Here and not in `add`: the registry's copy has no `device.api`.
