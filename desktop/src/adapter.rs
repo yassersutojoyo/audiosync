@@ -3549,20 +3549,16 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// On a first install, switches on a built-in output of the first
     /// listing that has any output, and never again (S162): the Windows
-    /// default when it is built in, else the first listed.
+    /// default when it is built in, else the reference.
     fn turn_on_first_built_in(&mut self, outputs: &[OutputInfo]) {
         if !self.first_install || outputs.is_empty() {
             return;
         }
         self.first_install = false;
-        let built_in = || {
-            outputs
-                .iter()
-                .filter(|output| output.kind == OutputKind::BuiltIn)
-        };
-        let Some(output) = built_in()
-            .find(|output| output.is_default)
-            .or_else(|| built_in().next())
+        let Some(output) = outputs
+            .iter()
+            .find(|output| output.is_default && output.kind == OutputKind::BuiltIn)
+            .or_else(|| outputs.iter().find(|output| output.is_reference))
         else {
             return;
         };
@@ -8172,6 +8168,18 @@ mod tests {
         adapter.poll();
         assert!(enabled(&adapter, HEADPHONES));
         assert!(!enabled(&adapter, "hdmi"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: S162
+    #[test]
+    fn a_first_install_turns_a_cards_speaker_on_not_its_jack() {
+        let dir = test_dir("adapter-first-install-card");
+        let mut audio = tuned_audio(&[CARD_JACK, CARD_SPEAKER, "tv"]);
+        audio.set_default_output("tv");
+        let mut adapter = launch(audio, &dir.join(settings::FILE_NAME));
+        adapter.poll();
+        assert_eq!(adapter.audio.enabled_outputs(), [CARD_SPEAKER]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -17000,7 +17008,7 @@ mod tests {
             crate::audio::outputs::DeviceTraits {
                 form_factor: Some(3),
                 enumerator: Some("BTHENUM".to_owned()),
-                vb_cable: false,
+                ..Default::default()
             },
         );
         let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
@@ -17254,6 +17262,42 @@ mod tests {
         let adapter = launch(tuned_audio(&TUNED), &path);
         assert_eq!(
             shown_delays(&adapter, &TUNED),
+            [Some(0.0), None, Some(-150.0)]
+        );
+    }
+
+    // covers: S174, S181
+    #[test]
+    fn a_delay_typed_in_0_9_4_for_a_card_without_a_form_factor_stays_in_its_row() {
+        use crate::audio::pipewire::graph::{Node, sink_kind, sink_traits};
+        let (adapter, path) = launch_tuned("adapter-own-output-tuned", 120.0, &["bluetooth"]);
+        drop(adapter);
+        let launched = || {
+            let mut audio = tuned_audio(&["bluetooth"]);
+            for name in [CARD_JACK, CARD_SPEAKER] {
+                let mut node = Node {
+                    described: true,
+                    ..Node::default()
+                };
+                for (key, value) in [("node.name", name), ("device.id", "42")] {
+                    node.props.insert(key.to_owned(), value.to_owned());
+                }
+                audio.connect_output_as(name, name, sink_kind(&node));
+                audio.set_output_traits(name, sink_traits(&node));
+            }
+            launch(audio, &path)
+        };
+        let mut adapter = launched();
+        assert_eq!(
+            shown_delays(&adapter, &TUNED),
+            [Some(0.0), Some(120.0), Some(-150.0)]
+        );
+        // Saved at 0, it is the reference from the next launch on.
+        adapter.set_speaker_delay(&key(CARD_SPEAKER), 0.0);
+        adapter.save_settings();
+        drop(adapter);
+        assert_eq!(
+            shown_delays(&launched(), &TUNED),
             [Some(0.0), None, Some(-150.0)]
         );
     }
@@ -20389,7 +20433,7 @@ mod tests {
         let headphones = || crate::audio::outputs::DeviceTraits {
             form_factor: Some(3),
             enumerator: Some("BTHENUM".to_owned()),
-            vb_cable: false,
+            ..Default::default()
         };
         let mut adapter = zone_adapter(&["bluetooth", "tv"]);
         adapter.audio.set_output_traits("bluetooth", headphones());
