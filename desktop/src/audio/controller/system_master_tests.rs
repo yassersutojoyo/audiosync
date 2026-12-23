@@ -3903,6 +3903,46 @@ fn the_stand_in_comes_to_a_level_set_back_right_before_the_start() {
     }
 }
 
+// covers: S496
+#[test]
+fn what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in() {
+    let mut wrong = Vec::new();
+    for (mute, untagged) in [(false, true), (true, true), (false, false), (true, false)] {
+        let case = format!("mute {mute}, untagged {untagged}");
+        let mut backend = backend(untagged);
+        let _fakes = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let others = gain_db(&backend, DESK);
+        // Both moves arrive as one, with the stop between them.
+        if mute {
+            backend.mute_master(true);
+            backend.stop();
+            backend.mute_output(SPEAKERS, false);
+        } else {
+            backend.set_master_volume(30.0);
+            backend.stop();
+            backend.set_output_level(SPEAKERS, 0.7);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        for _ in 0..2 {
+            backend.hold_ui_loop(LATE_WRITE * 2);
+            backend.follow_volumes();
+        }
+        for id in [SPEAKERS, CABLE] {
+            let (level, muted) = volume(&mut backend, id);
+            if (level - 0.7).abs() > 0.01 || muted {
+                wrong.push(format!("{case}: {id} at {level:.2}, muted {muted}"));
+            }
+        }
+        let now = gain_db(&backend, DESK);
+        if (now - others).abs() > 0.1 {
+            wrong.push(format!("{case}: the desk {now:.2} dB, not {others:.2}"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
