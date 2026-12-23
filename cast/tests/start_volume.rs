@@ -363,6 +363,25 @@ fn a_tv_muted_while_it_starts_that_unmutes_itself_is_muted_again_before_it_plays
     start.stop();
 }
 
+// covers: C68, C105
+#[test]
+fn a_tv_muted_on_its_row_that_wakes_unmuted_is_never_heard() {
+    for (control, muted) in [("attenuation", true), ("fixed", false)] {
+        let mut start = Start::new(Some(0.4), 0.4, control);
+        start.host.set_muted(true);
+        start.tv.wakes_at(0.4);
+        start.tv.answers_load();
+        pause();
+        let sent = start.mutes();
+        start.first_sound();
+        let expected = if muted { vec![true] } else { Vec::new() };
+        assert_eq!(sent, expected, "{control}: sent before its first sound");
+        let shown = start.told.last().is_some_and(|volume| volume.muted);
+        assert_eq!(shown, muted, "{control}: what its row shows");
+        start.stop();
+    }
+}
+
 // covers: C104, C105
 #[test]
 fn a_tv_without_a_level_kept_that_wakes_quieter_is_followed() {
