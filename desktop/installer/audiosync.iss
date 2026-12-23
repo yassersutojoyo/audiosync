@@ -153,31 +153,15 @@ end;
 #endif
 
 // The uninstaller has no Restart Manager step like CloseApplications, and a
-// running copy holds audiosync.exe. A copy that won't quit is ended before its
-// guard, which then puts the outputs back in the account that streamed (S517).
+// running copy holds audiosync.exe, so the app ends its other copies (S517).
+// Not Windows PowerShell: it loads the code COR_PROFILER names in the account's
+// environment, elevated in an uninstall for everyone.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 var
-  Exe: String;
   ResultCode: Integer;
 begin
   if CurUninstallStep = usUninstall then
-  begin
-    Exe := ExpandConstant('{app}\audiosync.exe');
-    // PowerShell ends a quoted string at a curly apostrophe too.
-    StringChangeEx(Exe, '''', '''''', True);
-    StringChangeEx(Exe, #$2018, #$2018#$2018, True);
-    StringChangeEx(Exe, #$2019, #$2019#$2019, True);
-    StringChangeEx(Exe, #$201A, #$201A#$201A, True);
-    StringChangeEx(Exe, #$201B, #$201B#$201B, True);
-    Exec(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'),
-      '-NoProfile -NonInteractive -Command "$exe = ''' + Exe + '''; ' +
-      '$copies = { Get-Process audiosync -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe } | Sort-Object StartTime }; ' +
-      '$all = @(& $copies); ' +
-      'if ($all) { & $exe --ask-to-quit $all.Id | Out-Null; $all | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue }; ' +
-      'foreach ($try in 1..5) { $all = @(& $copies); ' +
-      'if ($all) { $all[0] | Stop-Process -Force; $all | Wait-Process -Timeout 5 -ErrorAction SilentlyContinue } }"',
-      '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  end;
+    Exec(ExpandConstant('{app}\audiosync.exe'), '--stop-copies', '', SW_HIDE, ewWaitUntilTerminated, ResultCode);
 end;
 
 [Messages]

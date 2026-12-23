@@ -51,7 +51,9 @@ pub use default_output::WasapiDefaults;
 #[cfg_attr(test, allow(unused_imports))]
 pub use devices::on_outputs_changed;
 pub use media_sessions::read_media_sessions;
-pub use processes::parent_executable;
+pub use processes::{
+    RunningCopy, app_path, parent_executable, reach_other_accounts, running_copies,
+};
 #[cfg_attr(test, allow(unused_imports))]
 pub use sessions::on_new_session;
 pub use vb_cable::{
