@@ -452,7 +452,7 @@ async function ask(path, options) {
 }
 setInterval(() => fetch('/alive').catch(() => {}), 1000);
 let context = location.hash === '#silent' ? null : new AudioContext();
-let mic = null, meter = null, far = null;
+let mic = null, meter = null, far = null, video = null;
 const gathered = pc => new Promise(done => {
   const check = () => pc.iceGatheringState === 'complete' && done();
   pc.addEventListener('icegatheringstatechange', check);
@@ -476,6 +476,15 @@ async function act(word) {
     mic.getTracks().forEach(track => track.stop());
     mic = null;
     say('mic closed');
+  } else if (word === 'video on' && !video) {
+    // Sound that has nothing to do with the call, as a video in the next tab: a minute and a half of one tone.
+    const rate = 48000, words = new Int16Array(22 + 90 * rate), bytes = words.byteLength;
+    words.set([0x4952, 0x4646, bytes - 8, (bytes - 8) >> 16, 0x4157, 0x4556, 0x6d66, 0x2074, 16, 0, 1, 1, rate, 0,
+               2 * rate, (2 * rate) >> 16, 2, 16, 0x6164, 0x6174, bytes - 44, (bytes - 44) >> 16]);
+    for (let i = 22; i < words.length; i++) words[i] = 32767 * TONE_PEAK * Math.sin(2 * Math.PI * SECOND_HZ * i / rate);
+    video = new Audio(URL.createObjectURL(new Blob([words], {type: 'audio/wav'})));
+    await video.play();
+    say('video plays');
   } else if (word === 'tone on' && !far) {
     // The far end's voice comes through a WebRTC connection to this page, as a call's does.
     const one = new RTCPeerConnection(), two = new RTCPeerConnection();
@@ -525,12 +534,12 @@ async function act(word) {
     await act(word).catch(error => say('error ' + error));
   }
 })();
-</script>""".replace("CALL_HZ", str(CALL_HZ)).replace("TONE_PEAK", str(TONE_PEAK))
+</script>""".replace("CALL_HZ", str(CALL_HZ)).replace("SECOND_HZ", str(SECOND_HZ)).replace("TONE_PEAK", str(TONE_PEAK))
 
 
 # What the page says once it did as told.
 CALL_ANSWERS = {"mic on": "mic open", "mic off": "mic closed", "tone on": "tone open", "first sound": "tone open",
-                "tone off": "tone closed"}
+                "tone off": "tone closed", "video on": "video plays"}
 
 
 class HungPage(Exception):
@@ -2781,6 +2790,41 @@ class Proof:
             self.row(f"12-mic-only-{which}-{self.round}", [], **steps, measured_ms=1000 * (end - began))
             self.tell_routes(said)
 
+    def sound_after_a_call(self):
+        """A call hung up while its Chrome goes on with other sound, as a video in the next tab does: how long both the
+        computer's output and the receiver play that in the 15 s after. AudioSync takes the app back into the stream 3 s
+        after the microphone closed; from then only the receiver should."""
+        host, second = self.host, 0.1
+        self.start_for_a_call(lambda: host.stop_recorders("C"), own=False)
+        if host.default() == host.ids["A"]:
+            raise RuntimeError("the default output is the computer's own before the call")
+        began, at, said = now(), clock(), len(self.routes_told())
+        host.tell_call("video on")
+        time.sleep(4)
+        called, steps = now(), {"mic_ms": self.in_a_call()}
+        host.tell_call("tone on")
+        time.sleep(6)
+        closed, hung_up = now(), clock()
+        host.tell_call("tone off")
+        host.tell_call("mic off")
+        time.sleep(16)
+        row = f"12-sound-after-call-{self.round}"
+        self.answered(row, at, began)
+
+        def plays(name, start, end):
+            """The tenths of a second from `start` in most of which the video is heard."""
+            heard = collections.Counter(int((when - start) / second) for when, db in list(host.recordings[name].seconds)
+                                        if start <= when < end and db > CALL_HEARD)
+            return {tenth for tenth, blocks in heard.items() if blocks > 5}
+
+        on_a, on_r = plays("A", closed, closed + 15), plays("R", closed, closed + 15)
+        self.row(row, [("once", len(on_a & on_r) <= 1)], at=at, hung_up=hung_up, **steps,
+                 r_before_ms=100 * len(plays("R", called - 2, called)), a_in_call_ms=100 * len(plays("A", closed - 2, closed)),
+                 both_ms=100 * len(on_a & on_r), a_ms=100 * len(on_a), r_ms=100 * len(on_r),
+                 neither_ms=100 * (150 - len(on_a | on_r)), a_until_ms=100 * max(on_a, default=-1) + 100,
+                 r_from_ms=100 * min(on_r) if on_r else math.nan)
+        self.tell_routes(said)
+
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
         runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
@@ -3555,7 +3599,8 @@ class Proof:
                 "12-call-own-speakers": (10, self.call_as_the_computers_own_output_is_ticked),
                 "12-call-new-default": (15, self.call_through_new_defaults),
                 "12-call-back-new-default": (10, self.call_after_the_only_speaker_dropped),
-                "12-own-output": (6, self.own_output_beside_the_receiver)}
+                "12-own-output": (6, self.own_output_beside_the_receiver),
+                "12-sound-after-call": (12, self.sound_after_a_call)}
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],

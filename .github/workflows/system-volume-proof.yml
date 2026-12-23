@@ -12,11 +12,12 @@ name: System volume proof
 # with AudioSync and 96 without it, on that ref's build (v0.9.4: the released
 # installer, whose Skia archive the cache no longer holds): what of a call the
 # AirPlay receiver plays, and all the music each speaker loses. One more runner
-# starts apps as the capture thread stands still (row 12j), and six more run the
+# starts apps as the capture thread stands still (row 12j), and seven more run the
 # ways a caller could still reach the receiver (rows 12-mic-first to
 # 12-call-back-new-default) and what the computer's own output, switched on
-# beside the receiver, costs its music (row 12-own-output), two of them with
-# VB-CABLE's second output as C:
+# beside the receiver, costs its music (row 12-own-output), and where a video in
+# the call's Chrome plays once the call is over (row 12-sound-after-call), three
+# of them with VB-CABLE's second output as C:
 # with a second test card most runners are lost. Rows 12k, 12j and 12- turn
 # real_apps on by themselves, and the count job is their verdict (call_count.py):
 # neither flag is needed.
@@ -232,7 +233,8 @@ jobs:
           {"rows":"12j","take":1,"cards":1},{"rows":"12-mic-first","take":1,"cards":1},{"rows":"12-mic-first","take":2,"cards":1},
           {"rows":"12-mic-first","take":3,"cards":1},{"rows":"12-mic-only,12-mic-first-late","take":1,"cards":1,"cable":true},
           {"rows":"12-call-first-speaker,12-call-own-speakers,12-own-output","take":1,"cards":1},
-          {"rows":"12-call-new-default,12-call-back-new-default","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
+          {"rows":"12-call-new-default,12-call-back-new-default","take":1,"cards":1,"cable":true},
+          {"rows":"12-sound-after-call","take":1,"cards":1,"cable":true}]' || inputs.rows && format('[{{"rows":"{0}","take":1,"cards":2}},{{"rows":"{0}","take":2,"cards":2}}]', inputs.rows) || github.event_name == 'workflow_dispatch' && '[
           {"rows":"6","take":1,"cards":1},{"rows":"1","take":1,"cards":1},{"rows":"5","take":1,"cards":1},
           {"rows":"4c,4d","take":1,"cards":1,"cable":true},{"rows":"8","take":1,"cards":2},{"rows":"8","take":2,"cards":2},
           {"rows":"9","take":1,"cards":1}]' || '[

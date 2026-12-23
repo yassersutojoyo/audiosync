@@ -24,6 +24,9 @@ it fails when a larger share of the calls hung with AudioSync than without. A
 call whose page lost a request and made it again was measured whole: DROPPED
 only prints how many, on both sides.
 
+It fails too when, after a call, the computer's own output and R both play what
+else the call's app plays (row 12-sound-after-call), or R never gets it back.
+
 It fails too when the computer's own output, switched on or off beside R as it
 plays, costs R more than 20 ms of music or has it play any twice or louder.
 
@@ -48,7 +51,7 @@ PLAYED = 4000
 # The ways a caller could still reach R, and the calls (mic-first) or changes in calls each needs at least; a full run
 # has 96, 100, 150, 100 and 30.
 WAYS = {"mic-first": 60, "call-first-speaker": 50, "call-new-default": 90, "call-own-speakers": 50, "call-back-new-default": 20}
-WAY = re.compile(rf"^(ROW|CHANGE) row=12-({'|'.join(WAYS)}|mic-first-late|mic-only-first|mic-only-second)-(\d+) ")
+WAY = re.compile(rf"^(ROW|CHANGE) row=12-({'|'.join(WAYS)}|mic-first-late|mic-only-first|mic-only-second|sound-after-call)-(\d+) ")
 # In ms: how much of the music R plays beside a call that counts and beside a change that counts, and of a call's 4 s its
 # own output does.
 BESIDE_A_CALL, BESIDE_A_CHANGE, CALLER = 2000, 100, 2000
@@ -62,9 +65,12 @@ REST = "12-mic-first-late"
 # music that may go; and how much louder, in dB, a block may read.
 OWN, TICKS, TICK_MS, LOUDER = "12-own-output", 10, 20, 0.5
 TICK = re.compile(rf"^(ROW|TICK) row={OWN}-(\d+) ")
+# The app's other sound after a call: how many calls, the ms both may play it, and how soon R does again; the app counts as
+# out of its call after 3 s.
+AFTER, AFTER_CALLS, BOTH_MS, BACK_MS = "12-sound-after-call", 10, 100, 5000
 PAGE = re.compile(r"^(HUNG|DROPPED) row=(\S+) ")
 # The rows that can be judged alone.
-ALONE = {"12k", "12-mic-only", REST, OWN, *(f"12-{way}" for way in WAYS)}
+ALONE = {"12k", "12-mic-only", REST, OWN, AFTER, *(f"12-{way}" for way in WAYS)}
 
 
 def median(values):
@@ -168,6 +174,20 @@ def ways(rows, changes, judged):
     return passed, bad
 
 
+def after_call(rows):
+    """Prints on which speakers an app's other sound was after a call; whether it holds, and what doesn't."""
+    counted = [(where, values) for where, values in rows if float(values["r_before_ms"]) >= 1000]
+    both = numbers(counted, "both_ms")
+    print(f"WAY sound-after-call: {len(counted)} of {len(rows)} calls counted, {AFTER_CALLS} needed\n"
+          f"  in the 15 s after the call on the computer's output and on R at once {share(both)}\n"
+          f"  on neither {share(numbers(counted, 'neither_ms'))}; R has it back after at most "
+          f"{max(numbers(counted, 'r_from_ms'), default=float('nan')):.0f} ms")
+    bad = [f"  sound-after-call, {where}: both play it for {values['both_ms']} ms, the computer's output until {values['a_until_ms']} "
+           f"ms after the call, R from {values['r_from_ms']} ms" for where, values in counted
+           if float(values["both_ms"]) > BOTH_MS or not float(values["r_from_ms"]) <= BACK_MS]
+    return len(counted) >= AFTER_CALLS and not bad, bad
+
+
 def pages(faults, counts):
     """Prints how many calls' pages stopped answering or lost a request; whether no larger a share hung with AudioSync."""
     shares = []
@@ -244,6 +264,10 @@ def main(folders, only=()):
         held, broken = own_output(own["ROW"], own["TICK"])
         passed &= held
         bad += broken
+    if judged(AFTER):
+        held, broken = after_call(rows["sound-after-call"])
+        passed &= held
+        bad += broken
     counts = {side: sum(len(kept) for (_, of), kept in calls.items() if of == side) for side in faults}
     counts["with"] += sum(map(len, rows.values())) + len(own["ROW"])
     passed &= pages(faults, counts)
@@ -294,6 +318,9 @@ def self_test():
                         row(f"ROW row=12-mic-only-{which}-{n}", "mic-only", which, n, measured_ms=1000, a_played_ms=1000, r_played_ms=1000,
                             a_holes=0, a_holes_later=0, a_longest_ms=0, a_lost_ms=0,
                             r_holes=holes, r_holes_later=0, r_longest_ms=10.2, r_lost_ms=20)
+                for n in range(AFTER_CALLS):
+                    row(f"ROW row={AFTER}-{n}", "sound-after-call", "call", n, r_before_ms=2000, both_ms=0, a_until_ms=3100, neither_ms=300,
+                        r_from_ms=3400)
                 for n in range(TICKS // 2):
                     row(f"ROW row={OWN}-{n}", "own-output", "call", n, r_call_ms=0, **no_holes("r"))
                     for nth, beside in enumerate(("no-call", "no-call", "call", "call")):
@@ -340,6 +367,10 @@ def self_test():
              ("music that never came", verdict(once("mic-only", "second", 2, r_lost_ms=300)), False),
              ("a hole for the second microphone", verdict(once("mic-only", "second", 2, r_holes=1)), False),
              ("a microphone short", verdict(once("mic-only", "second", 2, r_played_ms=0)), False),
+             ("a video on both after a call", verdict(once("sound-after-call", "call", both_ms=11600)), False),
+             ("a video that never comes back to R", verdict(once("sound-after-call", "call", r_from_ms="nan")), False),
+             ("a video not on R before the call", verdict(once("sound-after-call", "call", r_before_ms=0)), False),
+             ("no video after a call", verdict(without("sound-after-call", "call")), False),
              ("no app that only listens", verdict(without("mic-only", "first", "second")), False)]
     ours, alone = "HUNG row=12k-first-with-audiosync-3", "HUNG row=12k-first-without-audiosync-4"
     cases += [("a page hung with AudioSync", verdict(faults=[ours]), False),
@@ -369,7 +400,8 @@ def self_test():
     cases += [(f"a hole between two calls of {kind}, {side}, {name.upper()}", holes_told(kind, side, name), True)
               for kind, side, name in [*((kind, *of) for kind in KINDS for of in (("with", "a"), ("with", "r"), ("without", "a"))),
                                        *((way, "call", "r") for way in (*WAYS, "mic-first-late"))]]
-    cases += [("the own output's switch alone", verdict(other_than("own-output"), only=[OWN]), True),
+    cases += [("the video after a call alone", verdict(other_than("sound-after-call"), only=[AFTER]), True),
+              ("the own output's switch alone", verdict(other_than("own-output"), only=[OWN]), True),
               ("no switch of the own output", verdict(lambda k, s, n: None if k == "own-output" else {}), False),
               ("switches in a call short", verdict(lambda k, s, n: None if (s, n) == ("call-on", 3) else {}), False),
               ("no copy without a call", verdict(once("own-output", "no-call-on", 3, copies=0)), False),
