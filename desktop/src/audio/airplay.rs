@@ -5293,7 +5293,7 @@ pub mod tests {
 
     use super::*;
     use crate::adapter::AudioAdapter;
-    use crate::audio::backend::{AudioBackend, SourceId};
+    use crate::audio::backend::{AudioBackend, BackendError, SourceId};
     use crate::audio::explicit_pause::STALE_READING;
     use crate::audio::mock::MockBackend;
     use crate::audio::test_cells::SyncRefCell;
