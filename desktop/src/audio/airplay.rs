@@ -9857,9 +9857,10 @@ pub mod tests {
 
     // covers: S323
     #[test]
-    fn the_app_raises_the_airplay_driver_thread_on_windows() {
+    fn the_app_raises_the_airplay_driver_thread() {
         let config = airplay2_config(None, false);
-        assert_eq!(config.on_driver_thread.is_some(), cfg!(windows));
+        let raised = cfg!(any(windows, target_os = "linux"));
+        assert_eq!(config.on_driver_thread.is_some(), raised);
     }
 
     // covers: S312

@@ -2,7 +2,22 @@
 
 use std::io;
 use std::panic::{self, AssertUnwindSafe};
+#[cfg(not(any(windows, target_os = "macos")))]
+use std::sync::OnceLock;
 use std::thread::{self, JoinHandle};
+
+/// How the host raises the calling thread where an app may not do it by
+/// itself, as on Linux (C144).
+#[cfg(not(any(windows, target_os = "macos")))]
+static RAISE: OnceLock<fn()> = OnceLock::new();
+
+/// Sets how the threads of every later stream ask for audio priority (C144).
+/// `raise` runs on the thread itself and must not wait; a refusal is the
+/// host's to log.
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn raise_threads_with(raise: fn()) {
+    let _ = RAISE.set(raise);
+}
 
 /// Starts the thread `name` running `body`. A panic in `body` ends only this
 /// thread, which then runs `on_panic` to report what a failure of its work
@@ -100,10 +115,13 @@ thread_local! {
     /// Whether the threads this one starts, and theirs, are refused the raise.
     pub(crate) static REFUSE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     static RAISED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set by the test's own [`raise_threads_with`].
+    #[cfg(not(any(windows, target_os = "macos")))]
+    pub(crate) static ASKED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// Whether this thread runs at the priority of audio work, as the system
-/// itself says on the Mac and Windows; Linux has nothing to read back.
+/// itself says on the Mac and Windows; on Linux, whether the host was asked.
 #[cfg(test)]
 pub(crate) fn raised() -> bool {
     #[cfg(target_os = "macos")]
@@ -121,6 +139,6 @@ pub(crate) fn raised() -> bool {
         unsafe { GetThreadPriority(GetCurrentThread()) > 0 }
     };
     #[cfg(not(any(windows, target_os = "macos")))]
-    let read = true;
+    let read = ASKED.get();
     RAISED.get() && read
 }
