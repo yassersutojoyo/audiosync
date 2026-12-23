@@ -172,11 +172,9 @@ final class SystemMaster {
         /// An output's own row, 0 to 100; nil when it was never heard through one.
         var row: (String) -> Double? = { _ in nil }
         var setRow: (String, Double) -> Void = { _, _ in }
-        /// An output was folded: its row in each preset goes through the first too, or through the second when it was
-        /// set since the fold (S516).
-        var foldPresets: (String, (Double) -> Double, (Double) -> Double) -> Void = { _, _, _ in }
-        /// The old master is lost with the output at 0, so the presets give up the whole of theirs (S516).
-        var foldPresetsWhole: () -> Void = {}
+        /// An output was folded: its row in each preset goes through the first too, with that preset's own master, or
+        /// through the second when it was set since the fold (S516).
+        var foldPresets: (String, (Double, Double) -> Double, (Double) -> Double) -> Void = { _, _, _ in }
         /// AudioSync's own master, 0 to 100.
         var inAppMaster: () -> Double = { 100 }
         var setInAppMaster: (Double) -> Void = { _ in }
@@ -991,8 +989,7 @@ final class SystemMaster {
 
     private func foldPresets(_ fold: Fold, _ wrote: Bool, _ level: AscMasterLevel) {
         guard !fold.arrival.folded else { return }
-        if asc_master_loses_old(fold.arrival, wrote, level) { host.foldPresetsWhole() }
-        host.foldPresets(fold.output.uid, { asc_master_preset_row(fold.arrival, wrote, level, $0) }, {
+        host.foldPresets(fold.output.uid, { asc_master_preset_row(fold.arrival, wrote, level, $0, $1) }, {
             asc_master_moved_row(fold.arrival, $0, fold.given?.level ?? level, level)
         })
     }

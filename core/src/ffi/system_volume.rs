@@ -342,24 +342,12 @@ pub extern "C" fn asc_master_preset_row(
     wrote: bool,
     read_back: AscMasterLevel,
     row: f64,
+    saved_at: f64,
 ) -> f64 {
     guard(row, || {
         arrival(from).map_or(row, |arrival| {
-            arrival.preset_row(row, wrote.then(|| read_back.into()))
+            arrival.preset_row(row, saved_at, wrote.then(|| read_back.into()))
         })
-    })
-}
-
-/// [`Arrival::loses_the_old_master`]; `wrote` as in [`asc_master_settle`].
-#[unsafe(no_mangle)]
-pub extern "C" fn asc_master_loses_old(
-    from: AscMasterArrival,
-    wrote: bool,
-    read_back: AscMasterLevel,
-) -> bool {
-    guard(false, || {
-        arrival(from)
-            .is_some_and(|arrival| arrival.loses_the_old_master(wrote.then(|| read_back.into())))
     })
 }
 
@@ -518,7 +506,8 @@ mod tests {
             arrival: MASTER_ARRIVAL_FRESH_INSTALL,
             ..update()
         };
-        assert_eq!(asc_master_preset_row(fresh, false, level(0.0), 40.0), 40.0);
+        let row = asc_master_preset_row(fresh, false, level(0.0), 40.0, 50.0);
+        assert_eq!(row, 40.0);
         let fresh = asc_master_settle(fresh, false, level(0.0));
         assert_eq!(fresh.offset, AscMasterOffset::default());
 
@@ -537,7 +526,7 @@ mod tests {
     fn a_presets_row_of_the_folded_output_crosses_the_boundary() {
         let lower = asc_master_lower(update());
         let read_back = level(lower.level_db);
-        let row = |row| asc_master_preset_row(update(), true, read_back, row);
+        let row = |row| asc_master_preset_row(update(), true, read_back, row, 50.0);
         let settled = asc_master_settle(update(), true, read_back);
         assert!(settled.row > update().row);
         assert_eq!(row(update().row), settled.row);
@@ -547,13 +536,17 @@ mod tests {
         let moved = |row| asc_master_moved_row(update(), row, found, read_back);
         assert_eq!(moved(given), settled.row);
         assert!(moved(given / 2.0) > given / 2.0);
-        assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
             position: 0.0,
             db: -65.25,
         };
-        assert!(asc_master_loses_old(update(), true, zero));
-        assert_eq!(asc_master_preset_row(update(), true, zero, 30.0), 30.0);
+        let old_zero = AscMasterArrival {
+            old_master: 0.0,
+            ..update()
+        };
+        let silent = |read_back| asc_master_preset_row(old_zero, true, read_back, 30.0, 50.0);
+        assert_eq!(silent(zero), 30.0);
+        assert_eq!(silent(found), 15.0, "it plays on");
     }
 
     // covers: S516

@@ -22485,7 +22485,6 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var presets: [SpeakerPreset] = []
-        var zones: [SpeakerZone] = []
         private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
         /// AudioSync's own master as the settings have it.
@@ -22511,9 +22510,6 @@ do {
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
             host.foldPresets = { [unowned self] uid, fold, moved in
                 self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
-            }
-            host.foldPresetsWhole = { [unowned self] in
-                self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
             }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
@@ -22551,7 +22547,6 @@ do {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
             let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
             app.presets = presets
-            app.zones = zones
             return app
         }
     }
@@ -22738,7 +22733,6 @@ do {
         let started = { (stored: AppSettings, mac: FakeMac) -> AppSettings in
             var left = stored.afterOlderVersion
             let app = FakeApp(mac, rows: ["built-in": 80], inApp: left.master, kept: left.masterMemory ?? MasterMemory())
-            app.zones = left.zones
             app.presets = left.foldedPresets
             app.master.start(speakers)
             left.presets = app.presets

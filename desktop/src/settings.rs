@@ -2162,17 +2162,13 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
         }
-        if fold.arrival.loses_the_old_master(fold.read_back) {
-            let zones = settings.stored_zones();
-            for saved in &mut settings.speaker_presets {
-                saved.fold_master(0.0, None, &zones);
-            }
-        }
         let key = SpeakerKey::Local(fold.output.clone()).to_string();
-        let presets = settings.speaker_presets.iter_mut();
-        for member in presets.flat_map(|preset| &mut preset.members) {
-            if member.key == key {
-                member.volume = member.volume.map(|row| fold.row(row));
+        for saved in &mut settings.speaker_presets {
+            let saved_at = saved.preset().held_at();
+            for member in &mut saved.members {
+                if member.key == key {
+                    member.volume = member.volume.map(|row| fold.row(row, saved_at));
+                }
             }
         }
         settings.master_volume = master.in_app.unwrap_or(settings.master_volume);

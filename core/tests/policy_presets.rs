@@ -975,11 +975,9 @@ impl File {
         });
         let settled = arrival.settle(lowered).unwrap();
         if self.kept.is_none() {
-            if arrival.loses_the_old_master(lowered) {
-                self.preset.fold_master(0.0, None, &zones);
-            }
+            let saved_at = self.preset.held_at().unwrap_or(100.0);
             let row = &mut self.preset.members[0].volume;
-            *row = row.map(|row| arrival.preset_row(row, lowered));
+            *row = row.map(|row| arrival.preset_row(row, saved_at, lowered));
         }
         self.row = settled.row.unwrap_or(self.row);
         let now = Master {
