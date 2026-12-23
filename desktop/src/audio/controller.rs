@@ -6060,7 +6060,8 @@ impl<D: Driver> Controller<D> {
     fn moving_players(&mut self, audio: &[EndpointAudio], processes: &ProcessTable) -> Vec<u32> {
         let now = self.calls_clock.elapsed().as_secs_f64();
         let route = self.routing.route.clone();
-        let mut moving = route.and_then(|route| route.players).unwrap_or_default();
+        let own = |route: SystemRoute| Some([route.players?, route.apps].concat());
+        let mut moving = route.and_then(own).unwrap_or_default();
         let plays = |pid: &u32| audio.iter().any(|on| on.active_pids.contains(pid));
         moving.retain(|pid| processes.contains(*pid) && !plays(pid));
         let since = &mut self.routing.players_moving;
