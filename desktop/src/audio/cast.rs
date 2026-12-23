@@ -692,6 +692,8 @@ pub struct CastSpeakers {
     /// The device that is on is released: it stays on but runs no
     /// session (C142).
     let_go: bool,
+    /// The device that is on left the list while let go (S339).
+    left: bool,
     /// Its session ended on an outage while Quiet, not yet handed to the
     /// policy as waiting for sound (C141).
     waiting: bool,
@@ -726,6 +728,7 @@ impl CastSpeakers {
             streaming: false,
             asleep: false,
             let_go: false,
+            left: false,
             waiting: false,
             answered: false,
             track: Some(CastTrack::default()),
@@ -1379,9 +1382,9 @@ impl CastSpeakers {
         self.enabled.or(self.saved_on).map(|id| id.to_string())
     }
 
-    /// Whether the device `id` that is on is neither listed nor in a session.
+    /// Whether the device `id` that is on left while let go and is not back.
     fn away(&self, id: DeviceId) -> bool {
-        self.attempt.is_none() && self.entry(id).is_none()
+        self.left && self.attempt.is_none() && self.entry(id).is_none()
     }
 
     /// Turns a device or group on or off. A second one is refused while one
@@ -1421,6 +1424,7 @@ impl CastSpeakers {
         self.saved_on = None;
         self.enabled = Some(device);
         self.let_go = false;
+        self.left = false;
         self.waiting = false;
         self.log
             .log(|| format!("Cast: {} switched on", self.name(device)));
@@ -2084,11 +2088,12 @@ impl CastSpeakers {
     /// it is listed again (S482, S483).
     /// A speaker added by address that no browse found is never reported gone.
     fn off_when_gone(&mut self, id: DeviceId) {
-        if self.let_go {
-            return;
-        }
         // One a browse found stays listed under its ID through its address row (S341).
         if self.enabled != Some(id) || self.manual.iter().any(|manual| manual.found == Some(id)) {
+            return;
+        }
+        if self.let_go {
+            self.left = true;
             return;
         }
         self.log
@@ -2189,6 +2194,7 @@ impl CastSpeakers {
                     SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet))
                 ) {
                     self.let_go = true;
+                    self.left = self.entry(device).is_none();
                     self.waiting = true;
                     self.pending.push(BackendEvent::CastChanged);
                     return;
