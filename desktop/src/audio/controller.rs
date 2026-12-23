@@ -1140,6 +1140,9 @@ pub struct Controller<D: Driver> {
     /// that is on can be: AudioSync's copies are silent until it has given
     /// way (S162).
     own_output_plays: bool,
+    /// The output whose copy stopped since it became the default, until the
+    /// outputs are listed again.
+    new_default: Option<String>,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
     heard_at: Option<Duration>,
@@ -1460,6 +1463,7 @@ impl<D: Driver> Controller<D> {
             busy: BTreeMap::new(),
             unplayable: BTreeSet::new(),
             own_output_plays: false,
+            new_default: None,
             heard_at: None,
             stalled: BTreeMap::new(),
             hung: BTreeSet::new(),
@@ -2639,15 +2643,14 @@ impl<D: Driver> Controller<D> {
             matches!(&session.target, CaptureTarget::Loopback(activation)
                 if activation.mode == LoopbackMode::ExcludeTree)
         });
-        if !self.default_switch.holds_out_default()
-            && !(self.holds_out_default_sink && whole_system)
-        {
-            return Vec::new();
-        }
+        let holds = self.default_switch.holds_out_default()
+            || (self.holds_out_default_sink && whole_system);
         self.present
             .iter()
-            .filter(|endpoint| endpoint.is_default)
-            .map(|endpoint| endpoint.id.clone())
+            .filter(|endpoint| holds && endpoint.is_default)
+            .map(|endpoint| &endpoint.id)
+            .chain(&self.new_default)
+            .cloned()
             .collect()
     }
 
@@ -3079,6 +3082,7 @@ impl<D: Driver> Controller<D> {
         let first = !self.listed_once;
         self.listed_once = true;
         self.present = listed;
+        self.new_default = None;
         self.policy.set_listed(&self.present);
         if first {
             self.recover_local_volumes();
@@ -3299,6 +3303,38 @@ impl<D: Driver> Controller<D> {
         failures
     }
 
+    /// Fades out the outputs `ids`, those also in `held_out` because the source
+    /// plays there itself (S470).
+    fn detach_outputs(&mut self, ids: &[String], held_out: &[String]) {
+        let Some(session) = self.session.as_mut() else {
+            return;
+        };
+        let mut switched_off = Vec::new();
+        for id in ids {
+            let Some(mut playing) = session.outputs.remove(id) else {
+                continue;
+            };
+            playing.handle.request_stop();
+            switched_off.push(playing);
+            self.log.log(|| {
+                let why = if held_out.contains(id) {
+                    "the source plays there itself"
+                } else {
+                    "switched off"
+                };
+                format!("output {} stopped: {why}", label(&self.names, id))
+            });
+        }
+        if !switched_off.is_empty() {
+            self.retiring.push(Retiring {
+                outputs: switched_off,
+                session: None,
+                since: Instant::now(),
+                feeds: false,
+            });
+        }
+    }
+
     /// Adds and removes renderers so the playing outputs are the enabled,
     /// connected ones. Returns the outputs that couldn't start; they are
     /// turned off (S69). One whose device is gone stays on and is tried
@@ -3352,30 +3388,10 @@ impl<D: Driver> Controller<D> {
         // A switched-off output fades out first, together with any others
         // switched off now; one whose device isn't listed has nothing to
         // fade (S185, S186).
-        let mut switched_off = Vec::new();
-        for id in &plan.detach {
-            let Some(mut playing) = session.outputs.remove(id) else {
-                continue;
-            };
-            playing.handle.request_stop();
-            switched_off.push(playing);
-            self.log.log(|| {
-                let why = if held_out.contains(id) {
-                    "the source plays there itself"
-                } else {
-                    "switched off"
-                };
-                format!("output {} stopped: {why}", label(&self.names, id))
-            });
-        }
-        if !switched_off.is_empty() {
-            self.retiring.push(Retiring {
-                outputs: switched_off,
-                session: None,
-                since: Instant::now(),
-                feeds: false,
-            });
-        }
+        self.detach_outputs(&plan.detach, &held_out);
+        let Some(session) = self.session.as_mut() else {
+            return Vec::new();
+        };
 
         let mut failures = Vec::new();
         // The outputs whose own start hung last time go last: one that
@@ -7289,14 +7305,32 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
-        // The source may have moved to a new default output, whose copy stops now (S470).
-        self.refresh_if_needed(false);
+        // The device notice may have come before Windows moved this role.
+        self.stop_new_defaults_copy();
         // A microphone that just opened leaves its call out now (S486, S514).
         self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
         self.retime();
+    }
+
+    fn stop_new_defaults_copy(&mut self) {
+        // Until the first speaker is heard the copies are silent beside the
+        // original (S162).
+        if self.own_output_plays
+            || !(self.default_switch.engaged() || self.holds_out_default_sink)
+            || !matches!(self.running_source(), Some(SourceId::WholeSystem))
+        {
+            return;
+        }
+        let default = (self.default_output.as_mut())
+            .and_then(|(endpoints, _)| endpoints.default_id(Role::Console).ok().flatten());
+        if let Some(default) = default.filter(|id| self.playing_ids().contains(id)) {
+            let stopped = [default.clone()];
+            self.new_default = Some(default);
+            self.detach_outputs(&stopped, &stopped);
+        }
     }
 
     fn follow_outputs(&mut self) -> bool {
@@ -9359,14 +9393,26 @@ mod tests {
         assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
-    // covers: S470
+    // covers: S469, S470
     #[test]
-    fn a_new_session_on_a_new_default_output_stops_its_copy_at_once() {
-        let mut backend = with_the_default_held_out();
-        backend.set_default_output(HEADPHONES);
-        backend.open_session(PLAYER_PID, HEADPHONES);
+    fn a_speaker_made_the_default_loses_its_copy_at_the_first_notice() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.stop_new_defaults_copy();
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        fake.0.borrow_mut().console = Some(switch_fakes::SPEAKERS.to_owned());
+        fake.0.borrow_mut().multimedia = Some(switch_fakes::SPEAKERS.to_owned());
+        backend.set_default_output(SPEAKERS);
+        backend.stop_new_defaults_copy();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        // Nor does it start again before the outputs are listed.
+        backend.open_session(PLAYER_PID, SPEAKERS);
         backend.follow_new_sessions();
-        assert_eq!(playing(&backend), [SPEAKERS]);
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
     // covers: S469, S470

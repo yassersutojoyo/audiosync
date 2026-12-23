@@ -1443,6 +1443,11 @@ pub trait AudioBackend {
     /// (S470, S471); the UI calls it when Windows reports one.
     fn follow_new_sessions(&mut self) {}
 
+    /// Stops the copy on an output that just became the default, where the
+    /// source plays itself from now on (S470); the UI calls it as soon as the
+    /// system tells of a change, and [`AudioBackend::follow_outputs`] after.
+    fn stop_new_defaults_copy(&mut self) {}
+
     /// Runs what [`AudioBackend::poll`] does for a new default output while
     /// the whole system streams, at once instead of at the next poll: the
     /// old one's copy starts, the new one's stops (S470). Returns whether a

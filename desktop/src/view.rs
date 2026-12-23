@@ -1047,7 +1047,16 @@ thread_local! {
 /// S473).
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
 fn deliver_output_change() {
-    let _ = slint::invoke_from_event_loop(|| follow_outputs_in(DEFAULT_ROLES_SETTLE));
+    let _ = slint::invoke_from_event_loop(|| {
+        NOTIFIED_APP.with(|app| {
+            with_app(&app.borrow(), |app| {
+                if let Some(mut backend) = app.backend.try_borrow_mut() {
+                    backend.stop_new_defaults_copy();
+                }
+            });
+        });
+        follow_outputs_in(DEFAULT_ROLES_SETTLE);
+    });
 }
 
 #[cfg(all(any(windows, target_os = "linux"), not(test)))]
