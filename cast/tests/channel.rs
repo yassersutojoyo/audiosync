@@ -221,6 +221,35 @@ fn cancelled_retries_once_and_other_reasons_fail_at_once() {
     );
 }
 
+// covers: C150
+#[test]
+fn a_look_nobody_answers_goes_by_the_last_status() {
+    let start = Instant::now();
+    let types = |channel: &mut Channel| -> Vec<Value> {
+        sent(channel)
+            .into_iter()
+            .map(|message| message.2["type"].clone())
+            .collect()
+    };
+    let youtube = || app("2C6A6E3D", "theirs", "their-app");
+    for in_use in [false, true] {
+        let mut channel = ready(start, Vec::new());
+        channel.launch_unclicked(start).expect("ready");
+        assert_eq!(types(&mut channel), ["GET_STATUS"]);
+        // A status that answers nothing isn't the one it waits for.
+        let apps = if in_use { vec![youtube()] } else { Vec::new() };
+        channel.handle(start, status(0, apps));
+        channel.tick(start + STATUS_TIMEOUT - Duration::from_millis(1));
+        assert!(!types(&mut channel).contains(&json!("LAUNCH")));
+        channel.tick(start + STATUS_TIMEOUT);
+        let launched = types(&mut channel).contains(&json!("LAUNCH"));
+        let left_alone = events(&mut channel)
+            .iter()
+            .any(|event| matches!(event, Event::LaunchFailed(LaunchError::InUse(_))));
+        assert_eq!((launched, left_alone), (!in_use, in_use));
+    }
+}
+
 #[test]
 fn launch_refusal_reasons_are_cut_short_and_printable() {
     let start = Instant::now();

@@ -24,7 +24,9 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{AppSession, ControlType, DeviceVolume, LostVolume, answers_volume};
+use crate::status::{
+    AppSession, ControlType, DeviceVolume, LostVolume, ReceiverStatus, answers_volume,
+};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -415,6 +417,8 @@ pub struct CastSession {
     /// status answers it (C81, C105).
     relaunch_check: Option<RelaunchCheck>,
     ended: bool,
+    /// The state the log got last (C37).
+    device_state: String,
     last_volume: Option<DeviceVolume>,
     /// A mute was sent and no status has come since (C70).
     mute_asked: bool,
@@ -557,7 +561,7 @@ impl CastSession {
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
         asked: AskedVolume,
-        _clicked: bool,
+        clicked: bool,
         on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
         let group = config.group.clone();
@@ -591,7 +595,7 @@ impl CastSession {
             .status()
             .filter(|status| status.volume.has_level)
             .map(|status| (status.volume.level, false));
-        let app = match client.launch() {
+        let app = match launch(&mut client, clicked) {
             Ok(app) => app,
             Err(error) => {
                 client.stop(teardown_budget(&quitting));
@@ -649,6 +653,7 @@ impl CastSession {
             lost_mute: None,
             relaunch_check: Some(RelaunchCheck::Due),
             ended: false,
+            device_state: String::new(),
             last_volume: None,
             mute_asked: false,
             last_media: None,
@@ -1408,6 +1413,13 @@ impl CastSession {
     }
 
     fn on_event(&mut self, event: Event) {
+        if let Event::Status(status) = &event {
+            let state = status.screen();
+            if state != self.device_state {
+                self.device_state.clone_from(&state);
+                self.report(SessionEvent::DeviceState(state));
+            }
+        }
         match event {
             Event::Status(status) => {
                 if status.volume.has_level
@@ -1763,7 +1775,8 @@ impl CastSession {
     /// cut-off `LAUNCH` may be another sender's until its media is known, so
     /// a failure before that leaves it alone and unrecorded (C43, C81).
     fn launch_or_adopt(&mut self, adopt: bool) -> Result<AppSession, SessionError> {
-        let launched = self.client.launch().map_err(SessionError::from);
+        // Nobody asked for a new one; the one to adopt is out already (C150).
+        let launched = launch(&mut self.client, adopt).map_err(SessionError::from);
         if !adopt {
             return launched;
         }
@@ -1851,6 +1864,44 @@ impl CastSession {
     }
 }
 
+/// Launches or reuses the app; for a start nobody `clicked` only on a device
+/// nobody uses, and any other one is left as it is (C150).
+fn launch(client: &mut CastClient, clicked: bool) -> Result<AppSession, LaunchError> {
+    if clicked {
+        return client.launch();
+    }
+    let (app, reused) = client.launch_unclicked()?;
+    if !reused {
+        return Ok(app);
+    }
+    let until = Instant::now() + EMPTY_MEDIA_WAIT;
+    let left_alone = loop {
+        match client.media_sessions() {
+            Ok(media) if media.is_empty() && Instant::now() < until => {
+                client.run_for(EMPTY_MEDIA_POLL);
+            }
+            Ok(media) if media.iter().all(MediaStatus::shows_nothing) => {
+                break client.status().and_then(|status| status.left_alone(true));
+            }
+            Err(MediaError::Ended(reason)) if reason != EndReason::TakenOver => {
+                break Some(LaunchError::Ended(reason));
+            }
+            // It plays, doesn't say, or made room for another app.
+            _ => {
+                let state = client.status().map(ReceiverStatus::screen);
+                break Some(LaunchError::InUse(state.unwrap_or_default()));
+            }
+        }
+    };
+    match left_alone {
+        Some(error) => {
+            client.disown_app();
+            Err(error)
+        }
+        None => Ok(app),
+    }
+}
+
 /// Where holding a device just launched on to the level in force stands
 /// (C81, C105).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1890,6 +1941,7 @@ fn make_room(events: &mut VecDeque<SessionEvent>) {
             event,
             SessionEvent::Diagnostics(_)
                 | SessionEvent::Stream(_)
+                | SessionEvent::DeviceState(_)
                 | SessionEvent::Rebuffering
                 | SessionEvent::GroupMessage(_)
         )

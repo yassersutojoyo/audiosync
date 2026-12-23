@@ -806,13 +806,25 @@ impl CastClient {
     pub fn launch(&mut self) -> Result<AppSession, LaunchError> {
         let since = self.next_event;
         self.channel.launch(Instant::now())?;
+        self.launched(since).map(|(app, _)| app)
+    }
+
+    /// [`CastClient::launch`] for a start nobody asked for (C150), and
+    /// whether the app ran already: what it plays is still to be asked then.
+    pub fn launch_unclicked(&mut self) -> Result<(AppSession, bool), LaunchError> {
+        let since = self.next_event;
+        self.channel.launch_unclicked(Instant::now())?;
+        self.launched(since)
+    }
+
+    fn launched(&mut self, since: u64) -> Result<(AppSession, bool), LaunchError> {
         loop {
             let found = self.events.iter().position(|(seq, event)| {
                 *seq >= since && matches!(event, Event::Launched { .. } | Event::LaunchFailed(_))
             });
             if let Some(index) = found {
                 return match self.events.remove(index) {
-                    Some((_, Event::Launched { app, .. })) => Ok(app),
+                    Some((_, Event::Launched { app, reused })) => Ok((app, reused)),
                     Some((_, Event::LaunchFailed(error))) => Err(error),
                     _ => unreachable!("position matched a launch result"),
                 };

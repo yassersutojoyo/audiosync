@@ -223,6 +223,14 @@ fn another_senders_default_media_receiver_keeps_the_tv_while_it_plays() {
             Found::InUse,
         ),
         (
+            "it plays while the TV says standby",
+            Behavior {
+                standby: Some(json!(true)),
+                ..casting(media("PLAYING", None, FILM))
+            },
+            Found::InUse,
+        ),
+        (
             "it is paused",
             casting(media("PAUSED", None, FILM)),
             Found::InUse,
