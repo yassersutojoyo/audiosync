@@ -22,6 +22,11 @@ jobs:
       matrix:
         include:
           - { walk: fresh, block: 0 }
+          - { walk: again, block: 0 }
+          - { walk: red, block: 0 }
+          - { walk: levels, block: 36 }
+          - { walk: levels, block: 37 }
+          - { walk: levels, block: 38 }
     defaults:
       run:
         shell: bash
