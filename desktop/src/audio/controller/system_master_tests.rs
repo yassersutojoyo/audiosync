@@ -4982,3 +4982,75 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+/// How the first start's fold, a stop, a replug at another level and a start
+/// left the speakers and the desk.
+struct Replug {
+    untagged: bool,
+    /// The fold shows before the plug goes, so none is lost.
+    shown: bool,
+    /// Between the start and the unplug, and between the unplug and the plug.
+    away: [Duration; 2],
+    /// From the plug back in to the start.
+    starts: Duration,
+    at: f64,
+}
+
+impl Replug {
+    fn heard(&self) -> (f64, f64) {
+        let mut backend = updated(50.0);
+        backend.read_decibels(self.untagged);
+        if !self.shown {
+            backend.delay_volume_writes();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        passes(&mut backend, self.away[0]);
+        backend.disconnect_output(SPEAKERS);
+        if !self.shown {
+            // What was on its way is lost with the plug.
+            backend.delay_volume_writes();
+        }
+        follow_default(&mut backend);
+        backend.stop();
+        passes(&mut backend, self.away[1]);
+        plugs_in(&mut backend, self.at);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        passes(&mut backend, self.starts);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        passes(&mut backend, Duration::from_secs(8));
+        (output_db(&mut backend, SPEAKERS), gain_db(&backend, DESK))
+    }
+}
+
+const REPLUG: Replug = Replug {
+    untagged: true,
+    shown: false,
+    away: [Duration::ZERO, Duration::from_secs(1)],
+    starts: Duration::from_millis(100),
+    at: 1.0,
+};
+
+// covers: S502
+#[test]
+fn a_fold_lost_with_the_plug_and_a_start_right_after_the_replug_raise_no_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for untagged in [true, false] {
+        for at in [0.4, 1.0] {
+            let (now, others) = Replug {
+                untagged,
+                at,
+                ..REPLUG
+            }
+            .heard();
+            if now - chosen > 0.8 || others - desk > 0.8 {
+                wrong.push(format!(
+                    "untagged {untagged}, back at {at}: {now:.2} dB, not {chosen:.2}, and the \
+                     desk {others:.2}, not {desk:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
