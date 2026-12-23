@@ -53,7 +53,9 @@ build you make yourself, you write that file as shown below), and run it.
   it sit `airplay-pairings.dat`, the Apple TV pairings, encrypted for your
   Windows account; `cast-speakers.json`, each Google Cast speaker's offset;
   `cast-certificates.txt`, each Cast speaker's last certificate fingerprint;
-  and `remote-devices.json`, the phones paired with Web Remote.
+  `remote-devices.json`, the phones paired with Web Remote; and, if you updated
+  from 0.9.4 or older with presets saved, `settings.old-presets.json`, your
+  settings as they were before.
   To start over, quit AudioSync and delete that folder. A launch doesn't
   start streaming by itself unless an auto-connect speaker is there,
   and a speaker that's missing keeps its settings for when it's back.

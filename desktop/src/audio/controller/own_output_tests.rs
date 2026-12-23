@@ -321,7 +321,7 @@ fn a_default_the_system_wont_move_leaves_nothing_folded() {
             assert!(!stored.folded.contains(SPEAKERS));
             // Nor do its rows in the presets give anything up (S516).
             let folds = world.backend.take_row_folds();
-            assert!(folds.iter().all(|fold| fold.row(60.0) == 60.0));
+            assert!(folds.iter().all(|fold| fold.row(60.0, Some(50.0)) == 60.0));
         }
     }
 }

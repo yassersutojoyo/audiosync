@@ -202,7 +202,6 @@ extension SpeakerPreset {
     /// preset a member had.
     func foldingMaster(at oldMaster: Double, output: String? = nil, zones current: [SpeakerZone]) -> SpeakerPreset {
         guard let savedAt = heldAt else { return self }
-        let oldMaster = oldMaster > 0 ? oldMaster : 100
         var out = self
         out.members = members.map { member in
             let zone = current.first { $0.members.contains(member.key) }?.id
@@ -224,7 +223,8 @@ struct PresetFolds {
 
     /// `presets` with `key`'s rows through `fold`. An output that shows the fold only later is settled
     /// again: from the rows before it, and through `moved` for one set since. `own`: the output's row now.
-    mutating func folded(_ presets: [SpeakerPreset], _ key: String, own: Double?, _ fold: (Double) -> Double,
+    /// `fold` takes the preset's own master too, 100 without one.
+    mutating func folded(_ presets: [SpeakerPreset], _ key: String, own: Double?, _ fold: (Double, Double) -> Double,
                          _ moved: (Double) -> Double) -> [SpeakerPreset] {
         let earlier = rows[key]
         rows[key] = earlier ?? [:]
@@ -235,7 +235,7 @@ struct PresetFolds {
             let last = earlier?[out[preset].id]
             let wasSet = earlier != nil && last?.after != row
             let before = last?.before ?? row
-            var after = wasSet ? moved(row) : fold(before)
+            var after = wasSet ? moved(row) : fold(before, out[preset].heldAt ?? 100)
             if let own, abs(after - own) < 1e-9 { after = own }   // it goes on matching the output's (S253)
             rows[key]?[out[preset].id] = wasSet ? nil : (before: before, after: after)
             out[preset].members[member].volume = after

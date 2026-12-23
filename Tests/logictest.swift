@@ -959,6 +959,26 @@ do {
     check(afterDelete.zones.map(\.id) == ["z2"] && afterDelete.presets == [denOnly]
             && AppSettings.decodePresets(stored.values[Keys.presets] as? Data) == [denOnly] && store.load().presets == [denOnly],
           "presets: a zone deleted in an older version goes into a preset's own volumes once, and leaves it for good", "\(afterDelete.presets)")
+
+    // covers: S516 (the presets from before the update, kept once)
+    let oldPreset = SpeakerPreset(id: "p6", name: "Old", members: [.init(key: "lc:usb:out", volume: 50)], zones: [], master: 25, gains: flat)
+    let foldedPreset = oldPreset.foldingMaster(at: 50, zones: [])
+    let presetCopy = { stored.values[Keys.presetsBeforeFold] as? Data }
+    store.save(presets: [foldedPreset])
+    store.keepOldPresets()
+    check(presetCopy() == nil, "old presets: without one there is no copy")
+    store.save(presets: [oldPreset])
+    let asStored = stored.values[Keys.presets] as? Data
+    store.keepOldPresets()
+    check(asStored != nil && presetCopy() == asStored, "old presets: the copy holds them as they were stored")
+    store.save(presets: [foldedPreset])
+    store.keepOldPresets()
+    store.save(presets: [oldPreset, bothRooms])
+    store.keepOldPresets()
+    check(presetCopy() == asStored, "old presets: a later start leaves the copy alone")
+    let launch = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate.swift", encoding: .utf8)) ?? ""
+    check(launch.contains("store.keepOldPresets()\n        let stored = store.load()"),
+          "old presets: a launch keeps them before it reads its settings")
 }
 
 // MARK: Output devices — virtual ones hidden unless asked for or chosen
@@ -10424,6 +10444,7 @@ do {
         (Keys.zones, "speakerZones"),
         (Keys.zonesMigrated, "speakerZonesMigrated"), (Keys.zonesNoticeDue, "speakerZonesNoticeDue"),
         (Keys.presets, "speakerPresets"), (Keys.presetsMigrated, "speakerPresetsMigrated"),
+        (Keys.presetsBeforeFold, "speakerPresetsBeforeFold"),
         (Keys.standbyRecognized, "airPlayStandbyRecognized"), (Keys.standbyHintShown, "airPlayStandbyHintShown"),
     ]
     let renamed = pinned.filter { $0.0 != $0.1 }.map(\.1)
@@ -22524,7 +22545,6 @@ do {
         var inApp: Double
         var kept: MasterMemory
         var presets: [SpeakerPreset] = []
-        var zones: [SpeakerZone] = []
         private var presetFolds = PresetFolds()
         var notices: [MasterNotice] = []
         /// AudioSync's own master as the settings have it.
@@ -22550,9 +22570,6 @@ do {
             host.setRow = { [unowned self] in self.rows[$0] = $1 }
             host.foldPresets = { [unowned self] uid, fold, moved in
                 self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
-            }
-            host.foldPresetsWhole = { [unowned self] in
-                self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
             }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
@@ -22590,7 +22607,6 @@ do {
             let stored = (try? JSONEncoder().encode(kept)).flatMap { try? JSONDecoder().decode(MasterMemory.self, from: $0) }
             let app = FakeApp(mac, rows: rows, inApp: inApp, kept: stored ?? MasterMemory())
             app.presets = presets
-            app.zones = zones
             return app
         }
     }
@@ -22703,8 +22719,8 @@ do {
         old.masterMemory = app.kept
         old.presets[0].master = 10
         check(old.foldedPresets == old.presets, "old presets: one saved since the update keeps its rows")
-        check(presetRowsOf(oldPresets(0, [50, 0]).foldedPresets) == [[40, 20, 40, 0], [0, 0, 0, 0]],
-              "old presets: after an old master of 0 each gives up the whole of its own")
+        check(presetRowsOf(oldPresets(0, [50, 0]).foldedPresets) == [[80, 40, 160, 30], [0, 0, 0, 0]],
+              "old presets: after an old master of 0 each keeps its rows")
 
         // No master is on the default output, so it gives up the whole 25.
         let rowsBefore = presetRowsOf(old.presets)
@@ -22771,18 +22787,62 @@ do {
         check(app.forOlder == 0, "older version: a Mac at 0 keeps the others silent there", "\(String(describing: app.forOlder))")
     }
 
-    // covers: S516
+    // covers: S502, S516 (what the update takes out of a preset, on the Mac)
     do {
-        let silent = FakeApp(macWith(0), rows: ["built-in": 80], inApp: 50)
-        silent.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
-        silent.presets = [
-            SpeakerPreset(id: "p1", name: "", members: [
-                .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40), .init(key: "ap:kitchen", volume: 160),
-            ], zones: [.init(id: "z1", volume: 50)], master: 50, gains: []).foldingMaster(at: 50, zones: silent.zones),
+        /// A start of this version on `mac`, and the settings it leaves.
+        let started = { (stored: AppSettings, mac: FakeMac) -> AppSettings in
+            var left = stored.afterOlderVersion
+            let app = FakeApp(mac, rows: ["built-in": 80], inApp: left.master, kept: left.masterMemory ?? MasterMemory())
+            app.presets = left.foldedPresets
+            app.master.start(speakers)
+            left.presets = app.presets
+            left.masterMemory = app.kept
+            left.master = app.forOlder ?? left.master
+            left.masterLeft = left.master
+            return left
+        }
+        // The old master, the Mac's volume, the preset's master and its rows after the update.
+        let cells: [(Double, Double, Double, [Double])] = [
+            (50, 0, 50, [80, 40, 160, 30]),
+            (50, 0, 100, [80, 40, 160, 30]),
+            // 60.2 steps off a network row, more than the last one has.
+            (50, 0, 25, [40, 20, 40, 0]),
+            (50, 0, 0, [0, 0, 0, 0]),
+            (0, 0, 50, [80, 40, 160, 30]),
+            (0, 0.7, 50, [80, 40, 160, 30]),
+            (0, 0.7, 0, [0, 0, 0, 0]),
         ]
-        silent.master.start(speakers)
-        let rows = silent.presets[0].members.map { ($0.volume ?? -1).rounded() }
-        check(rows == [40, 20, 40], "old presets: after an update at volume 0 each gives up the whole of its own", "\(rows)")
+        for (oldMaster, volume, savedAt, wanted) in cells {
+            var old = AppSettings()
+            old.master = oldMaster
+            old.zones = [SpeakerZone(id: "z1", name: "Kitchen", members: ["ap:kitchen"], volume: 90)]
+            old.presets = [SpeakerPreset(id: "p1", name: "", members: [
+                .init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40),
+                .init(key: "ap:kitchen", volume: 160), .init(key: "cc:den", volume: 30),
+            ], zones: [.init(id: "z1", volume: 50)], master: savedAt, gains: [])]
+            let mac = macWith(volume)
+            let updated = started(old, mac)
+            var recalled = updated   // which sets the preset's master there
+            recalled.master = savedAt
+            let ways = [("updated", updated), ("quit before the save", started(old, mac)), ("started again", started(updated, mac)),
+                        ("recalled in an older version", started(recalled, mac))]
+            for (way, left) in ways {
+                let rows = left.presets[0].members.map { ($0.volume ?? -1).rounded() }
+                check(rows == wanted && mac.outputs[41]?.position == 0,
+                      "old presets: one saved at \(Int(savedAt)) under \(Int(oldMaster)), the Mac found at \(volume), "
+                        + "gives up only the difference (\(way))", "\(rows)")
+            }
+        }
+
+        let refusing = macWith(0.7)
+        refusing.outputs[41]?.refuses = true
+        var refused = AppSettings()
+        refused.master = 0
+        refused.presets = [SpeakerPreset(id: "p1", name: "", members: [.init(key: "lc:built-in", volume: 80), .init(key: "lc:usb", volume: 40)],
+                                         zones: [], master: 50, gains: [])]
+        let rows = started(refused, refusing).presets[0].members.map { ($0.volume ?? -1).rounded() }
+        check(rows == [40, 40] && refusing.outputs[41]?.position == 0.7,
+              "old presets: an output that refuses the old master of 0 gives up the preset's own there", "\(rows)")
     }
 
     // covers: S502 (no fold while the Mac's own sound still plays on the output)

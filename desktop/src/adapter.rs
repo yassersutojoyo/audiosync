@@ -961,11 +961,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// them when it appears. Nothing starts streaming here; auto-connect
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
-        let saved = saved
-            .with_zones_migrated()
-            .with_presets_migrated()
-            .with_left_zones_read()
-            .with_presets_folded();
+        let saved = saved.with_zones_migrated().with_presets_migrated();
+        if saved.has_old_presets()
+            && let Err(error) = self.settings_file.keep_old_presets()
+        {
+            self.log.log(|| {
+                format!(
+                    "presets: the ones from before the update couldn't be kept in a copy \
+                     ({error}); they are folded all the same"
+                )
+            });
+        }
+        let saved = saved.with_left_zones_read().with_presets_folded();
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
         self.preset_folds.clear();
@@ -1194,7 +1201,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let mut presets = self.presets.clone();
         if let Some(fold) = &fold {
             let last = self.preset_folds.get(&fold.output);
-            Self::fold_into(&mut presets, &self.zones, last, fold);
+            Self::fold_into(&mut presets, last, fold);
         }
         let kept = self
             .audio
@@ -3473,7 +3480,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
             let last = self.preset_folds.get(&fold.output);
-            let before = Self::fold_into(&mut self.presets, &self.zones, last, &fold);
+            let before = Self::fold_into(&mut self.presets, last, &fold);
             self.preset_folds
                 .insert(fold.output.clone(), (fold, before));
         }
@@ -3484,7 +3491,6 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// from those rows, and from the row as it is where that was set since.
     fn fold_into(
         presets: &mut [Preset],
-        zones: &Zones,
         last: Option<&(RowFold, BTreeMap<String, f64>)>,
         fold: &RowFold,
     ) -> BTreeMap<String, f64> {
@@ -3492,19 +3498,17 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let mut before = last.map(|(_, rows)| rows.clone()).unwrap_or_default();
         let key = speaker_key(&fold.output);
         for preset in presets {
-            if fold.arrival.loses_the_old_master(fold.read_back) {
-                preset.fold_master(0.0, None, zones);
-            }
+            let saved_at = preset.held_at();
             let mut members = preset.members.iter_mut();
             let Some(member) = members.find(|member| member.key == key) else {
                 continue;
             };
             let Some(row) = member.volume else { continue };
             member.volume = Some(if let Some((last, _)) = last {
-                fold.row_after(last, before.get(&preset.id).copied(), row)
+                fold.row_after(last, before.get(&preset.id).copied(), row, saved_at)
             } else {
                 before.insert(preset.id.clone(), row);
-                fold.row(row)
+                fold.row(row, saved_at)
             });
         }
         before
@@ -21740,22 +21744,109 @@ mod tests {
         assert!(heard.iter().all(near), "played and chosen: {heard:.2?}");
     }
 
-    // covers: S516
+    // covers: S502, S516
     #[test]
-    fn after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own() {
-        let old = settings_with_old_presets(0.0, &[50.0, 0.0]);
-        let (adapter, _fake) = system_master_airplay_adapter(old);
-        let (rows, _) = preset_rows(&adapter.current_settings());
-        assert_eq!(rows, [[40.0, 20.0, 19.79, 0.0], [0.0; 4]]);
+    fn an_update_takes_only_the_difference_to_the_old_master_out_of_a_preset() {
+        // The old master, the computer's volume, the preset's master and its
+        // rows after the update.
+        let cells = [
+            (50.0, 0.0, 50.0, [80.0, 40.0, 80.0, 30.0]),
+            (50.0, 0.0, 100.0, [80.0, 40.0, 80.0, 30.0]),
+            // 60.2 steps off a network row, more than the second one has.
+            (50.0, 0.0, 25.0, [40.0, 20.0, 19.79, 0.0]),
+            (50.0, 0.0, 0.0, [0.0; 4]),
+            (0.0, 0.0, 50.0, [80.0, 40.0, 80.0, 30.0]),
+            (0.0, 0.7, 50.0, [80.0, 40.0, 80.0, 30.0]),
+            (0.0, 0.7, 0.0, [0.0; 4]),
+        ];
+        for (master, volume, saved_at, wanted) in cells {
+            let old = settings_with_old_presets(master, &[saved_at]);
+            let start = |way: &str, volume, file| {
+                let (adapter, _fake) = system_master_airplay_adapter_at(volume, file);
+                let cell = format!("{saved_at} under {master}, found at {volume}, {way}");
+                assert_eq!(adapter.snapshot().master_volume, 0.0, "{cell}");
+                let saved = adapter.current_settings();
+                assert_eq!(preset_rows(&saved).0, [wanted], "{cell}");
+                saved
+            };
+            let saved = start("updated", volume, old.clone());
+            start("quit before the save", 0.0, old);
+            // A recall there sets the preset's master.
+            let recalled = Settings {
+                master_volume: saved_at,
+                ..saved.clone()
+            };
+            start("started again", 0.0, saved);
+            start("recalled in an older version", 0.0, recalled);
+        }
     }
 
     // covers: S516
     #[test]
-    fn after_an_update_at_volume_0_a_preset_gives_up_the_whole_of_its_master() {
-        let old = settings_with_old_presets(50.0, &[50.0, 0.0]);
-        let (adapter, _fake) = system_master_airplay_adapter_at(0.0, old);
+    fn an_output_that_refuses_the_old_master_of_0_gives_it_up_in_the_presets() {
+        let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.read_decibels(false);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.refuse_volume_writes_to(SPEAKERS, true);
+        adapter.restore(settings_with_old_presets(0.0, &[50.0]));
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        assert_eq!(adapter.snapshot().master_volume.round(), 70.0);
         let (rows, _) = preset_rows(&adapter.current_settings());
-        assert_eq!(rows, [[40.0, 20.0, 19.79, 0.0], [0.0; 4]]);
+        assert_eq!(rows, [[40.0, 40.0, 80.0, 30.0]]);
+    }
+
+    // covers: S516
+    #[test]
+    fn the_presets_from_before_the_update_are_kept_once_as_they_were() {
+        let dir = test_dir("adapter-old-presets");
+        let path = dir.join(settings::FILE_NAME);
+        let copy = dir.join("settings.old-presets.json");
+        let start = |log: &DebugLog| {
+            let file = SettingsFile::at(path.clone());
+            let clock = || "09.41".to_owned();
+            let mut adapter = AudioAdapter::with_settings(launch_audio(), clock, log.clone(), file);
+            adapter.set_speaker_volume(&key(SPEAKERS), 30.0);
+            assert!(adapter.save_settings());
+        };
+        let write = |settings: &Settings| {
+            SettingsFile::at(path.clone())
+                .save(settings)
+                .expect("written");
+            std::fs::read(&path).expect("written")
+        };
+        let none = DebugLog::default();
+        write(&Settings::default());
+        start(&none);
+        assert!(!copy.exists(), "no preset to fold");
+
+        let old = write(&settings_with_old_presets(50.0, &[25.0]));
+        start(&none);
+        assert_ne!(std::fs::read(&path).expect("there"), old, "folded");
+        assert_eq!(std::fs::read(&copy).expect("kept"), old);
+
+        // An older version in between saves another one.
+        write(&settings_with_old_presets(40.0, &[10.0, 20.0]));
+        start(&none);
+        assert_eq!(std::fs::read(&copy).expect("kept"), old);
+
+        // A folder with something in it can't be replaced.
+        std::fs::remove_file(&copy).expect("removed");
+        std::fs::create_dir_all(copy.join("full")).expect("made");
+        write(&settings_with_old_presets(50.0, &[25.0]));
+        let log = DebugLog::new(Some(dir.join(FILE_NAME)));
+        start(&log);
+        let (saved, _) = SettingsFile::at(path.clone()).load();
+        assert_eq!(preset_rows(&saved).0, [[40.0, 20.0, 19.79, 0.0]]);
+        assert!(log.flush(TEST_FLUSH));
+        let said = read_messages(&dir.join(FILE_NAME));
+        let said = said
+            .iter()
+            .filter(|line| line.starts_with("presets: the ones from before"));
+        assert_eq!(said.count(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// The settings of a first start after the update at `master`, with one

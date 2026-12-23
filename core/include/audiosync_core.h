@@ -1449,11 +1449,9 @@ AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterL
 double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
 
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
-   output's volume as read back, and `row` itself at volume 0. */
-double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
-
-/* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
-bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
+   output's volume as read back, and `row` itself at volume 0. `saved_at`: the preset's own master, 100 without one,
+   which the row gives up where the output plays on after an old master of 0. */
+double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row, double saved_at);
 
 /* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
    as stored, or `last`'s where that is 0 or NaN; 100 while they are silent. */

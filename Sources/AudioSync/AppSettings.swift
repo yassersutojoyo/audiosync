@@ -56,6 +56,8 @@ struct AppSettings: Equatable {
         static let zonesNoticeDue = "speakerZonesNoticeDue"
         /// `[SpeakerPreset]` as JSON (S251).
         static let presets = "speakerPresets"
+        /// `presets` as an older version left them, before the first fold (S516); older versions don't know it.
+        static let presetsBeforeFold = "speakerPresetsBeforeFold"
         /// True once the groups that lost a member to the zones became
         /// presets (S254); written last.
         static let presetsMigrated = "speakerPresetsMigrated"
@@ -492,6 +494,14 @@ struct SettingsStore {
         migratePresets()
         readLeftZones()
         return AppSettings.load(read)
+    }
+
+    /// Keeps the stored presets once, before a launch folds the old ones (S516). Nothing reads the copy yet: it is
+    /// there to bring back a level the fold ran out of.
+    func keepOldPresets() {
+        guard read(Keys.presetsBeforeFold) == nil, let stored = read(Keys.presets) as? Data,
+              AppSettings.decodePresets(stored).contains(where: { $0.heldAt != nil && !$0.isFolded }) else { return }
+        write(stored, Keys.presetsBeforeFold)
     }
 
     /// Takes the zones deleted before S518 out of the presets
