@@ -757,7 +757,10 @@ fn each_endpoint_answers_and_hands_over_exactly_what_was_posted() {
                     ..SpeakerChange::default()
                 },
             },
-            Command::Master { volume: 0.0 },
+            Command::Master {
+                volume: 0.0,
+                epoch: None,
+            },
         ]
     );
     remote.received.lock().unwrap().clear();
@@ -2391,7 +2394,7 @@ fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
     for body in [
         "{\"unmute\": true}",
         "{\"unmute\": true, \"volume\": 20}",
-        "{\"unmute\": false, \"volume\": 30}",
+        "{\"unmute\": false, \"volume\": 30, \"epoch\": 4}",
     ] {
         let reply = post(&remote, "/api/master", Some(&token), body);
         assert_eq!(reply.status, 202, "{body}");
@@ -2401,8 +2404,14 @@ fn an_unmute_reaches_the_app_before_the_volume_posted_with_it() {
         [
             Command::Unmute,
             Command::Unmute,
-            Command::Master { volume: 20.0 },
-            Command::Master { volume: 30.0 },
+            Command::Master {
+                volume: 20.0,
+                epoch: None,
+            },
+            Command::Master {
+                volume: 30.0,
+                epoch: Some(4),
+            },
         ]
     );
 }
@@ -2479,7 +2488,11 @@ fn every_field_the_page_posts_is_accepted_by_its_route() {
         (
             "/api/master",
             "",
-            &[("volume", "40"), ("unmute", "true")],
+            &[
+                ("volume", "40"),
+                ("unmute", "true"),
+                ("epoch", "0, \"volume\": 40"),
+            ],
             sample,
         ),
         ("/api/source", "", &[("id", "\"system\"")], with_sources),

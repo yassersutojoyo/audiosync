@@ -964,6 +964,8 @@ export component TrayFlyout inherits Window {
     // AirPlay speaker; empty hides it.
     in property <string> live-input-hint;
     in property <float> master-volume;
+    // MasterView::epoch.
+    in property <int> master-epoch;
     in property <int> master-volume-waves;
     in property <MasterSilent> master-silent;
     // Whose volume the master is, under it while nothing is silent.
@@ -1011,7 +1013,7 @@ export component TrayFlyout inherits Window {
     // Several Apps… under the source: opens the main window's list.
     callback several-apps-requested();
     callback input-pair-selected(int);
-    callback master-volume-changed(float);
+    callback master-volume-changed(float, int);
     callback master-mute-toggled();
     callback computer-unmuted();
     callback speaker-toggled(string);
@@ -1541,6 +1543,7 @@ export component TrayFlyout inherits Window {
 
                                 master := MasterVolume {
                                     volume: root.master-volume;
+                                    epoch: root.master-epoch;
                                     waves: root.master-volume-waves;
                                     // Brand.secondaryText in the panel (MenuBar.swift:2978).
                                     icon-color: Tokens.secondary-text;
@@ -1555,7 +1558,7 @@ export component TrayFlyout inherits Window {
                                         root.master-mute-toggled();
                                     }
                                     changed(value) => {
-                                        root.master-volume-changed(value);
+                                        root.master-volume-changed(value, root.master-epoch);
                                     }
                                 }
 
