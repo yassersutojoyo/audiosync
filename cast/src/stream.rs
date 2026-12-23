@@ -664,7 +664,7 @@ impl StreamServer {
             let failed = Arc::clone(&shared);
             // Without the pump no audio comes again: the server stops, so
             // the device sees its stream end instead of waiting on silence.
-            worker::spawn(
+            worker::spawn_audio(
                 "cast-pump",
                 move || pump(reader, shared),
                 move || {
@@ -928,7 +928,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, quit: Arc<AtomicBool>
                 };
                 let connection = Arc::clone(&shared);
                 let failed = stream.try_clone();
-                let spawned = worker::spawn(
+                let spawned = worker::spawn_audio(
                     "cast-http-conn",
                     move || {
                         #[cfg(test)]
