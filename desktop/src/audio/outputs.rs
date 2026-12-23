@@ -391,12 +391,14 @@ pub fn list_endpoints(readings: Vec<EndpointReading>, default_id: Option<&str>) 
 /// BuiltIn, the PC's own audio hardware, with the smallest endpoint ID in
 /// byte order, so it stays the same across launches; `None` without one.
 /// Windows' default output plays no part, since the user changes it freely.
+/// On Linux a card's headphone sink, which ALSA's device name in its ID
+/// tells, comes after every other.
 pub fn reference_output(listed: &[Endpoint]) -> Option<&str> {
     listed
         .iter()
         .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
         .map(|endpoint| endpoint.id.as_str())
-        .min()
+        .min_by_key(|id| (id.contains("__Headphones"), *id))
 }
 
 /// Whether AirPlay speakers exist to line local outputs up with.
@@ -500,6 +502,9 @@ pub struct OutputPolicy {
     listed: BTreeSet<String>,
     /// The reference among them (S174).
     reference: Option<String>,
+    /// The outputs' settings at the first listing, as the last run saved
+    /// them: their delays choose the reference for the whole run (S174).
+    at_start: Option<BTreeMap<String, OutputSettings>>,
     /// The switched-on outputs whose devices left the list a moment ago,
     /// still counted (S328).
     brief_losses: BriefLosses,
@@ -525,6 +530,7 @@ impl OutputPolicy {
             last_sender_latency_ms: airplay.sender_latency_ms(),
             listed: BTreeSet::new(),
             reference: None,
+            at_start: None,
             brief_losses: BriefLosses::default(),
             clock: Duration::ZERO,
             cast_offset: None,
@@ -588,7 +594,20 @@ impl OutputPolicy {
     /// which one is the reference (S174).
     pub fn set_listed(&mut self, listed: &[Endpoint]) {
         self.listed = listed.iter().map(|endpoint| endpoint.id.clone()).collect();
-        self.reference = reference_output(listed).map(str::to_owned);
+        let at_start = self.at_start.get_or_insert_with(|| self.settings.clone());
+        let mut reference = reference_output(listed);
+        if reference
+            .and_then(|id| at_start.get(id))
+            .is_some_and(|saved| saved.delay_ms != 0.0)
+        {
+            // Tuned around the reference before 0.9.5, so that one stays.
+            reference = listed
+                .iter()
+                .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
+                .map(|endpoint| endpoint.id.as_str())
+                .min();
+        }
+        self.reference = reference.map(str::to_owned);
         let settings = &self.settings;
         self.brief_losses.note_listing(
             self.listed.iter().map(String::as_str),
@@ -1312,6 +1331,55 @@ mod tests {
     /// The hold-back of output `id` in whole ms.
     fn held_ms(policy: &OutputPolicy, id: &str) -> i64 {
         policy.params(id).delay_frames / 48
+    }
+
+    // covers: S174, S175
+    #[test]
+    fn a_delay_saved_on_the_speaker_before_0_9_5_leaves_every_output_where_it_played() {
+        use audiosync_core::policy::delay::{Participant, hold_backs};
+        let speaker = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+        let jack = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
+        for tuned in [200.0, -200.0] {
+            // As 0.9.4 saved them: the jack at 0 was the reference.
+            let saved = [
+                (jack, 0.0),
+                (speaker, tuned),
+                ("bluetooth", -150.0),
+                ("tv", 40.0),
+            ];
+            let kitchen = Some(L * 2);
+            for (airplay, cast) in [
+                (false, None),
+                (true, None),
+                (false, kitchen),
+                (true, kitchen),
+            ] {
+                let mut policy = OutputPolicy::new(sender(airplay, L));
+                policy.set_cast_offset(cast);
+                for (id, delay_ms) in saved {
+                    policy.set_delay_ms(id, delay_ms);
+                    policy.set_enabled(id, true);
+                }
+                policy.set_listed(&[
+                    endpoint_of(jack, OutputKind::BuiltIn),
+                    endpoint_of(speaker, OutputKind::BuiltIn),
+                    endpoint_of("bluetooth", OutputKind::Bluetooth),
+                    endpoint_of("tv", OutputKind::Hdmi),
+                ]);
+                let before = saved.map(|(id, offset_ms)| Participant {
+                    id,
+                    offset_ms,
+                    is_reference: id == jack,
+                });
+                let before: Vec<i64> = hold_backs(&before, policy.network_latency_ms())
+                    .into_iter()
+                    .map(|(_, held)| held as i64)
+                    .collect();
+                let now = saved.map(|(id, _)| held_ms(&policy, id));
+                assert_eq!(now.to_vec(), before, "{tuned} ms, {airplay}, {cast:?}");
+                assert_eq!(policy.reference(), Some(jack));
+            }
+        }
     }
 
     // covers: S174, S176
