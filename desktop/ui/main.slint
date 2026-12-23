@@ -1361,6 +1361,9 @@ component PresetsCard inherits Rectangle {
                             root.open = !root.open;
                             return accept;
                         }
+                        if event.text == Key.Tab {
+                            list.finish();
+                        }
                         return reject;
                     }
 

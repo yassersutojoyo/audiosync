@@ -128,10 +128,22 @@ export component FoldPane inherits Rectangle {
     property <float> progress: root.open ? 1 : 0;
     animate progress { duration: Motion.on ? 250ms : 150ms; }
     property <length> height-open: max(body.min-height, body.preferred-height);
+    property <bool> finished;
+
+    // Opens the pane in full at once, for a Tab into it: Slint drops the
+    // focus from a control the edge still hides.
+    public function finish() {
+        root.finished = root.open;
+    }
+    changed open => {
+        if !root.open {
+            root.finished = false;
+        }
+    }
 
     min-width: body.min-width;
     preferred-width: body.preferred-width;
-    min-height: (Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
+    min-height: (root.open && root.finished ? 1 : Motion.on ? Fold.edge(root.progress, false) : root.open ? 1 : 0) * root.height-open;
     max-height: self.min-height;
     clip: true;
 

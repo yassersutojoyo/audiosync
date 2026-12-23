@@ -26802,6 +26802,43 @@ pub(crate) mod tests {
         );
     }
 
+    /// Tab finishes only the unfolding it falls in: the list still folds shut
+    /// and open again over its 250 ms.
+    // covers: S519
+    #[test]
+    fn the_presets_list_still_moves_after_tab_finished_its_unfolding() {
+        let app = main_window_over(MockBackend::new());
+        hold_clock();
+        let window = app.main.window();
+        let height = || {
+            i_slint_backend_testing::ElementHandle::find_by_element_id(
+                &app.main,
+                "PresetsCard::list",
+            )
+            .map(|pane| pane.size().height)
+            .fold(0.0, f32::max)
+        };
+        let after = |ms: u64| {
+            advance_clock(Duration::from_millis(ms));
+            draw_frames();
+            height()
+        };
+        app.main.set_focus_presets(true);
+        draw_frames();
+        press(window, " ");
+        tab(window, 1);
+        let full = after(400);
+        app.main.set_presets_open(false);
+        draw_frames();
+        let folding = after(190);
+        assert!(0.0 < folding && folding < full, "{folding} of {full}");
+        assert_eq!(after(400), 0.0, "folded");
+        app.main.set_presets_open(true);
+        draw_frames();
+        let unfolding = after(60);
+        assert!(0.0 < unfolding && unfolding < full, "{unfolding} of {full}");
+    }
+
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
     /// working: Escape then closes the window, as on the Mac.
     // covers: S519
