@@ -2155,6 +2155,55 @@ fn a_slider_move_the_speaker_took_before_the_unplug_counts_for_every_speaker_onc
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S502, S500
+#[test]
+fn a_slider_move_before_the_unplug_and_a_stop_while_away_raise_no_speaker() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    let mut wrong = Vec::new();
+    for slider in [10.0, 60.0] {
+        let took = slider / 100.0;
+        for (first, then) in [
+            (1.0, 1.0),
+            (0.4, 0.4),
+            (1.0, 0.7),
+            (1.0, took),
+            (took, took),
+        ] {
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.set_master_volume(slider);
+            unplugs(&mut backend, Duration::from_millis(600));
+            backend.stop();
+            passes(&mut backend, Duration::from_secs(1));
+            comes_back(&mut backend, first, false);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.set_output_level(SPEAKERS, then as f32);
+            backend.follow_volumes();
+            passes(&mut backend, Duration::from_secs(1));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            passes(&mut backend, Duration::from_secs(1));
+            let (own, by) = if then == took {
+                let own = position_db(slider);
+                (own, (own - folded).min(-position_db(50.0)))
+            } else {
+                (chosen, 0.0)
+            };
+            let now = output_db(&mut backend, SPEAKERS);
+            let others = gain_db(&backend, DESK);
+            if (now - own).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                wrong.push(format!(
+                    "the slider at {slider}, back at {first} and then {then}: {now:.2} dB, not \
+                     {own:.2}, and the desk {others:.2}, not {:.2}",
+                    desk + by
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The speakers right as they are back without their fold: behind a stand-in,
 /// or with another default output since.
 fn back_without_its_fold(stand_in: bool) -> MockBackend {
