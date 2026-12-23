@@ -31,10 +31,36 @@ public static class Ordinary {
   // The window a control stands in, with 2 for how.
   [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr control, uint how);
   [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr what, IntPtr more);
-  // Presses a message box's or a task dialog's button, 6 for Yes and 1 for OK.
-  public static void Press(IntPtr window, int button) {
-    PostMessageW(window, 0x466, (IntPtr)button, IntPtr.Zero);
-    PostMessageW(window, 0x111, (IntPtr)button, IntPtr.Zero);
+  [DllImport("user32.dll")] static extern int GetDlgCtrlID(IntPtr control);
+  [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr window);
+
+  delegate bool Each(IntPtr window, IntPtr more);
+  [DllImport("user32.dll")] static extern bool EnumWindows(Each each, IntPtr more);
+  [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out int pid);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowExW(IntPtr parent, IntPtr after, string kind, string text);
+
+  // The Yes, or the only OK, of a message box that process shows; zero for none.
+  public static IntPtr Answer(int pid) {
+    IntPtr found = IntPtr.Zero;
+    EnumWindows((window, more) => {
+      int owner;
+      GetWindowThreadProcessId(window, out owner);
+      if (owner != pid) return true;
+      found = FindWindowExW(window, IntPtr.Zero, "Button", "&Yes");
+      if (found == IntPtr.Zero) found = FindWindowExW(window, IntPtr.Zero, "Button", "OK");
+      return found == IntPtr.Zero;
+    }, IntPtr.Zero);
+    return found;
+  }
+
+  // Tells the window its button was pressed, the way the button itself does.
+  public static void Press(IntPtr window, IntPtr button) {
+    PostMessageW(window, 0x111, (IntPtr)GetDlgCtrlID(button), button);
+  }
+  // Clicks the button in its activated window.
+  public static void Click(IntPtr window, IntPtr button) {
+    SetForegroundWindow(window);
+    PostMessageW(button, 0xF5, IntPtr.Zero, IntPtr.Zero);
   }
 
   static void Must(bool ok) { if (!ok) throw new Win32Exception(); }

@@ -39,7 +39,7 @@ function Start-App {
   $null = [Ordinary]::Start("`"$exe`"", $dir)
   Get-Process -Id ([Ordinary]::Pid)
 }
-function Uninstallers { @(Get-Process | Where-Object { $_.Name -match '^(unins|_unins|_iu)' }) }
+function Uninstallers { @(Get-Process | Where-Object { $_.Name -match '^(unins|_unins|_iu)' -or $_.Id -eq $script:probe }) }
 
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 function Save-Screen([string] $Name) {
@@ -60,15 +60,15 @@ function Save-Windows([string] $Name) {
 # Presses the button and says how long its window took to go. A click sent to a
 # window that is not the active one can be lost, so the second way activates it.
 $script:asked = 0
-function Send-Answer($Button, [int] $Key, [Collections.Generic.List[string]] $Said) {
-  $window = [Ordinary]::GetAncestor([IntPtr]$Button.Current.NativeWindowHandle, 2)
-  $what = "$($Button.Current.Name) in window $window"
+function Send-Answer([IntPtr] $Button, [Collections.Generic.List[string]] $Said) {
+  $window = [Ordinary]::GetAncestor($Button, 2)
+  $what = "the answer in window $window"
   $script:asked++
   $shot = "row-$n-$script:asked"
   Save-Screen "$shot-before"
   $from = Get-Date
   foreach ($way in 'message', 'click') {
-    if ($way -eq 'message') { [Ordinary]::Press($window, $Key) } else { $Button.SetFocus(); $Button.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() }
+    if ($way -eq 'message') { [Ordinary]::Press($window, $Button) } else { [Ordinary]::Click($window, $Button) }
     for ($i = 0; $i -lt 50 -and [Ordinary]::IsWindow($window); $i++) { Start-Sleep -Milliseconds 100 }
     if (-not [Ordinary]::IsWindow($window)) { break }
   }
@@ -79,7 +79,6 @@ function Send-Answer($Button, [int] $Key, [Collections.Generic.List[string]] $Sa
 
 # Reads each window of the uninstaller and answers it as a user does.
 function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $Said) {
-  $button = New-Object System.Windows.Automation.PropertyCondition($A11y::ControlTypeProperty, [System.Windows.Automation.ControlType]::Button)
   do {
     Start-Sleep -Milliseconds 300
     $busy = Uninstallers
@@ -90,19 +89,29 @@ function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $S
           $texts = @($w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique)
           $line = "[$($w.Current.Name)] $($texts -join ' / ')"
           if (-not $Said.Contains($line)) { $Said.Add($line) }
-          $answer = @($w.FindAll($Scope::Descendants, $button) | Where-Object { $_.Current.Name -match '^&?(Yes|OK)$' }) | Select-Object -First 1
-          if ($answer) {
-            $key = if ($answer.Current.Name -match 'Yes') { 6 } else { 1 }
-            Send-Answer $answer $key $Said
-          }
         }
       } catch {
         $why = "a window could not be read: $($_.Exception.Message)"
         if (-not $Said.Contains($why)) { $Said.Add($why) }
       }
+      $answer = [Ordinary]::Answer($p.Id)
+      if ($answer -ne [IntPtr]::Zero) { Send-Answer $answer $Said }
     }
   } while (($busy -or ((Get-Date) - $From).TotalSeconds -lt 2) -and ((Get-Date) - $From).TotalSeconds -lt 90)
 }
+
+# The rig answers a question of its own first: a message box ends with 6 for Yes.
+$n = 0
+$said = [Collections.Generic.List[string]]::new()
+$ask = "Add-Type -AssemblyName System.Windows.Forms; exit [int][System.Windows.Forms.MessageBox]::Show('Does the rig press Yes?', 'Rig', 'YesNo', 'Question', 'Button2')"
+$handle = [Ordinary]::Start("powershell.exe -NoProfile -EncodedCommand $([Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($ask)))", $shared)
+$script:probe = [Ordinary]::Pid
+Watch-Uninstall (Get-Date) $said
+$exit = [Ordinary]::Wait($handle, 1000)
+$said | ForEach-Object { Say "rig: $_" }
+Say "rig: its own question ended with $exit"
+if ($exit -ne 6) { Save-Windows 'rig-windows'; Stop-Process -Force -Id $script:probe -ErrorAction SilentlyContinue; throw 'the rig does not press Yes, no row was run' }
+$script:probe = 0
 
 $ownRows = @(foreach ($version in 'released', 'candidate') {
   foreach ($way in 'plain', 'quiet') { foreach ($state in 'closed', 'playing') { @{ Version = $version; Way = $way; State = $state; Installed = 'ordinary'; By = 'ordinary' } } }
