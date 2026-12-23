@@ -1,0 +1,154 @@
+name: Levels across the update from 0.9.4
+
+# What a user hears as the released 0.9.4 is updated to the packages of a
+# Stranger run (kept one day): scripts/stranger/update_levels.py on a clean
+# Windows and a clean Linux runner per volume of the computer at the update,
+# with a fake AirPlay speaker and a fake Cast TV beside the computer's own
+# output.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches: [ci/update-levels-1224]
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Stranger run whose packages 0.9.4 is updated to
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PACKAGE_RUN: ${{ inputs.package_run || '51278097568' }}
+  PROOF: update_levels.py
+
+jobs:
+  linux:
+    name: Linux, computer at ${{ matrix.computer }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: ['100', '70', '0', muted]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-linux-package
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The released 0.9.4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-amd64.deb -D released
+          echo 'a87708f4bd1c56301acf63fb3c86304dc5d10b189747c5feeaa4be4c8fcf4ab3  released/AudioSync-0.9.4-amd64.deb' | sha256sum -c -
+
+      - name: The fake AirPlay receiver and the fake Cast TV
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx
+          cargo +1.100.1 build --locked --release --manifest-path cast/Cargo.toml --example heard_cast
+
+      - name: Measure
+        timeout-minutes: 45
+        env:
+          CAST_RX: cast/target/release/examples/heard_cast
+          ROW_LIMIT: 2400
+          COMPUTER: ${{ matrix.computer }}
+        run: |
+          echo 'Acquire::http::Timeout "30"; Acquire::https::Timeout "30"; Acquire::Retries "3";' | sudo tee /etc/apt/apt.conf.d/99stranger-timeouts
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends pipewire pipewire-bin wireplumber pipewire-pulse \
+            pulseaudio-utils dbus dbus-user-session dbus-bin xvfb xauth libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 \
+            libxrandr2 at-spi2-core python3 python3-gi gir1.2-atspi-2.0 iproute2 procps fonts-dejavu-core libegl1 libgl1 xdotool
+          sudo apt-get install -y ./released/AudioSync-0.9.4-amd64.deb
+          chmod +x pkg/desktop/target/release/examples/sni_watcher_stub
+          scripts/stranger/linux_system_volume.sh system-volume pkg/desktop/target/release/examples/sni_watcher_stub \
+            airplay/target/release/examples/stranger_rx "$COMPUTER" --update-to "$(realpath pkg/dist/AudioSync-*.deb)"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: update-levels-linux-${{ matrix.computer }}
+          path: |
+            system-volume/*.txt
+            system-volume/*.csv
+            system-volume/*.json
+            system-volume/*.log
+            system-volume/*.out
+          retention-days: 14
+
+  windows:
+    name: Windows, computer at ${{ matrix.computer }}
+    runs-on: windows-2025
+    timeout-minutes: 65
+    strategy:
+      fail-fast: false
+      matrix:
+        computer: ['100', '70', '0', muted]
+    permissions:
+      actions: read
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-windows-setup
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The released 0.9.4
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D released
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
+
+      - name: The fake AirPlay receiver and the fake Cast TV
+        shell: bash
+        # Static CRT: both run in a Nano Server container with no Visual C++ runtime, and no dbghelp for the TV's crash dump.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          mkdir -p bin
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+          cargo +1.100.1 build --locked --release --manifest-path cast/Cargo.toml --example heard_cast --target x86_64-pc-windows-msvc
+          cp cast/target/x86_64-pc-windows-msvc/release/examples/heard_cast.exe bin/
+          cp /c/Windows/System32/dbghelp.dll /c/Windows/System32/dbgcore.dll bin/
+
+      - name: Measure
+        timeout-minutes: 50
+        shell: pwsh
+        env:
+          CAST_RX: heard_cast.exe
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_LINES: 200
+          HEARTBEAT_NAME: Update levels heartbeat, computer at ${{ matrix.computer }} (run ${{ github.run_id }}.${{ github.run_attempt }})
+        run: |
+          ./scripts/stranger/with_deadline.ps1 -Minutes 47 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows '${{ matrix.computer }}' -Cards 1 -Rx bin/stranger_rx.exe
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: update-levels-windows-${{ matrix.computer }}
+          path: system-volume
+          retention-days: 14

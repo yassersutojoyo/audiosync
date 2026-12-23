@@ -8,7 +8,8 @@
 //! It adds the latency it reports in `Audio-Latency` on top of the stated
 //! time, as the app's own model of a receiver has it (engine spec S283;
 //! what real receivers do stays open, AirPlay spec P203);
-//! `--latency-not-added` plays at the stated time instead.
+//! `--latency-not-added` plays at the stated time instead. A volume it is set
+//! to, in dB, goes to stderr as `volume <dB>`.
 //! Development only; examples never enter a release build.
 //!
 //! ```text
@@ -25,6 +26,7 @@ use std::time::{Duration, Instant};
 
 use audiosync_airplay::audio::{FRAMES_PER_PACKET, read_pcm_payload};
 use audiosync_airplay::clock::{NtpTime, SenderClock};
+use audiosync_airplay::rtsp::Method;
 use common::FakeReceiver;
 use common::net::{Behavior, NetReceiver};
 use mdns_sd::{ServiceDaemon, ServiceInfo};
@@ -117,6 +119,7 @@ fn main() {
     let seconds = |time: NtpTime| clock.seconds_of(time);
     let mut stdout = std::io::stdout().lock();
     let mut read = 0;
+    let mut asked = 0;
     let mut pending: BTreeMap<u32, Vec<u8>> = BTreeMap::new();
     let mut next_rtp: Option<u32> = None;
     let mut frames = vec![[0i16; 2]; FRAMES_PER_PACKET];
@@ -127,6 +130,15 @@ fn main() {
                 pending.insert(packet.header.timestamp, packet.payload.clone());
             }
             read = log.audio.len();
+            for (_, request) in &log.requests[asked..] {
+                if request.method == Method::SetParameter
+                    && let Ok(body) = std::str::from_utf8(&request.body)
+                    && let Some(volume) = body.trim().strip_prefix("volume:")
+                {
+                    eprintln!("volume {}", volume.trim());
+                }
+            }
+            asked = log.requests.len();
             match (log.timing.last(), log.syncs.last()) {
                 (Some(timing), Some((_, _, sync))) => Some(Mapping {
                     sender_s: seconds(timing.reply.transmit),
@@ -152,10 +164,11 @@ fn main() {
                     let gap = rtp.wrapping_sub(expected);
                     if (1..=LONGEST_FILL).contains(&gap) {
                         out.resize(gap as usize * 4, 0);
-                    } else if (LONGEST_FILL + 1..u32::MAX / 2).contains(&gap) {
-                        eprintln!("stranger_rx: new timeline at RTP {rtp}");
-                    } else if gap != 0 {
+                    } else if gap > u32::MAX - LONGEST_FILL {
                         continue;
+                    } else if gap != 0 {
+                        // A new session starts anywhere, half the time behind the last one.
+                        eprintln!("stranger_rx: new timeline at RTP {rtp}");
                     }
                 }
                 let count = payload.len() / 4;
