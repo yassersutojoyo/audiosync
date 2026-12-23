@@ -17,6 +17,8 @@
 // Test builds keep the console so their output stays visible.
 #![cfg_attr(not(test), windows_subsystem = "windows")]
 
+#[cfg(windows)]
+mod account_rights;
 #[cfg_attr(
     not(any(os_backend, test)),
     expect(
