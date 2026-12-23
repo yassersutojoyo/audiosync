@@ -51,6 +51,8 @@ const SLICE: Duration = Duration::from_millis(50);
 /// `LOAD` (C81).
 const EMPTY_MEDIA_WAIT: Duration = Duration::from_secs(3);
 const EMPTY_MEDIA_POLL: Duration = Duration::from_millis(250);
+/// How long a stop inside a `LOAD` waits to hear whose media the app has (C87).
+const LAST_MEDIA_WAIT: Duration = Duration::from_millis(500);
 
 /// When the sender asks the device for its position and reloads a device
 /// that plays too far behind what it was sent (C143).
@@ -1164,6 +1166,16 @@ impl CastSession {
 
     fn teardown(&mut self, budget: Duration) -> EndReason {
         self.ended = true;
+        let until = Instant::now() + budget;
+        // Another sender's LOAD may have replaced ours without word of it yet.
+        if self.client.is_loading() {
+            let asked_until = until.min(Instant::now() + LAST_MEDIA_WAIT);
+            let media = self.client.media_sessions_until(Some(asked_until));
+            if self.holds_others(&media.unwrap_or_default()) {
+                self.client.disown_app();
+            }
+        }
+        let budget = until.saturating_duration_since(Instant::now());
         let reason = self.client.stop_in_place(budget);
         self.server.stop_in_place();
         reason
@@ -1274,6 +1286,11 @@ impl CastSession {
             return true;
         }
         let media = self.client.media_sessions().unwrap_or_default();
+        self.holds_others(&media)
+    }
+
+    /// Whether another sender's stream is among the app's `media`.
+    fn holds_others(&self, media: &[MediaStatus]) -> bool {
         media.iter().any(|media| {
             // Nothing plays there: it ended, or never named its content.
             let empty = media.player_state == PlayerState::Idle

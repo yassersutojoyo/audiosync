@@ -874,6 +874,15 @@ impl CastClient {
     /// The running app's media sessions (C81); [`MediaError::Timeout`] when
     /// it does not answer.
     pub fn media_sessions(&mut self) -> Result<Vec<MediaStatus>, MediaError> {
+        self.media_sessions_until(None)
+    }
+
+    /// [`CastClient::media_sessions`] for a teardown, which asks a deselected
+    /// device too and waits no longer than `until`.
+    pub fn media_sessions_until(
+        &mut self,
+        until: Option<Instant>,
+    ) -> Result<Vec<MediaStatus>, MediaError> {
         let since = self.next_event;
         let sent = self.channel.probe_media(Instant::now());
         sent.map_err(|error| self.end_or(error))?;
@@ -891,11 +900,17 @@ impl CastClient {
             if let Some(reason) = self.end_reason() {
                 return Err(MediaError::Ended(reason));
             }
-            if self.deselected() {
-                return Err(MediaError::Ended(EndReason::Stopped));
+            match until {
+                Some(until) if Instant::now() >= until => return Err(MediaError::Timeout),
+                None if self.deselected() => return Err(MediaError::Ended(EndReason::Stopped)),
+                _ => self.step(READ_SLICE),
             }
-            self.step(READ_SLICE);
         }
+    }
+
+    /// See [`Channel::is_loading`].
+    pub fn is_loading(&self) -> bool {
+        self.channel.is_loading()
     }
 
     /// Picks the app back up after a reconnect (C81); see
