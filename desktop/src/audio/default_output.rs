@@ -1116,7 +1116,18 @@ pub(crate) mod tests {
         }
 
         fn set_default(&mut self, id: &str, _role: Role) -> Result<(), String> {
-            self.write(Some(id))
+            let gone = self.configured.clone().filter(|name| !self.has(name));
+            let gone = gone.filter(|name| ![name.as_str(), id].contains(&OWN_SINK));
+            self.write(Some(id))?;
+            if let Some(gone) = gone {
+                self.remembered = self
+                    .sinks
+                    .iter()
+                    .map(|(name, _)| *name)
+                    .find(|name| *name == id);
+                self.write(Some(&gone))?;
+            }
+            Ok(())
         }
 
         fn is_configured(&mut self) -> Option<bool> {
@@ -1265,7 +1276,55 @@ pub(crate) mod tests {
             assert_eq!(metadata.in_use(), Some(OWN_SINK));
             switch.restore(&mut metadata, &mut store, false);
             assert_eq!(metadata.in_use(), Some(LAPTOP), "found {found:?}");
+            metadata.sinks.push((DESK, 900));
+            assert_eq!(metadata.in_use(), Some(DESK), "plugged in again");
         }
+    }
+
+    // covers: S469, S477
+    #[test]
+    fn a_sink_pulled_out_after_the_stop_leaves_the_computer_heard() {
+        for picked in [false, true] {
+            let mut metadata = Metadata::new(Some(if picked { LAPTOP } else { DESK }));
+            let mut store = Store::new(&Calls::default());
+            let mut switch = streaming(&mut metadata, &mut store);
+            if picked {
+                metadata.configured = Some(DESK.to_owned());
+                switch.check(&mut metadata, &mut store, &mut NoMirror, &[LAPTOP]);
+            }
+            switch.restore(&mut metadata, &mut store, false);
+            assert_eq!(metadata.in_use(), Some(DESK));
+            metadata.remembered = Some(OWN_SINK);
+            metadata.unplug(DESK);
+            // The next poll, with nothing streaming.
+            switch.restore(&mut metadata, &mut store, false);
+            assert_eq!(metadata.in_use(), Some(LAPTOP), "picked: {picked}");
+            metadata.sinks.push((DESK, 900));
+            assert_eq!(metadata.in_use(), Some(DESK), "plugged in again");
+        }
+    }
+
+    // covers: S469, S477
+    #[test]
+    fn a_launch_with_the_configured_sink_gone_leaves_the_computer_heard() {
+        let mut metadata = Metadata::new(Some(HEADPHONES));
+        let mut store = Store::new(&Calls::default());
+        // From the run before; the own sink is back with this launch.
+        metadata.remembered = Some(OWN_SINK);
+        let mut switch = DefaultSwitch::default();
+        switch.restore_at_launch(&mut metadata, &mut store);
+        switch.restore(&mut metadata, &mut store, false);
+        assert_eq!(metadata.in_use(), Some(LAPTOP));
+        metadata.sinks.push((HEADPHONES, 2000));
+        assert_eq!(metadata.in_use(), Some(HEADPHONES));
+        // With no real output there is nothing to go back to yet.
+        metadata.sinks = vec![(OWN_SINK, 0)];
+        metadata.remembered = Some(OWN_SINK);
+        switch.restore(&mut metadata, &mut store, false);
+        assert_eq!(metadata.in_use(), Some(OWN_SINK));
+        metadata.sinks.push((DESK, 900));
+        switch.restore(&mut metadata, &mut store, false);
+        assert_eq!(metadata.in_use(), Some(DESK));
     }
 
     // covers: S469, S477
