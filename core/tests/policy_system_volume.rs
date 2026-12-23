@@ -572,6 +572,13 @@ fn settings_read_after_a_move_of_the_users_play_the_others_at_the_lower_of_both(
     };
     assert_eq!(top(15.0).no_louder_than(top(10.0)), top(10.0));
     assert_eq!(top(10.0).no_louder_than(top(15.0)), top(10.0));
+    // As loud under both but for rounding, the file's own line stays (S500).
+    let file = SavedMaster {
+        offset: offset(-6.0, -2.0),
+        ..master(-6.0, -46.0)
+    };
+    let rounded = master(-6.0 - 1e-9, -46.0);
+    assert_eq!(file.no_louder_than(rounded).offset, file.offset);
     // A silence stays the file's only while the user's moves left it.
     for (file, now) in [(true, false), (false, true), (true, true)] {
         let silent = |silent: bool| SavedMaster { silent, ..heard };
