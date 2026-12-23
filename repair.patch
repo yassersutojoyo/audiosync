@@ -1,0 +1,45 @@
+diff --git a/desktop/src/audio/controller/system_master.rs b/desktop/src/audio/controller/system_master.rs
+index 19e9878f8..8921ea15d 100644
+--- a/desktop/src/audio/controller/system_master.rs
++++ b/desktop/src/audio/controller/system_master.rs
+@@ -69,8 +69,9 @@ struct Fold {
+     target: Level,
+     /// The level the offset and the row were settled on.
+     settled_on: Level,
+-    /// The user has moved the master since.
++    /// The user has moved the master since, to `moved` where AudioSync wrote it.
+     closed: bool,
++    moved: Option<f64>,
+     at: Duration,
+     /// When its output was last seen unplugged, which may lose the write.
+     gone: Option<Duration>,
+@@ -1035,6 +1036,7 @@ impl<D: Driver> Controller<D> {
+             target,
+             settled_on: lowered,
+             closed: false,
++            moved: None,
+             at: now,
+             gone: None,
+             back: None,
+@@ -1491,6 +1493,9 @@ impl<D: Driver> Controller<D> {
+         if gives_way {
+             state.fold = None;
+         }
++        if let Some(fold) = state.fold.as_mut().filter(|fold| fold.closed) {
++            fold.moved = Some(position);
++        }
+         state.moves_since_fold(position);
+         state.echo = echo;
+         state.written_to = Some(output.clone());
+@@ -1870,9 +1875,9 @@ impl<D: Driver> Controller<D> {
+             let older = state.passed_top(reading.level).is_some()
+                 || (waits && state.echo.echoes(shown, now));
+             // Back at the move that closed the fold, the output took both.
+-            let off = reading.level.position - live.master.level.position;
++            let at_move = |at: f64| (reading.level.position - at).abs() <= ROUNDED;
+             let took =
+-                off.abs() <= ROUNDED && fold.is_some_and(|fold| fold.closed && fold.gone.is_some());
++                fold.is_some_and(|fold| fold.gone.is_some() && fold.moved.is_some_and(at_move));
+             if took {
+                 state.fold = None;
+                 state.holds.remove(&live.heard.output);

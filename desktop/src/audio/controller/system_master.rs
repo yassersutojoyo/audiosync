@@ -723,7 +723,7 @@ impl<D: Driver> Controller<D> {
     ) {
         let number = self.shown_master();
         if let Some(fold) = self.system_master.fold
-            && !fold.closed
+            && (!fold.closed || fold.gone.is_some())
             && heard.stand_in.is_none()
             && self.system_master.asked.is_none()
             && fold.settled_on != fold.arrival.found
@@ -1061,7 +1061,8 @@ impl<D: Driver> Controller<D> {
         let mut gains = BTreeMap::new();
         let mut changed = Vec::new();
         for (output, mut fold) in std::mem::take(&mut self.system_master.holds) {
-            if !self.present.iter().any(|endpoint| endpoint.id == output) {
+            let listed = self.present.iter().any(|endpoint| endpoint.id == output);
+            if !listed {
                 fold.gone = Some(now);
                 fold.back = None;
             }
@@ -1072,7 +1073,9 @@ impl<D: Driver> Controller<D> {
             let reading = self.read_move(&output, false);
             let level = reading.map_or(found, |reading| reading.level);
             let late = fold.gone.is_some() || now.saturating_sub(fold.at) > LATE_FOLD;
-            let lost = late && reading.is_some();
+            // One without a readable volume never shows it.
+            let unread = listed && self.driver.master_reading(&output).is_err();
+            let lost = late && (reading.is_some() || unread);
             let state = &mut self.system_master;
             let heard = state.written_to.as_ref() == Some(&output);
             let asked = heard && state.asked.is_some();
@@ -1088,11 +1091,12 @@ impl<D: Driver> Controller<D> {
                 if followed
                     && reading.is_some()
                     && let Some(kept) = &mut state.fold
+                    && !kept.closed
                 {
                     // One behind a stand-in is only marked once it is back.
                     kept.gone = fold.gone;
                 }
-                let way = 10f64.powf((target.db - from.db.max(found.db)) / 20.0);
+                let way = 10f64.powf((target.db - from.db) / 20.0);
                 changed.push(output.clone());
                 gains.insert(output.clone(), way);
                 state.holds.insert(output, fold);
@@ -1198,6 +1202,8 @@ impl<D: Driver> Controller<D> {
     /// a master that was at 0 before the update, so it counts as through.
     fn close_fold(&mut self, output: &str) -> Option<Master> {
         let fold = self.system_master.fold.as_mut()?;
+        // A move made now isn't lost with the plug.
+        fold.gone = None;
         if std::mem::replace(&mut fold.closed, true) || fold.settled_on == fold.target {
             return None;
         }
@@ -1235,7 +1241,7 @@ impl<D: Driver> Controller<D> {
     pub(super) fn late_master(&self) -> Option<RowFold> {
         let state = &self.system_master;
         let on_its_way =
-            |fold: &Fold| !fold.closed && (fold.gone.is_some() || fold.settled_on != fold.target);
+            |fold: &Fold| fold.gone.is_some() || (!fold.closed && fold.settled_on != fold.target);
         state.fold.filter(on_its_way)?;
         self.late_folds()
             .into_iter()
@@ -1825,9 +1831,7 @@ impl<D: Driver> Controller<D> {
                 .any(|endpoint| endpoint.id == live.heard.output)
         {
             fold.gone = Some(now);
-            // What was asked before the fold is lost with it, and so is a move
-            // that closed it.
-            fold.closed = false;
+            // What was asked before the fold is lost with it.
             state.since_fold = None;
         }
         let asked = state.asked.is_some_and(|asked| past(asked.at, LATE_WRITE));
@@ -1865,11 +1869,21 @@ impl<D: Driver> Controller<D> {
             // Until the fold shows, any level asked before it is still to give way.
             let older = state.passed_top(reading.level).is_some()
                 || (waits && state.echo.echoes(shown, now));
+            // Back at the move that closed the fold, the output took both.
+            let off = reading.level.position - live.master.level.position;
+            let took =
+                off.abs() <= ROUNDED && fold.is_some_and(|fold| fold.closed && fold.gone.is_some());
+            if took {
+                state.fold = None;
+                state.holds.remove(&live.heard.output);
+            }
             match fold {
                 Some(mut fold)
                     if !older
                         && fold.settled_on != reading.level
-                        && (!fold.closed || fold.arrival.found == reading.level) =>
+                        && (!fold.closed
+                            || fold.arrival.found == reading.level
+                            || (fold.gone.is_some() && !took)) =>
                 {
                     self.fold_shows(&mut live, fold, reading);
                     fold.settled_on = reading.level;
@@ -2321,16 +2335,18 @@ impl Fold {
             || (level.db <= self.target.db && level.db > self.target.db - 1.0)
     }
 
-    /// The level its row counts from once the write is lost.
+    /// The level its row counts from once the write is lost: never one below
+    /// the level found, which the system may still restore.
     fn counts_from(&self) -> Level {
-        self.back.unwrap_or(self.arrival.found)
+        let found = self.arrival.found;
+        self.back.filter(|back| back.db > found.db).unwrap_or(found)
     }
 
     /// Whether its output is unplugged or only just back, when the system may
     /// show another level first, as with another port.
     fn returns(&self, now: Duration) -> bool {
         let lately = |at| now.saturating_sub(at) <= PORT_SWAP;
-        !self.closed && self.gone.is_some_and(lately)
+        self.gone.is_some_and(lately)
     }
 }
 
