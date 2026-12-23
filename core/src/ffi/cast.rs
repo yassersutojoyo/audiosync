@@ -179,6 +179,12 @@ pub const CAST_END_FAILED: i32 = 4;
 /// Its channel died while the host was Quiet and its app was gone: not
 /// relaunched, the device stays on and waits for sound (C141).
 pub const CAST_END_QUIET: i32 = 5;
+/// A start nobody asked for found the device in use and left it alone: the
+/// device stays on and waits for sound (C150, C152). `detail` is what its
+/// status said, for the debug log.
+pub const CAST_END_IN_USE: i32 = 6;
+/// As [`CAST_END_IN_USE`], for a device in standby.
+pub const CAST_END_STANDBY: i32 = 7;
 
 /// Why something failed ([`AscCastEvent::error`]): it didn't.
 pub const CAST_ERROR_NONE: i32 = 0;
@@ -1051,7 +1057,7 @@ impl AscCast {
         }
     }
 
-    fn start(&mut self, id: &str) -> Result<AttemptId, i32> {
+    fn start(&mut self, id: &str, clicked: bool) -> Result<AttemptId, i32> {
         self.pump_discovery();
         let key = device_key(id).ok_or(CAST_REFUSED_UNKNOWN)?;
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
@@ -1077,6 +1083,7 @@ impl AscCast {
                 self.metadata.clone(),
                 self.artwork.clone(),
                 reader.with_master(self.master.clone()),
+                clicked,
             )
             .map_err(|refused| match refused {
                 StartRefused::Busy { .. } => CAST_REFUSED_BUSY,
@@ -1259,6 +1266,11 @@ fn session_event(event: SessionEvent, on_members: impl FnOnce(Vec<GroupMember>))
             pending.detail = line;
             pending
         }
+        SessionEvent::DeviceState(said) => {
+            let mut pending = Pending::new(CAST_EVENT_LOG);
+            pending.detail = format!("cast device: {said}");
+            pending
+        }
         SessionEvent::Ended(end) => ended_event(end),
     }
 }
@@ -1273,7 +1285,11 @@ fn ended_event(end: SessionEnd) -> Pending {
             pending.reason = CAST_END_QUIET;
         }
         SessionEnd::Failed(error) => {
-            pending.reason = CAST_END_FAILED;
+            pending.reason = match error {
+                SessionError::Launch(LaunchError::InUse(_)) => CAST_END_IN_USE,
+                SessionError::Launch(LaunchError::Standby(_)) => CAST_END_STANDBY,
+                _ => CAST_END_FAILED,
+            };
             pending.error = session_code(&error);
             pending.detail = error.to_string();
         }
@@ -1820,7 +1836,10 @@ pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_
 /// plays what the input writes from now on, with the metadata and artwork
 /// set last. Returns 0, starting nothing, for a null or dead handle, an ID
 /// that isn't listed, or while another device or group plays or starts
-/// (C2); a group plays as one device (C3, C93). `*refused` (when not null) gets the `CAST_REFUSED_*` code, 0 on
+/// (C2); a group plays as one device (C3, C93). `clicked` says whether the
+/// user asked for this start; one they didn't ask for ends with
+/// [`CAST_END_IN_USE`] or [`CAST_END_STANDBY`] on a device that says so, and
+/// leaves it alone (C150). `*refused` (when not null) gets the `CAST_REFUSED_*` code, 0 on
 /// success. The format that worked last on the device is tried first (C84).
 ///
 /// # Safety
@@ -1832,13 +1851,18 @@ pub unsafe extern "C" fn asc_cast_set_selected(cast: *mut AscCast, id: *const c_
 pub unsafe extern "C" fn asc_cast_start(
     cast: *mut AscCast,
     id: *const c_char,
+    clicked: bool,
     refused: *mut i32,
 ) -> u64 {
     // SAFETY: as the caller's.
     let result = match unsafe { host_text(id) } {
         None => Err(CAST_REFUSED_INVALID),
         // SAFETY: as the caller's.
-        Some(id) => unsafe { live(cast, Err(CAST_REFUSED_CLOSED), |cast| cast.start(id)) },
+        Some(id) => unsafe {
+            live(cast, Err(CAST_REFUSED_CLOSED), |cast| {
+                cast.start(id, clicked)
+            })
+        },
     };
     let (attempt, code) = match result {
         Ok(attempt) => (attempt_number(attempt), CAST_REFUSED_NONE),
@@ -2852,7 +2876,7 @@ mod tests {
         let id = CString::new(id).unwrap();
         let mut refused = -1;
         // SAFETY: a live handle, used by this thread only.
-        let attempt = unsafe { asc_cast_start(handle, id.as_ptr(), &mut refused) };
+        let attempt = unsafe { asc_cast_start(handle, id.as_ptr(), true, &mut refused) };
         (attempt, refused)
     }
 
@@ -3169,7 +3193,7 @@ mod tests {
             assert!(!asc_cast_next_device(no_handle, &mut device));
             assert!(!asc_cast_next_event(no_handle, &mut event));
             let id = c"manual:127.0.0.1:8009".as_ptr();
-            assert_eq!(asc_cast_start(no_handle, id, &mut refused), 0);
+            assert_eq!(asc_cast_start(no_handle, id, true, &mut refused), 0);
             assert_eq!(refused, CAST_REFUSED_CLOSED);
             asc_cast_stop(no_handle);
             assert_eq!(asc_cast_set_volume(no_handle, 0.5), 0);
@@ -3230,9 +3254,12 @@ mod tests {
             assert!(asc_cast_set_artwork(handle, ptr::null(), 0));
             assert!(!asc_cast_set_offset(handle, ptr::null(), 10.0));
             assert_eq!(asc_cast_offset_ms(handle, ptr::null()), -1.0);
-            assert_eq!(asc_cast_start(handle, ptr::null(), &mut refused), 0);
+            assert_eq!(asc_cast_start(handle, ptr::null(), true, &mut refused), 0);
             assert_eq!(refused, CAST_REFUSED_INVALID);
-            assert_eq!(asc_cast_start(handle, ptr::null(), ptr::null_mut()), 0);
+            assert_eq!(
+                asc_cast_start(handle, ptr::null(), true, ptr::null_mut()),
+                0
+            );
         }
         assert_eq!(inside(handle).metadata.title.as_deref(), Some("Song"));
         assert_eq!(inside(handle).metadata.artist, None);

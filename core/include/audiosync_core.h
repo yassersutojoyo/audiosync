@@ -299,6 +299,8 @@ extern "C" {
 #define ASC_CAST_END_DESELECTED 3  /* stopped before it started */
 #define ASC_CAST_END_FAILED 4      /* a failure the session could not recover from: .error */
 #define ASC_CAST_END_QUIET 5       /* its channel died while Quiet and its app was gone: not relaunched; keep it on, waiting for sound */
+#define ASC_CAST_END_IN_USE 6      /* a start nobody asked for found it in use and left it alone: keep it on, waiting for sound; .detail for the debug log */
+#define ASC_CAST_END_STANDBY 7     /* the same for a device in standby */
 
 /* Why something Cast failed (AscCastEvent.error). */
 #define ASC_CAST_ERROR_NONE 0
@@ -2783,8 +2785,11 @@ bool asc_cast_next_event(AscCast *cast, AscCastEvent *event);
  * for a NULL or dead handle, an id that isn't listed, or while
  * another Cast device plays or starts; *refused (when refused isn't NULL)
  * gets the ASC_CAST_REFUSED_* code, ASC_CAST_REFUSED_NONE on success.
+ * clicked says whether the user asked for this start: one they didn't ask
+ * for leaves a device in use or in standby alone and ends with
+ * ASC_CAST_END_IN_USE or ASC_CAST_END_STANDBY.
  */
-uint64_t asc_cast_start(AscCast *cast, const char *id, int32_t *refused);
+uint64_t asc_cast_start(AscCast *cast, const char *id, bool clicked, int32_t *refused);
 
 /*
  * How many members the playing group has, as its latest

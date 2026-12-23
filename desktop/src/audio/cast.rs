@@ -360,7 +360,7 @@ impl CastFeed {
 /// The Cast sender, as [`CastSpeakers`] uses it.
 pub trait CastLink: Send {
     /// `level` is the one the device's first sound comes at, when the host
-    /// has one (C105).
+    /// has one (C105); `clicked` says whether the user asked for it (C151).
     fn start(
         &mut self,
         target: CastTarget,
@@ -368,6 +368,7 @@ pub trait CastLink: Send {
         track: CastTrack,
         level: Option<f64>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused>;
     fn stop(&mut self);
     /// 0.0 to 1.0; returns the ask id that a report on this ask carries.
@@ -458,11 +459,12 @@ impl CastLink for HostLink {
         track: CastTrack,
         level: Option<f64>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused> {
         let artwork = track.artwork.map(|bytes| bytes.to_vec());
         let attempt =
             self.host
-                .start_with_artwork(target, rate, track.metadata, artwork, reader)?;
+                .start_with_artwork(target, rate, track.metadata, artwork, reader, clicked)?;
         if let Some(level) = level {
             self.host.set_volume(level);
         }
@@ -1502,7 +1504,7 @@ impl CastSpeakers {
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
-        match link.start(target, SESSION_RATE, track.clone(), level, reader) {
+        match link.start(target, SESSION_RATE, track.clone(), level, reader, true) {
             Ok(attempt) => {
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
@@ -2292,6 +2294,7 @@ impl CastSpeakers {
             }
             SessionEvent::Stream(event) => self.log.log(|| format!("Cast stream: {event:?}")),
             SessionEvent::GroupMessage(kind) => self.log.log(|| format!("Cast group: {kind}")),
+            SessionEvent::DeviceState(said) => self.log.log(|| format!("Cast device: {said}")),
             SessionEvent::CertificateChanged { before, after } => self.log.log(|| {
                 format!(
                     "Cast: {}'s certificate changed from {before} to {after}",
@@ -2424,6 +2427,8 @@ pub mod tests {
         pub start_tracks: Vec<CastTrack>,
         /// The level each start was given.
         pub start_levels: Vec<Option<f64>>,
+        /// Whether each start was one the user asked for.
+        pub clicked: Vec<bool>,
         /// Tracks given to a session in progress.
         pub tracks: Vec<CastTrack>,
         pub resyncs: usize,
@@ -2505,6 +2510,7 @@ pub mod tests {
             track: CastTrack,
             level: Option<f64>,
             reader: AudioReader,
+            clicked: bool,
         ) -> Result<AttemptId, StartRefused> {
             let mut state = self.state();
             if let Some(refused) = state.refuse.take() {
@@ -2512,6 +2518,7 @@ pub mod tests {
             }
             state.start_tracks.push(track);
             state.start_levels.push(level);
+            state.clicked.push(clicked);
             state.started.push(target.id);
             state.targets.push(target.addresses);
             state.groups.push(target.group);

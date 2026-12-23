@@ -306,6 +306,7 @@ impl HostEvent {
                     | SessionEvent::Stream(_)
                     | SessionEvent::Rebuffering
                     | SessionEvent::GroupMessage(_)
+                    | SessionEvent::DeviceState(_)
             ),
             HostEvent::CommandFailed { .. } => true,
             _ => false,
@@ -324,6 +325,7 @@ enum Command {
         selected: Arc<AtomicBool>,
         announced: Arc<AtomicBool>,
         asked: AskedVolume,
+        clicked: bool,
     },
     Stop,
     SetVolume(f64, u64),
@@ -520,11 +522,12 @@ impl CastHost {
         metadata: Metadata,
         reader: AudioReader,
     ) -> Result<AttemptId, StartRefused> {
-        self.start_with_artwork(target, rate, metadata, None, reader)
+        self.start_with_artwork(target, rate, metadata, None, reader, true)
     }
 
     /// [`CastHost::start`] with PNG or JPEG artwork that the first `LOAD`
-    /// already names (C53).
+    /// already names (C53), and whether the user asked for this start: one
+    /// nobody `clicked` leaves a device in use or in standby alone (C150).
     pub fn start_with_artwork(
         &mut self,
         target: CastTarget,
@@ -532,6 +535,7 @@ impl CastHost {
         metadata: Metadata,
         artwork: Option<Vec<u8>>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused> {
         if self.worker.is_none() {
             return Err(StartRefused::Closed);
@@ -568,6 +572,7 @@ impl CastHost {
             selected,
             announced,
             asked,
+            clicked,
         };
         if self.commands.send(command).is_err() {
             self.shared.release(attempt);
@@ -915,13 +920,14 @@ impl Worker {
                 selected,
                 announced,
                 asked,
+                clicked,
             } => self.start(
                 attempt,
                 target,
                 format,
                 (metadata, artwork),
                 reader,
-                (selected, announced, asked),
+                (selected, announced, asked, clicked),
             ),
             Command::Stop => self.stop_running(),
             // The start or session it was meant for reported its own end (C105).
@@ -989,7 +995,12 @@ impl Worker {
         format: StreamFormat,
         (metadata, artwork): (Metadata, Option<Vec<u8>>),
         reader: AudioReader,
-        (selected, announced, asked): (Arc<AtomicBool>, Arc<AtomicBool>, AskedVolume),
+        (selected, announced, asked, clicked): (
+            Arc<AtomicBool>,
+            Arc<AtomicBool>,
+            AskedVolume,
+            bool,
+        ),
     ) {
         let device = target.id;
         self.in_hand = Some((attempt, device));
@@ -1034,6 +1045,7 @@ impl Worker {
             Arc::clone(&selected),
             quitting,
             asked,
+            clicked,
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {

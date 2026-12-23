@@ -422,7 +422,8 @@ fn artwork_reaches_the_first_load_and_every_load_after_set_artwork() {
         title: Some("First".to_owned()),
         ..Metadata::default()
     };
-    host.start_with_artwork(target(A, &device), 48_000, metadata, Some(png(600)), reader)
+    let artwork = Some(png(600));
+    host.start_with_artwork(target(A, &device), 48_000, metadata, artwork, reader, true)
         .expect("starts");
     wait_for(&host, Duration::from_secs(10), started(A));
 

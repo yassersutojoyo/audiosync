@@ -267,6 +267,9 @@ pub enum SessionEvent {
         line: String,
         warn: bool,
     },
+    /// Which apps the device says it runs and its two screen flags, when a
+    /// session starts and at each change, for the log only (C37).
+    DeviceState(String),
     Ended(SessionEnd),
 }
 
@@ -541,18 +544,20 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let quitting = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
-        CastSession::start_with(config, reader, selected, quitting, asked, on_failure)
+        CastSession::start_with(config, reader, selected, quitting, asked, true, on_failure)
     }
 
     /// [`CastSession::start`] with the host's quit flag, once set teardowns
     /// keep to [`QUIT_BUDGET`], and with where it leaves each level it asks
-    /// for: the device's first sound is at the newest one (C105).
+    /// for: the device's first sound is at the newest one (C105). One nobody
+    /// `clicked` looks at the device first (C150).
     pub fn start_with(
         mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
         asked: AskedVolume,
+        _clicked: bool,
         on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
         let group = config.group.clone();
