@@ -5,6 +5,7 @@ given back through the audio policy. At each step: the output Windows uses, and 
 
   win-back       AudioSync streams the whole system, C out, Stop, C in; every second take quits AudioSync before C is back
   win-back-none  the same steps without AudioSync
+  win-picked     as win-back with no quit, and the user picks A, every second take S, after Stop and before C is back
 
 The probes run without AudioSync, with the defaults it sets set here for the console role as it does, and then what the
 user picks before C is back, set for every role as the Sound settings do. S is the output AudioSync moves the default to.
@@ -33,7 +34,7 @@ NAMED = {f"win-probe-{how}-u{pick}": (named, pick) for how, named in (("first", 
 class Rest:
     def __init__(self, host, options):
         self.host, self.options, self.found = host, options, {}
-        self.with_app = options.rows == "win-back"
+        self.with_app = options.rows in ("win-back", "win-picked")
         self.build = ("0.9.4" if options.update_to else "built") if self.with_app else "none"
         self.there = True
 
@@ -124,7 +125,10 @@ class Rest:
             host.stream(False)
         time.sleep(4)
         self.read("stopped")
-        if quits:
+        if self.options.rows == "win-picked":
+            pick = "S" if quits else "A"
+            self.name({**host.ids, "S": host.others()[0]}[pick], "user_picked", range(3))
+        elif quits:
             if self.with_app:
                 self.found["quit_by"] = (host.quit_as_a_person(), "-")
                 if os.path.exists(host.log):
@@ -162,7 +166,7 @@ class Rest:
             self.host.start_receiver()
         for number in range(1, takes + 1):
             self.found, quits = {}, row not in NAMED and number % 2 == 0
-            print(f"--- {row} take {number}{' with a quit' if quits else ''}", flush=True)
+            print(f"--- {row} take {number}{(' picks S' if row == 'win-picked' else ' with a quit') if quits else ''}", flush=True)
             try:
                 self.probe(*NAMED[row]) if row in NAMED else self.take(quits)
             except (Exception, SystemExit) as error:  # noqa: BLE001 - one take lost is not the row
@@ -180,6 +184,6 @@ class Rest:
             self.back(record=False)
         for (quits, tag), seen in counts.items():
             for (use, heard), times in seen.most_common():
-                self.line(f"CASE build={self.build} row={row}{' quit' if quits else ''} at={tag} in_use={use} heard={heard} n={times}")
+                self.line(f"CASE build={self.build} row={row}{(' picks S' if row == 'win-picked' else ' quit') if quits else ''} at={tag} in_use={use} heard={heard} n={times}")
         self.line(f"DONE build={self.build} row={row} takes={takes} lost={lost}")
         return 1 if lost > 2 else 0
