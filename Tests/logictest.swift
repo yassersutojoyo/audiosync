@@ -15204,6 +15204,12 @@ do {
     pickedTV.apply(.changed(CastDevice(id: den, name: "Den"), offsetMs: nil))
     // covers: C151
     check(pickedTV.enabled == den && !pickedTV.takePick(streaming: true), "cast: switching off takes the pick back")
+    var stalePick = CastModel()
+    stalePick.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = stalePick.turnOn(den)
+    let stalePickCounts = stalePick.takePick(streaming: true, at: .now.advanced(by: .seconds(31)))
+    // covers: C151
+    check(!stalePickCounts, "cast: a pick no start used within 30 s is a start nobody asked for")
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")
