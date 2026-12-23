@@ -138,7 +138,8 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         _ if names_headphones(node.name()) => Some(form_factor::HEADPHONES),
         _ => None,
     };
-    let enumerator = if sink_kind(node) == OutputKind::Virtual {
+    let kind = sink_kind(node);
+    let enumerator = if kind == OutputKind::Virtual {
         Some("ROOT")
     } else {
         node.prop("device.api")
@@ -147,6 +148,11 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         form_factor,
         enumerator: enumerator.map(str::to_owned),
         vb_cable: false,
+        own_by_name: kind == OutputKind::BuiltIn
+            && !matches!(
+                node.prop("device.form-factor"),
+                Some("internal" | "speaker")
+            ),
     }
 }
 
