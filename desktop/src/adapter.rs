@@ -17275,7 +17275,10 @@ mod tests {
         let launched = || {
             let mut audio = tuned_audio(&["bluetooth"]);
             for name in [CARD_JACK, CARD_SPEAKER] {
-                let mut node = Node::default();
+                let mut node = Node {
+                    described: true,
+                    ..Node::default()
+                };
                 for (key, value) in [("node.name", name), ("device.id", "42")] {
                     node.props.insert(key.to_owned(), value.to_owned());
                 }
