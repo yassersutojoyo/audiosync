@@ -4,6 +4,8 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 
 ## [Unreleased]
 
+On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Program Files) can't install this update by itself. Download the installer from the [release page](https://github.com/yassersutojoyo/audiosync/releases/latest) and run it; your settings stay.
+
 ### Added
 
 - On the Mac, the Now Playing card shows what any player is playing, such as a YouTube video in Safari or Chrome, not only Spotify and Music. Those two come first when they play, and for other players the card shows only the buttons the player takes.
@@ -87,6 +89,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On the Mac, Windows and Linux, a Google Cast speaker that was on when you quit no longer turns itself on later after you removed it while it was offline. On the Mac the same goes for one you hid.
 - On the Mac, Windows and Linux, a Google Cast speaker that restarts while it plays comes back by itself, muted if it was muted and no louder than before. It used to come back at the volume it started up with, or to go off when it took too long to answer.
 - On the Mac, Windows and Linux, a TV or other Google Cast speaker that wakes up louder than you left it is turned down to the volume its slider shows before AudioSync's sound starts. It used to start at its own volume.
+- On the Mac, Windows and Linux, a TV or other Google Cast speaker you turn down with its own remote while AudioSync starts on it stays at that volume. AudioSync used to turn it back up to its slider.
 - On the Mac, Windows and Linux, when a Google Cast speaker's connection drops, a mute you press just then isn't lost, and a volume someone turned down on the speaker itself meanwhile stays down.
 - On the Mac, Windows and Linux, a Google Cast speaker that has played for a minute stays on when it reports playback errors shortly after each other, and AudioSync loads the stream on it again. It used to go off at the second error.
 - On the Mac, Windows and Linux, a Google Cast speaker whose connection drops twice in its first minute comes back by itself, instead of going off.
@@ -127,7 +130,7 @@ User-visible changes in each version. Loosely follows [Keep a Changelog](https:/
 - On Linux, closing the window keeps AudioSync in the tray again after your desktop's tray went away and came back, and a window you closed to the tray stays closed after a screen lock.
 - On Linux, Install Update no longer replaces another app's AppImage when that app started AudioSync.
 - On Linux, running the install script again also quits the running copy when your home folder is behind a link, and the menu entry works when the folder's name has a quote, `$` or `%` in it.
-- On Windows, when AudioSync is installed for everyone on the PC, Install Update asks for an administrator once and installs the new version, instead of only offering the release page. Versions 0.9.3 and 0.9.4 can't do that yet, so install this one from the release page by hand.
+- On Windows, when AudioSync is installed for everyone on the PC, Install Update asks for an administrator once and installs the new version, instead of only offering the release page. This starts with the update after this one.
 - On Windows, uninstalling AudioSync while it streams asks it to quit first, so every output gets its own volume back, also an output other than the default one and also when someone else's administrator password starts the uninstall. A folder name with a curly apostrophe no longer keeps the uninstaller from stopping the running copy. If the installer of 0.9.4 or older set up your AudioSync, run the new installer once to get this, since Install Update leaves the old uninstaller in place.
 - On Windows, uninstalling AudioSync takes its Launch at Sign-In entry along, and no longer waits up to 10 minutes when a VB-CABLE install ended early.
 - On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
