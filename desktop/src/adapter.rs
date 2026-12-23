@@ -12894,7 +12894,7 @@ mod tests {
     ) {
         adapter.set_speaker_enabled(&ap(speaker), true);
         if !announced {
-            fake.fail(speaker, ErrorKind::NotResponding);
+            fake.fail(speaker, ErrorKind::Unreachable);
             fake.fail(speaker, *kind);
             adapter.poll();
         }
@@ -12954,7 +12954,7 @@ mod tests {
             fake.appear(&moved);
         }),
         ("a retry fails", |_, fake, speaker, _| {
-            fake.lose(speaker, ErrorKind::NotResponding);
+            fake.lose(speaker, ErrorKind::Unreachable);
         }),
         ("a late answer", |_, fake, speaker, kind| {
             fake.fail(speaker, kind);
