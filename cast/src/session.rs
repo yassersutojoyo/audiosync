@@ -1396,7 +1396,7 @@ impl CastSession {
         }
         if self.relaunch_check.is_some() {
             self.relaunch_check = self.in_force.map(|(cap, _)| {
-                let over = if sent { volume.level } else { cap };
+                let over = if sent { f64::INFINITY } else { cap };
                 RelaunchCheck::Settled { cap, over }
             });
         }
@@ -1437,8 +1437,9 @@ impl CastSession {
                             self.relaunch_check = Some(RelaunchCheck::Due);
                             return self.settle_volume();
                         }
-                        let over = if louder { status.volume.level } else { cap };
-                        self.relaunch_check = Some(RelaunchCheck::Settled { cap, over });
+                        if !louder {
+                            self.relaunch_check = Some(RelaunchCheck::Settled { cap, over: cap });
+                        }
                     }
                 }
                 // Louder than the cap still on its way to it: nobody's choice.
