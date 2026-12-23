@@ -26,8 +26,9 @@ call whose page lost a request and made it again was measured whole: DROPPED
 only prints how many, on both sides.
 
 Where the original takes over from AudioSync's copy on A, as a call begins or
-the default output moves to A in it, A may play both for 20 ms in 8 of 75, and
-neither A nor R may be silent for longer than a listener lets pass (TAKEN_OVER).
+the default output moves to A in it, A may play both for 20 ms, in 8 of 75 when
+AudioSync itself gave the default output back, and neither A nor R may be silent
+for longer than a listener lets pass (TAKEN_OVER).
 
 It fails too when, after a call, the computer's own output and R both play what
 else the call's app plays (row 12-sound-after-call), or R never gets it back.
@@ -70,8 +71,10 @@ OUTPUTS = "acr"
 # Where the original takes over from AudioSync's copy on A: as a call begins that gives the default output back to A, and at
 # a move to A in a call. How long A and R may be silent then, in ms, as (median, longest): A so briefly that nobody hears a
 # drop-out, R no longer than before the repair (run 51420294587). And how long A may play both, and in how many of them.
-TAKEN_OVER = ("mic-first", "call-new-default")
-A_SILENT, R_SILENT, BOTH_ON_A_MS, BOTH_ON_A = (40, 100), (0, 100), 20, 8 / 75
+# Another app's move of the default output is told to AudioSync afterwards, so there the number of them has no limit, but A
+# may be no louder than the two together, 6 dB and what the measurement is off.
+TAKEN_OVER, MOVED_BY_ANOTHER = ("mic-first", "call-new-default"), ("call-new-default",)
+A_SILENT, R_SILENT, BOTH_ON_A_MS, BOTH_ON_A, BOTH_DB = (40, 100), (0, 100), 20, 8 / 75, 6.5
 OVER = re.compile(r"^OVER row=(12-\S+) ")
 # The own output switched on and off beside a receiver that plays: how often each, without a call and in one; the ms of
 # music that may go; and how much louder, in dB, a block may read.
@@ -159,21 +162,26 @@ def own_output(rows, ticks):
 def takeovers(way, calls, returns, stretches):
     """Prints how the original took over from AudioSync's copy on A; whether that holds. `returns` are the moves to A, none
     where the call's beginning is one, and `stretches` the lines of what was too loud."""
+    outside = way in MOVED_BY_ANOTHER
+    a_silent = (A_SILENT[1],) * 2 if outside else A_SILENT
     begins = {name: numbers(calls, key) for name, key in (("A", "a_start_gap_ms"), ("R", "start_gap_ms"))}
     moved = numbers(returns, "a_gap_ms")
     on_a = [values for line in stretches if (values := dict(part.split("=", 1) for part in line.split() if "=" in part))["output"] == "A"]
     # The blocks follow each other without a gap, though they arrive in bursts, which `for_ms` counts too.
     both = [float(values["blocks_ms"]) for values in on_a if values["what"] == "music"]
     taken = len(returns or calls)
+    loudest = max(numbers([("", values) for values in on_a], "over_db"), default=0)
     print(f"TAKEN OVER {way}: as the call began, music silent on A {share(begins['A'])}, on R {share(begins['R'])}\n"
           + (f"  at a move to A, music silent on A {share(moved)}\n" if returns else "")
-          + f"  copy and original both on A in {len(both)} of {taken}, longest {max(both, default=0):.0f} ms")
+          + f"  copy and original both on A in {len(both)} of {taken}, longest {max(both, default=0):.0f} ms, "
+            f"most {loudest:+.2f} dB")
 
     def within(gaps, most):
         return bool(gaps) and median(gaps) <= most[0] and max(gaps) <= most[1]
 
-    return (within(begins["A"], A_SILENT) and within(begins["R"], R_SILENT) and (not returns or within(moved, A_SILENT))
-            and len(both) == len(on_a) and len(both) <= BOTH_ON_A * taken and max(both, default=0) <= BOTH_ON_A_MS)
+    return (within(begins["A"], a_silent) and within(begins["R"], R_SILENT) and (not returns or within(moved, a_silent))
+            and len(both) == len(on_a) and (outside or len(both) <= BOTH_ON_A * taken) and max(both, default=0) <= BOTH_ON_A_MS
+            and loudest <= BOTH_DB)
 
 
 def ways(rows, changes, judged, stretches):
@@ -353,7 +361,8 @@ def self_test():
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
                 out.writelines(f"{fault} at=00:00:00.000Z words=tone-on\n" for fault in faults)
-                out.writelines(f"OVER row=12-{way}-1 output=A what={what} blocks_ms={ms}\n" for way, what, ms in over)
+                out.writelines(f"OVER row=12-{way}-1 output=A what={what} blocks_ms={ms} over_db={db[0] if db else 6}\n"
+                               for way, what, ms, *db in over)
 
                 def row(start, kind, side, n, **values):
                     if (differs := change(kind, side, n)) is not None:
@@ -451,12 +460,13 @@ def self_test():
         def every(**values):
             return lambda k, s, n: values if (k, s) == (way, "call") else {}
         cases += [(f"copy and original for 20 ms in {few} of {way}", verdict(over=[(way, "music", 20)] * few), True),
-                  (f"copy and original in one more of {way}", verdict(over=[(way, "music", 10)] * (few + 1)), False),
+                  (f"copy and original in one more of {way}", verdict(over=[(way, "music", 10)] * (few + 1)), way in MOVED_BY_ANOTHER),
+                  (f"more than copy and original on A in one of {way}", verdict(over=[(way, "music", 10, 7)]), False),
                   (f"copy and original for 30 ms in one of {way}", verdict(over=[(way, "music", 30)]), False),
                   (f"a caller too loud on A in one of {way}", verdict(over=[(way, "call", 10)]), False),
                   (f"A silent for 100 ms in one of {way}", verdict(once(way, "call", 1, a_start_gap_ms=100)), True),
                   (f"A silent for longer in one of {way}", verdict(once(way, "call", 1, a_start_gap_ms=110)), False),
-                  (f"A silent for 50 ms in every one of {way}", verdict(every(a_start_gap_ms=50)), False),
+                  (f"A silent for 50 ms in every one of {way}", verdict(every(a_start_gap_ms=50)), way in MOVED_BY_ANOTHER),
                   (f"R silent for longer in one of {way}", verdict(once(way, "call", 1, start_gap_ms=110)), False),
                   (f"R silent for 10 ms in every one of {way}", verdict(every(start_gap_ms=10)), False)]
     cases += [("A silent for longer at a move to it", verdict(once("call-new-default", "change", a_gap_ms=110)), False),
