@@ -87,13 +87,15 @@ final class CastSender {
         }
     }
 
-    /// Starts a session on `id`; `completion` gets its attempt number, or 0
-    /// and the `ASC_CAST_REFUSED_*` code, on the main queue before any of
-    /// the attempt's events.
-    func startSession(_ id: String, completion: @escaping (UInt64, Int32) -> Void) {
+    /// Starts a session on `id`, its first sound at `level` when the app has
+    /// one (C105); `completion` gets its attempt number, or 0 and the
+    /// `ASC_CAST_REFUSED_*` code, on the main queue before any of the
+    /// attempt's events.
+    func startSession(_ id: String, level: Double?, completion: @escaping (UInt64, Int32) -> Void) {
         queue.async { [weak self] in
             var refused: Int32 = ASC_CAST_REFUSED_CLOSED
             let attempt = self?.handle.map { asc_cast_start($0, id, &refused) } ?? 0
+            if attempt != 0, let level, let handle = self?.handle { _ = asc_cast_set_volume(handle, level) }
             DispatchQueue.main.async { completion(attempt, refused) }
         }
     }
@@ -412,7 +414,7 @@ final class CastSender {
                 queue.async { [weak self] in self?.sendListedOffsets() }
             }
         } catch {
-            DispatchQueue.main.async { DebugTrace.log("[AudioSync] Cast: the device memory couldn't be saved: \(CastMemoryStore.whyUnsaved(error))") }
+            DispatchQueue.main.async { DebugTrace.log("[AudioSync] Cast: the device memory couldn't be saved: \(error)") }
         }
     }
 

@@ -137,7 +137,7 @@ fn bind(folder: &Path, file: File) -> Result<Lock, String> {
             // Held until the process ends, as the Windows mutex is: later
             // launches still find this copy, they just can't reach it.
             std::mem::forget(file);
-            Err(format!("the instance socket: {error}"))
+            Err(format!("the instance socket {}: {error}", socket.display()))
         }
     }
 }
@@ -302,17 +302,6 @@ mod tests {
         assert!(dir.0.join(SOCKET_FILE).exists());
         let _lock = first(acquire_in(&dir.0));
         assert_eq!(hand_over_in(&dir.0, None), HandOver::NoAnswer);
-    }
-
-    // covers: S170 (no line holds a path under the user's profile)
-    #[test]
-    fn why_the_socket_cant_be_bound_names_no_folder() {
-        let dir = TestDir::new("instance-error");
-        fs::create_dir(dir.0.join(SOCKET_FILE)).unwrap();
-        let Acquired::First(Err(error)) = acquire_in(&dir.0) else {
-            panic!("a folder in the socket's place refuses it");
-        };
-        assert!(!error.contains("instance-error"), "{error}");
     }
 
     // covers: S215

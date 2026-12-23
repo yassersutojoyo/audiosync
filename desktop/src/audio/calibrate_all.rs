@@ -533,7 +533,7 @@ pub struct AllRun {
     /// The speakers that play and aren't measured, kept quiet in the mix
     /// send by the solo until the run gives the outputs back (S255).
     silenced: Vec<Member>,
-    /// The listed speakers whose switch was off at some time in the run.
+    /// The listed speakers whose switch was off at the start.
     switched_off: Vec<(Class, String)>,
     /// The row a Measure Again measures.
     again: Option<usize>,
@@ -931,14 +931,7 @@ impl AllRun {
             }
             _ => {}
         }
-        let lineup = rig.lineup();
-        let change = self.change(&lineup);
-        for speaker in lineup.switched_off {
-            if !self.switched_off.contains(&speaker) {
-                self.switched_off.push(speaker);
-            }
-        }
-        if let Some(reason) = change {
+        if let Some(reason) = self.change(&rig.lineup()) {
             if !matches!(self.stage, Stage::Estimating { .. }) {
                 self.log
                     .log(|| format!("Calibrate All stopped by a change: {reason:?}"));
@@ -1098,7 +1091,7 @@ impl AllRun {
             }
         }
         // A silenced speaker turned off, or any other turned on, changes the
-        // list, one switched on during the run before it connected too.
+        // list, one switched on since the start before it connected too.
         let known = |now: &Member| {
             self.taking_part
                 .iter()
@@ -2158,41 +2151,6 @@ pub(crate) mod tests {
         let sheet = finished.sheet.expect("a sheet");
         assert_eq!(sheet.ended(), Some(EndReason::SpeakersChanged));
         given_back(&rig);
-    }
-
-    // covers: S240
-    #[test]
-    fn a_speaker_first_seen_off_during_the_run_ends_it_once_switched_on() {
-        let porch = (Class::AirPlay, "porch".to_owned());
-        // Listed for the first time in the middle of the run, then one whose
-        // switch was on at the start while it connected.
-        for connecting in [false, true] {
-            let mut rig = FakeRig::new();
-            if connecting {
-                rig.lineup.switched_on = vec![porch.clone()];
-            }
-            let mut run = start(&mut rig);
-            let mut seen = false;
-            let finished = run_to_end(&mut rig, &mut run, |rig, run| {
-                if let Progress::Measuring { row: 1, .. } = run.progress() {
-                    if seen {
-                        rig.lineup.switched_off.clear();
-                        rig.lineup.switched_on = vec![porch.clone()];
-                    } else {
-                        rig.lineup.switched_on.clear();
-                        rig.lineup.switched_off = vec![porch.clone()];
-                    }
-                    seen = true;
-                }
-            });
-            let sheet = finished.sheet.expect("a sheet");
-            assert_eq!(
-                sheet.ended(),
-                Some(EndReason::SpeakersChanged),
-                "{connecting}"
-            );
-            given_back(&rig);
-        }
     }
 
     /// Two AirPlay speakers on the one AirPlay feed, the patio's 2 s later

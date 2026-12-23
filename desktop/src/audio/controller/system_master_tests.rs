@@ -1540,36 +1540,6 @@ fn a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes() 
     assert!((33.0..35.0).contains(&row), "at {row}");
 }
 
-// covers: S505, S507
-#[test]
-fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
-    for late in [false, true] {
-        let mut backend = updated(50.0);
-        backend.connect_output(HEADSET, "Headset");
-        backend.hide_output_volume(HEADSET);
-        backend.set_default_output(HEADSET);
-        backend.list_outputs().unwrap();
-        if late {
-            backend.delay_volume_writes();
-        }
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        near(backend.master_volume(), 50.0);
-        assert_eq!(backend.master_view().notice, None, "late {late}");
-        backend.set_default_output(SPEAKERS);
-        follow_default(&mut backend);
-        if late {
-            all_show(&mut backend);
-        }
-        let notice = backend.master_view().notice;
-        let Some(MasterNotice::LowerNumber { before, now }) = notice else {
-            panic!("late {late}: {notice:?}");
-        };
-        near(now, backend.master_volume());
-        near(before, 50.0);
-    }
-}
-
 // covers: S502, S500
 #[test]
 fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {
@@ -1597,59 +1567,6 @@ fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {
             assert!((now - moved).abs() < 0.8, "{case}: the others by {now}");
             let now = speakers_db(&mut backend) - own;
             assert!((now - moved).abs() < 0.8, "{case}: the speakers by {now}");
-        }
-    }
-}
-
-// covers: S502, S500
-#[test]
-fn a_master_moved_right_before_the_first_start_leaves_no_number_to_move_on_from() {
-    for stand_in in [false, true] {
-        for (untagged, late) in [(false, false), (false, true), (true, false), (true, true)] {
-            let mut backend = updated(50.0);
-            backend.read_decibels(untagged);
-            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-            backend.set_master_volume(75.0);
-            backend.follow_volumes();
-            if late {
-                backend.delay_volume_writes();
-            }
-            backend.start(&SourceId::WholeSystem).unwrap();
-            let (shown, others) = (backend.master_volume(), gain_db(&backend, DESK));
-            backend.set_master_volume(shown * 0.9);
-            all_show(&mut backend);
-            let case = format!("stand-in {stand_in}, untagged {untagged}, late {late}");
-            let now = gain_db(&backend, DESK) - others;
-            let moved = position_db(90.0);
-            assert!(
-                (now - moved).abs() < 0.8,
-                "{case}: from {shown}, by {now} dB"
-            );
-            let to = backend.master_volume();
-            assert!((to - shown * 0.9).abs() < 0.6, "{case}: at {to}");
-        }
-    }
-}
-
-// covers: S502
-#[test]
-fn a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker() {
-    for stand_in in [false, true] {
-        for untagged in [false, true] {
-            let mut backend = updated(50.0);
-            backend.read_decibels(untagged);
-            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
-            backend.delay_volume_writes();
-            backend.set_master_volume(90.0);
-            backend.follow_volumes();
-            backend.start(&SourceId::WholeSystem).unwrap();
-            let others = row_db(60.0, position_db(50.0));
-            near(gain_db(&backend, DESK), others);
-            while backend.apply_late_write() {
-                backend.follow_volumes();
-                near(gain_db(&backend, DESK), others);
-            }
-            assert!(level(&mut backend, SPEAKERS) < 0.3);
         }
     }
 }

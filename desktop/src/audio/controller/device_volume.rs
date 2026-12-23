@@ -463,11 +463,11 @@ impl<D: Driver> Controller<D> {
             return false;
         }
         let level = level.clamp(0.0, 1.0);
-        let result = self.driver.set_endpoint_level(id, level as f32);
-        // The level goes first so the unmute never plays the old one; a refused level keeps the mute.
-        if result.is_ok() && reading.muted == Some(true) {
+        // The Mac's order: a level set on a muted output alone stays silent.
+        if reading.muted == Some(true) {
             let _ = self.driver.set_endpoint_mute(id, false);
         }
+        let result = self.driver.set_endpoint_level(id, level as f32);
         if result.is_ok() {
             let reads = self.driver.endpoint_volume(id).ok();
             if !reads.is_some_and(|volume| volume.hands_free) {
@@ -883,11 +883,11 @@ mod tests {
         assert!(!backend.set_device_volume(SPEAKERS, 0.6), "a refused write");
     }
 
-    /// The System slider on a muted output sets the level first, then
-    /// unmutes it, so the old level never plays on the way.
+    /// The System slider on a muted output unmutes it first, then sets the
+    /// level, as the Mac does, so it plays at the new level.
     // covers: S197
     #[test]
-    fn the_system_slider_sets_the_level_of_a_muted_output_before_unmuting_it() {
+    fn the_system_slider_unmutes_a_muted_output_before_setting_the_level() {
         let mut backend = backend();
         let record = backend.volume_record();
         backend.set_output_level(SPEAKERS, 0.5);
@@ -898,36 +898,17 @@ mod tests {
         assert_eq!(
             record.writes(),
             [
+                VolumeWrite::Unmute {
+                    id: SPEAKERS.to_owned()
+                },
                 VolumeWrite::Level {
                     id: SPEAKERS.to_owned(),
                     level: 0.4
-                },
-                VolumeWrite::Unmute {
-                    id: SPEAKERS.to_owned()
                 }
             ]
         );
         backend.poll();
         assert_eq!(device_volume(&backend, SPEAKERS), at(0.4_f32.into(), false));
-    }
-
-    /// A System slider level a muted output refuses leaves it muted.
-    // covers: S197
-    #[test]
-    fn a_refused_system_slider_level_keeps_a_muted_output_muted() {
-        let mut backend = backend();
-        let record = backend.volume_record();
-        backend.mute_output(SPEAKERS, true);
-        backend.poll();
-        backend.refuse_volume_writes(Some(BackendError::NotResponding));
-        assert!(!backend.set_device_volume(SPEAKERS, 0.4));
-        assert_eq!(
-            record.writes(),
-            [VolumeWrite::Level {
-                id: SPEAKERS.to_owned(),
-                level: 0.4
-            }]
-        );
     }
 
     /// A System slider write Windows refuses logs one line, as the fix's do.

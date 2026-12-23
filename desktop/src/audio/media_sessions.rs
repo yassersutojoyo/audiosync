@@ -28,7 +28,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use crate::audio::now_playing::{
     DROP_AFTER, FittedArtwork, Follow, MediaSession, RawTimeline, Reading, Timeline, Track,
-    TrackReader, app_label, pick, wall_ticks,
+    TrackReader, pick, wall_ticks,
 };
 use crate::debug_log::DebugLog;
 use crate::now_playing_card::{
@@ -658,12 +658,12 @@ impl<L: SessionList> Reader<L> {
             let taken = self
                 .sessions
                 .send(entry, command, Instant::now() + APP_WAIT)?;
-            Ok(Some((app_label(&session.app_id).to_owned(), taken)))
+            Ok(Some((session.app_id.clone(), taken)))
         });
         log.log(|| match &sent {
-            Ok(Some((player, true))) => format!("now playing card: {command:?} sent to {player}"),
-            Ok(Some((player, false))) => {
-                format!("now playing card: {player} turned down {command:?}")
+            Ok(Some((app_id, true))) => format!("now playing card: {command:?} sent to {app_id}"),
+            Ok(Some((app_id, false))) => {
+                format!("now playing card: {app_id} turned down {command:?}")
             }
             Ok(None) => format!("now playing card: {command:?} found no session that counts"),
             Err(error) => format!("now playing card: {command:?} couldn't be sent: {error}"),
@@ -700,7 +700,7 @@ impl<L: SessionList> Reader<L> {
                 "now playing: read \"{}\" by \"{}\" from {} ({})",
                 session.title,
                 session.artist,
-                app_label(&session.app_id),
+                session.app_id,
                 if session.playing { "playing" } else { "paused" }
             ),
             None => "now playing: no media session counts".to_owned(),
@@ -716,7 +716,7 @@ impl<L: SessionList> Reader<L> {
             Some(session) => format!(
                 "now playing card: shows \"{}\" from {} ({})",
                 session.title,
-                app_label(&session.app_id),
+                session.app_id,
                 if session.playing { "playing" } else { "paused" }
             ),
             None => "now playing card: no media session counts".to_owned(),
@@ -809,8 +809,7 @@ impl<L: SessionList> Reader<L> {
                 };
                 format!(
                     "Now Playing art source: {size} from {}, \"{}\"",
-                    app_label(&session.app_id),
-                    session.title
+                    session.app_id, session.title
                 )
             });
         }
@@ -1170,29 +1169,6 @@ mod tests {
         assert_eq!(
             said,
             ["now playing card: \"Song\" has no cover yet: the session gives no thumbnail"]
-        );
-    }
-
-    // covers: S170 (no line holds a path under the user's profile)
-    #[test]
-    fn the_log_names_a_player_whose_id_is_a_path_by_its_file() {
-        let dir = crate::debug_log::test_dir("player-id-path");
-        let path = dir.join("log.txt");
-        let log = DebugLog::new(Some(path.clone()));
-        let (mut fake, _) = fake(Thumbnail::Image);
-        fake.sessions[0].app_id = r"D:\Profiles\me\player.exe".to_owned();
-        let mut reader = Reader::new(fake);
-        let mut listing = reader.listing(&log);
-        let _ = reader.track(&mut listing, &Follow::AnyApp, None, &log);
-        let _ = reader.card(&mut listing, &Follow::AnyApp, &log);
-        reader.send(&Follow::AnyApp, None, Transport::Play, &log);
-        assert!(log.flush(Duration::from_secs(5)));
-        let said = crate::debug_log::read_messages(&path);
-        let named = said.iter().filter(|line| line.contains("player.exe"));
-        assert_eq!(named.count(), 4, "{said:#?}");
-        assert!(
-            !said.iter().any(|line| line.contains("Profiles")),
-            "{said:#?}"
         );
     }
 

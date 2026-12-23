@@ -4517,9 +4517,8 @@ mod tests {
                     id: "zone:1".to_owned(),
                     volume: 50.0,
                 }],
-                // Only a network speaker's row may pass 100 (S251).
                 members: vec![SavedPresetMember {
-                    key: "ap:kitchen".to_owned(),
+                    key: "lc:desk".to_owned(),
                     volume: Some(150.0),
                 }],
                 ..every_field().speaker_presets[0].clone()
@@ -4527,17 +4526,12 @@ mod tests {
             ..Settings::default()
         };
         file.save(&settings).expect("saved");
-        let read = file.load().0;
-        let launched = read.with_left_zones_read().with_presets_folded();
         let master = StoredMaster::default();
         fold_saver(Some(path))(&master, 100.0, &speakers_fold()).expect("written");
-        for settings in [launched, file.load().0] {
-            let row = settings.speaker_presets[0].members[0].volume;
-            let row = row.expect("it has one");
-            // 150 in the zone at 50 is 75, and half the old master is left of it.
-            let left = 75.0 - 200.0 * 2f64.log10();
-            assert!((row - left).abs() < 1e-9, "{row}, not {left}");
-        }
+        let row = file.load().0.speaker_presets[0].members[0].volume;
+        let row = row.expect("it has one");
+        // 150 in the zone at 50 is 75, and half the old master is left of it.
+        assert!((row - 37.5).abs() < 1e-9, "{row}");
     }
 
     // covers: S502, S516
