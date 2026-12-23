@@ -8434,7 +8434,7 @@ mod tests {
     use crate::audio::mock::{MOCK_OWN_PID, MockBackend};
     use crate::audio::now_playing::DROP_AFTER;
     use crate::audio::now_playing::fake::{FakeReader, shared_labels, track};
-    use crate::audio::outputs::{EndpointProperties, EndpointReading};
+    use crate::audio::outputs::{EndpointProperties, EndpointReading, form_factor};
     use crate::audio::render::StallSign;
     use crate::audio::routing::{DirectPath, DirectReason, HOLD_CHECKS};
     use crate::audio::test_cells::{SyncCell, SyncRefCell};
@@ -10337,6 +10337,165 @@ mod tests {
         assert_ne!(call_output(&apps), "");
         backend.stop();
         assert_eq!(call_output(&apps), "");
+    }
+
+    /// `default`, an endpoint of the cable, is Windows' default output from
+    /// before the stream, as its installer can leave it, with the endpoints as
+    /// `set` changes them; then a call starts to play there.
+    fn in_a_call_on_a_cable_that_was_the_default(
+        backend: &mut MockBackend,
+        default: &str,
+        set: impl FnOnce(&mut Vec<Candidate>),
+    ) -> (switch_fakes::Shared<switch_fakes::Fake>, AppFakes) {
+        let (mut switch, apps) = with_a_call_app_and_no_stream(backend);
+        {
+            let mut fake = switch.0.borrow_mut();
+            fake.endpoints[2].vb_cable = true;
+            set(&mut fake.endpoints);
+        }
+        for role in [Role::Console, Role::Multimedia] {
+            switch.set_default(default, role).unwrap();
+        }
+        backend.set_default_output(default);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let now = console(&switch).unwrap();
+        backend.play_on(CALL_PID, &now);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        (switch, apps)
+    }
+
+    /// The outputs that are on in AudioSync, the computer's own speaker and
+    /// one more, and the cable where calls play too.
+    fn on_in_audiosync(endpoints: &mut [Candidate]) {
+        endpoints[0].id = SPEAKERS.to_owned();
+        endpoints[1].id = HEADPHONES.to_owned();
+        endpoints[2].communications = true;
+    }
+
+    // covers: S545
+    #[test]
+    fn a_call_on_a_cable_that_was_the_default_plays_on_the_output_the_user_has_for_calls() {
+        let mut backend = backend();
+        let (_, (apps, store)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                on_in_audiosync(all);
+                all[2].communications = false;
+                all[1].id = switch_fakes::HEADSET.to_owned();
+                all[1].communications = true;
+            });
+        assert!(!backend.default_switch.switched());
+        assert_eq!(call_output(&apps), render_interface(switch_fakes::HEADSET));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        // Put back as any call's pin is.
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.poll();
+        assert_eq!(call_output(&apps), "");
+        assert_eq!(store.0.borrow().record, None);
+        backend.stop();
+    }
+
+    // covers: S545
+    #[test]
+    fn a_call_on_a_cable_that_was_the_default_plays_on_an_output_that_is_on() {
+        for (speaker, heard) in [(SPEAKERS, SPEAKERS), ("off", HEADPHONES)] {
+            let mut backend = backend();
+            let (_, (apps, _)) = in_a_call_on_a_cable_that_was_the_default(
+                &mut backend,
+                switch_fakes::CABLE,
+                |all| {
+                    on_in_audiosync(all);
+                    all[0].id = speaker.to_owned();
+                },
+            );
+            assert_eq!(call_output(&apps), render_interface(heard));
+            assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+            backend.stop();
+            assert_eq!(call_output(&apps), "", "the pin stays after the stream");
+        }
+    }
+
+    /// A second endpoint of the cable is free, so the default moves there.
+    // covers: S545
+    #[test]
+    fn a_call_isnt_sent_to_a_cable_that_was_the_default_when_the_switch_moved_it() {
+        const WIDE: &str = "{0.0.0.00000000}.wide";
+        let mut backend = backend();
+        backend.connect_output(WIDE, "Wide");
+        let (_, (apps, _)) = in_a_call_on_a_cable_that_was_the_default(&mut backend, WIDE, |all| {
+            on_in_audiosync(all);
+            all[2].communications = false;
+            let mut wide = all[2].clone();
+            wide.id = WIDE.to_owned();
+            wide.form_factor = Some(form_factor::LINE_LEVEL);
+            all.push(wide);
+        });
+        assert!(backend.default_switch.switched());
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
+    // covers: S545
+    #[test]
+    fn a_call_on_a_cable_with_no_output_to_go_to_stays_there_and_is_said_once() {
+        let (mut backend, log, dir) = logged_backend("controller-call-on-a-cable");
+        let (_, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                all[2].communications = true;
+            });
+        for _ in 0..3 {
+            backend.poll();
+        }
+        assert_eq!(call_output(&apps), "");
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        let mut told = logged(&log, &dir);
+        told.retain(|line| line.contains("nobody hears it"));
+        assert_eq!(told.len(), 1, "{told:?}");
+        backend.stop();
+    }
+
+    /// An equalizer that records the cable plays the call on. A call app
+    /// whose own microphone is the cable passes nothing on.
+    // covers: S545
+    #[test]
+    fn a_call_on_a_cable_another_app_records_stays_there() {
+        for (recorder, moved) in [(Some(9_000), false), (None, false), (Some(CALL_PID), true)] {
+            let mut backend = backend();
+            let (_, (apps, _)) = in_a_call_on_a_cable_that_was_the_default(
+                &mut backend,
+                switch_fakes::CABLE,
+                |all| {
+                    on_in_audiosync(all);
+                    all[2].recorders = vec![recorder];
+                },
+            );
+            assert_eq!(!call_output(&apps).is_empty(), moved, "{recorder:?}");
+            assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+            backend.stop();
+        }
+    }
+
+    // covers: S486, S545
+    #[test]
+    fn a_call_moved_off_the_cable_follows_an_output_the_user_picks() {
+        let mut backend = backend();
+        let (mut switch, (apps, _)) =
+            in_a_call_on_a_cable_that_was_the_default(&mut backend, switch_fakes::CABLE, |all| {
+                on_in_audiosync(all);
+            });
+        backend.move_session(CALL_PID, switch_fakes::CABLE, SPEAKERS);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(SPEAKERS));
+        for role in [Role::Console, Role::Multimedia] {
+            switch.set_default(HEADPHONES, role).unwrap();
+        }
+        backend.set_default_output(HEADPHONES);
+        backend.poll();
+        assert_eq!(call_output(&apps), render_interface(HEADPHONES));
+        backend.stop();
     }
 
     // covers: S487
