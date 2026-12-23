@@ -14368,6 +14368,7 @@ pub mod tests {
         window_polls(&mut adapter, WAIT, |_| loud());
         assert!(loud(), "the TV plays: {:?}", receiver.methods());
 
+        adapter.wait_for_saves_as_the_app();
         disk.slow_writes(SAVE);
         let speakers = SpeakerKey::Local("speakers".to_owned()).to_string();
         adapter.set_speaker_volume(&speakers, 40.0);
