@@ -4,6 +4,7 @@
 //! sink is recorded by `pw-record`, linked by hand to the sinks' monitors:
 //! `as-a` on the left channel, `as-b` on the right, one clock for both.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
@@ -41,11 +42,35 @@ fn wait() {
     std::thread::sleep(Duration::from_millis(1000));
 }
 
-fn node_id(name: &str) -> u64 {
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[])).unwrap();
-    objects
-        .as_array()
-        .unwrap()
+/// The objects `pw-dump` lists.
+fn dumped(args: &[&str]) -> Vec<serde_json::Value> {
+    objects_in(&run("pw-dump", args))
+}
+
+/// `pw-dump` prints one more JSON document when something changes while it
+/// reads: a later document's object replaces the earlier one with its ID.
+fn objects_in(dump: &str) -> Vec<serde_json::Value> {
+    let documents = serde_json::Deserializer::from_str(dump).into_iter::<Vec<serde_json::Value>>();
+    let mut objects = BTreeMap::new();
+    for object in documents.flat_map(Result::unwrap) {
+        objects.insert(object["id"].as_u64(), object);
+    }
+    objects.into_values().collect()
+}
+
+#[test]
+fn a_dump_of_two_documents_is_read_in_order() {
+    let objects = objects_in(
+        r#"[ { "id": 40, "info": null }, { "id": 41, "info": { "state": "idle" } } ]
+           [ { "id": 41, "info": { "state": "running" } }, { "id": 42 } ]"#,
+    );
+    let ids: Vec<_> = objects.iter().map(|object| object["id"].as_u64()).collect();
+    assert_eq!(ids, [Some(40), Some(41), Some(42)]);
+    assert_eq!(objects[1]["info"]["state"], "running");
+}
+
+pub(super) fn node_id(name: &str) -> u64 {
+    dumped(&[])
         .iter()
         .find(|object| object["info"]["props"]["node.name"] == name)
         .and_then(|object| object["id"].as_u64())
@@ -55,7 +80,7 @@ fn node_id(name: &str) -> u64 {
 /// The streams and clients the daemon lists, with the process IDs they
 /// name, for a failure message.
 fn processes_listed() -> Vec<String> {
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[])).unwrap();
+    let objects = dumped(&[]);
     let keys = [
         "node.name",
         "media.class",
@@ -64,8 +89,6 @@ fn processes_listed() -> Vec<String> {
         "application.process.id",
     ];
     objects
-        .as_array()
-        .unwrap()
         .iter()
         .filter(|object| {
             let props = &object["info"]["props"];
@@ -549,6 +572,16 @@ struct Player(u32);
 impl Drop for Player {
     fn drop(&mut self) {
         kill(self.0);
+    }
+}
+
+/// A node a test made, by its ID, gone however the test ends so the next
+/// test doesn't find it as the default.
+struct Made(u64);
+
+impl Drop for Made {
+    fn drop(&mut self) {
+        run("pw-cli", &["destroy", &self.0.to_string()]);
     }
 }
 
@@ -1099,8 +1132,9 @@ fn a_level_set_on_an_output_keeps_its_balance() {
         registry.set_level("as-b", level).unwrap();
         wait();
     }
-    let objects: serde_json::Value = serde_json::from_str(&run("pw-dump", &[&id])).unwrap();
-    let volumes = &objects[0]["info"]["params"]["Props"][0]["channelVolumes"];
+    let objects = dumped(&[&id]);
+    let sink = objects.iter().find(|object| object["id"].to_string() == id);
+    let volumes = &sink.unwrap()["info"]["params"]["Props"][0]["channelVolumes"];
     let [left, right] = [0, 1].map(|channel| volumes[channel].as_f64().unwrap());
     assert!(
         (left - 1.0).abs() < 0.01 && (right - 0.25).abs() < 0.01,
@@ -1262,6 +1296,7 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         ],
     );
     wait();
+    let _microphone = Made(node_id("call-mic"));
     let folder = std::env::temp_dir();
     let call = detached(&format!(
         "pw-record --target call-mic {}",
@@ -1271,6 +1306,7 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         "pw-record -P '{{ stream.capture.sink = true }}' --target as-a {}",
         folder.join("audiosync-meter.wav").display()
     ));
+    let _recorders = [Player(call), Player(meter)];
     wait();
     let graph = Registry::start().unwrap().graph().unwrap();
     let processes = super::procfs::snapshot().unwrap();
@@ -1280,9 +1316,6 @@ fn an_app_recording_a_microphone_listens_and_a_level_meter_does_not() {
         .values()
         .any(|link| graph.owner_pid(link.input_node, &processes) == Some(meter));
     let listed = processes_listed();
-    kill(call);
-    kill(meter);
-    run("pw-cli", &["destroy", &node_id("call-mic").to_string()]);
     assert!(meter_linked, "the meter records nothing; {listed:#?}");
     assert_eq!(listening, [call], "{listed:#?}");
 }
