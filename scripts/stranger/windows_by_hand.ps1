@@ -1,0 +1,807 @@
+# The app used by hand on a clean Windows runner, run by
+# .github/workflows/by-hand-windows.yml: one Scream sound card (MS-PL, checked
+# by hash, runner only) that reads as the PC's own speaker, the fake AirPlay
+# receiver in a container as the second speaker, a quiet tone as the music, and
+# then a real pointer and real keys. UI Automation only says where a control is
+# and what it reads; it presses nothing, except in the one line that asks
+# whether pressing through it differs. results.txt has a line per step, each
+# picture is numbered in order, and each launch leaves its debug log and
+# settings file.
+#
+#   pwsh scripts/stranger/windows_by_hand.ps1 -Exe <audiosync.exe> -Work <folder> [-Rx <stranger_rx.exe>] [-Legs presets,equalizer]
+param(
+  [Parameter(Mandatory)] [string] $Exe,
+  [Parameter(Mandatory)] [string] $Work,
+  [string] $Rx = '',
+  [string] $Legs = 'presets,equalizer,calibrate,volume,keyboard,themes'
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this script installs a driver and moves the pointer and the volume: CI runners only' }
+New-Item -ItemType Directory -Force -Path $Work | Out-Null
+$Work = (Resolve-Path $Work).Path
+$Exe = (Resolve-Path $Exe).Path
+if ($Rx) { $Rx = (Resolve-Path $Rx).Path }
+function Note([string] $Line) { "step $(Get-Date -Format HH:mm:ss) $Line" | Tee-Object -FilePath "$Work/result.txt" -Append }
+
+# The keyboard harness's own helpers and the volume calls of the default output's.
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
+$A = [System.Windows.Automation.AutomationElement]
+$Scope = [System.Windows.Automation.TreeScope]
+$script:results = New-Object System.Collections.Generic.List[string]
+$script:failed = 0
+$log = Join-Path $env:TEMP 'audiosync-debug.log'
+$data = Join-Path $env:LOCALAPPDATA 'AudioSync'
+$settings = Join-Path $data 'settings.json'
+$strings = { param($node) $node -is [System.Management.Automation.Language.StringConstantExpressionAst] }
+$functions = { param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }
+function Read-Script([string] $Name) { [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $Name), [ref] $null, [ref] $null) }
+$keys = Read-Script 'windows_keys.ps1'
+Add-Type -TypeDefinition ($keys.FindAll($strings, $true) | Where-Object Value -Match 'public static class Keys' | Select-Object -First 1).Value
+$wanted = 'Record', 'Wait-Until', 'Get-AppWindows', 'Find-Window', 'Focus-Window', 'Save-Shot'
+foreach ($f in $keys.FindAll($functions, $true) | Where-Object { $_.Name -in $wanted }) { . ([scriptblock]::Create($f.Extent.Text)) }
+$device = Read-Script 'windows_default_device.ps1'
+Add-Type -TypeDefinition ($device.FindAll($strings, $true) | Where-Object Value -Match 'public static class Endpoints' | Select-Object -First 1).Value
+$silent = (Get-Content -Raw (Join-Path $PSScriptRoot 'windows_silent_output.ps1')) -replace "`r`n", "`n"
+if ($silent -notmatch '(?s)public static class NamedDevnode \{.*?\n\}\n') { throw 'no NamedDevnode class in windows_silent_output.ps1' }
+Add-Type -TypeDefinition "using System;`nusing System.Runtime.InteropServices;`n$($Matches[0])"
+
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+// A pointer that travels and a keyboard, through the stream real ones feed.
+public static class Hand {
+  [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] static extern void mouse_event(uint flags, int dx, int dy, int data, UIntPtr extra);
+  [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+  [DllImport("user32.dll")] static extern uint MapVirtualKey(uint code, uint mapType);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern short VkKeyScan(char c);
+  static int X, Y;
+
+  public static void Move(int x, int y, int steps, int pause) {
+    int fromX = X, fromY = Y;
+    for (int i = 1; i <= steps; i++) {
+      X = fromX + (x - fromX) * i / steps;
+      Y = fromY + (y - fromY) * i / steps;
+      SetCursorPos(X, Y);
+      mouse_event(1, 0, 0, 0, UIntPtr.Zero);
+      Thread.Sleep(pause);
+    }
+  }
+
+  public static void Button(bool down, bool right) { mouse_event(right ? (down ? 8u : 16u) : (down ? 2u : 4u), 0, 0, 0, UIntPtr.Zero); }
+
+  public static void Wheel(int notches) { mouse_event(0x800, 0, 0, notches * 120, UIntPtr.Zero); }
+
+  // The arrows, Page and Home keys are extended keys on a keyboard.
+  static void Key(byte vk, bool up) {
+    uint flags = (vk >= 0x21 && vk <= 0x28 ? 1u : 0u) | (up ? 2u : 0u);
+    keybd_event(vk, (byte)MapVirtualKey(vk, 0), flags, UIntPtr.Zero);
+  }
+
+  public static void Tap(byte vk, byte held) {
+    if (held != 0) Key(held, false);
+    Key(vk, false);
+    Thread.Sleep(30);
+    Key(vk, true);
+    if (held != 0) Key(held, true);
+  }
+
+  public static void Type(string text) {
+    foreach (char c in text) {
+      short key = VkKeyScan(c);
+      Tap((byte)(key & 0xff), (key & 0x100) != 0 ? (byte)0x10 : (byte)0);
+      Thread.Sleep(40);
+    }
+  }
+
+  // The pixels two pictures of one window differ in: how many, and their box.
+  public static int[] Changed(byte[] a, byte[] b, int stride, int height) {
+    int count = 0, left = int.MaxValue, top = int.MaxValue, right = -1, bottom = -1;
+    for (int y = 0; y < height; y++)
+      for (int x = 0; x < stride / 4; x++) {
+        int i = y * stride + x * 4;
+        if (Math.Abs(a[i] - b[i]) + Math.Abs(a[i + 1] - b[i + 1]) + Math.Abs(a[i + 2] - b[i + 2]) < 24) continue;
+        count++;
+        left = Math.Min(left, x); right = Math.Max(right, x); top = Math.Min(top, y); bottom = Math.Max(bottom, y);
+      }
+    return count == 0 ? new[] { 0, 0, 0, 0, 0 } : new[] { count, left, top, right - left + 1, bottom - top + 1 };
+  }
+}
+'@
+$VK = @{ Tab = 0x09; Enter = 0x0D; Escape = 0x1B; Space = 0x20; PageUp = 0x21; PageDown = 0x22; End = 0x23; Home = 0x24
+  Left = 0x25; Up = 0x26; Right = 0x27; Down = 0x28; VolumeDown = 0xAE; VolumeUp = 0xAF; Control = 0x11; q = 0x51; a = 0x41 }
+
+function Tap([string] $Key, [int] $Times = 1, [string] $Held = '') {
+  for ($t = 0; $t -lt $Times; $t++) {
+    [Hand]::Tap([byte] $VK[$Key], [byte] $(if ($Held) { $VK[$Held] } else { 0 }))
+    Start-Sleep -Milliseconds 120
+  }
+  Start-Sleep -Milliseconds 200
+}
+function Click-At([double] $X, [double] $Y, [switch] $Right) {
+  [Hand]::Move([int] $X, [int] $Y, 8, 12)
+  Start-Sleep -Milliseconds 150
+  [Hand]::Button($true, [bool] $Right)
+  Start-Sleep -Milliseconds 60
+  [Hand]::Button($false, [bool] $Right)
+  Start-Sleep -Milliseconds 700
+}
+function Drag([double] $X, [double] $Y, [double] $ToX, [double] $ToY) {
+  [Hand]::Move([int] $X, [int] $Y, 8, 12)
+  Start-Sleep -Milliseconds 150
+  [Hand]::Button($true, $false)
+  Start-Sleep -Milliseconds 100
+  [Hand]::Move([int] $ToX, [int] $ToY, 15, 25)
+  Start-Sleep -Milliseconds 150
+  [Hand]::Button($false, $false)
+  Start-Sleep -Milliseconds 700
+}
+
+# The shown element named $Name, of the control type $Type when given.
+function Find-El([string] $Name, [string] $Type = '', [double] $Seconds = 5, $In = $null) {
+  $c = New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, $Name)
+  $deadline = (Get-Date).AddSeconds($Seconds)
+  do {
+    foreach ($w in $(if ($In) { @($In) } else { Get-AppWindows })) {
+      try {
+        foreach ($e in $w.FindAll($Scope::Descendants, $c)) {
+          $i = $e.Current
+          if ((-not $Type -or $i.ControlType.ProgrammaticName -eq "ControlType.$Type") -and $i.BoundingRectangle.Width -ge 1) { return $e }
+        }
+      } catch [System.Windows.Automation.ElementNotAvailableException] { }
+    }
+    Start-Sleep -Milliseconds 200
+  } while ((Get-Date) -lt $deadline)
+  $null
+}
+function Click-On([string] $Name, [string] $Type = '', $In = $null, [switch] $Right) {
+  $e = Find-El $Name $Type 5 $In
+  if (-not $e) { throw "nothing named '$Name' $Type to click" }
+  $r = $e.Current.BoundingRectangle
+  Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2) -Right:$Right
+}
+function Get-Value($Element) {
+  foreach ($pattern in [System.Windows.Automation.RangeValuePattern]::Pattern, [System.Windows.Automation.ValuePattern]::Pattern) {
+    $p = $null
+    if ($Element -and $Element.TryGetCurrentPattern($pattern, [ref] $p)) { return $p.Current.Value }
+  }
+  $null
+}
+function Test-On($Element) { $Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On' }
+function Get-Toggles {
+  $c = New-Object System.Windows.Automation.PropertyCondition($A::IsTogglePatternAvailableProperty, $true)
+  @(foreach ($w in Get-AppWindows) { $w.FindAll($Scope::Descendants, $c) })
+}
+function Get-Saved {
+  for ($i = 0; $i -lt 10; $i++) {
+    try { return Get-Content -Raw $settings | ConvertFrom-Json } catch { Start-Sleep -Milliseconds 200 }
+  }
+  throw 'the settings file can not be read'
+}
+function Get-Front {
+  $h = [Keys]::GetForegroundWindow()
+  Get-AppWindows | Where-Object { [IntPtr] $_.Current.NativeWindowHandle -eq $h } | Select-Object -First 1
+}
+function Get-Focus {
+  try { $A::FocusedElement.Current } catch { $null }
+}
+$script:shots = 0
+function Shot([string] $Name, $Window = $null) {
+  if (-not $Window) { $Window = Get-Front }
+  if (-not $Window) { $Window = $script:main }
+  $script:shots++
+  $file = '{0:00}-{1}' -f $script:shots, $Name
+  Save-Shot $Window $file
+  Write-Host "picture $file"
+}
+# Every named element of the app: type, name, value and place.
+function Save-Tree([string] $Name) {
+  $lines = foreach ($w in Get-AppWindows) {
+    "== $($w.Current.Name) $($w.Current.BoundingRectangle)"
+    foreach ($e in $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+      try { if ($e.Current.Name) { "$($e.Current.ControlType.ProgrammaticName -replace '^ControlType\.', '') '$($e.Current.Name)' value '$(Get-Value $e)' $(if (-not $e.Current.IsEnabled) { 'off ' })$($e.Current.BoundingRectangle)" } } catch { }
+    }
+  }
+  $lines | Set-Content -Encoding utf8 "$Work/tree-$Name.txt"
+}
+function Has-Text([string] $Pattern) {
+  foreach ($w in Get-AppWindows) {
+    foreach ($e in $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+      try { if ($e.Current.Name -match $Pattern) { return $e.Current.Name } } catch { }
+    }
+  }
+  $null
+}
+
+function Open-App([switch] $Fresh) {
+  if ($Fresh) {
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $data
+    New-Item -ItemType Directory -Force -Path $data | Out-Null
+    '{"version":3,"appearance":"light"}' | Set-Content -Encoding ascii $settings
+  }
+  Remove-Item -Force -ErrorAction SilentlyContinue $log
+  $env:AUDIOSYNC_DEBUG = '1'
+  $script:app = Start-Process -FilePath $Exe -WorkingDirectory (Split-Path $Exe) -PassThru
+  $null = $script:app.Handle
+  Remove-Item Env:AUDIOSYNC_DEBUG
+  $script:main = $null
+  [void] (Wait-Until { ($script:main = Get-AppWindows | Where-Object { $_.Current.Name -eq 'AudioSync' } | Select-Object -First 1) -ne $null } 30)
+  if (-not $script:main) { throw 'no main window within 30 s' }
+  $script:mainHandle = $script:main.Current.NativeWindowHandle
+  Start-Sleep -Seconds 4
+  Focus-Window $script:main
+}
+$script:launches = 0
+# Out the way a user goes: Ctrl+Q in the main window.
+function Close-App([string] $Name) {
+  $script:launches++
+  $id = '{0:00}-{1}' -f $script:launches, $Name
+  if ($script:app -and -not $script:app.HasExited) {
+    Focus-Window $script:main
+    Tap 'q' -Held 'Control'
+    $gone = Wait-Until { $script:app.HasExited } 15
+    if ($gone) { Record $Name 'Ctrl+Q' ($script:app.ExitCode -eq 0) "the app quits by itself (exit code $($script:app.ExitCode))" }
+    else { Record $Name 'Ctrl+Q' $false 'the app is still running after 15 s'; Stop-Process -Id $script:app.Id -Force; Start-Sleep -Seconds 2 }
+  } elseif ($script:app) {
+    Record $Name 'still running' $false "the app ended on its own, exit code $('0x{0:X8}' -f $script:app.ExitCode)"
+  }
+  if (Test-Path $log) { Copy-Item -Force $log "$Work/debug-$id.log" }
+  if (Test-Path $settings) { Copy-Item -Force $settings "$Work/settings-$id.json" }
+}
+
+# A speaker's switch, by the pointer.
+function Set-Speaker([string] $Match, [bool] $On) {
+  $row = $null
+  [void] (Wait-Until { $null -ne ($script:row = Get-Toggles | Where-Object { $_.Current.Name -match $Match } | Select-Object -First 1) } 30)
+  $row = $script:row
+  if (-not $row) { throw "no speaker row matching '$Match'" }
+  if ((Test-On $row) -ne $On) {
+    $r = $row.Current.BoundingRectangle
+    Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+    Start-Sleep -Seconds 2
+  }
+  $now = Get-Toggles | Where-Object { $_.Current.Name -match $Match } | Select-Object -First 1
+  if ((Test-On $now) -ne $On) { throw "the switch of '$($now.Current.Name)' did not go $(if ($On) { 'on' } else { 'off' })" }
+}
+$own = 'Scream|^Speakers'
+$net = 'Stranger Receiver'
+
+# Where a level slider's knob is at $Value: the knob is $Knob wide, inside the track.
+function Get-KnobX($Element, [double] $Value, [double] $Knob) {
+  $r = $Element.Current.BoundingRectangle
+  $r.X + $Knob / 2 + ($r.Width - $Knob) * $Value / 100
+}
+function Get-Windows { [math]::Round(100 * [Endpoints]::Level(), 1) }
+
+$leg = @{}
+$leg.presets = {
+  Open-App -Fresh
+  Save-Tree 'start'
+  Shot 'start'
+  Note "switches at the start: $((Get-Toggles | ForEach-Object { "'$($_.Current.Name)'=$(Test-On $_)" }) -join ', ')"
+  foreach ($match in $own, $net) { Set-Speaker $match $false }
+  $save = "Save as Preset$([char] 0x2026)"
+  Click-On 'Presets' 'Button'
+  Shot 'presets-open-no-speaker-on'
+  Click-On $save 'Button'
+  $why = Has-Text '^Turn on the speakers you want in the preset'
+  Record 'presets' 'Save as Preset, no speaker on' ([bool] $why -and -not (Find-El 'Preset name' 'Edit' 1)) "no name field; the caption says '$why'"
+  Shot 'save-with-no-speaker-on'
+
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Start-Sleep -Seconds 3
+  Shot 'both-speakers-on'
+  Click-On $save 'Button'
+  $field = Find-El 'Preset name' 'Edit' 3
+  Record 'presets' 'Save as Preset by a click' ([bool] $field) 'the name field comes up'
+  Record 'presets' 'the field has the focus' ((Get-Focus).Name -eq 'Preset name') "the focus is on '$((Get-Focus).Name)'"
+  Shot 'name-field'
+  [Hand]::Type('Evening mix')
+  Shot 'name-typed'
+  Tap 'Enter'
+  Record 'presets' 'Enter saves it' (Wait-Until { @((Get-Saved).speaker_presets).name -contains 'Evening mix' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', ')"
+  Start-Sleep -Milliseconds 600
+  Shot 'first-preset-saved'
+  Record 'presets' 'it is the one in use' ((Get-Value (Find-El 'Presets' 'Button')) -eq 'Evening mix') "Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))'"
+
+  # The question from the maintainer's PC: does pressing through UI Automation differ?
+  $invoked = Find-El $save 'Button'
+  try { $invoked.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { Note "invoke: $($_.Exception.Message)" }
+  $field = Find-El 'Preset name' 'Edit' 3
+  Record 'presets' 'Save as Preset through UI Automation' ([bool] $field) 'the name field comes up the same way'
+  [Hand]::Type('Not kept')
+  Tap 'Escape'
+  Record 'presets' 'Escape in the name field' (-not (Find-El 'Preset name' 'Edit' 1) -and @((Get-Saved).speaker_presets).Count -eq 1) 'the field goes and nothing is saved'
+
+  $slider = Find-El "$net volume" 'Slider'
+  $before = [double] (Get-Value $slider)
+  $y = $slider.Current.BoundingRectangle.Y + $slider.Current.BoundingRectangle.Height / 2
+  Drag (Get-KnobX $slider $before 18) $y (Get-KnobX $slider 30 18) $y
+  $party = [double] (Get-Value (Find-El "$net volume" 'Slider'))
+  Note "the receiver's volume $before, then $party"
+  Click-On $save 'Button'
+  [Hand]::Type('Party')
+  Tap 'Enter'
+  Record 'presets' 'a second one' (Wait-Until { @((Get-Saved).speaker_presets).Count -eq 2 }) "saved: $(@((Get-Saved).speaker_presets).name -join ', ')"
+  Start-Sleep -Milliseconds 600
+  Shot 'two-presets'
+  Click-On 'Evening mix' 'Button'
+  Start-Sleep -Seconds 1
+  $back = [double] (Get-Value (Find-El "$net volume" 'Slider'))
+  Record 'presets' 'pick the other one' (((Get-Value (Find-El 'Presets' 'Button')) -eq 'Evening mix') -and [math]::Abs($back - $before) -lt 1) "Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))' and the receiver's volume went $party to $back (saved at $before)"
+  Shot 'picked-the-first'
+
+  Click-On 'Options for Evening mix' 'Button'
+  Shot 'preset-menu'
+  Save-Tree 'preset-menu'
+  Click-On "Rename$([char] 0x2026)"
+  $field = Find-El 'Preset name' 'Edit' 3
+  Record 'presets' 'Rename by the menu' ([bool] $field) "the name is a field with '$(Get-Value $field)' in it"
+  Shot 'rename-field'
+  [Hand]::Type('Late night')
+  Tap 'Enter'
+  Record 'presets' 'Enter renames it' (Wait-Until { @((Get-Saved).speaker_presets).name -contains 'Late night' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', '); Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))'"
+  Shot 'renamed'
+
+  $slider = Find-El "$net volume" 'Slider'
+  $y = $slider.Current.BoundingRectangle.Y + $slider.Current.BoundingRectangle.Height / 2
+  Drag (Get-KnobX $slider $back 18) $y (Get-KnobX $slider 20 18) $y
+  $member = { (@((Get-Saved).speaker_presets) | Where-Object name -EQ 'Late night').members | Where-Object key -NotMatch '^lc:|^local' | ForEach-Object volume }
+  $old = & $member
+  Click-On 'Late night' 'Button' -Right
+  Shot 'preset-menu-by-right-click'
+  Click-On 'Update to Current Settings'
+  Record 'presets' 'Update to Current Settings' (Wait-Until { "$(& $member)" -ne "$old" }) "the saved volume of the network speaker went $old to $(& $member), its row reads $(Get-Value (Find-El "$net volume" 'Slider'))"
+  Shot 'updated'
+
+  Click-On 'Options for Late night' 'Button'
+  Click-On 'Delete'
+  Record 'presets' 'Delete' (Wait-Until { @((Get-Saved).speaker_presets).name -notcontains 'Late night' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', '); Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))'; the focus is on '$((Get-Focus).Name)'"
+  Start-Sleep -Milliseconds 600
+  Shot 'deleted'
+  Close-App 'presets'
+
+  Open-App
+  Record 'presets' 'after a restart' ([bool] (Find-El 'Party' 'Button' 3)) "the list still has Party: $(@((Get-Saved).speaker_presets).name -join ', ')"
+  Shot 'presets-after-restart'
+  Close-App 'presets-again'
+}
+
+$leg.equalizer = {
+  Open-App
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Click-On 'Equalizer' 'Button' $script:main
+  $eq = $null
+  [void] (Wait-Until { $null -ne ($script:eq = Find-Window 'Equalizer') } 8)
+  if (-not $script:eq) { throw 'no Equalizer window' }
+  Start-Sleep -Milliseconds 600
+  Save-Tree 'equalizer'
+  Shot 'equalizer-open' $script:eq
+  $bands = { @(foreach ($name in 'Preamp', '32 Hz', '64 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz') { [double] (Get-Value (Find-El $name 'Slider' 3 $script:eq)) }) }
+  $power = { Get-Toggles | Where-Object { $_.Current.Name -eq 'Equalizer' } | Select-Object -First 1 }
+  Note "the bands at first: $((& $bands) -join ' '); on: $(Test-On (& $power))"
+  if (-not (Test-On (& $power))) {
+    $r = (& $power).Current.BoundingRectangle
+    Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+  }
+  Record 'equalizer' 'switched on' (Test-On (& $power)) 'by a click on its switch'
+  $knobY = { param($e, $gain) $r = $e.Current.BoundingRectangle; $r.Y + 8 + ($r.Height - 16) * (12 - $gain) / 24 }
+  foreach ($pull in @(@('64 Hz', 6), @('4 kHz', -5))) {
+    $name, $to = $pull
+    $e = Find-El $name 'Slider' 3 $script:eq
+    $x = $e.Current.BoundingRectangle.X + $e.Current.BoundingRectangle.Width / 2
+    Drag $x (& $knobY $e ([double] (Get-Value $e))) $x (& $knobY $e $to)
+    $now = [double] (Get-Value (Find-El $name 'Slider' 3 $script:eq))
+    Record 'equalizer' "drag $name to $to dB" ([math]::Abs($now - $to) -le 0.5) "it reads $now"
+  }
+  Shot 'equalizer-dragged' $script:eq
+  # The focus is on the band dragged last.
+  $at = [double] (Get-Value (Find-El '4 kHz' 'Slider' 3 $script:eq))
+  foreach ($press in @(@('Up', 4, 2), @('Down', 1, -0.5), @('Right', 2, 1), @('Left', 1, -0.5), @('PageUp', 1, 0))) {
+    $key, $times, $by = $press
+    Tap $key $times
+    $now = [double] (Get-Value (Find-El '4 kHz' 'Slider' 3 $script:eq))
+    Record 'equalizer' "$key x$times on 4 kHz" ([math]::Abs($now - $at - $by) -lt 0.01) "$at to $now dB"
+    $at = $now
+  }
+  Tap 'Tab'
+  Tap 'Up' 3
+  Record 'equalizer' 'Tab, then Up x3 on 8 kHz' ([double] (Get-Value (Find-El '8 kHz' 'Slider' 3 $script:eq)) -eq 1.5) "it reads $(Get-Value (Find-El '8 kHz' 'Slider' 3 $script:eq)); the focus is on '$((Get-Focus).Name)'"
+  Shot 'equalizer-keys' $script:eq
+  $set = (& $bands) -join ' '
+  $saved = { "$((Get-Saved).equalizer.gains_db -join ' ')" }
+  [void] (Wait-Until { (& $saved) -ne '' -and "$((Get-Saved).equalizer.gains_db[8])" -eq '1.5' } 5)
+  Note "bands: $set; settings file: on $((Get-Saved).equalizer.enabled), $(& $saved)"
+
+  foreach ($want in $false, $true) {
+    $r = (& $power).Current.BoundingRectangle
+    Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+    $kept = (& $bands) -join ' '
+    Record 'equalizer' "bypass $(if ($want) { 'ended' } else { 'on' })" ((Test-On (& $power)) -eq $want -and $kept -eq $set -and (Wait-Until { (Get-Saved).equalizer.enabled -eq $want })) "the bands stay ($kept); the main window reads '$(Get-Value (Find-El 'Equalizer' 'Button' 3 $script:main))'"
+    Shot "equalizer-$(if ($want) { 'on-again' } else { 'bypassed' })" $script:eq
+  }
+  Tap 'Escape'
+  Record 'equalizer' 'Escape' (Wait-Until { -not (Find-Window 'Equalizer') }) 'the window closes'
+  $reopen = {
+    Click-On 'Equalizer' 'Button' $script:main
+    if (-not (Wait-Until { $null -ne ($script:eq = Find-Window 'Equalizer') } 8)) { throw 'no Equalizer window' }
+    Start-Sleep -Milliseconds 600
+  }
+  & $reopen
+  Record 'equalizer' 'closed and opened' (((& $bands) -join ' ') -eq $set) "the bands read $((& $bands) -join ' ')"
+  Close-App 'equalizer'
+  Open-App
+  & $reopen
+  Record 'equalizer' 'after a restart' (((& $bands) -join ' ') -eq $set -and (Test-On (& $power))) "the bands read $((& $bands) -join ' ')"
+  Shot 'equalizer-after-restart' $script:eq
+  Click-On 'Reset' 'Button' $script:eq
+  $zero = (@(0) * 11) -join ' '
+  Record 'equalizer' 'Reset' (((& $bands) -join ' ') -eq $zero) "the bands read $((& $bands) -join ' '); on: $(Test-On (& $power))"
+  Shot 'equalizer-reset' $script:eq
+  Click-On 'Close' 'Button' $script:eq
+  if (-not (Wait-Until { -not (Find-Window 'Equalizer') } 3)) { Focus-Window $script:eq; Tap 'Escape' }
+  & $reopen
+  Record 'equalizer' 'Reset, closed and opened' (((& $bands) -join ' ') -eq $zero) "the bands read $((& $bands) -join ' '); settings file $(& $saved)"
+  Focus-Window $script:eq
+  Tap 'Escape'
+  Close-App 'equalizer-again'
+}
+
+$leg.calibrate = {
+  Open-App
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Start-Sleep -Seconds 3
+  $state = {
+    $s = Get-Saved
+    $outputs = foreach ($set in $s.outputs, $s.airplay) { foreach ($p in $set.PSObject.Properties) { "$($p.Name): on $($p.Value.enabled) volume $($p.Value.volume) delay $($p.Value.delay_ms)" } }
+    "Windows $(Get-Windows) muted $([Endpoints]::Muted()); Master $(Get-Value (Find-El 'Master volume' 'Slider' 3 $script:main)); $($outputs -join '; '); airplay $($s.airplay_adjustment_ms); switches $((Get-Toggles | ForEach-Object { "$($_.Current.Name)=$(Test-On $_)" }) -join ', ')"
+  }
+  $before = & $state
+  $name = 'Calibrate All Speakers'
+  $button = Find-El $name 'Button'
+  Note "Calibrate button: enabled $($button.Current.IsEnabled), '$($button.Current.HelpText)'"
+  Shot 'before-calibrate'
+  Click-On $name 'Button' $script:main
+  Start-Sleep -Milliseconds 800
+  Save-Tree 'calibrate-sheet'
+  Shot 'calibrate-sheet'
+  $close = Find-El 'Close the calibration results' 'Button' 3
+  Record 'calibrate' 'opened' ([bool] $close) 'the sheet is over the main window'
+  $starts = { @(foreach ($e in $script:main.FindAll($Scope::Descendants, (New-Object System.Windows.Automation.PropertyCondition($A::NameProperty, 'Calibrate All Speakers')))) { if ($e.Current.ControlType.ProgrammaticName -eq 'ControlType.Button') { $e } }) }
+  # The button in the sheet is the lower one.
+  $go = & $starts | Sort-Object { $_.Current.BoundingRectangle.X } | Select-Object -Last 1
+  Note "the sheet's button: enabled $($go.Current.IsEnabled) at $($go.Current.BoundingRectangle)"
+  $r = $go.Current.BoundingRectangle
+  Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+  Shot 'calibrate-started'
+  Start-Sleep -Seconds 6
+  Save-Tree 'calibrate-running'
+  Shot 'calibrate-after-6-s'
+  $cancel = Find-El 'Cancel' 'Button' 1
+  if ($cancel) {
+    Click-On 'Cancel' 'Button'
+    Start-Sleep -Seconds 2
+    Record 'calibrate' 'Cancel' (-not (Find-El 'Cancel' 'Button' 0.5)) 'the run stops'
+    Shot 'calibrate-cancelled'
+  }
+  $says = Has-Text 'microphone|Calibration cancelled|input'
+  Record 'calibrate' 'what it says without a microphone' ([bool] $says) "'$says'"
+  if (Find-El 'Close the calibration results' 'Button' 1) { Click-On 'Close the calibration results' 'Button' }
+  Record 'calibrate' 'closed' (-not (Find-El 'Close the calibration results' 'Button' 1) -and -not $script:app.HasExited) 'the sheet is gone and the app runs'
+  Start-Sleep -Seconds 3
+  $after = & $state
+  Record 'calibrate' 'everything as before' ($after -eq $before) "before: $before | after: $after"
+  Shot 'after-calibrate'
+  # Once more, out by Escape.
+  Click-On $name 'Button' $script:main
+  Start-Sleep -Milliseconds 800
+  Tap 'Escape'
+  Record 'calibrate' 'Escape on the sheet' (-not (Find-El 'Close the calibration results' 'Button' 1)) 'the sheet is gone'
+  Close-App 'calibrate'
+}
+
+$leg.volume = {
+  [Endpoints]::SetLevel(0.5)
+  Open-App
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Start-Sleep -Seconds 3
+  Save-Tree 'volume'
+  Shot 'volume-start'
+  foreach ($which in @(@('Master volume', 16), @("$net volume", 18))) {
+    $name, $knob = $which
+    $read = { [double] (Get-Value (Find-El $name 'Slider' 3 $script:main)) }
+    $short = $name -replace ' volume', ''
+    $e = Find-El $name 'Slider' 5 $script:main
+    if (-not $e) { Record $short 'slider' $false "no slider named '$name'"; continue }
+    $follow = $name -eq 'Master volume'
+    $y = $e.Current.BoundingRectangle.Y + $e.Current.BoundingRectangle.Height / 2
+    Drag (Get-KnobX $e (& $read) $knob) $y (Get-KnobX $e 60 $knob) $y
+    $at = & $read
+    Record $short 'drag to 60' ([math]::Abs($at - 60) -le 1) "it reads $at, Windows $(Get-Windows)"
+    foreach ($press in @(@('Right', 3, 3), @('Left', 1, -1), @('Up', 1, 1), @('Down', 2, -2), @('PageUp', 1, 10), @('PageDown', 2, -20))) {
+      $key, $times, $by = $press
+      $windows = Get-Windows
+      Tap $key $times
+      Start-Sleep -Milliseconds 400
+      $now = & $read
+      $ok = [math]::Abs($now - $at - $by) -le 0.6
+      if ($follow) { $said = "Windows went $windows to $(Get-Windows)" } else { $ok = $ok -and (Get-Windows) -eq $windows; $said = "Windows stays at $(Get-Windows)" }
+      Record $short "$key x$times" $ok "$at to $now; $said"
+      if ($follow) { Record $short "Windows' volume follows $key" ([math]::Abs((Get-Windows) - $now) -le 1) "Master $now, Windows $(Get-Windows)" }
+      $at = $now
+    }
+    Shot "$($short -replace ' ', '-')-after-keys"
+    foreach ($to in 25, 75, 45) {
+      $windows = Get-Windows
+      Drag (Get-KnobX $e (& $read) $knob) $y (Get-KnobX $e $to $knob) $y
+      Start-Sleep -Milliseconds 500
+      $now = & $read
+      $ok = [math]::Abs($now - $to) -le 1
+      if (-not $follow) { $ok = $ok -and (Get-Windows) -eq $windows }
+      Record $short "drag to $to" $ok "it reads $now, Windows $(Get-Windows)"
+      if ($follow) { Record $short "Windows' volume follows the drag" ([math]::Abs((Get-Windows) - $now) -le 1) "Master $now, Windows $(Get-Windows)" }
+    }
+    Shot "$($short -replace ' ', '-')-after-drags"
+  }
+  # The other way around: the volume keys of a keyboard.
+  $read = { [double] (Get-Value (Find-El 'Master volume' 'Slider' 3 $script:main)) }
+  $was = Get-Windows
+  Tap 'VolumeUp' 2
+  Start-Sleep -Milliseconds 800
+  Record 'Master' 'volume key up x2' ((Get-Windows) -gt $was -and [math]::Abs((Get-Windows) - (& $read)) -le 1) "Windows went $was to $(Get-Windows), Master reads $(& $read)"
+  Tap 'VolumeDown' 2
+  Start-Sleep -Milliseconds 800
+  Record 'Master' 'volume key down x2' ([math]::Abs((Get-Windows) - (& $read)) -le 1) "Windows $(Get-Windows), Master reads $(& $read)"
+  Shot 'volume-end'
+  Close-App 'volume'
+}
+
+# One window's picture as pixels, for comparing.
+function Get-Pixels($Window) {
+  $r = $Window.Current.BoundingRectangle
+  $shot = New-Object System.Drawing.Bitmap ([int] $r.Width), ([int] $r.Height)
+  [System.Drawing.Graphics]::FromImage($shot).CopyFromScreen([int] $r.X, [int] $r.Y, 0, 0, $shot.Size)
+  $area = New-Object System.Drawing.Rectangle 0, 0, $shot.Width, $shot.Height
+  $lock = $shot.LockBits($area, [System.Drawing.Imaging.ImageLockMode]::ReadOnly, [System.Drawing.Imaging.PixelFormat]::Format32bppArgb)
+  $bytes = [byte[]]::new($lock.Stride * $shot.Height)
+  [System.Runtime.InteropServices.Marshal]::Copy($lock.Scan0, $bytes, 0, $bytes.Length)
+  $shot.UnlockBits($lock)
+  [pscustomobject] @{ Bitmap = $shot; Bytes = $bytes; Stride = $lock.Stride; X = $r.X; Y = $r.Y }
+}
+
+# Tab through a window until the focus is back where it began. Each stop has to
+# change something on the screen; stops-<name>.png holds a cut of every stop.
+function Step-Around([string] $Name, $Window, [int] $Most = 60) {
+  $cuts = New-Object System.Collections.Generic.List[object]
+  $seen = New-Object System.Collections.Generic.List[string]
+  $dark = @()
+  [Hand]::Move([int] ($Window.Current.BoundingRectangle.Right - 3), [int] ($Window.Current.BoundingRectangle.Y + 3), 4, 10)
+  Start-Sleep -Milliseconds 700
+  $was = Get-Pixels $Window
+  $round = $false
+  for ($i = 1; $i -le $Most; $i++) {
+    Tap 'Tab'
+    Start-Sleep -Milliseconds 150
+    $f = Get-Focus
+    $place = if ($f) { "$($f.ControlType.ProgrammaticName -replace '^ControlType\.', '') '$($f.Name)' $($f.BoundingRectangle)" } else { 'nothing' }
+    $now = Get-Pixels $Window
+    $same = $now.Bytes.Length -eq $was.Bytes.Length
+    $box = if ($same) { [Hand]::Changed($was.Bytes, $now.Bytes, $now.Stride, $now.Bitmap.Height) } else { @(1, 0, 0, $now.Bitmap.Width, $now.Bitmap.Height) }
+    if ($seen.Count -and $place -eq $seen[0]) { $round = $true; break }
+    if ($box[0] -eq 0) { $dark += "$i $place" }
+    $seen.Add($place)
+    $r = if ($f -and $f.BoundingRectangle.Width -ge 1) { $f.BoundingRectangle } else { New-Object System.Windows.Rect ($now.X + $box[1]), ($now.Y + $box[2]), ([math]::Max(1, $box[3])), ([math]::Max(1, $box[4])) }
+    $cuts.Add([pscustomobject] @{ Shot = $now.Bitmap; X = [int] ($r.X - $now.X - 12); Y = [int] ($r.Y - $now.Y - 12); W = [int] [math]::Min(330, $r.Width + 24); H = [int] [math]::Min(70, $r.Height + 24); Text = "$i $($f.Name)" })
+    $was = $now
+  }
+  $seen | Set-Content -Encoding utf8 "$Work/stops-$Name.txt"
+  $rows = [int] [math]::Ceiling($cuts.Count / 3)
+  if ($rows) {
+    $sheet = New-Object System.Drawing.Bitmap 1020, ($rows * 92)
+    $g = [System.Drawing.Graphics]::FromImage($sheet)
+    $g.Clear([System.Drawing.Color]::White)
+    $font = New-Object System.Drawing.Font 'Segoe UI', 8
+    for ($i = 0; $i -lt $cuts.Count; $i++) {
+      $c = $cuts[$i]
+      $x = ($i % 3) * 340 + 4; $y = [int] [math]::Floor($i / 3) * 92 + 2
+      $g.DrawString($c.Text.Substring(0, [math]::Min(52, $c.Text.Length)), $font, [System.Drawing.Brushes]::Black, $x, $y)
+      $g.DrawImage($c.Shot, (New-Object System.Drawing.Rectangle $x, ($y + 16), $c.W, $c.H), (New-Object System.Drawing.Rectangle $c.X, $c.Y, $c.W, $c.H), [System.Drawing.GraphicsUnit]::Pixel)
+    }
+    $sheet.Save("$Work/stops-$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
+  }
+  Record "keys, $Name" 'Tab around' ($round -or $seen.Count -eq 1) "$($seen.Count) stops, $(if ($round) { 'back at the first' } else { "not back at the first after $Most" })"
+  Record "keys, $Name" 'the focus shows' ($dark.Count -eq 0) $(if ($dark) { "nothing changed on the screen at: $($dark -join '; ')" } else { 'every stop changed the picture' })
+}
+# Tab until the control named $Name has the focus.
+function Tab-To([string] $Name, [int] $Most = 60) {
+  for ($i = 0; $i -le $Most; $i++) {
+    if ((Get-Focus).Name -eq $Name) { return }
+    Tap 'Tab'
+  }
+  throw "Tab never reached '$Name' in $Most presses"
+}
+
+$leg.keyboard = {
+  Open-App
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Start-Sleep -Seconds 3
+  # Folded as a fresh window has them.
+  Step-Around 'main' $script:main
+  $gear = @(@(0, 'zone', 'AudioSync'), @(2, 'remote', 'Web Remote'), @(3, 'settings', 'Settings'), @(4, 'guide', 'AudioSync Guide'), @(5, 'about', 'About AudioSync'))
+  foreach ($item in $gear) {
+    $index, $short, $title = $item
+    try {
+      Focus-Window $script:main
+      Tab-To 'Options'
+      Tap 'Enter'
+      Start-Sleep -Milliseconds 300
+      Tap 'Down' ($index + 1)
+      if ($index -eq 0) { Shot 'gear-menu-by-keys' }
+      Tap 'Enter'
+      $script:w = $null
+      if (-not (Wait-Until { $null -ne ($script:w = Find-Window $title) } 8)) { Record "keys, $short" 'opened' $false "no '$title' window"; Shot "no-$short"; Tap 'Escape'; continue }
+      Start-Sleep -Milliseconds 700
+      $front = Get-Front
+      Record "keys, $short" 'opened' ($front -and $front.Current.NativeWindowHandle -eq $script:w.Current.NativeWindowHandle) "its window is in front; the focus is on '$((Get-Focus).Name)'"
+      Shot "keys-$short" $script:w
+      Step-Around $short $script:w
+      Tap 'Escape'
+      $gone = Wait-Until { -not (Find-Window $title) } 4
+      Start-Sleep -Milliseconds 500
+      $front = Get-Front
+      Record "keys, $short" 'Escape' ($gone -and $front -and $front.Current.NativeWindowHandle -eq $script:mainHandle) "the window is $(if ($gone) { 'gone' } else { 'still there' }), in front is '$($front.Current.Name)', the focus is on '$((Get-Focus).Name)'"
+      if (-not $gone) { Shot "stuck-$short" $script:w; $script:w.GetCurrentPattern([System.Windows.Automation.WindowPattern]::Pattern).Close() }
+    } catch { Record "keys, $short" 'leg' $false "stopped: $($_.Exception.Message)"; Shot "stopped-$short"; Tap 'Escape' }
+  }
+  try {
+    Focus-Window $script:main
+    Tab-To 'Equalizer'
+    Tap 'Enter'
+    if (-not (Wait-Until { $null -ne ($script:w = Find-Window 'Equalizer') } 8)) { throw 'no Equalizer window' }
+    Start-Sleep -Milliseconds 700
+    Step-Around 'equalizer' $script:w
+    Tap 'Escape'
+    $gone = Wait-Until { -not (Find-Window 'Equalizer') } 4
+    Start-Sleep -Milliseconds 500
+    Record 'keys, equalizer' 'Escape' ($gone -and (Get-Front).Current.NativeWindowHandle -eq $script:mainHandle) "in front is '$((Get-Front).Current.Name)', the focus is on '$((Get-Focus).Name)'"
+  } catch { Record 'keys, equalizer' 'leg' $false "stopped: $($_.Exception.Message)" }
+  try {
+    Focus-Window $script:main
+    Tab-To 'Calibrate All Speakers'
+    Tap 'Enter'
+    Start-Sleep -Milliseconds 800
+    Shot 'keys-calibrate'
+    Step-Around 'calibrate' $script:main 20
+    Tap 'Escape'
+    Record 'keys, calibrate' 'Escape' (-not (Find-El 'Close the calibration results' 'Button' 1)) "the sheet is gone, the focus is on '$((Get-Focus).Name)'"
+  } catch { Record 'keys, calibrate' 'leg' $false "stopped: $($_.Exception.Message)" }
+  try {
+    Focus-Window $script:main
+    Tab-To 'Presets'
+    $open = [bool] (Find-El "Save as Preset$([char] 0x2026)" 'Button' 0.5)
+    if (-not $open) { Tap 'Enter'; Start-Sleep -Milliseconds 500 }
+    Tab-To "Save as Preset$([char] 0x2026)"
+    Tap 'Enter'
+    Record 'keys, presets' 'Save as Preset by Enter' ([bool] (Find-El 'Preset name' 'Edit' 3)) "the name field comes up; the focus is on '$((Get-Focus).Name)'"
+    [Hand]::Type('By keys')
+    Shot 'keys-preset-name'
+    Tap 'Enter'
+    Record 'keys, presets' 'Enter saves' (Wait-Until { @((Get-Saved).speaker_presets).name -contains 'By keys' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', '); the focus is on '$((Get-Focus).Name)'"
+    Tab-To 'Options for By keys'
+    Tap 'Enter'
+    Tap 'Down' 1
+    Shot 'keys-preset-menu'
+    Tap 'Escape'
+    Record 'keys, presets' 'Escape in the menu' ((Get-Focus).Name -eq 'Options for By keys') "the focus is on '$((Get-Focus).Name)'"
+  } catch { Record 'keys, presets' 'leg' $false "stopped: $($_.Exception.Message)"; Shot 'stopped-presets' }
+  Close-App 'keyboard'
+}
+
+$leg.themes = {
+  Open-App
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  foreach ($theme in 'Dark', 'Light') {
+    Focus-Window $script:main
+    Click-On 'Options' 'Button' $script:main
+    Click-On "Settings$([char] 0x2026)"
+    if (-not (Wait-Until { $null -ne ($script:w = Find-Window 'Settings') } 8)) { throw 'no Settings window' }
+    Start-Sleep -Milliseconds 700
+    if ($theme -eq 'Dark') { Save-Tree 'settings' }
+    Click-On $theme '' $script:w
+    Record 'themes' $theme (Wait-Until { (Get-Saved).appearance -eq $theme.ToLower() }) "the settings file says $((Get-Saved).appearance)"
+    [Hand]::Move([int] ($script:w.Current.BoundingRectangle.X + 200), [int] ($script:w.Current.BoundingRectangle.Y + 12), 4, 10)
+    Start-Sleep -Seconds 1
+    Shot "settings-$theme" $script:w
+    Tap 'Escape'
+    [void] (Wait-Until { -not (Find-Window 'Settings') } 4)
+    Focus-Window $script:main
+    Shot "main-$theme" $script:main
+    Click-On 'Equalizer' 'Button' $script:main
+    if (-not (Wait-Until { $null -ne ($script:w = Find-Window 'Equalizer') } 8)) { throw 'no Equalizer window' }
+    Start-Sleep -Milliseconds 700
+    Shot "equalizer-$theme" $script:w
+    Tap 'Escape'
+    [void] (Wait-Until { -not (Find-Window 'Equalizer') } 4)
+  }
+  Close-App 'themes'
+}
+
+$os = Get-CimInstance Win32_OperatingSystem
+Note "os: $($os.Caption) build $($os.BuildNumber); $Exe"
+try { Set-DisplayResolution -Width 1920 -Height 1080 -Force } catch { Note "the screen stays as it is: $($_.Exception.Message)" }
+Start-Sleep -Seconds 2
+Note "screen: $([System.Windows.Forms.Screen]::PrimaryScreen.Bounds)"
+foreach ($name in 'AudioEndpointBuilder', 'Audiosrv') { Set-Service -Name $name -StartupType Automatic; Start-Service -Name $name }
+Set-NetFirewallProfile -All -Enabled False
+
+# The card and the receiver's container as in the system volume proof.
+$fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
+$zip = Join-Path $fixture 'Scream4.0.zip'
+Invoke-WebRequest -TimeoutSec 60 -MaximumRetryCount 4 -RetryIntervalSec 5 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
+$hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+if ($hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw "Scream4.0.zip hash $hash" }
+Expand-Archive -Force $zip (Join-Path $fixture 'scream')
+$driver = Join-Path $fixture 'scream/Install/driver/x64'
+$options = 'HKLM:\SYSTEM\CurrentControlSet\Services\Scream\Options'
+New-Item -Force -Path $options | Out-Null
+Set-ItemProperty -Path $options -Name UnicastIPv4 -Value '127.0.0.1'
+Set-ItemProperty -Path $options -Name UnicastPort -Value 4010 -Type DWord
+$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
+$cer = Join-Path $fixture 'ci-driver.cer'
+Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+& $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat')
+if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
+$inf = (Resolve-Path (Join-Path $driver 'Scream.inf')).Path
+pnputil /add-driver $inf /install
+Note "Scream: $([NamedDevnode]::Create('AUDIOSYNCCI\SCREAM\0001', $inf))"
+if (-not (Wait-Until { [Endpoints]::ActiveCount() -eq 1 } 60)) { throw "$([Endpoints]::ActiveCount()) active outputs, one wanted" }
+[Endpoints]::SetMute($false)
+[Endpoints]::SetLevel(0.5)
+if ($Rx) {
+  $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
+  Start-Service docker -ErrorAction SilentlyContinue
+  for ($try = 1; $try -le 4; $try++) { docker pull -q $image; if ($LASTEXITCODE -eq 0) { break }; Start-Sleep -Seconds 10 }
+  docker run -d --name stranger-rx --isolation process -v "$(Split-Path -Parent $Rx):C:\rx" -i $image cmd
+  if ($LASTEXITCODE -ne 0) { throw "the receiver's container did not start (docker exit $LASTEXITCODE)" }
+  $ip = (docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' stranger-rx).Trim()
+  # What it plays goes to a file outside the uploaded folder.
+  $receiver = Start-Process docker -PassThru -WindowStyle Hidden -RedirectStandardOutput (Join-Path $fixture 'rx.pcm') -RedirectStandardError "$Work/receiver.txt" `
+    -ArgumentList 'exec', 'stranger-rx', "C:\rx\$(Split-Path -Leaf $Rx)", $ip, "`"$net`""
+  Start-Sleep -Seconds 3
+  Note "receiver in a container at $ip, running: $(-not $receiver.HasExited)"
+}
+
+# The music: a quiet 440 Hz tone, looped.
+$wave = Join-Path $fixture 'tone.wav'
+$w = New-Object System.IO.BinaryWriter ([System.IO.File]::Create($wave))
+$frames = 48000 * 5
+foreach ($part in 'RIFF', [int] (36 + $frames * 4), 'WAVE', 'fmt ', [int] 16, [int16] 1, [int16] 2, [int] 48000, [int] 192000, [int16] 4, [int16] 16, 'data', [int] ($frames * 4)) {
+  if ($part -is [string]) { $w.Write([System.Text.Encoding]::ASCII.GetBytes($part)) } else { $w.Write($part) }
+}
+for ($i = 0; $i -lt $frames; $i++) { $v = [int16] (2000 * [math]::Sin(2 * [math]::PI * 440 * $i / 48000)); $w.Write($v); $w.Write($v) }
+$w.Close()
+$player = New-Object System.Media.SoundPlayer $wave
+$player.PlayLooping()
+Note 'the tone plays'
+
+$began = Get-Date
+foreach ($name in $Legs -split ',') {
+  Note "leg $name"
+  try { & $leg[$name] } catch {
+    Record $name 'leg' $false "stopped: $($_.Exception.Message) ($($_.InvocationInfo.ScriptLineNumber))"
+    try { Shot "stopped-$name"; Save-Tree "stopped-$name"; Close-App "stopped-$name" } catch { Note "after the stop: $($_.Exception.Message)" }
+    if ($script:app -and -not $script:app.HasExited) { Stop-Process -Id $script:app.Id -Force; Start-Sleep -Seconds 2 }
+  }
+  $script:results | Set-Content -Encoding utf8 "$Work/results.txt"
+}
+$crashes = @(Get-WinEvent -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Application'; StartTime = $began; Id = 1000, 1001, 1002 } | Where-Object Message -Match 'audiosync')
+Record 'Windows' 'crash reports' ($crashes.Count -eq 0) "$($crashes.Count) in the event log"
+$crashes | ForEach-Object Message | Set-Content -Encoding utf8 "$Work/crashes.txt"
+$script:results | Set-Content -Encoding utf8 "$Work/results.txt"
+$player.Stop()
+Note "$($script:results.Count) lines, $script:failed failed"
+exit 0

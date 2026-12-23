@@ -1,0 +1,97 @@
+name: Used by hand on Windows
+
+# A built Windows app used the way a person does, with a real mouse and real
+# keys, on a clean runner: presets, the equalizer, Calibrate without a
+# microphone, the volumes, every window from the keyboard, both themes. The
+# released 0.9.4 goes through the same steps on a machine of its own, so a
+# fault that was already there reads as such. scripts/stranger/windows_by_hand.ps1
+# has the steps; it only reports, so a FAIL line does not turn the run red.
+on:
+  push:
+    branches: [wip/by-hand-1224]
+
+concurrency:
+  group: by-hand-windows
+  cancel-in-progress: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  # windows.yml's run on the commit this branch starts from.
+  APP_RUN: '51362350174'
+
+jobs:
+  hand:
+    name: By hand, ${{ matrix.version }}
+    # The released app refuses Server 2022 as older than Windows 11.
+    runs-on: windows-2025
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        version: [next, 0.9.4]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: The build under test
+        if: matrix.version == 'next'
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: audiosync-windows-x64
+          path: app
+          run-id: ${{ env.APP_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The released 0.9.4
+        if: matrix.version != 'next'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-0.9.4-windows-x64.zip -D released
+          echo '13aac4283e741f0a39fc34be156065f95913e15f1e3b8de836f84ed9eca82402  released/AudioSync-0.9.4-windows-x64.zip' | sha256sum -c -
+          7z x -y -oapp released/AudioSync-0.9.4-windows-x64.zip > /dev/null
+
+      - name: The fake AirPlay receiver, kept from an earlier run
+        id: rx
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: bin
+          key: by-hand-stranger-rx-${{ hashFiles('airplay/**/*.rs', 'airplay/Cargo.lock') }}
+
+      - name: The fake AirPlay receiver
+        if: steps.rx.outputs.cache-hit != 'true'
+        shell: bash
+        # Static CRT: the receiver runs in a Nano Server container with no Visual C++ runtime.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          mkdir -p bin
+          cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+
+      - name: Use it
+        timeout-minutes: 40
+        shell: pwsh
+        run: |
+          $exe = (Get-ChildItem app -Recurse -Filter audiosync.exe | Select-Object -First 1).FullName
+          "$exe $((Get-FileHash $exe).Hash)"
+          ./scripts/stranger/with_deadline.ps1 -Minutes 36 -Work by-hand -Script scripts/stranger/windows_by_hand.ps1 `
+            -Exe $exe -Rx bin/stranger_rx.exe
+
+      - name: Results in the summary
+        if: always()
+        shell: bash
+        run: sed 's/^/- /' by-hand/results.txt >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: by-hand-${{ matrix.version }}
+          path: by-hand
+          retention-days: 14
