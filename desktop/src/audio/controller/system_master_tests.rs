@@ -1541,6 +1541,164 @@ fn a_row_set_before_the_fold_shows_keeps_its_loudness_when_the_output_changes() 
     assert!((33.0..35.0).contains(&row), "at {row}");
 }
 
+/// How loud output `id` plays its own row, with the computer's volume and
+/// whatever the mute.
+fn output_db(backend: &mut MockBackend, id: &str) -> f64 {
+    let gain = gain_of(backend, id).map_or(0.0, f64::from);
+    position_db(level(backend, id) * 100.0) + 20.0 * gain.log10()
+}
+
+/// How long the writes on their way take to show: at once, once they had
+/// their time, and once a fold doesn't wait for them any more.
+const SHOWS_AFTER: [&[Duration]; 3] = [
+    &[],
+    &[Duration::from_secs(1)],
+    &[Duration::from_secs(1), Duration::from_secs(6)],
+];
+
+/// The loudest output `id` plays until the writes on their way have shown.
+fn loudest_until_shown(backend: &mut MockBackend, id: &str, waits: &[Duration]) -> f64 {
+    let mut heard = vec![output_db(backend, id)];
+    for wait in waits {
+        backend.hold_ui_loop(*wait);
+        backend.follow_volumes();
+        heard.push(output_db(backend, id));
+    }
+    while backend.apply_late_write() {
+        heard.push(output_db(backend, id));
+        backend.follow_volumes();
+        heard.push(output_db(backend, id));
+    }
+    all_show(backend);
+    heard.push(output_db(backend, id));
+    heard.into_iter().fold(f64::NEG_INFINITY, f64::max)
+}
+
+fn picks_default(backend: &mut MockBackend, fake: Option<&Shared<Fake>>, id: &str) {
+    backend.set_default_output(id);
+    if let Some(fake) = fake {
+        let mut fake = fake.0.borrow_mut();
+        fake.console = Some(id.to_owned());
+        fake.multimedia = Some(id.to_owned());
+    }
+    follow_default(backend);
+}
+
+// covers: S502
+#[test]
+fn a_speaker_that_plays_and_becomes_the_default_is_never_louder_before_its_fold_shows() {
+    let mut wrong = Vec::new();
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for waits in SHOWS_AFTER {
+                let mut backend = backend(untagged);
+                backend.set_output_level(DESK, 0.8);
+                let fakes = stand_in.then(|| with_stand_in(&mut backend));
+                backend.start(&SourceId::WholeSystem).unwrap();
+                backend.poll();
+                let before = output_db(&mut backend, DESK);
+                backend.delay_volume_writes();
+                picks_default(&mut backend, fakes.as_ref().map(|(fake, _)| fake), DESK);
+                let loudest = loudest_until_shown(&mut backend, DESK, waits);
+                let after = output_db(&mut backend, DESK);
+                assert!(level(&mut backend, DESK) < 0.5, "it was folded");
+                if loudest > before + 0.02 || waits.len() < 2 && after < before - 0.8 {
+                    wrong.push(format!(
+                        "stand-in {stand_in}, untagged {untagged}, shown after {waits:?}: \
+                         {before:.2} dB, then up to {loudest:.2}, then {after:.2}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502
+#[test]
+fn the_first_start_plays_the_default_output_no_louder_before_its_fold_shows() {
+    type Act = fn(&mut MockBackend, Option<&Shared<Fake>>);
+    // What the user does meanwhile, and the volume it may take the output to.
+    let acts: [(&str, f64, Act); 11] = [
+        ("nothing", 0.0, |_, _| {}),
+        ("the row down", 0.0, |backend, _| {
+            backend.set_output_volume(SPEAKERS, 10.0);
+        }),
+        ("the row down, then up", 0.0, |backend, _| {
+            backend.set_output_volume(SPEAKERS, 5.0);
+            backend.set_output_volume(SPEAKERS, 25.0);
+        }),
+        ("a mute and an unmute", 0.0, |backend, _| {
+            backend.mute_master(true);
+            backend.follow_volumes();
+            backend.mute_master(false);
+        }),
+        ("a stop and a start", 0.0, |backend, _| {
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }),
+        ("another default output", 0.0, |backend, fake| {
+            picks_default(backend, fake, HEADSET);
+        }),
+        ("another default output and back", 0.0, |backend, fake| {
+            picks_default(backend, fake, HEADSET);
+            picks_default(backend, fake, SPEAKERS);
+        }),
+        ("the master lower", 0.0, |backend, _| {
+            backend.set_master_volume(10.0);
+        }),
+        ("the master higher", 60.0, |backend, _| {
+            backend.set_master_volume(60.0);
+        }),
+        ("the master where it was", 70.0, |backend, _| {
+            backend.set_master_volume(70.0);
+        }),
+        ("the computer's own slider", 40.0, |backend, _| {
+            backend.set_output_level(SPEAKERS, 0.4);
+            backend.follow_volumes();
+        }),
+    ];
+    let mut wrong = Vec::new();
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for (act, to, run) in acts {
+                let started = |late: bool| {
+                    let mut backend = updated(50.0);
+                    backend.read_decibels(untagged);
+                    backend.connect_output(HEADSET, "Headset");
+                    backend.set_output_level(HEADSET, 0.5);
+                    backend.list_outputs().unwrap();
+                    let fakes = stand_in.then(|| with_stand_in(&mut backend));
+                    if late {
+                        backend.delay_volume_writes();
+                    }
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    run(&mut backend, fakes.as_ref().map(|(fake, _)| fake));
+                    backend
+                };
+                let mut prompt = started(false);
+                all_show(&mut prompt);
+                let settles = output_db(&mut prompt, SPEAKERS);
+                let chosen = position_db(70.0) + row_db(60.0, position_db(50.0));
+                for waits in SHOWS_AFTER {
+                    let mut backend = started(true);
+                    let loudest = loudest_until_shown(&mut backend, SPEAKERS, waits);
+                    let after = output_db(&mut backend, SPEAKERS);
+                    let louder = loudest > chosen.max(position_db(to)) + 0.02;
+                    if louder || waits.is_empty() && (after - settles).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{act}, stand-in {stand_in}, untagged {untagged}, shown after \
+                             {waits:?}: {chosen:.2} dB, then up to {loudest:.2}, then \
+                             {after:.2}, not {settles:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S505, S507
 #[test]
 fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
