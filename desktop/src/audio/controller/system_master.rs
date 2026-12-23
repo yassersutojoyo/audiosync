@@ -416,6 +416,22 @@ impl SystemMaster {
             .is_some_and(|asked| (asked.position - position).abs() > ROUNDED)
     }
 
+    /// The level its user just asked of the output, where it doesn't show yet
+    /// and is quieter than the fold's `lower` (S502).
+    fn quieter_asked(&self, arrival: &Arrival, lower: Lower) -> Option<Level> {
+        let Lower::To(target_db) = lower else {
+            return None;
+        };
+        let asked = self.asked.filter(|asked| !asked.shown)?;
+        let found = arrival.found;
+        let by = position_db(asked.position * 100.0) - position_db(found.position * 100.0);
+        let level = Level {
+            position: asked.position,
+            db: found.db + by,
+        };
+        (level.db < target_db).then_some(level)
+    }
+
     /// The highest position since the last fold, where `level` is above it:
     /// of a write from before the fold, which the offset doesn't fit.
     fn passed_top(&self, level: Level) -> Option<f64> {
@@ -934,7 +950,14 @@ impl<D: Driver> Controller<D> {
         } else {
             state.in_app
         };
-        let lowered = arrival.lower().and_then(|lower| {
+        let lower = arrival.lower();
+        let untagged = self.driver.level_reads_back(0.0).is_some();
+        let quieter = lower.and_then(|lower| self.system_master.quieter_asked(&arrival, lower));
+        let lowered = lower.and_then(|lower| {
+            if let Some(asked) = quieter {
+                // Already on its way.
+                return Some(if untagged { asked } else { found.level });
+            }
             let written = self.driver.lower_endpoint(output, lower, found.level);
             self.log.log(|| {
                 format!(
@@ -959,8 +982,8 @@ impl<D: Driver> Controller<D> {
             .ok_or(BackendError::UnsupportedFormat)?;
         // Nothing is written to it when it stops (S494, S497).
         self.local_volumes.master_takes(output);
-        if let (Some(lower), Some(lowered)) = (arrival.lower(), lowered) {
-            self.fold_written(output, arrival, lower, lowered);
+        if let (Some(lower), Some(lowered)) = (lower, lowered) {
+            self.fold_written(output, arrival, lower, lowered, quieter);
             self.save_fold(output, &arrival, lowered);
         }
         Ok(Live {
@@ -1016,7 +1039,14 @@ impl<D: Driver> Controller<D> {
 
     /// Waits for the fold's write unless it showed: where a write shows at
     /// once and this one didn't, `lowered` is still the level found.
-    fn fold_written(&mut self, output: &str, arrival: Arrival, lower: Lower, lowered: Level) {
+    fn fold_written(
+        &mut self,
+        output: &str,
+        arrival: Arrival,
+        lower: Lower,
+        lowered: Level,
+        quieter: Option<Level>,
+    ) {
         if lower == Lower::Zero {
             // Nobody heard the level found.
             self.system_master.unmute = UnmuteLevels::default();
@@ -1026,10 +1056,11 @@ impl<D: Driver> Controller<D> {
             return;
         }
         let now = self.driver.awake_clock();
-        let target = match lower {
+        let target = match (lower, quieter) {
             _ if untagged => lowered,
-            Lower::Zero => in_app_master(0.0).level,
-            Lower::To(db) => Level {
+            (_, Some(asked)) => asked,
+            (Lower::Zero, _) => in_app_master(0.0).level,
+            (Lower::To(db), _) => Level {
                 position: arrival.found.position,
                 db,
             },

@@ -944,8 +944,13 @@ final class SystemMaster {
             (arrival.found, arrival.folded) = (left.arrival.found, left.arrival.folded)
             (arrival.has_row, arrival.row) = (left.arrival.has_row, left.arrival.row)
         }
-        let asked = left?.asked ?? asc_master_lower(arrival)
-        let wanted = left?.wanted ?? (asked.writes ? lowered(asked, from: found, output.device) : [])
+        var asked = left?.asked ?? asc_master_lower(arrival)
+        var wanted = left?.wanted ?? (asked.writes ? lowered(asked, from: found, output.device) : [])
+        // The level just set, where it doesn't show yet and is quieter (S502).
+        if left == nil, asked.writes, !asked.to_zero, !askedShown, let level = self.asked,
+           let db = db(at: level, output.device), db < asked.level_db {
+            (asked.level_db, wanted) = (db, channelLevels(level))
+        }
         let update = arrival.arrival == UInt32(ASC_MASTER_ARRIVAL_UPDATE)
         let before = update ? host.inAppMaster() : asc_master_for_gain(last?.gainDb ?? -.infinity)
         folds += 1
