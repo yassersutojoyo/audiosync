@@ -4995,6 +4995,19 @@ pub mod tests {
     // covers: S341, S482
     #[test]
     fn a_let_go_speaker_a_browse_finds_comes_back_at_the_level_and_mute_its_row_showed() {
+        found_while_silent(CastSpeakers::set_let_go);
+    }
+
+    // covers: S341
+    #[test]
+    fn a_speaker_a_browse_finds_while_streaming_is_stopped_starts_at_the_level_and_mute_its_row_showed()
+     {
+        found_while_silent(|cast, silent| cast.set_streaming(!silent));
+    }
+
+    /// A browse finds the speaker on by its address while `silence` holds
+    /// its session back.
+    fn found_while_silent(silence: fn(&mut CastSpeakers, bool)) {
         // Its zone, the device ID's own zone and the level its row shows.
         for (from, to, level) in [
             (None, None, 0.4),
@@ -5032,7 +5045,7 @@ pub mod tests {
                 ),
             });
             cast.poll();
-            cast.set_let_go(true);
+            silence(&mut cast, true);
 
             fake.announce_at(
                 KITCHEN,
@@ -5046,7 +5059,7 @@ pub mod tests {
             let row = (cast.speakers().into_iter())
                 .find(|speaker| speaker.id == KITCHEN)
                 .expect("listed");
-            cast.set_let_go(false);
+            silence(&mut cast, false);
 
             let state = fake.state();
             assert_eq!(state.started, [id(&manual), id(KITCHEN)]);

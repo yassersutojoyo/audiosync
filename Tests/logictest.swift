@@ -18172,40 +18172,47 @@ do {
           "cast model: a speaker playing under its id keeps its own level when its new address is typed by hand",
           "\(String(describing: typedAgainDue)) \(typedAgain.volume(of: realID))")
 
-    // Let go when the browse finds it, with 80 kept for the device ID from earlier in the run: its zone, the
-    // device ID's own zone and the level its row shows.
-    var foundQuietOff: [String] = []
-    for (from, to, level) in [(nil, nil, 40), (50, nil, 20), (50, 25, 20), (50, 100, 20)] as [(Double?, Double?, Double)] {
-        var foundQuiet = CastModel()
-        _ = foundQuiet.setVolume(realID, position: 80)
-        foundQuiet.addedManually(manualID, address: lounge)
-        foundQuiet.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
-        _ = foundQuiet.setVolume(manualID, position: 40)
-        var foundQuietZones: [String: Double] = [:]
-        foundQuietZones[manualID] = from
-        foundQuietZones[realID] = to
-        _ = foundQuiet.setZones(foundQuietZones)
-        _ = foundQuiet.turnOn(manualID)
-        foundQuiet.startSent(manualID)
-        _ = foundQuiet.started(manualID, attempt: 7, refusal: 0)
-        _ = foundQuiet.apply(.volume(attempt: 7, CastVolume(level: level / 100, muted: true, fixed: false)))
-        foundQuiet.letGo = true
-        foundQuiet.stopSent()
-        foundQuiet.apply(.gone(id: manualID))
-        if let browsed { foundQuiet.apply(browsed) }
-        let foundQuietDue = foundQuiet.takeLevelDue()
-        let foundQuietRow = foundQuiet.rowVolume(of: realID)
-        foundQuiet.letGo = false
-        let foundQuietStart = (foundQuiet.levelSet(of: realID) ?? -1) * 100
-        if foundQuietDue != nil || foundQuietRow != level || abs(foundQuietStart - level) > 1e-9
-            || foundQuiet.volumes[realID]?.muted != true || foundQuiet.plan(streaming: true) != .start(realID) {
-            foundQuietOff.append("\(level): row \(foundQuietRow), start \(foundQuietStart)")
+    // On with no session when the browse finds it, let go or while streaming is stopped, with 80 kept for the
+    // device ID from earlier in the run: its zone, the device ID's own zone and the level its row shows.
+    func foundSilent(letGo: Bool) -> [String] {
+        var wrong: [String] = []
+        for (from, to, level) in [(nil, nil, 40), (50, nil, 20), (50, 25, 20), (50, 100, 20)] as [(Double?, Double?, Double)] {
+            var m = CastModel()
+            _ = m.setVolume(realID, position: 80)
+            m.addedManually(manualID, address: lounge)
+            m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+            _ = m.setVolume(manualID, position: 40)
+            var zones: [String: Double] = [:]
+            zones[manualID] = from
+            zones[realID] = to
+            _ = m.setZones(zones)
+            _ = m.turnOn(manualID)
+            m.startSent(manualID)
+            _ = m.started(manualID, attempt: 7, refusal: 0)
+            _ = m.apply(.volume(attempt: 7, CastVolume(level: level / 100, muted: true, fixed: false)))
+            m.letGo = letGo
+            m.stopSent()
+            m.apply(.gone(id: manualID))
+            if let browsed { m.apply(browsed) }
+            let due = m.takeLevelDue(), row = m.rowVolume(of: realID)
+            m.letGo = false
+            let start = (m.levelSet(of: realID) ?? -1) * 100
+            if due != nil || row != level || abs(start - level) > 1e-9 || m.volumes[realID]?.muted != true
+                || m.plan(streaming: true) != .start(realID) {
+                wrong.append("\(level): row \(row), start \(start)")
+            }
         }
+        return wrong
     }
+    let foundLetGo = foundSilent(letGo: true), foundStopped = foundSilent(letGo: false)
     // covers: S341, S482
-    check(foundQuietOff.isEmpty,
+    check(foundLetGo.isEmpty,
           "cast model: a let-go speaker added by address that a browse finds comes back at the level and mute its "
-            + "row showed", "\(foundQuietOff)")
+            + "row showed", "\(foundLetGo)")
+    // covers: S341
+    check(foundStopped.isEmpty,
+          "cast model: a speaker added by address that a browse finds while streaming is stopped starts at the level "
+            + "and mute its row showed", "\(foundStopped)")
     var silentZone = rekeyedModel(zones: [realID: 0])
     let silent = silentZone.takeLevelDue()
     // covers: S341
