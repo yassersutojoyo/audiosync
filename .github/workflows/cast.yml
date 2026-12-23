@@ -1,64 +1,27 @@
-name: Cast
+name: Cast mute at the start
 
+# The new tests without the repair (HEAD~2), then the whole crate with it (HEAD~1).
 on:
   push:
-    branches: ['**', '!wip/**']
-  pull_request:
-
-# A newer push to a feature branch cancels that branch's older run; every
-# commit on main keeps its own group, so main's runs are never cancelled.
-# The group starts with the file name, which stays unique when a name: is copied.
-concurrency:
-  group: cast.yml-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+    branches: ['ci/cast-mute-start-1224']
 
 permissions:
   contents: read
 
-jobs:
-  proven:
-    # main skips the rest for a commit this workflow already passed on an integ/* train.
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    outputs:
-      skip: ${{ steps.check.outputs.skip }}
-    steps:
-      - name: Was this commit green on an integ/* train?
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          WORKFLOW_REF: ${{ github.workflow_ref }}
-          SHA: ${{ github.sha }}
-        # Any API error leaves skip=false, so main runs everything.
-        run: |
-          skip=false
-          if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then
-            wf=${WORKFLOW_REF%@*}
-            if n=$(gh api "repos/$REPO/actions/workflows/${wf##*/}/runs?head_sha=$SHA&status=success&per_page=100" \
-                --jq '[.workflow_runs[] | select(.event == "push" and .head_repository.full_name == $ENV.REPO and (.head_branch | startswith("integ/")))] | length') &&
-              [ "$n" -gt 0 ] 2>/dev/null; then
-              skip=true
-            fi
-          fi
-          echo "skip=$skip" >> "$GITHUB_OUTPUT"
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
 
-  test:
-    name: Test (${{ matrix.os }})
+jobs:
+  cast:
+    name: Cast (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        # macOS and Windows run on main, integ/* trains and release/ branches; other pushes test on Linux only.
-        os: ${{ fromJSON((github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/')) && '["ubuntu-latest","macos-15","windows-latest"]' || '["ubuntu-latest"]') }}
-    needs: proven
-    if: needs.proven.outputs.skip != 'true'
+        os: ["ubuntu-latest", "windows-latest"]
     runs-on: ${{ matrix.os }}
-    env:
-      # Debug test builds bind every address only with this, as the apps do;
-      # without it (a plain run on a desktop) they keep to loopback.
-      AUDIOSYNC_LAN_TESTS: '1'
+    timeout-minutes: 45
     defaults:
       run:
         shell: bash
@@ -67,46 +30,93 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 3
 
-      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+      - name: Rust toolchain
         run: |
           rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
           rustup default 1.100.1
-          rustc --version
 
-      # native-tls uses the system OpenSSL on Linux; SChannel and Secure
-      # Transport need nothing extra.
       - name: OpenSSL headers (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
 
-      - name: Format
-        run: cargo fmt --check
+      - name: Red
+        run: |
+          git checkout -q "$GITHUB_SHA~2"
+          cargo test --locked --no-run
+          cargo test --locked --test start_volume a_tv_muted_on_its_row 2>&1 | tee "$RUNNER_TEMP/red.txt" || true
+          grep -q "test result: FAILED" "$RUNNER_TEMP/red.txt"
 
-      - name: Clippy
-        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Green
+        run: |
+          git checkout -q "$GITHUB_SHA~1"
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked --no-fail-fast
 
-      - name: Tests (including the spec coverage check against docs/CAST_SPEC.md)
-        run: cargo test --locked
+      - name: Core's Cast interface
+        if: runner.os == 'Linux'
+        working-directory: core
+        run: cargo test --locked cast
 
-  licenses:
-    name: Licenses
-    needs: proven
-    if: needs.proven.outputs.skip != 'true'
-    runs-on: ubuntu-latest
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ["ubuntu-24.04", "windows-latest"]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
     defaults:
       run:
-        working-directory: cast
+        shell: bash
+        working-directory: desktop
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 3
 
-      - name: Install the pinned cargo-deny
-        run: cargo install --locked cargo-deny --version 0.20.2
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
 
-      - name: Only permissive licenses, dev-dependencies included (cast/deny.toml)
-        run: cargo deny --locked check licenses
+      - name: Skia cache key
+        id: skia
+        if: runner.os == 'Windows'
+        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
 
-      - name: Crates.io only, no wildcard versions, and on main and integ/* no open RustSec advisory (cast/deny.toml)
-        run: cargo deny --locked check bans sources ${{ (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/')) && 'advisories' || '' }}
+      - name: Skia (stored by skia.yml)
+        if: runner.os == 'Windows'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: System libraries (Linux)
+        if: runner.os == 'Linux'
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev dbus dbus-user-session
+
+      - name: Red
+        run: |
+          git checkout -q "$GITHUB_SHA~2"
+          cargo test --locked --no-run
+          cargo test --locked a_speaker_its_row_shows_muted 2>&1 | tee "$RUNNER_TEMP/red.txt" || true
+          grep -q "test result: FAILED" "$RUNNER_TEMP/red.txt"
+
+      - name: Green
+        run: |
+          git checkout -q "$GITHUB_SHA~1"
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          if [ "$RUNNER_OS" = Linux ]; then
+            dbus-run-session -- cargo test --locked --no-fail-fast
+          else
+            cargo test --locked --no-fail-fast
+          fi
