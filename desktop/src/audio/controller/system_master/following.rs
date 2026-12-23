@@ -151,9 +151,14 @@ impl<D: Driver> Controller<D> {
         let heard = state.live.as_ref().map(|live| (&live.heard, live.master));
         let known = heard.and_then(|(heard, master)| (heard.output == *last).then_some(master));
         let written = state.written_to.as_ref() == Some(last);
-        let asked = state
-            .asked
-            .filter(|asked| written && untagged && !asked.shown);
+        let asked = state.asked.filter(|asked| written && !asked.shown);
+        // A level read past a tagged write may be its user's, so there the quieter counts.
+        let asked = asked.filter(|asked| {
+            let quieter = |read: MasterReading| {
+                asked.position < read.level.position || (asked.muted && !read.muted)
+            };
+            untagged || read.is_none_or(quieter)
+        });
         let asked_at = |asked: Asked| Level {
             position: asked.position,
             db: position_db(asked.position * 100.0),
@@ -396,12 +401,13 @@ impl<D: Driver> Controller<D> {
         };
         let settled = following_settled(&self.system_master, id);
         let own = level_db >= kept.own_db();
+        let lowest_db = level_db.max(found.lowest_db);
         let position = if silent {
             kept.lowered.unwrap_or(kept.home()).0
         } else if own {
             kept.position
         } else {
-            (master_for_gain(level_db) / 100.0).min(kept.position)
+            (master_for_gain(lowest_db) / 100.0).min(kept.position)
         };
         let there = (found.level.position - position).abs() <= POSITION_SLACK;
         let level = if silent || (own && settled && there) {
@@ -409,8 +415,7 @@ impl<D: Driver> Controller<D> {
         } else if own {
             self.driver.set_endpoint_level(id, position as f32)
         } else {
-            let db = level_db.max(found.lowest_db);
-            self.driver.set_endpoint_db(id, db)
+            self.driver.set_endpoint_db(id, lowest_db)
         };
         // After the level, so an unmute never plays the old one.
         // At 0 it is silent as it is, and a raise there unmutes nothing.

@@ -2223,10 +2223,17 @@ impl<D: Driver> Controller<D> {
                 ..master
             }
             .gains();
+            // Muted as it followed the others, it may not show it yet (S524).
+            let unmuted = |asked: Asked| asked.followed && asked.muted && !asked.shown;
+            let default_output = if state.asked.is_some_and(unmuted) {
+                0.0
+            } else {
+                gains.default_output
+            };
             // The slider position with that gain on S71's curve.
             let position = |gain: f64| 100.0 * gain.cbrt();
             self.policy
-                .set_driven(Some((output, position(gains.default_output))));
+                .set_driven(Some((output, position(default_output))));
             self.hold_down();
             self.set_others_master(position(gains.others));
         }
