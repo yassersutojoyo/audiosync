@@ -988,8 +988,8 @@ impl CastSpeakers {
             {
                 self.volumes.insert(id, volume);
             }
-            // A playing session's level comes from its first status under the ID instead (S341).
-            if !(self.enabled == Some(manual) && self.attempt.is_some())
+            // The level of one that is on goes along below (S341).
+            if self.enabled != Some(manual)
                 && let Some(own) = self.levels.remove(&manual)
             {
                 self.levels.entry(id).or_insert(own);
@@ -999,19 +999,28 @@ impl CastSpeakers {
                     if attempt.heard_volume {
                         // It played: the restarted session's first status gives the own level that keeps it as loud (S341).
                         self.levels.remove(&id);
-                    } else if let Some(own) = self.own_of(manual) {
-                        // It still connects: the level its row shows goes along (S341).
-                        let from = self.zone_of(manual);
-                        let to = self.zones.get(&id).copied().unwrap_or(from);
-                        let kept = own_level(device_level(from, own), to, own);
-                        self.levels.insert(id, if from == to { own } else { kept });
+                    } else {
+                        self.take_level_along(manual, id);
                     }
                     self.stop_session();
+                } else {
+                    self.take_level_along(manual, id);
                 }
                 self.enabled = Some(id);
                 self.log
                     .log(|| format!("Cast: {from} stays on as {}", self.name(id)));
             }
+        }
+    }
+
+    /// The speaker on as `manual` still connects or has no session: the level
+    /// its row shows is what it starts at as `id` (S341).
+    fn take_level_along(&mut self, manual: DeviceId, id: DeviceId) {
+        if let Some(own) = self.own_of(manual) {
+            let from = self.zone_of(manual);
+            let to = self.zones.get(&id).copied().unwrap_or(from);
+            let kept = own_level(device_level(from, own), to, own);
+            self.levels.insert(id, if from == to { own } else { kept });
         }
     }
 
@@ -4980,6 +4989,87 @@ pub mod tests {
                 sent_after.len() == 1 && (sent_after[0] - level).abs() < 1e-9,
                 "from {from:?} to {to:?}: {sent_after:?}"
             );
+        }
+    }
+
+    // covers: S341, S482
+    #[test]
+    fn a_let_go_speaker_a_browse_finds_comes_back_at_the_level_and_mute_its_row_showed() {
+        found_while_silent(CastSpeakers::set_let_go);
+    }
+
+    // covers: S341
+    #[test]
+    fn a_speaker_a_browse_finds_while_streaming_is_stopped_starts_at_the_level_and_mute_its_row_showed()
+     {
+        found_while_silent(|cast, silent| cast.set_streaming(!silent));
+    }
+
+    /// A browse finds the speaker on by its address while `silence` holds
+    /// its session back.
+    fn found_while_silent(silence: fn(&mut CastSpeakers, bool)) {
+        // Its zone, the device ID's own zone and the level its row shows.
+        for (from, to, level) in [
+            (None, None, 0.4),
+            (Some(50.0), None, 0.2),
+            (Some(50.0), Some(25.0), 0.2),
+            (Some(50.0), Some(100.0), 0.2),
+        ] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            cast.set_volume(KITCHEN, 80.0);
+            cast.add_address(address("192.0.2.30"));
+            let manual = address("192.0.2.30").device_id().to_string();
+            cast.set_volume(&manual, 40.0);
+            let in_zones = [(manual.clone(), from), (KITCHEN.to_owned(), to)];
+            let zones = in_zones
+                .into_iter()
+                .filter_map(|(id, zone)| Some((id, zone?)));
+            cast.set_zones(zones.collect());
+            assert_eq!(cast.set_enabled(&manual, true), Ok(()));
+            cast.set_streaming(true);
+            poll_until_started(&fake, &mut cast);
+            fake.report(HostEvent::Session {
+                attempt: AttemptId(1),
+                device: id(&manual),
+                event: SessionEvent::Volume(
+                    DeviceVolume {
+                        level,
+                        muted: true,
+                        control_type: ControlType::Attenuation,
+                        has_level: true,
+                        ..DeviceVolume::default()
+                    },
+                    false,
+                ),
+            });
+            cast.poll();
+            silence(&mut cast, true);
+
+            fake.announce_at(
+                KITCHEN,
+                "Kitchen",
+                DEVICE_PORT,
+                Ipv4Addr::new(192, 0, 2, 30),
+            );
+            cast.poll();
+            let zone = to.or(from).map(|zone| (KITCHEN.to_owned(), zone));
+            cast.set_zones(zone.into_iter().collect());
+            let row = (cast.speakers().into_iter())
+                .find(|speaker| speaker.id == KITCHEN)
+                .expect("listed");
+            silence(&mut cast, false);
+
+            let state = fake.state();
+            assert_eq!(state.started, [id(&manual), id(KITCHEN)]);
+            let started = state.start_levels[1].expect("a level to start at");
+            assert!(
+                (row.device_level - level * 100.0).abs() < 1e-9 && (started - level).abs() < 1e-9,
+                "from {from:?} to {to:?}: row {}, start {started}",
+                row.device_level
+            );
+            assert!(row.muted);
         }
     }
 
