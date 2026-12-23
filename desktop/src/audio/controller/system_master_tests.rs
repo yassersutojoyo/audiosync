@@ -4665,6 +4665,10 @@ impl Walk {
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 if stands && !muted {
                     self.wanted = (to, false);
+                    // Whether a touch that moves nothing ends the others'
+                    // silence isn't settled (S506), so both pass.
+                    let stored = self.backend.stored_master();
+                    self.silent &= to == 0.0 || stored.is_some_and(|stored| stored.silent);
                 } else {
                     self.moves((to, false));
                 }
@@ -5051,7 +5055,8 @@ impl Walk {
                     db + k_db
                 }
             };
-            self.offset = if turned && at(offset) < at(saved.offset) {
+            // As loud under both but for rounding, the file's own line stays.
+            self.offset = if turned && at(offset) < at(saved.offset) - 1e-3 {
                 offset
             } else {
                 saved.offset
