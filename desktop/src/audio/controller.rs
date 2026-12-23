@@ -6141,7 +6141,10 @@ impl<D: Driver> Controller<D> {
                 }
             }
             let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
-            self.calls_there.retain(|exe, _| left_out(exe));
+            // A call keeps the output it is on as the switch moves the default.
+            let kept = self.default_switch.switched();
+            self.calls_there
+                .retain(|exe, (id, _)| left_out(exe) && (*id == captured.id || !kept));
         }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
