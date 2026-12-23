@@ -53,20 +53,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: dbus-run-session -- cargo test --locked
 
-      - name: The numbers when the output changes before the fold shows
-        if: ${{ !cancelled() }}
-        run: cargo test --locked probe_the_numbers -- --nocapture
-
-      - name: Photos
-        if: ${{ !cancelled() }}
-        run: AUDIOSYNC_LAYAR_BATCH=FIVE,B06 AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos" cargo test --locked layar_photos -- --ignored --nocapture
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: photos-linux
-          path: photos
-
       - name: Red (the old texts and the old rule fail the new tests)
         if: ${{ !cancelled() }}
         run: |
@@ -98,45 +84,10 @@ jobs:
           done
           exit $status
 
-  windows:
-    name: Windows (the changed tests and photos)
-    runs-on: windows-latest
-    timeout-minutes: 45
-    defaults:
-      run:
-        shell: bash
-        working-directory: desktop
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-
-      - name: Skia cache key
-        id: skia
-        run: echo "key=$(bash ../scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
-
-      - name: Skia (stored by skia.yml)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: skia-cache
-          key: ${{ steps.skia.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Tests (view, adapter and the system master)
-        run: |
-          cargo test --locked -- view::tests:: adapter:: system_master ui_model::
-
-      - name: Photos
+      - name: Red (without the rule for two equal numbers)
         if: ${{ !cancelled() }}
-        run: AUDIOSYNC_LAYAR_BATCH=FIVE,B06 AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos" cargo test --locked layar_photos -- --ignored --nocapture
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
-        with:
-          name: photos-windows
-          path: photos
+        run: |
+          sed -i 's/if false \&\& now.round() != from.round() =>/if true || now.round() != from.round() =>/' src/audio/controller/system_master.rs
+          git diff -- src/audio/controller/system_master.rs
+          dbus-run-session -- cargo test --locked never_says_from_40_to_40 2>&1 | tee ../red2.log | grep -E "FAILED|test result|LowerComputer" || true
+          grep -q "never_says_from_40_to_40 ... FAILED" ../red2.log

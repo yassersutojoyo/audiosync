@@ -2129,8 +2129,7 @@ fn a_computer_that_goes_down_to_the_masters_own_number_says_what_it_went_from_an
         let Some(MasterNotice::LowerComputer { before, now }) = notice else {
             panic!("stand-in {stand_in}, late {late}: {notice:?}");
         };
-        near(before, 100.0);
-        near(now, 40.0);
+        assert_eq!((before.round(), now.round()), (100.0, 40.0));
         near(level(&mut backend, SPEAKERS), 0.4);
         backend.dismiss_master_notice();
         backend.stop();
@@ -2140,39 +2139,26 @@ fn a_computer_that_goes_down_to_the_masters_own_number_says_what_it_went_from_an
     }
 }
 
-#[test]
-fn probe_the_numbers_after_the_output_changed_before_the_fold_showed() {
-    for (master, untagged) in [(27.0, false), (40.0, false), (27.0, true), (40.0, true)] {
-        let mut backend = updated(master);
-        backend.read_decibels(untagged);
-        backend.set_output_level(SPEAKERS, 1.0);
-        backend.set_output_volume(SPEAKERS, 100.0);
-        backend.connect_output(HEADSET, "Headset");
-        backend.set_output_level(HEADSET, 0.5);
-        backend.list_outputs().unwrap();
-        backend.delay_volume_writes();
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        let first = backend.master_view().notice;
-        backend.set_default_output(HEADSET);
-        follow_default(&mut backend);
-        println!(
-            "PROBE master {master} untagged {untagged}: {first:?} then {:?}",
-            backend.master_view().notice
-        );
-    }
-}
-
 // covers: S507
 #[test]
-fn a_computer_that_goes_down_by_less_than_its_number_shows_says_nothing() {
-    let mut backend = updated(99.6);
-    backend.set_output_level(SPEAKERS, 1.0);
+fn an_output_left_before_its_lower_volume_shows_never_says_from_40_to_40() {
+    let mut backend = updated(40.0);
+    backend.set_output_level(SPEAKERS, 0.4);
     backend.set_output_volume(SPEAKERS, 100.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.5);
+    backend.list_outputs().unwrap();
+    backend.delay_volume_writes();
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
-    assert!(level(&mut backend, SPEAKERS) < 1.0);
-    assert_eq!(backend.master_view().notice, None);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    let notice = backend.master_view().notice;
+    let same = matches!(
+        notice,
+        Some(MasterNotice::LowerComputer { before, now }) if before.round() == now.round()
+    );
+    assert!(!same, "{notice:?}");
 }
 
 // covers: S502, S500

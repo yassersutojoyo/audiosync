@@ -5265,7 +5265,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_default_changed_between_sessions_keeps_the_others_at_their_last_gain (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | the_notice_names_the_master_the_user_had_on_an_output_without_a_volume (`desktop/src/audio/controller/system_master_tests.rs`) | S505, S507 |
 | a_computer_that_goes_down_to_the_masters_own_number_says_what_it_went_from_and_to (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S507 |
-| a_computer_that_goes_down_by_less_than_its_number_shows_says_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S507 |
+| an_output_left_before_its_lower_volume_shows_never_says_from_40_to_40 (`desktop/src/audio/controller/system_master_tests.rs`) | S507 |
 | an_output_switched_on_for_the_first_time_is_as_loud_as_row_60_at_the_top (`desktop/src/audio/controller/system_master_tests.rs`) | S503 |
 | the_fold_counts_row_60_of_a_default_output_that_played_before_the_update_and_is_off (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S515 |
 | a_speaker_that_refuses_the_write_gets_the_stand_ins_slider_as_a_gain_on_every_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S498, S505 |
