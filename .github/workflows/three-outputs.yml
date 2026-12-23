@@ -17,13 +17,9 @@ permissions:
 
 jobs:
   measure:
-    name: Three outputs (${{ matrix.for }})
+    name: Three outputs, two accounts
     runs-on: windows-latest
     timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        for: [ALLUSERS, CURRENTUSER]
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -36,17 +32,44 @@ jobs:
           run-id: 51405572889
           github-token: ${{ github.token }}
 
+      - name: Two accounts, one of them an administrator
+        shell: pwsh
+        run: |
+          foreach ($name in 'listener', 'helper') {
+            $word = 'Aa1!' + [Convert]::ToBase64String([Security.Cryptography.RandomNumberGenerator]::GetBytes(24))
+            "::add-mask::$word"
+            $kept = ConvertTo-SecureString $word -AsPlainText -Force
+            New-LocalUser $name -Password $kept | Out-Null
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member $name
+            [pscredential]::new("$env:COMPUTERNAME\$name", $kept) | Export-Clixml "$env:RUNNER_TEMP/$name.xml"
+          }
+          Add-LocalGroupMember -SID S-1-5-32-544 -Member helper
+
       - name: Before, while it plays and after
         shell: pwsh
         timeout-minutes: 26
         env:
           GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: Three outputs heartbeat (${{ matrix.for }}, run ${{ github.run_id }})
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work levels -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -For ${{ matrix.for }}
+          HEARTBEAT_NAME: Three outputs heartbeat (run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work levels -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -Accounts $env:RUNNER_TEMP
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: three-outputs-${{ matrix.for }}
+          name: three-outputs-accounts
           path: levels
+          retention-days: 7
+
+      - name: The second account signed in as well
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        shell: pwsh
+        timeout-minutes: 14
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 10 -Work levels-both -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -Accounts $env:RUNNER_TEMP -SignedIn
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: three-outputs-accounts-both
+          path: levels-both
           retention-days: 7
