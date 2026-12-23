@@ -586,11 +586,6 @@ impl<D: Driver> Controller<D> {
             let master = self.waiting_master(&heard.output);
             self.system_master.fold_waits = master.map(|master| Wait { master, began });
         }
-        // On the file's own output a move made since has to count first (S506).
-        let before = self.came_from(&heard.output);
-        if held && reading.is_ok() && matches!(before, Before::Changed(_)) {
-            self.system_master.holds_the_others();
-        }
         if !streaming || self.system_master.fold_waits.is_some() {
             heard.streaming = false;
             let first = (renews && !held) || self.system_master.live.is_none();
