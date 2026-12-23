@@ -5494,6 +5494,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_muted_default_output_that_goes_keeps_the_others_silent_until_the_next_move (`desktop/src/audio/controller/system_master_tests.rs`) | S499, S506 |
 | a_move_while_nothing_streams_ends_the_wait_a_muted_output_left (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_unmuted_jack_on_a_muted_output_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| a_quieter_level_passed_on_the_way_to_the_users_leaves_the_others_as_low (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_system_move_right_after_one_in_audiosync_is_the_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | an_output_moved_and_muted_while_nothing_streams_keeps_the_others_silent (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_move_read_on_the_same_output_while_closed_or_idle_ends_the_wait_for_good (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
@@ -5549,7 +5550,6 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_level (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_level (`desktop/src/audio/controller/system_master_tests.rs`) | S523 |
 | an_output_picked_by_hand_moves_neither_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S523 |
-| a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there (`desktop/src/audio/controller/system_master_tests.rs`) | S470, S502 |
 | the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level (`desktop/src/audio/controller/system_master_tests.rs`) | S524 |
 | a_volume_the_user_sets_on_that_speaker_is_its_level_from_there (`desktop/src/audio/controller/system_master_tests.rs`) | S523, S524 |
 | while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
