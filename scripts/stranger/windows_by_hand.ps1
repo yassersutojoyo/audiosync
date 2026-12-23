@@ -267,6 +267,20 @@ function Set-Speaker([string] $Match, [bool] $On) {
 }
 $own = 'Scream|^Speakers'
 $net = 'Stranger Receiver'
+# A notice about the double sound moves everything down seconds after a start.
+function Both-On {
+  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Start-Sleep -Seconds 6
+}
+function Find-Like([string] $Pattern, [string] $Type) {
+  foreach ($w in Get-AppWindows) {
+    foreach ($e in $w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition)) {
+      try { if ($e.Current.Name -match $Pattern -and $e.Current.ControlType.ProgrammaticName -eq "ControlType.$Type" -and $e.Current.BoundingRectangle.Width -ge 1) { return $e } } catch { }
+    }
+  }
+  $null
+}
+$ownVolume = '^(Speakers|.*Scream).* volume$'
 
 # Where a level slider's knob is at $Value: the knob is $Knob wide, inside the track.
 function Get-KnobX($Element, [double] $Value, [double] $Knob) {
@@ -345,15 +359,16 @@ $leg.presets = {
   Record 'presets' 'Enter renames it' (Wait-Until { @((Get-Saved).speaker_presets).name -contains 'Late night' }) "saved: $(@((Get-Saved).speaker_presets).name -join ', '); Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))'"
   Shot 'renamed'
 
-  $slider = Find-El "$net volume" 'Slider'
+  # The computer's own row: the test receiver answers -20 dB whatever it is told.
+  $slider = Find-Like $ownVolume 'Slider'
   $y = $slider.Current.BoundingRectangle.Y + $slider.Current.BoundingRectangle.Height / 2
-  Drag (Get-KnobX $slider $back 18) $y (Get-KnobX $slider 20 18) $y
-  $member = { (@((Get-Saved).speaker_presets) | Where-Object name -EQ 'Late night').members | Where-Object key -NotMatch '^lc:|^local' | ForEach-Object volume }
+  Drag (Get-KnobX $slider ([double] (Get-Value $slider)) 18) $y (Get-KnobX $slider 40 18) $y
+  $member = { (@((Get-Saved).speaker_presets) | Where-Object name -EQ 'Late night').members | Where-Object key -Match '^lc:|^local' | ForEach-Object volume }
   $old = & $member
   Click-On 'Late night' 'Button' -Right
   Shot 'preset-menu-by-right-click'
   Click-On 'Update to Current Settings'
-  Record 'presets' 'Update to Current Settings' (Wait-Until { "$(& $member)" -ne "$old" }) "the saved volume of the network speaker went $old to $(& $member), its row reads $(Get-Value (Find-El "$net volume" 'Slider'))"
+  Record 'presets' 'Update to Current Settings' (Wait-Until { "$(& $member)" -ne "$old" }) "the saved volume of the computer's own speaker went $old to $(& $member), its row reads $(Get-Value (Find-Like $ownVolume 'Slider'))"
   Shot 'updated'
 
   Click-On 'Options for Late night' 'Button'
@@ -371,7 +386,7 @@ $leg.presets = {
 
 $leg.equalizer = {
   Open-App
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Both-On
   Click-On 'Equalizer' 'Button' $script:main
   $eq = $null
   [void] (Wait-Until { $null -ne ($script:eq = Find-Window 'Equalizer') } 8)
@@ -449,17 +464,35 @@ $leg.equalizer = {
   Close-App 'equalizer-again'
 }
 
+# The source menu by the pointer. While the whole system is the source and no
+# silent output is there, the computer's own speaker gets no copy of its own.
+function Pick-Source([string] $Pattern) {
+  Click-On 'Audio Source' 'Button' $script:main
+  Shot 'source-menu'
+  $item = $null
+  foreach ($type in 'MenuItem', 'ListItem', 'RadioButton', 'CheckBox', 'Button') { if (-not $item) { $item = Find-Like $Pattern $type } }
+  if (-not $item) { Save-Tree 'source-menu'; Tap 'Escape'; throw "no source like '$Pattern'" }
+  $said = $item.Current.Name
+  $r = $item.Current.BoundingRectangle
+  Click-At ($r.X + $r.Width / 2) ($r.Y + $r.Height / 2)
+  Start-Sleep -Seconds 2
+  Note "source: picked '$said', the button reads '$(Get-Value (Find-El 'Audio Source' 'Button' 3 $script:main))'"
+}
+
 $leg.calibrate = {
   Open-App
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
-  Start-Sleep -Seconds 3
+  Both-On
   $state = {
     $s = Get-Saved
     $outputs = foreach ($set in $s.outputs, $s.airplay) { foreach ($p in $set.PSObject.Properties) { "$($p.Name): on $($p.Value.enabled) volume $($p.Value.volume) delay $($p.Value.delay_ms)" } }
     "Windows $(Get-Windows) muted $([Endpoints]::Muted()); Master $(Get-Value (Find-El 'Master volume' 'Slider' 3 $script:main)); $($outputs -join '; '); airplay $($s.airplay_adjustment_ms); switches $((Get-Toggles | ForEach-Object { "$($_.Current.Name)=$(Test-On $_)" }) -join ', ')"
   }
-  $before = & $state
   $name = 'Calibrate All Speakers'
+  Note "with All System Audio: Calibrate enabled $((Find-El $name 'Button').Current.IsEnabled), '$(Has-Text '^Turn on .* to calibrate')'"
+  Shot 'calibrate-off'
+  Pick-Source '^(Windows ?)?Terminal'
+  Start-Sleep -Seconds 5
+  $before = & $state
   $button = Find-El $name 'Button'
   Note "Calibrate button: enabled $($button.Current.IsEnabled), '$($button.Current.HelpText)'"
   Shot 'before-calibrate'
@@ -499,17 +532,18 @@ $leg.calibrate = {
   Start-Sleep -Milliseconds 800
   Tap 'Escape'
   Record 'calibrate' 'Escape on the sheet' (-not (Find-El 'Close the calibration results' 'Button' 1)) 'the sheet is gone'
+  Pick-Source '^All System Audio'
   Close-App 'calibrate'
 }
 
 $leg.volume = {
   [Endpoints]::SetLevel(0.5)
   Open-App
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
-  Start-Sleep -Seconds 3
+  Both-On
   Save-Tree 'volume'
   Shot 'volume-start'
-  foreach ($which in @(@('Master volume', 16), @("$net volume", 18))) {
+  Note "the network speaker's row reads $(Get-Value (Find-El "$net volume" 'Slider' 3 $script:main))"
+  foreach ($which in @(@('Master volume', 16), @((Find-Like $ownVolume 'Slider').Current.Name, 18))) {
     $name, $knob = $which
     $read = { [double] (Get-Value (Find-El $name 'Slider' 3 $script:main)) }
     $short = $name -replace ' volume', ''
@@ -532,7 +566,7 @@ $leg.volume = {
       if ($follow) { Record $short "Windows' volume follows $key" ([math]::Abs((Get-Windows) - $now) -le 1) "Master $now, Windows $(Get-Windows)" }
       $at = $now
     }
-    Shot "$($short -replace ' ', '-')-after-keys"
+    Shot "$(if ($follow) { 'Master' } else { 'row' })-after-keys"
     foreach ($to in 25, 75, 45) {
       $windows = Get-Windows
       Drag (Get-KnobX $e (& $read) $knob) $y (Get-KnobX $e $to $knob) $y
@@ -543,7 +577,7 @@ $leg.volume = {
       Record $short "drag to $to" $ok "it reads $now, Windows $(Get-Windows)"
       if ($follow) { Record $short "Windows' volume follows the drag" ([math]::Abs((Get-Windows) - $now) -le 1) "Master $now, Windows $(Get-Windows)" }
     }
-    Shot "$($short -replace ' ', '-')-after-drags"
+    Shot "$(if ($follow) { 'Master' } else { 'row' })-after-drags"
   }
   # The other way around: the volume keys of a keyboard.
   $read = { [double] (Get-Value (Find-El 'Master volume' 'Slider' 3 $script:main)) }
@@ -625,8 +659,7 @@ function Tab-To([string] $Name, [int] $Most = 60) {
 
 $leg.keyboard = {
   Open-App
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
-  Start-Sleep -Seconds 3
+  Both-On
   # Folded as a fresh window has them.
   Step-Around 'main' $script:main
   $gear = @(@(0, 'zone', 'AudioSync'), @(2, 'remote', 'Web Remote'), @(3, 'settings', 'Settings'), @(4, 'guide', 'AudioSync Guide'), @(5, 'about', 'About AudioSync'))
@@ -640,6 +673,18 @@ $leg.keyboard = {
       Tap 'Down' ($index + 1)
       if ($index -eq 0) { Shot 'gear-menu-by-keys' }
       Tap 'Enter'
+      if ($index -eq 0) {
+        Start-Sleep -Seconds 1
+        $f = Get-Focus
+        Shot 'keys-new-zone'
+        Record 'keys, zone' 'opened' ($f.ControlType.ProgrammaticName -eq 'ControlType.Edit') "the focus is on the field '$($f.Name)'"
+        [Hand]::Type('Upstairs')
+        Tap 'Enter'
+        Start-Sleep -Seconds 1
+        Record 'keys, zone' 'Enter names it' ([bool] (Find-Like 'Upstairs' 'Button') -or [bool] (Has-Text 'Upstairs')) "a zone named Upstairs is listed; the focus is on '$((Get-Focus).Name)'"
+        Shot 'keys-zone-named'
+        continue
+      }
       $script:w = $null
       if (-not (Wait-Until { $null -ne ($script:w = Find-Window $title) } 8)) { Record "keys, $short" 'opened' $false "no '$title' window"; Shot "no-$short"; Tap 'Escape'; continue }
       Start-Sleep -Milliseconds 700
@@ -669,6 +714,8 @@ $leg.keyboard = {
   } catch { Record 'keys, equalizer' 'leg' $false "stopped: $($_.Exception.Message)" }
   try {
     Focus-Window $script:main
+    Pick-Source '^(Windows ?)?Terminal'
+    Start-Sleep -Seconds 4
     Tab-To 'Calibrate All Speakers'
     Tap 'Enter'
     Start-Sleep -Milliseconds 800
@@ -701,7 +748,7 @@ $leg.keyboard = {
 
 $leg.themes = {
   Open-App
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  Both-On
   foreach ($theme in 'Dark', 'Light') {
     Focus-Window $script:main
     Click-On 'Options' 'Button' $script:main
