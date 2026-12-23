@@ -873,6 +873,9 @@ struct Refusal {
     /// Whether [`BackendEvent::OutputRefused`] told of it.
     told: bool,
     since: Instant,
+    /// The poll of its last try, unless the outputs changed since: an extra
+    /// check before the next poll skips it.
+    tried_at: Option<u64>,
 }
 
 /// Which of the senders' feeds a capture started without.
@@ -2284,7 +2287,8 @@ impl<D: Driver> Controller<D> {
                             self.calls_released.push(exe);
                             continue;
                         }
-                        // Clearing a pin moves no playing sound, a new pin does.
+                        // Clearing a pin this soon after the default moved moves no
+                        // playing sound, a new pin does; a second or so later both do.
                         if tries > 0 {
                             lines.extend(self.app_redirect.unpin(endpoints, store, &exe, &running));
                         }
@@ -3110,6 +3114,9 @@ impl<D: Driver> Controller<D> {
         if notified {
             self.log
                 .log(|| format!("{AUDIO_SYSTEM} reported a change of the outputs"));
+            for refusal in self.refused.values_mut() {
+                refusal.tried_at = None;
+            }
             // A new default takes the apps' streams along with no new session (S480).
             if matches!(self.running_source(), Some(SourceId::WholeSystem)) {
                 let now = Instant::now();
@@ -3386,10 +3393,9 @@ impl<D: Driver> Controller<D> {
             let waits = |tries: &BTreeMap<String, u32>| {
                 tries.get(&endpoint.id).is_some_and(|&wait| wait > 0)
             };
-            let refused_waits = self
-                .refused
-                .get(&endpoint.id)
-                .is_some_and(|refusal| refusal.told && refusal.left > 0);
+            let refused_waits = self.refused.get(&endpoint.id).is_some_and(|refusal| {
+                (refusal.told && refusal.left > 0) || refusal.tried_at == Some(self.polls)
+            });
             if waits(&self.busy) || waits(&self.stalled) || refused_waits {
                 continue;
             }
@@ -3584,7 +3590,9 @@ impl<D: Driver> Controller<D> {
                                 left: REFUSED_NOTICE_POLLS,
                                 told: false,
                                 since: Instant::now(),
+                                tried_at: None,
                             });
+                    refusal.tried_at = Some(self.polls);
                     let tell = !refusal.told && refusal.left == 0;
                     if refusal.told || tell {
                         refusal.told = true;
@@ -7281,6 +7289,8 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if !self.take_new_sessions(Instant::now()) {
             return;
         }
+        // The source may have moved to a new default output, whose copy stops now (S470).
+        self.refresh_if_needed(false);
         // A microphone that just opened leaves its call out now (S486, S514).
         self.sync_call_listeners();
         let failures = self.sync_outputs();
