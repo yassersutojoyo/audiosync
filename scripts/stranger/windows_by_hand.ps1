@@ -757,10 +757,6 @@ $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\si
 if ($LASTEXITCODE -ne 0) { throw "signtool could not sign the Scream catalog (exit $LASTEXITCODE)" }
 $inf = (Resolve-Path (Join-Path $driver 'Scream.inf')).Path
 pnputil /add-driver $inf /install
-Note "Scream: $([NamedDevnode]::Create('AUDIOSYNCCI\SCREAM\0001', $inf))"
-if (-not (Wait-Until { [Endpoints]::ActiveCount() -eq 1 } 60)) { throw "$([Endpoints]::ActiveCount()) active outputs, one wanted" }
-[Endpoints]::SetMute($false)
-[Endpoints]::SetLevel(0.5)
 if ($Rx) {
   $image = 'mcr.microsoft.com/windows/nanoserver:ltsc2025'
   Start-Service docker -ErrorAction SilentlyContinue
@@ -774,6 +770,14 @@ if ($Rx) {
   Start-Sleep -Seconds 3
   Note "receiver in a container at $ip, running: $(-not $receiver.HasExited)"
 }
+
+# After the container, whose network adapter took the card's output away again.
+Note "Scream: $([NamedDevnode]::Create('AUDIOSYNCCI\SCREAM\0001', $inf))"
+if (-not (Wait-Until { [Endpoints]::ActiveCount() -eq 1 } 60)) { throw "$([Endpoints]::ActiveCount()) active outputs, one wanted" }
+Start-Sleep -Seconds 10
+if ([Endpoints]::ActiveCount() -ne 1) { throw "the card's output went away: $([Endpoints]::ActiveCount()) active outputs" }
+[Endpoints]::SetMute($false)
+[Endpoints]::SetLevel(0.5)
 
 # The music: a quiet 440 Hz tone, looped.
 $wave = Join-Path $fixture 'tone.wav'
