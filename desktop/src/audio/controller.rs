@@ -1216,10 +1216,10 @@ pub struct Controller<D: Driver> {
     /// the clock `calls_clock` starts; infinite once it played as it listened
     /// (S480).
     listened_since: BTreeMap<String, f64>,
-    /// The endpoint captured that each app left out last played on, and when
-    /// it was first found gone from there, on the same clock; infinite while
-    /// it is there (S480).
-    calls_there: BTreeMap<String, (String, f64)>,
+    /// The endpoints captured since each app was left out, and when it was
+    /// first found gone from all of them, on the same clock; infinite while
+    /// it is on one, minus infinity before (S480).
+    calls_there: BTreeMap<String, (BTreeSet<String>, f64)>,
     /// The endpoints as listed for a running call, until the outputs change
     /// (S509).
     call_outputs: Option<Vec<Candidate>>,
@@ -2432,7 +2432,7 @@ impl<D: Driver> Controller<D> {
             self.call_listeners.acted(&exe, now);
             // It may be gone from there at the first look (S480).
             if let Some(silent) = silent.as_ref().filter(|_| on_silent.contains(&exe)) {
-                let there = (silent.clone(), f64::INFINITY);
+                let there = (BTreeSet::from([silent.clone()]), f64::INFINITY);
                 self.calls_there.insert(exe, there);
             }
         }
@@ -6129,22 +6129,23 @@ impl<D: Driver> Controller<D> {
                 let mut pids = pids.filter(|pid| !relays.contains(pid));
                 pids.any(|&pid| processes.running(exe).any(|own| own == pid))
             };
-            for exe in self.call_listeners.left_out() {
-                if plays_on(exe, &captured.id) {
-                    let since = (captured.id.clone(), f64::INFINITY);
-                    self.calls_there.insert(exe.to_owned(), since);
-                } else if plays(exe)
-                    && let Some((id, gone)) = self.calls_there.get_mut(exe)
-                    && !plays_on(exe, id)
-                {
-                    *gone = gone.min(now);
-                }
-            }
             let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
             // A call keeps the output it is on as the switch moves the default.
             let kept = self.default_switch.switched();
-            self.calls_there
-                .retain(|exe, (id, _)| left_out(exe) && (*id == captured.id || !kept));
+            self.calls_there.retain(|exe, (ids, _)| {
+                ids.retain(|id| *id == captured.id || !kept);
+                left_out(exe) && !ids.is_empty()
+            });
+            for exe in self.call_listeners.left_out() {
+                let there = self.calls_there.entry(exe.to_owned());
+                let (ids, gone) = there.or_insert_with(|| (BTreeSet::new(), f64::NEG_INFINITY));
+                ids.insert(captured.id.clone());
+                if ids.iter().any(|id| plays_on(exe, id)) {
+                    *gone = f64::INFINITY;
+                } else if plays(exe) {
+                    *gone = gone.min(now);
+                }
+            }
         }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
