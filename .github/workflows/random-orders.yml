@@ -68,6 +68,7 @@ jobs:
             a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it
             a_move_before_a_late_settings_file_ends_the_silence_it_tells_of
             a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives
+            a_move_before_the_start_counts_too_when_a_settings_file_is_read_late
             what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start
             what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in
             others_that_play_at_the_very_first_start_play_again_after_a_kill
