@@ -12,6 +12,7 @@ use audiosync_cast::audio::{AudioWriter, audio_ring};
 use audiosync_cast::discovery::DeviceId;
 use audiosync_cast::host::{CastHost, CastTarget, DeviceMemory, HostEvent};
 use audiosync_cast::media::Metadata;
+use audiosync_cast::message::NS_RECEIVER;
 use audiosync_cast::session::SessionEvent;
 use audiosync_cast::status::{ControlType, DeviceVolume};
 use common::waking_tv::WakingTv;
@@ -117,6 +118,14 @@ impl Start {
 
     fn slider(&self) -> Option<f64> {
         self.told.last().map(|volume| volume.level)
+    }
+
+    /// Every mute and unmute the TV was sent, in order.
+    fn mutes(&self) -> Vec<bool> {
+        let sent = self.tv.device.payloads(NS_RECEIVER, "SET_VOLUME");
+        sent.iter()
+            .filter_map(|payload| payload["volume"]["muted"].as_bool())
+            .collect()
     }
 
     fn sent(&self) -> usize {
@@ -245,6 +254,25 @@ fn a_level_the_user_sets_while_the_tv_starts_is_the_one_first_heard() {
         start.stop();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: C68, C105
+#[test]
+fn a_tv_muted_on_its_row_that_wakes_unmuted_is_never_heard() {
+    for (control, muted) in [("attenuation", true), ("fixed", false)] {
+        let mut start = Start::new(Some(0.4), 0.4, control);
+        start.host.set_muted(true);
+        start.tv.wakes_at(0.4);
+        start.tv.answers_load();
+        pause();
+        let sent = start.mutes();
+        start.first_sound();
+        let expected = if muted { vec![true] } else { Vec::new() };
+        assert_eq!(sent, expected, "{control}: sent before its first sound");
+        let shown = start.told.last().is_some_and(|volume| volume.muted);
+        assert_eq!(shown, muted, "{control}: what its row shows");
+        start.stop();
+    }
 }
 
 // covers: C104, C105

@@ -3758,6 +3758,28 @@ pub mod tests {
         assert!(!cast.speakers()[1].muted);
     }
 
+    // covers: C105
+    #[test]
+    fn a_speaker_its_row_shows_muted_starts_its_next_session_muted() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        report(&fake, &mut cast, 0.4);
+        assert!(fake.state().mutes.is_empty());
+        cast.set_muted(KITCHEN, true);
+        cast.set_streaming(false);
+        assert!(cast.speakers()[1].muted);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 2);
+        assert_eq!(fake.state().mutes, [true, true]);
+
+        cast.set_muted(KITCHEN, false);
+        cast.set_streaming(false);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 3);
+        assert_eq!(fake.state().mutes, [true, true, false]);
+    }
+
     // covers: C70
     #[test]
     fn a_refused_mute_puts_the_reported_mute_back() {
