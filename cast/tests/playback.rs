@@ -1389,7 +1389,9 @@ fn the_start_up_buffering_after_a_load_is_neither_a_dry_run_nor_drift() {
     );
     let after = diagnostics(&seen).expect("diagnostics");
     assert_eq!(after.rebuffers, 0, "{after:?}");
-    assert!(after.drift < Duration::from_millis(400), "{after:?}");
+    // A feed starved of the CPU drops frames of its own, which are drift too.
+    let dropped = Duration::from_secs_f64(after.frames_dropped as f64 / 48_000.0);
+    assert_eq!(after.drift, dropped, "no stall in the drift: {after:?}");
     session.stop();
     device.join();
 }
