@@ -2967,7 +2967,6 @@ fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {
         let mut backend = backend(untagged);
         backend.delay_volume_writes();
         backend.start(&SourceId::WholeSystem).unwrap();
-        let others = gain_db(&backend, DESK);
         backend.set_master_volume(90.0);
         backend.set_master_volume(20.0);
         backend.apply_late_write();
@@ -2979,7 +2978,7 @@ fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {
         backend.set_default_output(HEADSET);
         backend.list_outputs().unwrap();
         backend.start(&SourceId::WholeSystem).unwrap();
-        near(gain_db(&backend, DESK), others);
+        near(gain_db(&backend, DESK), row_db(60.0, position_db(20.0)));
     }
 }
 
@@ -3989,6 +3988,15 @@ impl Walk {
             }
             0 => {
                 self.steps.push("stop".to_owned());
+                // The user's last move counts, though it hasn't shown (S506).
+                let shown = level(&mut self.backend, self.default) as f32;
+                let asked = self.wanted.0;
+                let late = self.late && (asked - shown).abs() > ROUNDED;
+                let held = self.backend.master_view().silence == MasterSilence::Held;
+                let waits = held || self.silent || self.folding.is_some();
+                if late && asked > 0.0 && !waits {
+                    self.kept = self.law_at(f64::from(asked), false);
+                }
                 self.backend.stop();
                 self.streams = false;
                 self.last = Some(self.place());

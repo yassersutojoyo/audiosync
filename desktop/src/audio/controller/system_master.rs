@@ -370,6 +370,24 @@ impl SystemMaster {
         }
     }
 
+    /// A session stops: the level asked for last is the one to keep g from,
+    /// also where the output doesn't show it yet (S506).
+    fn stops(&mut self) {
+        let late = |live: &&Live| live.heard.streaming && live.late;
+        if let Some(live) = self.live.as_ref().filter(late)
+            && let Some(Asked { position, .. }) = self.asked
+            && let Some(stored) = &mut self.stored
+        {
+            let db = position_db(position * 100.0);
+            let master = Master {
+                level: Level { position, db },
+                ..live.master
+            };
+            let gain_db = master.saved(stored.saved()).gain_db;
+            stored.gain_db = gain_db.is_finite().then_some(gain_db);
+        }
+    }
+
     /// A session starts on an output moved at rest while it was muted: the
     /// move ended the wait there, and the mute is what silences the others.
     fn starts_on(&mut self, heard: &Heard) {
@@ -551,6 +569,9 @@ impl<D: Driver> Controller<D> {
         {
             self.write_owed();
             return;
+        }
+        if !streaming && !renews {
+            self.system_master.stops();
         }
         let before = self.system_master.live.as_ref().map(|live| &live.heard);
         if before
