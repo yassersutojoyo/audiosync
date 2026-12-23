@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ['**', '!wip/**']
+    branches: ['**', '!wip/**', '!ci/five-texts-2-1224']
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
