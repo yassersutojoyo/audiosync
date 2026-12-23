@@ -3,6 +3,7 @@
 # without administrator rights, with the command lines Settings > Apps uses, from
 # the released 0.9.4 and from the version in -Setup, closed and while it plays.
 . (Join-Path $PSScriptRoot 'ordinary.ps1')
+. (Join-Path $PSScriptRoot 'default_output.ps1')
 $shared = "$env:SystemDrive\ordinary"
 New-Item -ItemType Directory -Force $shared | Out-Null
 icacls $shared /grant '*S-1-1-0:(OI)(CI)F' | Out-Null
@@ -53,10 +54,19 @@ function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $S
           $texts = @($w.FindAll($Scope::Descendants, [System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { $_.Current.Name } | Where-Object { $_ } | Select-Object -Unique)
           $line = "[$($w.Current.Name)] $($texts -join ' / ')"
           if (-not $Said.Contains($line)) { $Said.Add($line) }
-          $answer = @($w.FindAll($Scope::Descendants, $button) | Where-Object { $_.Current.Name -in 'Yes', 'OK' }) | Select-Object -First 1
-          if ($answer) { $answer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke(); Start-Sleep -Milliseconds 500 }
+          $answer = @($w.FindAll($Scope::Descendants, $button) | Where-Object { $_.Current.Name -match '^&?(Yes|OK)$' }) | Select-Object -First 1
+          if ($answer) {
+            $key = if ($answer.Current.Name -match 'Yes') { 6 } else { 1 }
+            $window = [IntPtr]$w.Current.NativeWindowHandle
+            try { $answer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { $Said.Add("the button could not be invoked: $($_.Exception.Message)") }
+            Start-Sleep -Milliseconds 700
+            if (Uninstallers | Where-Object { $_.MainWindowHandle -eq $window }) { [Ordinary]::Press($window, $key); Start-Sleep -Milliseconds 500 }
+          }
         }
-      } catch { }
+      } catch {
+        $why = "a window could not be read: $($_.Exception.Message)"
+        if (-not $Said.Contains($why)) { $Said.Add($why) }
+      }
     }
   } while (($busy -or ((Get-Date) - $From).TotalSeconds -lt 2) -and ((Get-Date) - $From).TotalSeconds -lt 90)
 }
@@ -67,8 +77,10 @@ $ownRows = @(foreach ($version in 'released', 'candidate') {
 })
 $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed = 'ordinary'; By = 'runas trust level' }
 $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed = 'as administrator'; By = 'runas trust level' }
+# What plays can freeze a runner, so those rows run after the others are uploaded.
+$ownRows = @($ownRows | Where-Object { $_.State -eq $env:OWN_STATE } | Sort-Object -Stable { $_.Version })
 $ownTable = @()
-$n = 0
+$n = if ($env:OWN_STATE -eq 'playing') { 20 } else { 0 }
 foreach ($row in $ownRows) {
   $n++
   $name = "$($row.Version), installed $($row.Installed), $($row.State), removed the $($row.Way) way by $($row.By)"
@@ -77,6 +89,8 @@ foreach ($row in $ownRows) {
   Uninstallers | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
   Remove-Item -Recurse -Force $dir, $data, $entryKey, $menu, $log -ErrorAction SilentlyContinue
+  [DefaultOutput]::Set($a)
+  Start-Sleep -Seconds 1
   Set-Output $a 0.42 $false
   Set-Output $b 0.63 $false
   Set-Output $c 0.27 $true

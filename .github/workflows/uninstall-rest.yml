@@ -33,13 +33,21 @@ jobs:
           run-id: '51370983163'
           github-token: ${{ github.token }}
 
-      - name: Install, play, remove
+      - name: Install and remove
         shell: pwsh
-        timeout-minutes: 38
+        timeout-minutes: 20
         env:
           GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: Uninstall own heartbeat (run ${{ github.run_id }})
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 32 -Work own -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
+          HEARTBEAT_NAME: Uninstall own heartbeat (closed, run ${{ github.run_id }})
+          OWN_STATE: closed
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 14 -Work own -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: own-closed
+          path: own
+          retention-days: 7
 
       # The tests of 496747c6e, in a process with an ordinary start's rights.
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
@@ -56,9 +64,19 @@ jobs:
         timeout-minutes: 6
         run: ./scripts/stranger/ordinary_tests.ps1 -Tests tests/update-rig.exe -Filter account_rights, the_uninstallers_restore
 
+      - name: Install, play, remove
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 16
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Uninstall own heartbeat (playing, run ${{ github.run_id }})
+          OWN_STATE: playing
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 12 -Work own-playing -Script scripts/stranger/uninstall_levels.ps1 -Setup candidate/AudioSync-Setup.exe -For CURRENTUSER -Part own
+
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
         with:
-          name: own
-          path: own
+          name: own-playing
+          path: own-playing
           retention-days: 7

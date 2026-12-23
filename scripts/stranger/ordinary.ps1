@@ -27,6 +27,13 @@ public static class Ordinary {
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool ConvertStringSecurityDescriptorToSecurityDescriptorW([MarshalAs(UnmanagedType.LPWStr)] string text, uint revision, out IntPtr descriptor, IntPtr size);
   [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetSecurityDescriptorDacl(IntPtr descriptor, out bool present, out IntPtr dacl, out bool defaulted);
 
+  [DllImport("user32.dll")] static extern bool PostMessageW(IntPtr window, uint message, IntPtr what, IntPtr more);
+  // Presses a message box's or a task dialog's button, 6 for Yes and 1 for OK.
+  public static void Press(IntPtr window, int button) {
+    PostMessageW(window, 0x466, (IntPtr)button, IntPtr.Zero);
+    PostMessageW(window, 0x111, (IntPtr)button, IntPtr.Zero);
+  }
+
   static void Must(bool ok) { if (!ok) throw new Win32Exception(); }
 
   // Starts a command line with administrators disabled and at medium integrity;
