@@ -180,9 +180,23 @@ extension AppDelegate {
                 let notice = Notice.castStopped(speaker: name, text)
                 postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
             }
-        case .waiting(let id):
+        case .waiting(let id, let quietEnd):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
-            nativeAirPlay?.demandTaken(CastID.app(id))
+            nativeAirPlay?.demandTaken(CastID.app(id), quietEnd: quietEnd)
+            waitForSound()
+        }
+    }
+
+    /// With no AirPlay sender up, whose core holds the lasting-sound policy,
+    /// the Cast speaker that waits is asked again by a policy of its own (S482).
+    private func waitForSound() {
+        guard !nativeStarts.isUp else { return }
+        let wait = SoundWait(at: ProcessInfo.processInfo.systemUptime)
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, self.castModel.letGo, !self.nativeStarts.isUp else { return timer.invalidate() }
+            guard wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime) else { return }
+            timer.invalidate()
+            self.castPolicyGone()
         }
     }
 

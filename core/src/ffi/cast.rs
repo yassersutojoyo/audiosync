@@ -62,12 +62,14 @@ use audiosync_cast::stream::StreamError;
 use super::airplay::{LATEST_PANIC, PANICS, caught_panic_location, note_panic_locations};
 use super::{
     PRODUCT_COMPUTER, PRODUCT_SETTOP, PRODUCT_SOUNDBAR, PRODUCT_SPEAKER, PRODUCT_TV,
-    PRODUCT_UNKNOWN, host_slice, stereo_samples,
+    PRODUCT_UNKNOWN, guard, host_slice, stereo_samples,
 };
 use crate::airplay_pairings::write_atomically;
 use crate::delay_line::DelayLine;
 use crate::fade::InputFade;
+use crate::policy::Seconds;
 use crate::policy::delay::MAX_HOLD_BACK_MS;
+use crate::policy::on_demand::{OnDemand, WINDOW};
 use crate::resample::Resampler;
 use crate::ring::is_supported_rate;
 use crate::volume::gain_for_position;
@@ -2577,6 +2579,63 @@ pub unsafe extern "C" fn asc_cast_input_destroy(input: *mut *mut AscCastInput) {
     drop(freed);
 }
 
+/// The lasting-sound policy of the one speaker that waits while the host has
+/// no AirPlay sender, whose handle runs it for every speaker (S482).
+pub struct AscSoundWait {
+    policy: OnDemand<()>,
+    fed: Seconds,
+}
+
+/// A speaker that waits for fresh sound from `now` on, in seconds of the
+/// host's uptime.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_sound_wait_create(now: f64) -> *mut AscSoundWait {
+    let mut policy = OnDemand::new(now);
+    policy.switched_on(());
+    policy.taken(&(), now);
+    Box::into_raw(Box::new(AscSoundWait { policy, fed: now }))
+}
+
+/// Destroys a wait.
+///
+/// # Safety
+///
+/// `wait` is null or a pointer returned by [`asc_sound_wait_create`] that
+/// was not destroyed yet, and no other call on it runs now or later.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_destroy(wait: *mut AscSoundWait) {
+    guard((), || {
+        if !wait.is_null() {
+            // SAFETY: from Box::into_raw in asc_sound_wait_create, destroyed
+            // once, with no call in progress.
+            drop(unsafe { Box::from_raw(wait) });
+        }
+    })
+}
+
+/// Takes `peak`, the source's since the last call, at `now`. True once fresh
+/// sound has lasted, which ends the wait; false for a null handle.
+///
+/// # Safety
+///
+/// `wait` is null or a live handle that nothing else uses during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_sound_wait_heard(
+    wait: *mut AscSoundWait,
+    peak: f32,
+    now: f64,
+) -> bool {
+    guard(false, || {
+        // SAFETY: by the caller's contract null or live and unshared.
+        let Some(wait) = (unsafe { wait.as_mut() }) else {
+            return false;
+        };
+        let windows = ((now - wait.fed) / WINDOW) as u32;
+        wait.fed += f64::from(windows) * WINDOW;
+        !wait.policy.windows(peak, windows, wait.fed).is_empty()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4602,6 +4661,33 @@ mod tests {
             "{:?}",
             began.elapsed()
         );
+    }
+
+    // On the Mac with no AirPlay sender the Cast speaker that waits has the
+    // policy to itself, fed four times a second.
+    // covers: S482, C152
+    #[test]
+    fn a_speaker_that_waits_alone_is_taken_back_by_fresh_lasting_sound_only() {
+        let wait = asc_sound_wait_create(100.0);
+        let mut now = 100.0;
+        let mut heard = |seconds: f64, peak: f32| {
+            (0..(seconds * 4.0) as u32).any(|_| {
+                now += 0.25;
+                // SAFETY: a live handle, used by this thread only.
+                unsafe { asc_sound_wait_heard(wait, peak, now) }
+            })
+        };
+        assert!(!heard(30.0, 0.1), "the sound that ran on");
+        assert!(!heard(2.5, 0.0));
+        assert!(!heard(4.5, 0.1), "it has not lasted yet");
+        assert!(heard(1.0, 0.1));
+        assert!(!heard(30.0, 0.1), "the wait is over");
+        // SAFETY: null, and a handle destroyed once.
+        unsafe {
+            assert!(!asc_sound_wait_heard(ptr::null_mut(), 0.1, 200.0));
+            asc_sound_wait_destroy(wait);
+            asc_sound_wait_destroy(ptr::null_mut());
+        }
     }
 
     #[test]

@@ -698,8 +698,8 @@ pub struct CastSpeakers {
     let_go: bool,
     /// Its session ended on an outage while Quiet, or found the device in
     /// use or in standby, not yet handed to the policy as waiting for sound
-    /// (C141, C152).
-    waiting: bool,
+    /// (C141, C152); true on the outage.
+    waiting: Option<bool>,
     /// The last start found it in standby (C152).
     standby: bool,
     /// The user picked it and no start has used that up yet (C151).
@@ -732,7 +732,7 @@ impl CastSpeakers {
             streaming: false,
             asleep: false,
             let_go: false,
-            waiting: false,
+            waiting: None,
             standby: false,
             picked: false,
             track: Some(CastTrack::default()),
@@ -1407,7 +1407,7 @@ impl CastSpeakers {
                     .log(|| format!("Cast: {} switched off", self.name(device)));
                 self.enabled = None;
                 self.let_go = false;
-                self.waiting = false;
+                self.waiting = None;
                 self.picked = false;
                 self.sync();
             }
@@ -1426,7 +1426,7 @@ impl CastSpeakers {
         self.saved_on = None;
         self.enabled = Some(device);
         self.let_go = false;
-        self.waiting = false;
+        self.waiting = None;
         self.standby = false;
         self.picked = self.attempt.is_none();
         self.log
@@ -1461,11 +1461,12 @@ impl CastSpeakers {
 
     /// The device that is on, once after its session ended on an outage
     /// while Quiet or found it in use or in standby: it stays on and let go
-    /// until the policy starts it (C141, C152, S482).
-    pub fn take_waiting(&mut self) -> Option<String> {
-        std::mem::take(&mut self.waiting)
-            .then(|| self.enabled_id())
-            .flatten()
+    /// until the policy starts it (C141, C152, S482). True after the outage.
+    pub fn take_waiting(&mut self) -> Option<(String, bool)> {
+        self.waiting
+            .take()
+            .zip(self.enabled_id())
+            .map(|(quiet, id)| (id, quiet))
     }
 
     /// The PC is going to sleep, or it woke (S412).
@@ -2206,7 +2207,7 @@ impl CastSpeakers {
                     }
                     self.standby = matches!(found, LaunchError::Standby(_));
                     self.let_go = true;
-                    self.waiting = true;
+                    self.waiting = Some(matches!(found, LaunchError::Quiet));
                     self.pending.push(BackendEvent::CastChanged);
                     return;
                 }
@@ -2881,7 +2882,7 @@ pub mod tests {
                 .any(|e| matches!(e, BackendEvent::CastFailed { .. }))
         );
         assert!(cast.speakers()[1].enabled);
-        assert_eq!(cast.take_waiting().as_deref(), Some(KITCHEN));
+        assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), true)));
         assert_eq!(cast.take_waiting(), None);
         cast.poll();
         assert_eq!(fake.state().started.len(), 1, "not relaunched on its own");
@@ -3387,7 +3388,7 @@ pub mod tests {
                 .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
             "{events:?}"
         );
-        assert_eq!(cast.take_waiting().as_deref(), Some(KITCHEN));
+        assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), true)));
     }
 
     fn members(device: &str, members: Vec<GroupMember>) -> HostEvent {

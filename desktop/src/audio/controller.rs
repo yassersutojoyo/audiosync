@@ -1300,8 +1300,10 @@ impl<D: Driver> Controller<D> {
             }
         }
         let mut actions = Vec::new();
-        if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
-            self.on_demand.quiet_end(&id, now);
+        match self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
+            Some((id, true)) => self.on_demand.quiet_end(&id, now),
+            Some((id, false)) => self.on_demand.taken(&id, now),
+            None => {}
         }
         let takeovers = self
             .airplay

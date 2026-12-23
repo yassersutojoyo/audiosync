@@ -15121,7 +15121,7 @@ do {
     quietEnd.reason = ASC_CAST_END_QUIET
     // covers: C141
     check(CastEvent(quietEnd) == .ended(attempt: 8, .quiet)
-            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den)
+            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den, quietEnd: true)
             && quietCast.enabled == den && quietCast.letGo && quietCast.plan(streaming: true) == .none,
           "cast: an outage while nothing plays keeps the speaker on and let go, waiting for sound, with no notice")
     for (reason, found) in [(ASC_CAST_END_IN_USE, "in use"), (ASC_CAST_END_STANDBY, "in standby")] {
@@ -15137,7 +15137,7 @@ do {
         foundEnd.reason = reason
         let foundOutcome = CastEvent(foundEnd).flatMap { watchedTV.apply($0) }
         // covers: C152
-        check(foundOutcome == .waiting(den) && watchedTV.enabled == den && watchedTV.letGo
+        check(foundOutcome == .waiting(den, quietEnd: false) && watchedTV.enabled == den && watchedTV.letGo
                 && watchedTV.plan(streaming: true) == .none,
               "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
         let saysStandby = watchedTV.taken && watchedTV.standby == (found == "in standby")
@@ -15156,6 +15156,18 @@ do {
                 && watchedTV.plan(streaming: true) == .start(den),
               "cast: the row of a TV found \(found) says so until fresh sound asks it again, a start nobody asked for")
     }
+    let loneWait = SoundWait(at: 100)
+    var loneNow = 100.0
+    func loneHears(_ seconds: Double, _ peak: Float) -> Bool {
+        (0..<Int(seconds * 4)).contains { _ in
+            loneNow += 0.25
+            return loneWait.heard(peak, at: loneNow)
+        }
+    }
+    let loneRanOn = loneHears(30, 0.1), lonePaused = loneHears(3, 0), loneFresh = loneHears(6, 0.1)
+    // covers: S482, C152
+    check(!loneRanOn && !lonePaused && loneFresh,
+          "cast: with no AirPlay sender a TV that waits is taken back by fresh sound that lasts, never by sound that runs on")
     var pickedTV = CastModel()
     pickedTV.savedOn = den
     pickedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))

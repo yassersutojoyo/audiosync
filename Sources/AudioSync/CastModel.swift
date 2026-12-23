@@ -448,8 +448,22 @@ enum CastOutcome: Equatable {
     case memoryChanged
     /// The sender stopped working; `wasOn`: the speaker that was on, now off.
     case senderFailed(wasOn: String?)
-    /// The device stays on and let go, waiting for sound (C141).
-    case waiting(String)
+    /// The device stays on and let go, waiting for sound; `quietEnd`: after
+    /// an outage while Quiet (C141), not found in use or in standby (C152).
+    case waiting(String, quietEnd: Bool)
+}
+
+/// The lasting-sound policy of the Cast speaker that waits while no AirPlay
+/// sender runs one for every speaker (S482). Times are in uptime seconds.
+final class SoundWait {
+    private let wait: OpaquePointer?
+
+    init(at now: TimeInterval) { wait = asc_sound_wait_create(now) }
+
+    deinit { asc_sound_wait_destroy(wait) }
+
+    /// Takes the source's peak since the last call; true once fresh sound has lasted.
+    func heard(_ peak: Float, at now: TimeInterval) -> Bool { asc_sound_wait_heard(wait, peak, now) }
 }
 
 struct CastModel {
@@ -1110,7 +1124,7 @@ struct CastModel {
                 letGo = true
                 taken = true
                 if case .leftAlone(true, _) = end { standby = true }
-                return .waiting(id)
+                return .waiting(id, quietEnd: end == .quiet)
             default: break
             }
             if enabled == id { enabled = nil }

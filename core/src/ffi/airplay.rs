@@ -3773,7 +3773,7 @@ pub unsafe extern "C" fn asc_airplay_demand_switched_on(
     unsafe { live(airplay, (), |airplay| airplay.demand_switched_on(id)) }
 }
 
-/// The host's own speaker `id` ended on an outage while Quiet (C141): it
+/// The host's own speaker `id` was found in use or in standby (C152): it
 /// waits for fresh lasting sound or the user's switch (S482). NULL or a
 /// null `id` does nothing.
 ///
@@ -3783,6 +3783,28 @@ pub unsafe extern "C" fn asc_airplay_demand_switched_on(
 /// contract; `id` is null or a NUL-terminated string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: *const c_char) {
+    // SAFETY: by the caller's contract null or a NUL-terminated string.
+    let Some(id) = (unsafe { host_text(id) }) else {
+        return;
+    };
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, (), |airplay| {
+            let now = airplay.demand_now(Instant::now());
+            airplay.on_demand.taken(&id.to_owned(), now);
+        })
+    }
+}
+
+/// [`asc_airplay_demand_taken`] for a speaker that ended on an outage while
+/// Quiet (C141), which waits for lasting sound after a wake too (S482).
+///
+/// # Safety
+///
+/// As [`asc_airplay_demand_taken`]'s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_demand_quiet_end(airplay: *mut AscAirPlay, id: *const c_char) {
     // SAFETY: by the caller's contract null or a NUL-terminated string.
     let Some(id) = (unsafe { host_text(id) }) else {
         return;
@@ -12743,7 +12765,7 @@ mod tests {
         // SAFETY: as above.
         unsafe {
             asc_airplay_demand_switched_on(handle, c_id.as_ptr());
-            asc_airplay_demand_taken(handle, c_id.as_ptr());
+            asc_airplay_demand_quiet_end(handle, c_id.as_ptr());
         }
         assert!(matches!(
             inside(handle).on_demand.status(&id.to_owned()),
@@ -12759,6 +12781,7 @@ mod tests {
         unsafe {
             asc_airplay_demand_switched_on(ptr::null_mut(), c_id.as_ptr());
             asc_airplay_demand_taken(handle, ptr::null());
+            asc_airplay_demand_quiet_end(handle, ptr::null());
             assert!(!asc_airplay_demand_playing(ptr::null()));
             asc_airplay_destroy(&mut handle);
         }
@@ -12779,7 +12802,7 @@ mod tests {
             asc_airplay_demand_switched_on(handle, c_id.as_ptr());
             asc_airplay_set_asleep(handle, true);
             asc_airplay_set_asleep(handle, false);
-            asc_airplay_demand_taken(handle, c_id.as_ptr());
+            asc_airplay_demand_quiet_end(handle, c_id.as_ptr());
         }
         assert_eq!(demand_events(handle), []);
         assert!(matches!(
