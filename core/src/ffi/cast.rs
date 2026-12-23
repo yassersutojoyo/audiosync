@@ -3625,6 +3625,22 @@ mod tests {
         destroy(handle);
     }
 
+    // The Mac sends its start with the ID it lists, before it hears of the browse.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_start_by_the_address_connects_when_a_browse_has_just_found_the_device() {
+        let handle = create();
+        let typed = add(handle, "192.0.2.5");
+        devices(handle);
+        let found = record(KITCHEN, "Kitchen", DEVICE_PORT, Ipv4Addr::new(192, 0, 2, 5));
+        browse(handle, vec![BrowseEvent::Resolved(found)], false);
+        let (attempt, refused) = start(handle, &typed);
+        assert_eq!((attempt > 0, refused), (true, CAST_REFUSED_NONE));
+        // SAFETY: a live handle.
+        unsafe { asc_cast_stop(handle) };
+        destroy(handle);
+    }
+
     // CAST_SPEC: C14, C18, C90, C94
     #[test]
     fn a_group_added_by_address_keeps_its_members_and_records_when_a_browse_finds_it() {
@@ -3790,6 +3806,26 @@ mod tests {
         assert!(devices(handle).is_empty());
         let (attempt, refused) = start(handle, &id);
         assert_eq!((attempt, refused), (0, CAST_REFUSED_UNKNOWN));
+        destroy(handle);
+    }
+
+    // The router gave Kitchen another address since it was typed, and no browse sees it.
+    // CAST_SPEC: C18
+    #[test]
+    fn a_device_added_by_address_is_tried_where_it_last_worked_after_a_relaunch() {
+        let memory = format!(r#"{{"{KITCHEN}":{{"address":"192.0.2.41:8009"}}}}"#);
+        let handle = create_with(&memory, None, quiet);
+        assert!(!handle.is_null());
+        let id = CString::new(KITCHEN).unwrap();
+        // SAFETY: a live handle, used by this thread only.
+        assert!(unsafe { asc_cast_expect_device(handle, c"192.0.2.6".as_ptr(), id.as_ptr()) });
+        let kitchen = add(handle, "192.0.2.6:8009");
+        let key = device_key(&kitchen).expect("an id");
+        let entry = inside(handle).list.get(key).expect("listed");
+        assert_eq!(
+            entry.addresses,
+            [41, 6].map(|last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT)))
+        );
         destroy(handle);
     }
 
