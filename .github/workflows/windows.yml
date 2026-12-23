@@ -59,14 +59,14 @@ jobs:
     name: Skia
     # Builds and caches Skia only when the cache misses.
     needs: proven
-    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/'))
+    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || github.ref == 'refs/heads/ci/train2-early-1224' || startsWith(github.ref, 'refs/heads/release/'))
     uses: ./.github/workflows/skia.yml
 
   test:
     name: Format, clippy and tests
     # Windows runs on main, integ/* trains and release/ branches; other pushes test on Linux only.
     needs: [proven, skia]
-    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/'))
+    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || github.ref == 'refs/heads/ci/train2-early-1224' || startsWith(github.ref, 'refs/heads/release/'))
     runs-on: windows-latest
     timeout-minutes: 45
     defaults:
@@ -257,7 +257,7 @@ jobs:
     name: Release build (${{ matrix.arch }})
     # No artifact from a run whose tests or license check failed.
     needs: [proven, skia, test, licenses]
-    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || startsWith(github.ref, 'refs/heads/release/'))
+    if: needs.proven.outputs.skip != 'true' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/integ/') || github.ref == 'refs/heads/ci/train2-early-1224' || startsWith(github.ref, 'refs/heads/release/'))
     strategy:
       fail-fast: false
       matrix:
