@@ -6,6 +6,8 @@
 //! real-time pace and queues them for each response; each connection runs
 //! on its own thread.
 
+#[cfg(test)]
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
@@ -108,6 +110,8 @@ pub enum ServerEvent {
     InputSilent { held_ms: u64 },
     /// Sound is back after `silent_ms` of silence that [`ServerEvent::InputSilent`] logged.
     InputSound { silent_ms: u64 },
+    /// The system keeps the stream's threads at normal priority (C144).
+    PriorityRefused,
 }
 
 /// The request headers of a stream fetch, for the log (G6): the names,
@@ -543,6 +547,9 @@ struct Shared {
     /// The thread, by name, a test makes panic as a bug in its work would.
     #[cfg(test)]
     panic_in: Mutex<Option<&'static str>>,
+    /// Whether each thread that ran, by name, does so at audio priority.
+    #[cfg(test)]
+    raised: Mutex<BTreeMap<&'static str, bool>>,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -551,7 +558,10 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Shared {
     #[cfg(test)]
-    fn test_panic(&self, thread: &str) {
+    fn test_panic(&self, thread: &'static str) {
+        lock(&self.raised)
+            .entry(thread)
+            .or_insert_with(worker::raised);
         if *lock(&self.panic_in) == Some(thread) {
             panic!("a test panic in {thread}");
         }
@@ -656,17 +666,21 @@ impl StreamServer {
             connections: Mutex::new(Vec::new()),
             #[cfg(test)]
             panic_in: Mutex::new(None),
+            #[cfg(test)]
+            raised: Mutex::new(BTreeMap::new()),
         });
         let accept_quit = Arc::new(AtomicBool::new(false));
         let accept = spawn_accept(listener, &shared, &accept_quit)?;
         let pump = {
             let shared = Arc::clone(&shared);
+            let refused = Arc::clone(&shared);
             let failed = Arc::clone(&shared);
             // Without the pump no audio comes again: the server stops, so
             // the device sees its stream end instead of waiting on silence.
             worker::spawn_audio(
                 "cast-pump",
                 move || pump(reader, shared),
+                move || refused.report(ServerEvent::PriorityRefused),
                 move || {
                     failed.stopped.store(true, Ordering::SeqCst);
                     failed.wake.notify_all();
@@ -941,6 +955,8 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, quit: Arc<AtomicBool>
                             let _ = closer.shutdown(std::net::Shutdown::Both);
                         }
                     },
+                    // The pump, refused as well, logged it.
+                    || {},
                     // Closed, the device fetches again (C61).
                     move || {
                         if let Ok(failed) = failed {
@@ -1701,6 +1717,41 @@ mod tests {
         let blocks = first.blocks.iter().chain(&second.blocks);
         let heard: Vec<u32> = blocks.flat_map(|block| numbers(block)).collect();
         assert!(heard == frames, "{} of {} frames", heard.len(), 420 * 48);
+    }
+
+    /// A server a device connected to, once each of its threads ran.
+    fn server_with_a_connection() -> (StreamServer, TcpStream) {
+        let server = loopback_server();
+        let client = TcpStream::connect(server.address()).expect("connect");
+        let until = Instant::now() + Duration::from_secs(5);
+        while lock(&server.shared.raised).len() < 3 && Instant::now() < until {
+            thread::sleep(Duration::from_millis(10));
+        }
+        (server, client)
+    }
+
+    // covers: C144
+    #[test]
+    fn the_two_threads_a_stream_waits_on_run_at_audio_priority() {
+        let (server, _client) = server_with_a_connection();
+        let threads = [
+            ("cast-http", false),
+            ("cast-http-conn", true),
+            ("cast-pump", true),
+        ];
+        assert_eq!(*lock(&server.shared.raised), BTreeMap::from(threads));
+        assert_eq!(server.poll_event(), None);
+    }
+
+    // covers: C144
+    #[test]
+    fn a_refused_priority_is_logged_once_and_the_stream_runs_at_normal_priority() {
+        worker::REFUSE.set(true);
+        let (server, _client) = server_with_a_connection();
+        let threads = ["cast-http", "cast-http-conn", "cast-pump"].map(|name| (name, false));
+        assert_eq!(*lock(&server.shared.raised), BTreeMap::from(threads));
+        assert_eq!(server.poll_event(), Some(ServerEvent::PriorityRefused));
+        assert_eq!(server.poll_event(), None);
     }
 
     // A panic in the accept thread (a bug) is reported as the listener
