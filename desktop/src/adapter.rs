@@ -679,9 +679,9 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// AirPlay speakers saved as on that the backend couldn't switch on at
     /// launch (no AirPlay sender): their saved settings stay as they are.
     airplay_unrestored: BTreeSet<String>,
-    /// The last fold the presets took, and their rows of its output before
-    /// it, by preset (S516).
-    preset_fold: Option<(RowFold, BTreeMap<String, f64>)>,
+    /// The last fold of each output the presets took, and their rows of that
+    /// output before it, by preset (S516).
+    preset_folds: BTreeMap<String, (RowFold, BTreeMap<String, f64>)>,
     /// The Cast speaker saved as on that stays saved so without a Cast
     /// sender (C112).
     cast_unrestored: Option<String>,
@@ -891,7 +891,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             must_save: false,
             view_restored: false,
             airplay_unrestored: BTreeSet::new(),
-            preset_fold: None,
+            preset_folds: BTreeMap::new(),
             cast_unrestored: None,
             unsaved: None,
             cast_unsaved: false,
@@ -967,7 +967,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             .with_presets_folded();
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
-        self.preset_fold = None;
+        self.preset_folds.clear();
         self.audio.set_stored_master(saved.system_master.clone());
         self.audio.restore_in_app_master(saved.master_volume);
         self.master_unmute = saved.master_unmute;
@@ -1192,7 +1192,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
         };
         let mut presets = self.presets.clone();
         if let Some(fold) = &fold {
-            Self::fold_into(&mut presets, &self.zones, self.preset_fold.as_ref(), fold);
+            let last = self.preset_folds.get(&fold.output);
+            Self::fold_into(&mut presets, &self.zones, last, fold);
         }
         let kept = self
             .audio
@@ -3470,9 +3471,10 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// (S516).
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
-            let last = self.preset_fold.take();
-            let before = Self::fold_into(&mut self.presets, &self.zones, last.as_ref(), &fold);
-            self.preset_fold = Some((fold, before));
+            let last = self.preset_folds.get(&fold.output);
+            let before = Self::fold_into(&mut self.presets, &self.zones, last, &fold);
+            self.preset_folds
+                .insert(fold.output.clone(), (fold, before));
         }
     }
 
@@ -21416,6 +21418,50 @@ mod tests {
                 assert!((now - to).abs() < 0.8, "{end}: {preset} at {now}, not {to}");
             }
         }
+    }
+
+    // covers: S502, S516
+    #[test]
+    fn a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud() {
+        let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
+        adapter.audio.read_decibels(true);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_output_level(HEADPHONES, 0.5);
+        adapter.audio.delay_volume_writes();
+        adapter.restore(settings_with_old_presets(50.0, &[50.0, 25.0]));
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        turn_on(&mut adapter, HEADPHONES);
+        adapter.poll();
+        adapter.audio.disconnect_output(SPEAKERS);
+        // The speakers' write is lost with the plug.
+        adapter.audio.delay_volume_writes();
+        adapter.audio.set_default_output(HEADPHONES);
+        adapter.poll();
+        while adapter.audio.apply_late_write() {
+            adapter.audio.follow_volumes();
+        }
+        adapter.poll();
+        adapter.audio.connect_output(SPEAKERS, "Speakers");
+        adapter.audio.set_output_level(SPEAKERS, 0.7);
+        adapter.audio.set_default_output(SPEAKERS);
+        adapter.poll();
+        for wait in [600, 0] {
+            adapter.audio.set_output_level(SPEAKERS, 0.75);
+            adapter.audio.follow_volumes();
+            adapter.audio.hold_ui_loop(Duration::from_millis(wait));
+            adapter.poll();
+        }
+        let chosen = [75.0, 50.0, 80.0].map(position_db).iter().sum::<f64>();
+        let mut heard = vec![("its row", speakers_db(&mut adapter), chosen)];
+        for (preset, under) in [("preset:1", 0.0), ("preset:2", -position_db(50.0))] {
+            adapter.set_speaker_volume(&key(SPEAKERS), 1.0);
+            adapter.recall_preset(preset).expect("the preset exists");
+            heard.push((preset, speakers_db(&mut adapter), chosen - under));
+        }
+        let near = |(_, now, to): &(&str, f64, f64)| (now - to).abs() < 0.8;
+        assert!(heard.iter().all(near), "played and chosen: {heard:.2?}");
     }
 
     // covers: S516
