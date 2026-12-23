@@ -1716,6 +1716,87 @@ fn the_first_start_plays_the_default_output_no_louder_before_its_fold_shows() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S502
+#[test]
+fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_there() {
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = volume(&mut prompt, SPEAKERS).0;
+    let mut wrong = Vec::new();
+    for stand_in in [false, true] {
+        for (default, in_app) in [
+            ("again", false),
+            ("again", true),
+            ("another", false),
+            ("no other", false),
+        ] {
+            // The original plays there then, and no copy (S470).
+            if stand_in && default == "again" {
+                continue;
+            }
+            for (back_at, to) in [(0.7, 0.75), (0.7, 0.65), (folded, 0.26), (folded, 0.16)] {
+                for soon in [true, false] {
+                    let mut backend = updated(50.0);
+                    backend.read_decibels(true);
+                    backend.connect_output(HEADSET, "Headset");
+                    backend.set_output_level(HEADSET, 0.5);
+                    backend.list_outputs().unwrap();
+                    let fakes = stand_in.then(|| with_stand_in(&mut backend));
+                    let fake = fakes.as_ref().map(|(fake, _)| fake);
+                    backend.delay_volume_writes();
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    stand_in_shows(&mut backend);
+                    backend.disconnect_output(SPEAKERS);
+                    // What was on its way to it is lost.
+                    backend.delay_volume_writes();
+                    if default == "no other" {
+                        follow_default(&mut backend);
+                    } else {
+                        picks_default(&mut backend, fake, HEADSET);
+                    }
+                    backend.connect_output_as(SPEAKERS, "Speakers", OutputKind::BuiltIn);
+                    backend.set_output_level(SPEAKERS, back_at);
+                    if default == "again" {
+                        picks_default(&mut backend, fake, SPEAKERS);
+                    } else {
+                        backend.poll();
+                    }
+                    stand_in_shows(&mut backend);
+                    if !soon {
+                        all_show(&mut backend);
+                    }
+                    let back = output_db(&mut backend, SPEAKERS);
+                    // As the default output it is at its own volume, else under the others' gain.
+                    let own = position_db(70.0) + row_db(60.0, position_db(50.0));
+                    let others = if default == "another" {
+                        position_db(50.0)
+                    } else {
+                        0.0
+                    };
+                    let wanted = own + others;
+                    if in_app {
+                        backend.set_master_volume(f64::from(to) * 100.0);
+                        all_show(&mut backend);
+                    } else {
+                        backend.set_output_level(SPEAKERS, to);
+                        backend.follow_volumes();
+                    }
+                    let moved = output_db(&mut backend, SPEAKERS) - back;
+                    let by = position_db(f64::from(to) * 100.0)
+                        - position_db(f64::from(back_at) * 100.0);
+                    if (back - wanted).abs() > 0.8 || (moved - by).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{default} default, in the app {in_app}, stand-in {stand_in}, back at {back_at}, soon {soon}: \
+                             {back:.2} dB, not {wanted:.2}, and by {moved:.2} to {to}, not {by:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S505, S507
 #[test]
 fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
