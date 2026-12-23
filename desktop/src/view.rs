@@ -17194,6 +17194,25 @@ pub(crate) mod tests {
         assert!(from_app.reports_a_change(), "a calm notice: the info glyph");
     }
 
+    // covers: S197
+    #[test]
+    fn calibrate_all_says_select_as_the_rest_of_the_window_does() {
+        let app = app_over(MockBackend::new());
+        let strings = app.strings();
+        assert_eq!(
+            strings.invoke_calibrate_all_hint("Speakers".into()),
+            "Put the microphone where you listen.\nAudioSync plays a sweep on each speaker that is on. Nothing changes until you select Apply."
+        );
+        assert_eq!(
+            strings.get_calibrate_microphone_check_detail(),
+            "Keep the room quiet. Nothing changes until you select Apply."
+        );
+        assert_eq!(
+            strings.get_calibrate_all_uncertain(),
+            "The two sweeps differ too much, so the delay stays. Select Measure Again."
+        );
+    }
+
     #[test]
     fn a_refusal_before_any_pairing_step_names_no_code() {
         let app = app_over(MockBackend::new());

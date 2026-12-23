@@ -2098,7 +2098,7 @@ export global Strings {
     out property <string> calibrate-all: @tr("Calibrate All Speakers");
     out property <string> calibrate-before-start: @tr("Before you start");
     out property <string> calibrate-microphone-check: @tr("Microphone where you listen");
-    out property <string> calibrate-microphone-check-detail: @tr("Keep the room quiet. Nothing changes until you click Apply.");
+    out property <string> calibrate-microphone-check-detail: @tr("Keep the room quiet. Nothing changes until you select Apply.");
 
     // Under the reference's volume warning in "Before you start".
     public pure function calibrate-volume-detail(hint: DeviceVolumeHint, reference: string) -> string {
@@ -2132,7 +2132,7 @@ export global Strings {
     // Narrator's name for a card's stored delay: "Current, +12 ms".
     out property <string> calibrate-all-current: @tr("Current");
     out property <string> calibrate-all-clamped: @tr("The end of the range, so this speaker stays a little out of sync.");
-    out property <string> calibrate-all-uncertain: @tr("The two sweeps differ too much, so the delay stays. Click Measure Again.");
+    out property <string> calibrate-all-uncertain: @tr("The two sweeps differ too much, so the delay stays. Select Measure Again.");
     out property <string> calibrate-all-not-measured: @tr("Not measured.");
     // A delay never stored: "was None".
     out property <string> calibrate-all-none: @tr("None");
@@ -2149,7 +2149,7 @@ export global Strings {
     out property <string> calibrate-all-ended-delays: @tr("A delay changed during the measurement.");
 
     public pure function calibrate-all-hint(reference: string) -> string {
-        return @tr("Put the microphone where you listen.\nAudioSync plays a sweep on each speaker that is on. Nothing changes until you click Apply.");
+        return @tr("Put the microphone where you listen.\nAudioSync plays a sweep on each speaker that is on. Nothing changes until you select Apply.");
     }
 
     // Measure Again was refused: `needs` from calibration-needs, with the row's speaker by its name.
