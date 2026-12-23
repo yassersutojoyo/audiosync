@@ -9339,6 +9339,131 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
+    /// `backend` streaming the whole system to both outputs, the default moved
+    /// from the speakers to the cable; the system takes `by_itself` once none
+    /// is configured, as on Linux.
+    fn with_a_default_to_give_back(
+        mut backend: MockBackend,
+        by_itself: Option<&str>,
+    ) -> (MockBackend, SwitchFakes) {
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        let fakes = with_switch(&mut backend);
+        {
+            let mut fake = fakes.1.0.borrow_mut();
+            fake.endpoints[0].id = SPEAKERS.to_owned();
+            fake.console = Some(SPEAKERS.to_owned());
+            fake.multimedia = Some(SPEAKERS.to_owned());
+            fake.by_itself = by_itself.map(str::to_owned);
+        }
+        backend.set_output_volume(SPEAKERS, 40.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.poll();
+        assert_eq!(console(&fakes.1).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        (backend, fakes)
+    }
+
+    // covers: S469, S522
+    #[test]
+    fn a_copy_is_silent_before_the_default_is_given_back_to_its_speaker() {
+        type Ends = fn(&mut MockBackend, &switch_fakes::Shared<switch_fakes::Fake>);
+        let ends: [(&str, Ends); 3] = [
+            ("another app uses the cable", |_, fake| {
+                fake.0.borrow_mut().endpoints[2].relayed = true;
+            }),
+            ("the cable is switched on", |backend, _| {
+                backend
+                    .set_output_enabled(switch_fakes::CABLE, true)
+                    .unwrap();
+            }),
+            ("the cable is gone", |_, fake| {
+                fake.0.borrow_mut().endpoints.remove(2);
+            }),
+        ];
+        let systems = [None, Some(SPEAKERS)];
+        for (by_itself, (why, end)) in systems.iter().flat_map(|by| ends.map(|end| (*by, end))) {
+            let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), by_itself);
+            let copied = |backend: &MockBackend| playing(backend).iter().any(|id| id == SPEAKERS);
+            let given_back = || console(&fake).as_deref() == Some(SPEAKERS);
+            backend.driver().hold_fades(true);
+            end(&mut backend, &fake);
+            backend.default_checked = None;
+            backend.poll();
+            assert!(!given_back(), "{why}: the copy still sounds");
+            assert!(!copied(&backend), "{why}: told to stop");
+            assert!(backend.follow_outputs(), "{why}: called again soon");
+            assert!(!given_back(), "{why}: the copy still sounds");
+            assert!(!copied(&backend), "{why}: not started again meanwhile");
+            backend.driver().hold_fades(false);
+            backend.follow_outputs();
+            assert!(given_back(), "{why}: the copy is silent");
+            assert!(!copied(&backend), "{why}: the original plays there");
+            backend.poll();
+            assert!(!copied(&backend), "{why}: before the new default is listed");
+            backend.stop();
+        }
+    }
+
+    // covers: S522
+    #[test]
+    fn a_call_that_ends_before_the_default_goes_back_gives_the_copy_back() {
+        let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), None);
+        backend.driver().hold_fades(true);
+        fake.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        fake.0.borrow_mut().endpoints[2].relayed = false;
+        backend.follow_outputs();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        backend.driver().hold_fades(false);
+        backend.stop();
+    }
+
+    // covers: S469, S522
+    #[test]
+    fn a_speaker_the_default_is_refused_gets_its_copy_back_at_its_level() {
+        let (mut backend, (calls, fake, _)) = with_a_default_to_give_back(backend(), None);
+        let level = backend.playing_params(SPEAKERS).unwrap().gain;
+        assert!(level > 0.0 && level < 1.0, "{level}");
+        let stopped = backend.driver().renderers_faded();
+        fake.0.borrow_mut().ignored = true;
+        fake.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        let asked = format!("set Console {SPEAKERS}");
+        assert!(calls.borrow().contains(&asked), "{:?}", calls.borrow());
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(backend.driver().renderers_faded(), stopped + 1);
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        assert_eq!(backend.playing_params(SPEAKERS).unwrap().gain, level);
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+        assert_eq!(backend.driver().renderers_faded(), stopped + 1);
+        backend.stop();
+    }
+
+    // covers: S469, S522
+    #[test]
+    fn a_copy_is_silent_before_the_session_query_gives_the_default_back() {
+        let (backend, log, dir) = logged_backend("controller-session-query");
+        let (mut backend, _fakes) = with_a_default_to_give_back(backend, None);
+        backend.restore_default_output();
+        let messages = logged(&log, &dir);
+        assert_in_order(
+            &messages,
+            &[
+                "output \"Speakers\" (speakers) stopped: the source plays there itself",
+                "Windows session ends: default output: Console restored to speakers",
+            ],
+        );
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.stop();
+    }
+
     // covers: S470
     #[test]
     fn an_output_the_app_plays_on_gets_no_copy() {

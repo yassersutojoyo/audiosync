@@ -781,7 +781,7 @@ pub(crate) mod tests {
         /// takes by itself.
         pub(crate) by_itself: Option<String>,
         /// Set calls that report success without moving the default.
-        ignored: bool,
+        pub(crate) ignored: bool,
         pub(crate) broken: bool,
         /// The endpoints can't be listed.
         unlisted: bool,
