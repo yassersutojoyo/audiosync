@@ -48,7 +48,11 @@ sleep 1
 declare -A own=()
 if [[ "$rows" == *pulled* ]]; then
   own=([proof-speakers]='device.id=9001 device.form-factor=internal' [proof-headphones]='device.id=9004 device.form-factor=headphone')
-  export REAL_HEADPHONES=${own[proof-headphones]}
+  # A sound card's priority on the speaker, less on the headphones: they are in use only for being picked.
+  if [ -n "${PROOF:-}" ]; then
+    own[proof-speakers]+=' priority.session=1000 priority.driver=1000' own[proof-headphones]+=' priority.session=900 priority.driver=900'
+  fi
+  export REAL_HEADPHONES=${own[proof-headphones]} REAL_SPEAKERS=${own[proof-speakers]}
 fi
 for name in speakers second headphones; do
   for kind in proof:true plain:false; do
@@ -120,7 +124,7 @@ for row in ${rows//,/ }; do
     # On failure the row itself says what is missing.
     timeout 20 pactl set-default-source proof-filtered-mic || true
   fi
-  timeout -k 10 "${ROW_SECONDS:-900}" python3 -I -u "$here/system_volume_proof.py" --a "$kind-speakers" --b "$second" \
+  timeout -k 10 "${ROW_SECONDS:-900}" python3 -I -u "$here/${PROOF:-system_volume_proof.py}" --a "$kind-speakers" --b "$second" \
     --c "$kind-headphones" --app "$(command -v audiosync)" --work "$work" --rows "$row" "${monitor[@]}" \
     --receiver "sudo ip netns exec stranger-rx sudo -u $(id -un) -- '$rx' 198.51.100.2 'Stranger Receiver'" "$@" || status=1
   sudo pkill -f "$rx" || true
