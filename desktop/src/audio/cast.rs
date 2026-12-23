@@ -702,8 +702,8 @@ pub struct CastSpeakers {
     waiting: Option<bool>,
     /// The last start found it in standby (C152).
     standby: bool,
-    /// Taken back while it was off the network: it waits for sound on its
-    /// return (S339).
+    /// Taken back while it was off the network, or found under its own ID
+    /// while let go: it waits for sound once listed (S339).
     owed: bool,
     /// The device whose row outlives its records with no session (S339).
     kept: Option<DeviceId>,
@@ -1022,6 +1022,7 @@ impl CastSpeakers {
                     self.take_level_along(manual, id);
                 }
                 self.enabled = Some(id);
+                self.owed = self.let_go;
                 self.log
                     .log(|| format!("Cast: {from} stays on as {}", self.name(id)));
             }
@@ -2100,8 +2101,9 @@ impl CastSpeakers {
         }
         if self.owed && !self.away() {
             self.log
-                .log(|| "Cast: back on the network, waits for sound".to_owned());
+                .log(|| "Cast: listed again, waits for sound".to_owned());
             self.owed = false;
+            self.standby = false;
             self.waiting = Some(true);
         }
         while let Some(event) = self.link.as_mut().and_then(|link| link.poll_event()) {

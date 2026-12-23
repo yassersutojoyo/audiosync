@@ -533,8 +533,8 @@ struct CastModel {
             if !letGo { (taken, standby) = (false, false) }
         }
     }
-    /// The let-go device was taken back while it was off the network: it
-    /// waits for sound on its return (S339).
+    /// The let-go device was taken back while it was off the network, or a
+    /// browse found it under its ID: it waits for sound once listed (S339).
     private var owed = false
     /// The device the sender no longer lists whose row stays, offline, for
     /// as long as it is on (S339).
@@ -760,10 +760,14 @@ struct CastModel {
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
         if enabled == old {
-            // A pick stays one under the new ID (C151).
-            let pick = picked
+            // A pick stays one under the new ID (C151), and one let go waits for sound there (S339).
+            let (pick, waits) = (picked, letGo)
             enabled = new
             picked = pick
+            if waits {
+                letGo = true
+                owed = true
+            }
         }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
