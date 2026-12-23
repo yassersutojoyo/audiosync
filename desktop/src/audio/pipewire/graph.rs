@@ -148,6 +148,16 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
     }
 }
 
+/// Whether node name `name`, in lower case, is an analog output of a sound
+/// card on the PCI bus: PipeWire keeps the form factor on the card, never on
+/// its sinks. In the Pro Audio profile only device 0 counts, since a display
+/// may be any other under a name of its own.
+fn onboard(name: &str) -> bool {
+    name.starts_with("alsa_output.pci-")
+        && !name.contains("iec958")
+        && (!name.contains(".pro-output-") || name.contains(".pro-output-0"))
+}
+
 /// The kind of an output, from its node's properties.
 pub fn sink_kind(node: &Node) -> OutputKind {
     let form = node.prop("device.form-factor").unwrap_or_default();
@@ -169,13 +179,13 @@ pub fn sink_kind(node: &Node) -> OutputKind {
         return OutputKind::Virtual;
     }
     let name = node.name().to_ascii_lowercase();
-    if name.contains("hdmi") {
+    if name.contains("hdmi") || node.prop("alsa.id").is_some_and(|id| id.contains("HDMI")) {
         return OutputKind::Hdmi;
     }
     if name.contains("displayport") {
         return OutputKind::DisplayPort;
     }
-    if matches!(form, "internal" | "speaker") {
+    if matches!(form, "internal" | "speaker") || onboard(&name) {
         return OutputKind::BuiltIn;
     }
     OutputKind::Other
