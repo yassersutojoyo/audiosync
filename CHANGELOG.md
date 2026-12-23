@@ -2,7 +2,7 @@
 
 User-visible changes in each version. Loosely follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/). Downloads are on the [Releases](https://github.com/yassersutojoyo/audiosync/releases) page.
 
-## [Unreleased]
+## [0.9.5] - 2026-12-25
 
 On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Program Files) can't install this update by itself. Download the installer from the [release page](https://github.com/yassersutojoyo/audiosync/releases/latest) and run it; your settings stay.
 
@@ -1322,6 +1322,7 @@ The first public release, an early alpha.
 - Now Playing works with Spotify and Music only.
 - The prebuilt app needs macOS 26 (Tahoe) or later.
 
+[0.9.5]: https://github.com/yassersutojoyo/audiosync/releases/tag/v0.9.5
 [0.9.4]: https://github.com/yassersutojoyo/audiosync/releases/tag/v0.9.4
 [0.9.3]: https://github.com/yassersutojoyo/audiosync/releases/tag/v0.9.3
 [0.9.2]: https://github.com/yassersutojoyo/audiosync/releases/tag/v0.9.2
