@@ -108,7 +108,8 @@ def takeovers(way, calls, returns, stretches):
     begins = {name: numbers(calls, key) for name, key in (("A", "a_start_gap_ms"), ("R", "start_gap_ms"))}
     moved = numbers(returns, "a_gap_ms")
     on_a = [values for line in stretches if (values := dict(part.split("=", 1) for part in line.split() if "=" in part))["output"] == "A"]
-    both = [round(float(values["for_ms"]), -1) for values in on_a if values["what"] == "music"]
+    # The blocks follow each other without a gap, though they arrive in bursts, which `for_ms` counts too.
+    both = [float(values["blocks_ms"]) for values in on_a if values["what"] == "music"]
     taken = len(returns or calls)
     print(f"TAKEN OVER {way}: as the call began, music silent on A {share(begins['A'])}, on R {share(begins['R'])}\n"
           + (f"  at a move to A, music silent on A {share(moved)}\n" if returns else "")
@@ -317,7 +318,7 @@ def linux_cases():
         what each output read in the row made too loud, or None for no such row; `over` for how long A was too loud."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
-                out.writelines(f"OVER row=12-linux-new-default-1-1 output=A what=music for_ms={ms}\n" for ms in over)
+                out.writelines(f"OVER row=12-linux-new-default-1-1 output=A what=music blocks_ms={ms}\n" for ms in over)
                 if check:
                     out.write("ROW row=12-linux-too-loud-1-9 " + " ".join(
                         f"{name}_most_db={check(name)} {name}_over_ms={3000 if check(name) > 0.5 else 0}" for name in OUTPUTS) + "\n")
@@ -355,7 +356,7 @@ def linux_cases():
              ("music lost on R", verdict(once("together", "call-begins", r_lost_ms=500)), "PASS"),
              *((f"one block too loud on {name.upper()}", verdict(once("new-default", "row", **{f"{name}_over_ms": 10})), "FAIL")
                for name in "cr"),
-             ("copy and original for 21 ms in 2 of 20 moves", verdict(over=(21, 21)), "PASS"),
+             ("copy and original for 20 ms in 2 of 20 moves", verdict(over=(20, 20)), "PASS"),
              ("copy and original in one more", verdict(over=(10, 10, 10)), "FAIL"),
              ("copy and original for 30 ms once", verdict(over=(30,)), "FAIL"),
              ("A silent for longer at a move to it", verdict(once("new-default", "default-to-A", a_gap_ms=110)), "FAIL"),
