@@ -1185,13 +1185,13 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// The settings as they are now, to compare with the file.
     fn current_settings(&self) -> Settings {
         let (default_unread, apps_unread) = self.audio.records_unread();
-        let fold = self.audio.fold_on_its_way();
-        let row = |id: &str, row: f64| match &fold {
-            Some(fold) if fold.output == id => fold.own.1,
-            _ => row,
+        let folds = self.audio.folds_on_their_way();
+        let row = |id: &str, row: f64| {
+            let fold = folds.iter().find(|fold| fold.output == id);
+            fold.map_or(row, |fold| fold.own.1)
         };
         let mut presets = self.presets.clone();
-        if let Some(fold) = &fold {
+        for fold in &folds {
             let last = self.preset_folds.get(&fold.output);
             Self::fold_into(&mut presets, &self.zones, last, fold);
         }
@@ -21424,9 +21424,7 @@ mod tests {
     #[test]
     fn a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud() {
         let (mut adapter, _fake, _kitchen, _study) = airplay_adapter();
-        adapter
-            .audio
-            .read_decibels(std::env::var_os("TAGGED").is_none());
+        adapter.audio.read_decibels(true);
         adapter.audio.set_default_output(SPEAKERS);
         adapter.audio.set_output_level(SPEAKERS, 0.7);
         adapter.audio.set_output_level(HEADPHONES, 0.5);
@@ -21472,9 +21470,7 @@ mod tests {
         let found = [(SPEAKERS, 0.7), (HEADPHONES, 0.5)];
         let launch = |default: &str, saved: Settings| {
             let (mut adapter, fake, _kitchen, _study) = airplay_adapter();
-            adapter
-                .audio
-                .read_decibels(std::env::var_os("TAGGED").is_none());
+            adapter.audio.read_decibels(true);
             adapter.audio.set_default_output(default);
             for (id, level) in found {
                 adapter.audio.set_output_level(id, level);
@@ -21513,8 +21509,7 @@ mod tests {
                 adapter.audio.set_default_output(second);
                 adapter.poll();
                 let folded = speaker_of(&adapter, &key(second)).volume;
-                let tagged = std::env::var_os("TAGGED").is_some();
-                assert!(tagged || folded == 100.0, "{second} folds too");
+                assert_eq!(folded, 100.0, "{second} folds too");
                 adapter.audio.disconnect_output(second);
                 adapter.audio.delay_volume_writes();
                 adapter.poll();
