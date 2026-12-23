@@ -169,6 +169,11 @@ function Get-Value($Element) {
   }
   $null
 }
+# '-5 dB' as -5; the equalizer writes its minus as U+2212.
+function Get-Num($Element) {
+  if ("$(Get-Value $Element)" -replace [char] 0x2212, '-' -match '[-+]?\d+(\.\d+)?') { return [double] $Matches[0] }
+  throw "no number in '$(Get-Value $Element)' of '$($Element.Current.Name)'"
+}
 function Test-On($Element) { $Element.GetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern).Current.ToggleState -eq 'On' }
 function Get-Toggles {
   $c = New-Object System.Windows.Automation.PropertyCondition($A::IsTogglePatternAvailableProperty, $true)
@@ -267,9 +272,10 @@ function Set-Speaker([string] $Match, [bool] $On) {
 }
 $own = 'Scream|^Speakers'
 $net = 'Stranger Receiver'
+# Speakers that were on at the quit are chosen again, with the streaming off.
 # A notice about the double sound moves everything down seconds after a start.
 function Both-On {
-  foreach ($match in $net, $own) { Set-Speaker $match $true }
+  foreach ($match in $net, $own, '^Streaming$') { Set-Speaker $match $true }
   Start-Sleep -Seconds 6
 }
 function Find-Like([string] $Pattern, [string] $Type) {
@@ -330,10 +336,10 @@ $leg.presets = {
   Record 'presets' 'Escape in the name field' (-not (Find-El 'Preset name' 'Edit' 1) -and @((Get-Saved).speaker_presets).Count -eq 1) 'the field goes and nothing is saved'
 
   $slider = Find-El "$net volume" 'Slider'
-  $before = [double] (Get-Value $slider)
+  $before = Get-Num $slider
   $y = $slider.Current.BoundingRectangle.Y + $slider.Current.BoundingRectangle.Height / 2
   Drag (Get-KnobX $slider $before 18) $y (Get-KnobX $slider 30 18) $y
-  $party = [double] (Get-Value (Find-El "$net volume" 'Slider'))
+  $party = Get-Num (Find-El "$net volume" 'Slider')
   Note "the receiver's volume $before, then $party"
   Click-On $save 'Button'
   [Hand]::Type('Party')
@@ -343,7 +349,7 @@ $leg.presets = {
   Shot 'two-presets'
   Click-On 'Evening mix' 'Button'
   Start-Sleep -Seconds 1
-  $back = [double] (Get-Value (Find-El "$net volume" 'Slider'))
+  $back = Get-Num (Find-El "$net volume" 'Slider')
   Record 'presets' 'pick the other one' (((Get-Value (Find-El 'Presets' 'Button')) -eq 'Evening mix') -and [math]::Abs($back - $before) -lt 1) "Presets reads '$(Get-Value (Find-El 'Presets' 'Button'))' and the receiver's volume went $party to $back (saved at $before)"
   Shot 'picked-the-first'
 
@@ -362,7 +368,7 @@ $leg.presets = {
   # The computer's own row: the test receiver answers -20 dB whatever it is told.
   $slider = Find-Like $ownVolume 'Slider'
   $y = $slider.Current.BoundingRectangle.Y + $slider.Current.BoundingRectangle.Height / 2
-  Drag (Get-KnobX $slider ([double] (Get-Value $slider)) 18) $y (Get-KnobX $slider 40 18) $y
+  Drag (Get-KnobX $slider (Get-Num $slider) 18) $y (Get-KnobX $slider 40 18) $y
   $member = { (@((Get-Saved).speaker_presets) | Where-Object name -EQ 'Late night').members | Where-Object key -Match '^lc:|^local' | ForEach-Object volume }
   $old = & $member
   Click-On 'Late night' 'Button' -Right
@@ -394,7 +400,7 @@ $leg.equalizer = {
   Start-Sleep -Milliseconds 600
   Save-Tree 'equalizer'
   Shot 'equalizer-open' $script:eq
-  $bands = { @(foreach ($name in 'Preamp', '32 Hz', '64 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz') { [double] (Get-Value (Find-El $name 'Slider' 3 $script:eq)) }) }
+  $bands = { @(foreach ($name in 'Preamp', '32 Hz', '64 Hz', '125 Hz', '250 Hz', '500 Hz', '1 kHz', '2 kHz', '4 kHz', '8 kHz', '16 kHz') { (Get-Num (Find-El $name 'Slider' 3 $script:eq)) }) }
   $power = { Get-Toggles | Where-Object { $_.Current.Name -eq 'Equalizer' } | Select-Object -First 1 }
   Note "the bands at first: $((& $bands) -join ' '); on: $(Test-On (& $power))"
   if (-not (Test-On (& $power))) {
@@ -407,23 +413,23 @@ $leg.equalizer = {
     $name, $to = $pull
     $e = Find-El $name 'Slider' 3 $script:eq
     $x = $e.Current.BoundingRectangle.X + $e.Current.BoundingRectangle.Width / 2
-    Drag $x (& $knobY $e ([double] (Get-Value $e))) $x (& $knobY $e $to)
-    $now = [double] (Get-Value (Find-El $name 'Slider' 3 $script:eq))
+    Drag $x (& $knobY $e (Get-Num $e)) $x (& $knobY $e $to)
+    $now = Get-Num (Find-El $name 'Slider' 3 $script:eq)
     Record 'equalizer' "drag $name to $to dB" ([math]::Abs($now - $to) -le 0.5) "it reads $now"
   }
   Shot 'equalizer-dragged' $script:eq
   # The focus is on the band dragged last.
-  $at = [double] (Get-Value (Find-El '4 kHz' 'Slider' 3 $script:eq))
+  $at = Get-Num (Find-El '4 kHz' 'Slider' 3 $script:eq)
   foreach ($press in @(@('Up', 4, 2), @('Down', 1, -0.5), @('Right', 2, 1), @('Left', 1, -0.5), @('PageUp', 1, 0))) {
     $key, $times, $by = $press
     Tap $key $times
-    $now = [double] (Get-Value (Find-El '4 kHz' 'Slider' 3 $script:eq))
+    $now = Get-Num (Find-El '4 kHz' 'Slider' 3 $script:eq)
     Record 'equalizer' "$key x$times on 4 kHz" ([math]::Abs($now - $at - $by) -lt 0.01) "$at to $now dB"
     $at = $now
   }
   Tap 'Tab'
   Tap 'Up' 3
-  Record 'equalizer' 'Tab, then Up x3 on 8 kHz' ([double] (Get-Value (Find-El '8 kHz' 'Slider' 3 $script:eq)) -eq 1.5) "it reads $(Get-Value (Find-El '8 kHz' 'Slider' 3 $script:eq)); the focus is on '$((Get-Focus).Name)'"
+  Record 'equalizer' 'Tab, then Up x3 on 8 kHz' ((Get-Num (Find-El '8 kHz' 'Slider' 3 $script:eq)) -eq 1.5) "it reads $(Get-Value (Find-El '8 kHz' 'Slider' 3 $script:eq)); the focus is on '$((Get-Focus).Name)'"
   Shot 'equalizer-keys' $script:eq
   $set = (& $bands) -join ' '
   $saved = { "$((Get-Saved).equalizer.gains_db -join ' ')" }
@@ -545,7 +551,7 @@ $leg.volume = {
   Note "the network speaker's row reads $(Get-Value (Find-El "$net volume" 'Slider' 3 $script:main))"
   foreach ($which in @(@('Master volume', 16), @((Find-Like $ownVolume 'Slider').Current.Name, 18))) {
     $name, $knob = $which
-    $read = { [double] (Get-Value (Find-El $name 'Slider' 3 $script:main)) }
+    $read = { (Get-Num (Find-El $name 'Slider' 3 $script:main)) }
     $short = $name -replace ' volume', ''
     $e = Find-El $name 'Slider' 5 $script:main
     if (-not $e) { Record $short 'slider' $false "no slider named '$name'"; continue }
@@ -580,7 +586,7 @@ $leg.volume = {
     Shot "$(if ($follow) { 'Master' } else { 'row' })-after-drags"
   }
   # The other way around: the volume keys of a keyboard.
-  $read = { [double] (Get-Value (Find-El 'Master volume' 'Slider' 3 $script:main)) }
+  $read = { (Get-Num (Find-El 'Master volume' 'Slider' 3 $script:main)) }
   $was = Get-Windows
   Tap 'VolumeUp' 2
   Start-Sleep -Milliseconds 800
@@ -646,7 +652,7 @@ function Step-Around([string] $Name, $Window, [int] $Most = 60) {
     $sheet.Save("$Work/stops-$Name.png", [System.Drawing.Imaging.ImageFormat]::Png)
   }
   Record "keys, $Name" 'Tab around' ($round -or $seen.Count -eq 1) "$($seen.Count) stops, $(if ($round) { 'back at the first' } else { "not back at the first after $Most" })"
-  Record "keys, $Name" 'the focus shows' ($dark.Count -eq 0) $(if ($dark) { "nothing changed on the screen at: $($dark -join '; ')" } else { 'every stop changed the picture' })
+  Record "keys, $Name" 'the focus shows' ($dark.Count -eq 0 -or $seen.Count -eq 1) $(if ($seen.Count -eq 1) { 'one stop, which had the focus from the start' } elseif ($dark) { "nothing changed on the screen at: $($dark -join '; ')" } else { 'every stop changed the picture' })
 }
 # Tab until the control named $Name has the focus.
 function Tab-To([string] $Name, [int] $Most = 60) {
