@@ -18152,6 +18152,26 @@ do {
     check(abs(quieterZone.volume(of: realID) - 160) < 1e-9 && quieterZone.takeLevelDue() == nil,
           "cast model: a playing speaker added by address keeps its loudness in its id's quieter zone, the own level "
             + "passing 100")
+    // Playing at 0.4 in its 50 zone when its new address, typed by hand, joins its row.
+    var typedAgain = CastModel()
+    typedAgain.apply(.appeared(CastDevice(id: realID, name: "Lounge"), offsetMs: nil))
+    _ = typedAgain.setZones([realID: 50])
+    _ = typedAgain.turnOn(realID)
+    typedAgain.startSent(realID)
+    _ = typedAgain.started(realID, attempt: 7, refusal: 0)
+    _ = typedAgain.apply(.playing(attempt: 7))
+    _ = typedAgain.apply(.volume(attempt: 7, CastVolume(level: 0.4, muted: false, fixed: false)))
+    typedAgain.addedManually(manualID, address: lounge)
+    typedAgain.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    typedAgain.apply(.gone(id: manualID))
+    if let browsed { typedAgain.apply(browsed) }
+    let typedAgainDue = typedAgain.takeLevelDue()
+    // covers: S341
+    check(typedAgainDue == nil && abs(typedAgain.volume(of: realID) - 80) < 1e-9
+            && abs(typedAgain.rowVolume(of: realID) - 40) < 1e-9,
+          "cast model: a speaker playing under its id keeps its own level when its new address is typed by hand",
+          "\(String(describing: typedAgainDue)) \(typedAgain.volume(of: realID))")
+
     var silentZone = rekeyedModel(zones: [realID: 0])
     let silent = silentZone.takeLevelDue()
     // covers: S341
