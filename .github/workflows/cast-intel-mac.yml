@@ -1,0 +1,33 @@
+name: Cast on an Intel Mac
+
+# Temporary, never merged: the Cast crate's build and tests at this commit.
+on:
+  push:
+    branches: [wip/cast-pump-late-mac-1224]
+
+permissions:
+  contents: read
+
+jobs:
+  intel:
+    name: Cast crate (macos-15-intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 60
+    env:
+      AUDIOSYNC_LAN_TESTS: '1'
+    defaults:
+      run:
+        shell: bash
+        working-directory: cast
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          rustup default 1.100.1
+      - name: Clippy
+        run: cargo clippy --all-targets --locked -- -D warnings
+      - name: Tests
+        run: cargo test --locked
