@@ -156,6 +156,17 @@ jobs:
         if: ${{ !cancelled() }}
         run: dbus-run-session -- cargo test --locked
 
+      - name: The same faults with Windows' tagged writes
+        if: ${{ !cancelled() }}
+        env:
+          TAGGED: 1
+        run: >-
+          cargo test --locked --
+          two_speakers_unplugged_before_their_folds_show_are_as_loud_at_the_next_launch
+          a_slider_moved_right_before_the_plug_is_pulled_makes_no_speaker_louder
+          a_speaker_back_at_a_third_volume_makes_no_speaker_louder
+          a_speaker_that_lost_its_fold_is_as_loud_at_the_next_launch
+
       # A PipeWire daemon of its own with two null sinks, each playing a 440 Hz
       # tone of its own level, and the ignored tests that capture the default
       # output's monitor and follow a change of the default. The tones are
