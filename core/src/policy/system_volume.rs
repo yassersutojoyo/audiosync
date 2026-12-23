@@ -175,6 +175,20 @@ impl SavedMaster {
                 && top(now.position)
                 && self.db.is_some_and(|db| (db - now.db).abs() > DB_SLACK))
     }
+
+    /// This master, read only after the user moved the volume under `heard`:
+    /// the other speakers play no louder than either has them (S212).
+    #[must_use]
+    pub fn no_louder_than(mut self, heard: SavedMaster) -> SavedMaster {
+        let gain_db = |offset: Offset| heard.db.map_or(offset.k_db, |db| offset.gain_db(db));
+        if gain_db(heard.offset) < gain_db(self.offset) {
+            self.offset = heard.offset;
+        }
+        if !self.gain_db.is_finite() || heard.gain_db < self.gain_db {
+            self.gain_db = heard.gain_db;
+        }
+        self
+    }
 }
 
 impl Default for SavedMaster {

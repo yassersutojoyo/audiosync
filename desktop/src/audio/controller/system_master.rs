@@ -59,6 +59,8 @@ struct Live {
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
     ignored: Option<(DeviceVolume, Duration)>,
+    /// The user moved the volume while it streamed.
+    turned: bool,
 }
 
 /// The fold's one write (S502), until the output shows it.
@@ -170,6 +172,9 @@ pub(super) struct SystemMaster {
     /// The next check takes what a late settings file had, as at a launch or
     /// a start.
     renews: bool,
+    /// The others' gain in dB since the user moved the volume in a session,
+    /// which a settings file read only then never raises (S212).
+    turned: Option<f64>,
     notice: Option<MasterNotice>,
     /// What the master read before the output heard came, for the notice (S507).
     old_number: f64,
@@ -211,6 +216,7 @@ impl Default for SystemMaster {
             fold_waits: None,
             checked: None,
             renews: false,
+            turned: None,
             notice: None,
             old_number: 0.0,
             told: None,
@@ -291,7 +297,12 @@ impl SystemMaster {
             .as_ref()
             .map(|stored| stored.unmute.clone())
             .unwrap_or_default();
-        self.stored = stored;
+        let last = std::mem::replace(&mut self.stored, stored);
+        if self.turned.is_some()
+            && let (Some(last), Some(stored)) = (last, &mut self.stored)
+        {
+            stored.keep(stored.saved().no_louder_than(last.saved()));
+        }
         self.renews = self.live.is_some();
         self.check_soon();
     }
@@ -738,8 +749,6 @@ impl<D: Driver> Controller<D> {
         {
             // The slider goes back to the level found, and a move counts from there.
             let found = fold.arrival.found;
-            let stored = self.system_master.stored.as_ref();
-            let silent = stored.is_some_and(|stored| stored.silent);
             self.settle_on(
                 &heard.output,
                 fold.arrival,
@@ -748,9 +757,6 @@ impl<D: Driver> Controller<D> {
             );
             let state = &mut self.system_master;
             state.holds.remove(&heard.output);
-            if let Some(stored) = &mut state.stored {
-                stored.silent = silent;
-            }
             state.fold = Some(Fold {
                 settled_on: found,
                 ..fold
@@ -809,6 +815,7 @@ impl<D: Driver> Controller<D> {
             late: false,
             owed: false,
             ignored: None,
+            turned: false,
         });
         state.note_rest();
         self.renumbers(number);
@@ -1008,6 +1015,7 @@ impl<D: Driver> Controller<D> {
             late: self.system_master.awaits_other_than(master.level.position),
             owed: false,
             ignored: None,
+            turned: false,
         })
     }
 
@@ -1211,6 +1219,7 @@ impl<D: Driver> Controller<D> {
             late: self.system_master.awaits_other_than(master.level.position),
             owed: false,
             ignored: None,
+            turned: false,
         })
     }
 
@@ -1292,6 +1301,8 @@ impl<D: Driver> Controller<D> {
             && self.default_switch.holds_out_default()
             && self.own_row(output).is_some();
         let mut stored = self.system_master.stored.clone().unwrap_or_default();
+        // Settled again, a fold neither begins nor ends the others' wait (S506).
+        let waits = last.is_some().then_some(stored.silent);
         let Settled {
             offset,
             held,
@@ -1318,6 +1329,9 @@ impl<D: Driver> Controller<D> {
         }
         let last = stored.gain_db;
         stored.keep(saved);
+        if let Some(waits) = waits {
+            stored.silent = waits || level.position <= 0.0;
+        }
         if matches!(arrival.before, Before::Same(_))
             && self.system_master.awaits_other_than(level.position)
         {
@@ -1358,7 +1372,7 @@ impl<D: Driver> Controller<D> {
             level,
             offset,
             muted: arrival.muted,
-            held,
+            held: waits.unwrap_or(held),
         })
     }
 
@@ -1424,6 +1438,7 @@ impl<D: Driver> Controller<D> {
             late: false,
             owed: false,
             ignored: None,
+            turned: false,
         }
     }
 
@@ -2113,6 +2128,9 @@ impl<D: Driver> Controller<D> {
             if live.late || live.ignored.is_some_and(left) {
                 stored.gain_db = last;
             }
+            if live.turned {
+                state.turned = stored.gain_db;
+            }
         }
         // A move while nothing streams ends the wait too, once the output is
         // unmuted (S506).
@@ -2238,6 +2256,8 @@ impl<D: Driver> Controller<D> {
     /// The in-app master as saved, no move of the user's: a running stream
     /// takes it at the next check, where it is the master (S505).
     pub(super) fn take_in_app_master(&mut self, position: f64) {
+        let turned = self.system_master.turned.take();
+        let position = turned.map_or(position, |gain| position.min(master_for_gain(gain)));
         self.system_master.in_app = position;
         let takes =
             |live: &Live| live.master.model == MasterModel::InAppMaster && !live.heard.streaming;
@@ -2350,6 +2370,7 @@ impl Live {
         if position != master.level.position || (master.muted && !muted) {
             master.held = false;
         }
+        self.turned |= self.heard.streaming && position != master.level.position;
         master.level.position = position;
         master.muted = muted;
         if master.model != MasterModel::SystemVolume {

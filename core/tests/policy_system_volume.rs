@@ -547,6 +547,25 @@ fn between_sessions_the_same_output_keeps_k_and_another_takes_the_last_gain() {
     assert_eq!(other.settle(None).unwrap().offset.k_db, 27.0);
 }
 
+// covers: S506
+#[test]
+fn settings_read_after_a_move_of_the_users_play_the_others_at_the_lower_of_both() {
+    let master = |k_db: f64, gain_db: f64| SavedMaster {
+        offset: offset(k_db, -20.0),
+        db: Some(-40.0),
+        position: 0.2,
+        ..kept(gain_db)
+    };
+    let heard = master(-3.0, -43.0);
+    for (file, lower) in [
+        (master(15.0, -5.0), heard),
+        (master(-6.0, -46.0), master(-6.0, -46.0)),
+        (master(15.0, f64::NEG_INFINITY), heard),
+    ] {
+        assert_eq!(file.no_louder_than(heard), lower);
+    }
+}
+
 // covers: S500, S494
 #[test]
 fn past_the_ceiling_and_back_restores_every_gain_exactly() {
