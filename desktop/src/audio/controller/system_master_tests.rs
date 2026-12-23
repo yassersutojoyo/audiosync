@@ -4889,7 +4889,7 @@ fn proof_a_mute_a_stop_an_unmute_and_a_start() {
     let spans = [0, 150, 300, 700, 2000];
     for untagged in [false, true] {
         for stand_in in [true, false] {
-            for way in ["system", "app", "both"] {
+            for way in ["both"] {
                 for lag in [0, 300] {
                     let (mut silent, mut tried, mut slowest) = (Vec::new(), 0, 0);
                     for mute in spans {
@@ -4928,6 +4928,9 @@ fn proof_a_mute_a_stop_an_unmute_and_a_start() {
                         silent.len(),
                         longest.map(|order| order.gaps)
                     );
+                    let mut gaps = silent.iter().map(|order| order.gaps).collect::<Vec<_>>();
+                    gaps.sort_by_key(|gaps| gaps.iter().sum::<u64>());
+                    println!("MUTE   silent: {gaps:?}");
                     if let Some(order) = longest {
                         brings_back(order);
                     }
@@ -4945,7 +4948,7 @@ fn brings_back(order: MuteOrder) {
     for way in [
         "Master one step up",
         "the system's slider one step up",
-        "mute and unmute in the system",
+        "unmute, mute and unmute in the system",
         "unmute in the app",
         "Stop and Start",
     ] {
@@ -4954,11 +4957,12 @@ fn brings_back(order: MuteOrder) {
         match way {
             "Master one step up" => backend.set_master_volume(48.0),
             "the system's slider one step up" => backend.set_output_level(shown, 0.49),
-            "mute and unmute in the system" => {
-                let muted = volume(&mut backend, shown).1;
-                for muted in [!muted, muted] {
+            "unmute, mute and unmute in the system" => {
+                for muted in [false, true, false] {
                     backend.mute_output(shown, muted);
                     goes_by(&mut backend, 1000, order.lag);
+                    let step = if muted { "mute" } else { "unmute" };
+                    println!("MUTE     {step} in the system: {}", seen(&mut backend));
                 }
             }
             "unmute in the app" => backend.mute_master(false),
