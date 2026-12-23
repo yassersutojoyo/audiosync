@@ -5868,6 +5868,9 @@ struct Rounds {
     /// default for its fold, or after a start one that never was the default,
     /// for the level remembered for it (S472, whose own races aren't counted here).
     folds: Option<&'static str>,
+    /// One whose user's last move loses to its fold: once all shows it is at the folded level, also
+    /// when it isn't the default any more (S502).
+    loses: Option<&'static str>,
     /// Raised or unmuted by their user since each was last left as the default.
     woken: std::collections::BTreeSet<&'static str>,
     /// Left as the default before its user's last move of the master showed.
@@ -5914,6 +5917,7 @@ impl Rounds {
             masters: [SPEAKERS].into(),
             newcomer: None,
             folds: None,
+            loses: None,
             woken: std::collections::BTreeSet::new(),
             owed: std::collections::BTreeSet::new(),
             raised: 0,
@@ -5950,6 +5954,7 @@ impl Rounds {
     fn takes_the_level(&mut self, id: &'static str, position: f64) {
         self.chosen.insert(id, position_db(position * 100.0));
         self.folds = self.folds.filter(|folds| *folds != id);
+        self.loses = self.loses.filter(|loses| *loses != id);
     }
 
     /// Something was turned up: a late write is followed at the check after it shows.
@@ -6150,8 +6155,8 @@ impl Rounds {
                             .is_none_or(|stored| !stored.folded.contains(self.default));
                     self.backend.start(&self.source).unwrap();
                     let remembered = self.follower().filter(|id| !self.masters.contains(id));
-                    let lost = loses.then_some(self.default);
-                    self.folds = remembered.or(lost).or(self.folds);
+                    self.loses = loses.then_some(self.default).or(self.loses);
+                    self.folds = remembered.or(self.folds);
                 }
                 self.streams = !self.streams;
             }
@@ -6172,9 +6177,13 @@ impl Rounds {
         }
         let heard = self.heard();
         let shown = self.backend.oldest_late_write().is_none();
-        if shown && let Some(id) = self.folds.take() {
-            let (level, _) = volume(&mut self.backend, id);
-            self.takes_the_level(id, f64::from(level));
+        if shown {
+            let away = self.unplugged;
+            let loses = self.loses.take_if(|id| *id != HEADSET || !away);
+            for id in [self.folds.take(), loses].into_iter().flatten() {
+                let (level, _) = volume(&mut self.backend, id);
+                self.takes_the_level(id, f64::from(level));
+            }
         }
         // What a fold took reads up to a step of the device off once it shows.
         let step = if self.late { 0.75 } else { STEP_DB };
