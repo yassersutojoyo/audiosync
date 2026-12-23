@@ -171,20 +171,23 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// The host's sleep notice (`true`) or a wake (S412). A close while
     /// asleep, or after a noticed wake before the receiver answered, is the
     /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
-    /// is no idle time (S483) and no silence that ends Playing (S481), on a
-    /// clock that counts it too.
+    /// is no idle time (S483) and no silence (S481, S482), on a clock that
+    /// counts it too.
     pub fn set_asleep(&mut self, asleep: bool, now: Seconds) {
         if asleep {
             self.asleep_since.get_or_insert(now);
             return;
         }
         let noticed = self.asleep_since.take();
-        // Unnoticed, it slept at most since the last window.
-        let slept = (now - noticed.unwrap_or(self.last_window)).max(0.0);
+        // Unnoticed, or noticed only with the wake, it slept at most since the
+        // last window.
+        let from = noticed.map_or(self.last_window, |at| at.min(self.last_window));
+        let slept = (now - from).max(0.0);
         self.idle_from = (self.idle_from + slept).min(now);
         if self.playing {
             self.last_audible = self.last_audible.map(|at| (at + slept).min(now));
         }
+        self.quiet_since = self.quiet_since.map(|at| (at + slept).min(now));
         self.windows = 0;
         self.woke = true;
         if noticed.is_some() {
@@ -716,27 +719,56 @@ mod tests {
         }
     }
 
-    /// Music plays for 8 s, the host sleeps an hour with or without its
-    /// notice, and the first reading after the wake still holds the peak from
-    /// before it. `counts`: the clock counts the sleep, as Windows' does.
-    fn wake_with_old_sound(noticed: bool, counts: bool) -> (OnDemand<&'static str>, Seconds) {
+    /// When the host hears of a sleep. Late, with the wake: Windows slept
+    /// before the next poll.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Notice {
+        InTime,
+        Late,
+        Missed,
+    }
+
+    /// Each way a host wakes, and whether the clock counts the sleep, as
+    /// Windows' does.
+    const WAKES: [(Notice, bool); 5] = [
+        (Notice::InTime, true),
+        (Notice::InTime, false),
+        (Notice::Missed, true),
+        (Notice::Missed, false),
+        (Notice::Late, true),
+    ];
+
+    /// The host sleeps an hour and wakes.
+    fn sleep_and_wake(
+        policy: &mut OnDemand<&'static str>,
+        now: &mut Seconds,
+        notice: Notice,
+        counts: bool,
+    ) {
+        if notice == Notice::InTime {
+            policy.set_asleep(true, *now);
+        }
+        if counts {
+            *now += 3600.0;
+        }
+        if notice == Notice::Late {
+            policy.set_asleep(true, *now);
+        }
+        policy.set_asleep(false, *now);
+    }
+
+    /// Music plays for 8 s, the host sleeps, and the first reading after the
+    /// wake still holds the peak from before it.
+    fn wake_with_old_sound(notice: Notice, counts: bool) -> (OnDemand<&'static str>, Seconds) {
         let mut now = 0.0;
         let mut policy = OnDemand::new(now);
         policy.switched_on("tv");
         feed(&mut policy, &mut now, 8.0, LOUD);
-        if noticed {
-            policy.set_asleep(true, now);
-        }
-        if counts {
-            now += 3600.0;
-        }
-        policy.set_asleep(false, now);
+        sleep_and_wake(&mut policy, &mut now, notice, counts);
         now += 0.5;
         assert_eq!(policy.windows(LOUD, 5, now), []);
         (policy, now)
     }
-
-    const WAKES: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
 
     // The TV dropped the app over the sleep. The peak from before it is no
     // sound of now: silence starts nothing, and music that goes on starts the
@@ -744,18 +776,18 @@ mod tests {
     // covers: S481, S482
     #[test]
     fn a_loud_first_reading_after_a_wake_starts_a_tv_only_when_the_music_goes_on() {
-        for (noticed, counts) in WAKES {
-            let (mut policy, mut now) = wake_with_old_sound(noticed, counts);
+        for (notice, counts) in WAKES {
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
             policy.quiet_end(&"tv");
             assert_eq!(feed(&mut policy, &mut now, 60.0, 0.0), []);
 
-            let (mut policy, mut now) = wake_with_old_sound(noticed, counts);
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
             policy.quiet_end(&"tv");
             assert_eq!(feed(&mut policy, &mut now, 4.8, LOUD), []);
             assert_eq!(
                 feed(&mut policy, &mut now, 0.1, LOUD),
                 [Action::Start("tv")],
-                "noticed {noticed}, a clock that counts the sleep {counts}"
+                "notice {notice:?}, a clock that counts the sleep {counts}"
             );
             assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
         }
@@ -766,7 +798,7 @@ mod tests {
     // covers: S482
     #[test]
     fn a_quiet_end_heard_once_the_music_has_lasted_starts_the_tv() {
-        let (mut policy, mut now) = wake_with_old_sound(true, false);
+        let (mut policy, mut now) = wake_with_old_sound(Notice::InTime, false);
         assert_eq!(feed(&mut policy, &mut now, 5.2, LOUD), []);
         assert!(policy.playing());
         policy.quiet_end(&"tv");
@@ -801,15 +833,39 @@ mod tests {
     // covers: S481, S482
     #[test]
     fn music_over_a_wake_keeps_an_airplay_speaker_playing() {
-        for (noticed, counts) in WAKES {
-            let (mut policy, mut now) = wake_with_old_sound(noticed, counts);
+        for (notice, counts) in WAKES {
+            let (mut policy, mut now) = wake_with_old_sound(notice, counts);
             policy.answered(&"tv", &"tv");
             feed(&mut policy, &mut now, 1.0, LOUD);
             policy.closed_by_receiver(&"tv", &"tv");
             assert_eq!(
                 policy.status(&"tv"),
                 Some(Status::Closed { playing: true }),
-                "noticed {noticed}, a clock that counts the sleep {counts}"
+                "notice {notice:?}, a clock that counts the sleep {counts}"
+            );
+        }
+    }
+
+    // Somebody took the TV while a song played. The song pauses 1 s before the
+    // sleep and goes on half a second after the wake: the sleep makes that
+    // pause no longer, so the TV isn't asked.
+    // covers: S482
+    #[test]
+    fn a_sleep_adds_nothing_to_a_pause_just_before_it() {
+        for (notice, counts) in WAKES {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("tv");
+            feed(&mut policy, &mut now, 8.0, LOUD);
+            policy.taken(&"tv", now);
+            feed(&mut policy, &mut now, 2.0, LOUD);
+            feed(&mut policy, &mut now, 1.0, 0.0);
+            sleep_and_wake(&mut policy, &mut now, notice, counts);
+            feed(&mut policy, &mut now, 0.5, 0.0);
+            assert_eq!(
+                feed(&mut policy, &mut now, 30.0, LOUD),
+                [],
+                "notice {notice:?}, a clock that counts the sleep {counts}"
             );
         }
     }
