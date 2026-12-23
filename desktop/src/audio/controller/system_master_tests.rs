@@ -4202,7 +4202,13 @@ impl Walk {
         // to fold (S470, S502).
         let kept = self.fake.is_some() && self.shown() != CABLE;
         let first = arrived && !kept && self.folded.insert(self.default);
-        let fold = self.written((left, before), first.then_some(found));
+        let mut fold = self.written((left, before), first.then_some(found));
+        // One just set that is quieter and doesn't show yet is what the fold takes (S502).
+        if first && waits && fold.is_none() && self.wanted.0 < found {
+            fold = Some(self.wanted.0);
+            self.folding = fold;
+            self.folded_at = (found, self.writes, Duration::ZERO);
+        }
         if arrived {
             self.since_fold = fold.map(|_| (self.backend.master_volume() / 100.0) as f32);
             // The fold takes the place of a move that hasn't shown.
