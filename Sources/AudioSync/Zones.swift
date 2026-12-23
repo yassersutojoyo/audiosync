@@ -448,7 +448,7 @@ enum ZoneLayout {
         let listed, on, cast: Bool
         /// A Cast speaker offline or taken over by another app: it can't start now.
         var busy = false
-        /// On and streaming, but left to another device or in standby (S482).
+        /// On, but left to another device or in standby (S482).
         var yielded = false
     }
 

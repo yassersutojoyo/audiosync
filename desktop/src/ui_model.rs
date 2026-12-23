@@ -1679,7 +1679,7 @@ impl AppState {
             .filter(|s| s.id != id && s.enabled && !hidden(&s.id))
             .partition(|s| s.kind == SpeakerKind::Cast);
         let off = |s: &&Speaker| (s.id.clone(), false);
-        let comes_on = !this.enabled || self.running && this.yielded();
+        let comes_on = !this.enabled || this.yielded();
         let mut steps = Vec::new();
         if comes_on {
             if this.kind == SpeakerKind::Cast {
