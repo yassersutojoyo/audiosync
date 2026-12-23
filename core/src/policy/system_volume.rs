@@ -181,7 +181,7 @@ impl SavedMaster {
     #[must_use]
     pub fn no_louder_than(mut self, heard: SavedMaster) -> SavedMaster {
         let gain_db = |offset: Offset| heard.db.map_or(offset.k_db, |db| offset.gain_db(db));
-        if gain_db(heard.offset) < gain_db(self.offset) {
+        if gain_db(heard.offset) < gain_db(self.offset) - DB_SLACK {
             self.offset = heard.offset;
         }
         if !self.gain_db.is_finite() || heard.gain_db < self.gain_db {
