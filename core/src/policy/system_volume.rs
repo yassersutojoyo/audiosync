@@ -440,10 +440,13 @@ impl Arrival {
         }
     }
 
-    /// Whether the output at 0 leaves no offset to carry the old master in
-    /// (S502), so the presets give up the whole of their own (S516).
+    /// Whether the output is above 0 with no gain of the others known, so
+    /// nothing carries a preset's own master and each gives up the whole of it
+    /// (S516): the others come in at the output's own level (S506).
     pub fn loses_the_old_master(&self, read_back: Option<Level>) -> bool {
-        matches!(self.before, Before::Update { .. }) && read_back.unwrap_or(self.found).is_zero()
+        matches!(self.before, Before::Update { .. } | Before::Changed(_))
+            && self.gain_db().is_none()
+            && !read_back.unwrap_or(self.found).is_zero()
     }
 }
 

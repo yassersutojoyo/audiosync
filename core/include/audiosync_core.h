@@ -1452,7 +1452,7 @@ double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel la
    output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
 
-/* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
+/* Whether the output is above 0 with no gain of the others known, so each preset gives up the whole of its own master (S516). */
 bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
 
 /* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
