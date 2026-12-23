@@ -304,6 +304,7 @@ fn a_level_from_before_the_start_reaches_no_speaker_once_the_default_has_left() 
     near(level(&mut backend, CABLE), 1.0);
     backend.hold_ui_loop(LATE_WRITE * 2);
     backend.follow_volumes();
+    while backend.apply_late_write() {}
     near(level(&mut backend, SPEAKERS), 0.3);
 }
 
