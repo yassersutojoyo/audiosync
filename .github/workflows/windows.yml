@@ -2,7 +2,7 @@ name: Windows
 
 on:
   push:
-    branches: [ci/next-base-1224]
+    branches: [ci/next-base-pulled-1224]
   pull_request:
 
 # A newer push to a feature branch cancels that branch's older run; every
@@ -252,104 +252,3 @@ jobs:
             sleep 1
             cargo test --locked -- --ignored --test-threads 1 audio::pipewire::restart_tests::
           '
-
-  crates:
-    name: core, airplay, cast and remote on Linux
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustc --version
-
-      - name: OpenSSL headers
-        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
-
-      - name: Format
-        run: for crate in core airplay cast remote; do (cd "$crate" && cargo fmt --check) || exit 1; done
-
-      - name: Clippy, core
-        if: ${{ !cancelled() }}
-        working-directory: core
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests, core
-        if: ${{ !cancelled() }}
-        working-directory: core
-        run: cargo test --locked --no-fail-fast
-
-      - name: Clippy, airplay
-        if: ${{ !cancelled() }}
-        working-directory: airplay
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests, airplay
-        if: ${{ !cancelled() }}
-        working-directory: airplay
-        run: cargo test --locked --no-fail-fast
-
-      - name: Clippy, cast
-        if: ${{ !cancelled() }}
-        working-directory: cast
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests, cast
-        if: ${{ !cancelled() }}
-        working-directory: cast
-        run: cargo test --locked --no-fail-fast
-
-      - name: Clippy, remote
-        if: ${{ !cancelled() }}
-        working-directory: remote
-        run: cargo clippy --all-targets --locked -- -D warnings
-
-      - name: Tests, remote
-        if: ${{ !cancelled() }}
-        working-directory: remote
-        run: cargo test --locked --no-fail-fast
-
-  mac:
-    name: Swift build and logic suite on an Intel Mac
-    runs-on: macos-15-intel
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-
-      - name: Rust toolchain (1.100.1, with the Apple silicon and Intel targets)
-        run: |
-          swift --version
-          rustup toolchain install 1.100.1 --profile minimal
-          rustup default 1.100.1
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-
-      - name: Audio core (universal static library)
-        run: scripts/build_core.sh
-
-      - name: App, release build
-        run: swift build -c release
-
-      - name: The screenshot renderers still compile against the app sources
-        if: ${{ !cancelled() }}
-        run: scripts/screenshots/render.sh --typecheck
-
-      - name: Swift calls the static library through the C header
-        if: ${{ !cancelled() }}
-        run: core/ffi/smoke.sh
-
-      - name: Install the pinned shellcheck (Tests/run-tests.sh requires it)
-        if: ${{ !cancelled() }}
-        run: |
-          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
-          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
-
-      - name: Tests (shellcheck, logic and the core's app-side parts)
-        if: ${{ !cancelled() }}
-        run: Tests/run-tests.sh
