@@ -124,14 +124,13 @@ pub fn preset_master(model: MasterModel, master: Option<f64>) -> Option<f64> {
 /// never up. `zone` is the zone's volume in the preset, 100 without one; only
 /// a `network` speaker's cut depends on it.
 pub fn folded_row(network: bool, row: f64, zone: f64, saved_at: f64, old_master: f64) -> f64 {
-    let ratio = if old_master > 0.0 {
-        saved_at / old_master
-    } else {
-        saved_at / MAX_POSITION
-    };
-    if ratio >= 1.0 {
+    if saved_at <= 0.0 {
+        return 0.0;
+    }
+    if saved_at >= old_master {
         return row;
     }
+    let ratio = saved_at / old_master;
     if !network {
         return row * ratio;
     }
@@ -193,11 +192,6 @@ impl Preset {
     pub fn fold_master(&mut self, old_master: f64, output: Option<&str>, zones: &Zones) {
         let Some(held_at) = self.held_at() else {
             return;
-        };
-        let old_master = if old_master > 0.0 {
-            old_master
-        } else {
-            MAX_POSITION
         };
         for member in &mut self.members {
             let zone = zones.zone_of(&member.key).and_then(|zone| {

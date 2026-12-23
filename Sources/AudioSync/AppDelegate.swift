@@ -399,6 +399,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let readStore = store.read
         permissions = PermissionAsks.load(store)
         freshInstall = !LaunchAutoConnect.skipped && !PermissionAsks.usedBefore { readStore($0) != nil }
+        store.keepOldPresets()
         let stored = store.load()
         let saved = stored.afterOlderVersion.atLaunch(holdingSpeakersOff: LaunchAutoConnect.skipped)
         audioSource = saved.source

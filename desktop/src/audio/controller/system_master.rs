@@ -919,9 +919,12 @@ impl<D: Driver> Controller<D> {
         if let Some(live) = self.resume_fold(heard, found) {
             return Ok(live);
         }
-        let before = self.came_from(output);
+        let arrival = Arrival {
+            fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
+            ..self.arrival(output, found)
+        };
         let state = &mut self.system_master;
-        if matches!(before, Before::Changed(_)) {
+        if matches!(arrival.before, Before::Changed(_)) {
             // Another jack at the same number has an offset of its own too.
             state.epoch = state.epoch.wrapping_add(1);
         }
@@ -930,16 +933,6 @@ impl<D: Driver> Controller<D> {
             found.level.position * 100.0
         } else {
             state.in_app
-        };
-        let folded = stored.is_some_and(|stored| stored.folded.contains(output));
-        let arrival = Arrival {
-            before,
-            found: found.level,
-            muted: found.muted,
-            lowest_db: found.lowest_db,
-            folded,
-            row: self.row_heard(output),
-            fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
         };
         let lowered = arrival.lower().and_then(|lower| {
             let written = self.driver.lower_endpoint(output, lower, found.level);
@@ -979,6 +972,40 @@ impl<D: Driver> Controller<D> {
             owed: false,
             ignored: None,
         })
+    }
+
+    /// `output` as a start takes it when it reads `found`.
+    fn arrival(&mut self, output: &str, found: MasterReading) -> Arrival {
+        let stored = self.system_master.stored.as_ref();
+        Arrival {
+            before: self.came_from(output),
+            found: found.level,
+            muted: found.muted,
+            lowest_db: found.lowest_db,
+            folded: stored.is_some_and(|stored| stored.folded.contains(output)),
+            row: self.row_heard(output),
+            fell_db: 0.0,
+        }
+    }
+
+    /// Whether the presets lose the old master once a stream starts (S516).
+    pub(super) fn start_loses_the_old_master(&mut self) -> bool {
+        let Some((output, stand_in)) = self.heard_output() else {
+            return false;
+        };
+        let heard = Heard {
+            listed: self.present.iter().any(|endpoint| endpoint.id == output),
+            output,
+            stand_in,
+            streaming: false,
+        };
+        let Ok(found) = self.read_heard(&heard) else {
+            return false;
+        };
+        let arrival = self.arrival(&heard.output, found);
+        !found.hands_free
+            && arrival.lower() != Some(Lower::Zero)
+            && arrival.loses_the_old_master(None)
     }
 
     /// The writes to the stand-in that may still show from the last session.
@@ -1293,12 +1320,13 @@ impl<D: Driver> Controller<D> {
             self.system_master.notice = shown;
         }
         self.system_master.stored = Some(stored);
-        if !arrival.folded && matches!(arrival.before, Before::Update { .. } | Before::Changed(_)) {
+        let arrives = matches!(arrival.before, Before::Update { .. } | Before::Changed(_));
+        if arrives && (!arrival.folded || arrival.loses_the_old_master(lowered)) {
             self.system_master.row_folds.push(RowFold {
                 output: output.to_owned(),
                 // Its rows in the presets wait for the fold too (S516).
                 arrival: Arrival {
-                    folded: refused,
+                    folded: refused || arrival.folded,
                     ..arrival
                 },
                 read_back: lowered,

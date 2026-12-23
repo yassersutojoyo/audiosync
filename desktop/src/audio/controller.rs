@@ -6720,6 +6720,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
         std::mem::take(&mut self.system_master.row_folds)
     }
 
+    fn loses_the_old_master(&mut self) -> bool {
+        self.start_loses_the_old_master()
+    }
+
     fn set_stored_master(&mut self, stored: Option<StoredMaster>) {
         self.system_master.restore(stored);
     }

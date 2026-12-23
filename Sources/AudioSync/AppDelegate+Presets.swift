@@ -30,6 +30,11 @@ extension AppDelegate {
         PresetCore.rows(presets, presetScene(), chosen: chosenPreset, picked: pickedPreset)
     }
 
+    /// Every preset gives up the whole of its own master, once (S516).
+    func giveUpOldMaster() {
+        presets = presets.map { $0.foldingMaster(at: 100, zones: zones) }
+    }
+
     // MARK: - Recall
 
     /// Every recall's one entry point (S265): the core's plan carried out as
@@ -39,6 +44,7 @@ extension AppDelegate {
     /// (a phone's recall: they ask for a code) count as not found and get the
     /// pair-first notice instead (S257).
     func recallPreset(_ id: String, from source: PresetRecallSource, keepingOff keepOff: [String] = []) {
+        if systemMaster.losesOldMaster { giveUpOldMaster() }
         guard var preset = presets.first(where: { $0.id == id }) else { return }
         let (savedAt, heldAt) = (preset.master ?? .nan, preset.heldAt ?? .nan)
         preset.members.removeAll { member in
