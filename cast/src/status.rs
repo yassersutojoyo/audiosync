@@ -266,10 +266,10 @@ impl ReceiverStatus {
         self.applications.iter().all(Application::is_idle)
     }
 
-    /// Why a start nobody asked for leaves the device alone (C150). A Default
-    /// Media Receiver decides nothing until it was `asked` what it plays, and
-    /// once it was, it shows nothing and counts as no app.
-    pub fn left_alone(&self, asked: bool) -> Option<LaunchError> {
+    /// Why a start nobody asked for leaves the device alone (C150). `plays` is
+    /// whether a running Default Media Receiver plays anything, unknown until
+    /// it was asked; one that doesn't counts as no app.
+    pub fn left_alone(&self, plays: Option<bool>) -> Option<LaunchError> {
         let media_receiver = self
             .default_media_receiver()
             .and_then(Application::session)
@@ -278,9 +278,9 @@ impl ReceiverStatus {
             .applications
             .iter()
             .any(|app| !app.is_idle() && !(media_receiver && app.app_id == DEFAULT_MEDIA_RECEIVER));
-        if other_app {
+        if other_app || plays == Some(true) {
             Some(LaunchError::InUse(self.screen()))
-        } else if media_receiver && !asked {
+        } else if media_receiver && plays.is_none() {
             None
         } else if self.flag("isStandBy") == "true" {
             Some(LaunchError::Standby(self.screen()))

@@ -24,9 +24,7 @@ use crate::ids::RequestIds;
 use crate::media::{
     IdleReason, LoadRequest, MediaError, MediaStatus, Metadata, PlayerState, VolumeError,
 };
-use crate::status::{
-    AppSession, ControlType, DeviceVolume, LostVolume, ReceiverStatus, answers_volume,
-};
+use crate::status::{AppSession, ControlType, DeviceVolume, LostVolume, answers_volume};
 use crate::stream::{ServerEvent, StreamConfig, StreamError, StreamServer};
 
 /// How long the device may take to fetch the stream after the `LOAD`
@@ -1300,12 +1298,9 @@ impl CastSession {
 
     /// Whether another sender's stream is among the app's `media`.
     fn holds_others(&self, media: &[MediaStatus]) -> bool {
-        media.iter().any(|media| {
-            // Nothing plays there: it ended, or never named its content.
-            let empty = media.player_state == PlayerState::Idle
-                && (media.idle_reason.is_some() || media.content_id.is_none());
-            !empty && !self.is_own(media, self.media_session_id)
-        })
+        media
+            .iter()
+            .any(|media| !media.shows_nothing() && !self.is_own(media, self.media_session_id))
     }
 
     /// Whether a media session the app lists is the sender's; `known` is the
@@ -1952,25 +1947,22 @@ fn launch(client: &mut CastClient, clicked: bool) -> Result<AppSession, LaunchEr
         return Ok(app);
     }
     let until = Instant::now() + EMPTY_MEDIA_WAIT;
-    let left_alone = loop {
+    let plays = loop {
         match client.media_sessions() {
             Ok(media) if media.is_empty() && Instant::now() < until => {
                 client.run_for(EMPTY_MEDIA_POLL);
             }
-            Ok(media) if media.iter().all(MediaStatus::shows_nothing) => {
-                break client.status().and_then(|status| status.left_alone(true));
-            }
+            Ok(media) => break Ok(!media.iter().all(MediaStatus::shows_nothing)),
             Err(MediaError::Ended(reason)) if reason != EndReason::TakenOver => {
-                break Some(LaunchError::Ended(reason));
+                break Err(LaunchError::Ended(reason));
             }
-            // It plays, doesn't say, or made room for another app.
-            _ => {
-                let state = client.status().map(ReceiverStatus::screen);
-                break Some(LaunchError::InUse(state.unwrap_or_default()));
-            }
+            // It doesn't say, or made room for another app.
+            Err(_) => break Ok(true),
         }
     };
-    match left_alone {
+    let status = client.status();
+    let left_alone = plays.map(|plays| status.and_then(|status| status.left_alone(Some(plays))));
+    match left_alone.unwrap_or_else(Some) {
         Some(error) => {
             client.disown_app();
             Err(error)

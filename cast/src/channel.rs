@@ -415,7 +415,7 @@ impl Channel {
             return;
         };
         let status = self.status.as_ref();
-        match status.and_then(|status| status.left_alone(false)) {
+        match status.and_then(|status| status.left_alone(None)) {
             Some(error) => {
                 self.phase = Phase::Ready;
                 self.events.push_back(Event::LaunchFailed(error));
