@@ -474,6 +474,8 @@ pub struct MockDriver {
     active_sessions: BTreeMap<String, Vec<u32>>,
     /// The processes with an active stream from an input (S485).
     listening: Vec<u32>,
+    /// The process that opens such a stream right after the next reading.
+    listens_next: Option<u32>,
     /// The sink each process's streams were last pointed at, as on Linux;
     /// `None` on a driver that points none (S487).
     pointed: Option<BTreeMap<u32, String>>,
@@ -564,6 +566,7 @@ impl MockDriver {
             renderers: Vec::new(),
             active_sessions: BTreeMap::new(),
             listening: Vec::new(),
+            listens_next: None,
             pointed: None,
             volumes: BTreeMap::new(),
             device_volumes: DeviceVolumes::default(),
@@ -931,7 +934,9 @@ impl Driver for MockDriver {
     }
 
     fn listening_pids(&mut self) -> Result<Vec<u32>, BackendError> {
-        Ok(self.listening.clone())
+        let read = self.listening.clone();
+        self.listening.extend(self.listens_next.take());
+        Ok(read)
     }
 
     fn targets_streams(&self) -> bool {
@@ -1746,6 +1751,12 @@ impl Controller<MockDriver> {
         if on {
             listening.push(pid);
         }
+    }
+
+    /// Process `pid` opens a stream from a microphone right after the next
+    /// reading of who has one.
+    pub fn listen_after_a_reading(&mut self, pid: u32) {
+        self.driver_mut().listens_next = Some(pid);
     }
 
     /// Ends the active session of process `pid` on output `id`, as when it

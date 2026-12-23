@@ -2064,18 +2064,17 @@ impl<D: Driver> Controller<D> {
                 .then(|| table.get(*pid).map(|entry| entry.executable.clone()))
                 .flatten()
         };
-        let mut listening: Vec<String> = if whole_system {
-            self.driver
-                .listening_pids()
-                .unwrap_or_default()
-                .iter()
-                .filter_map(exe)
-                .collect()
+        let listeners = |pids: Vec<u32>| -> Vec<String> {
+            let mut apps: Vec<String> = pids.iter().filter_map(exe).collect();
+            apps.sort();
+            apps.dedup();
+            apps
+        };
+        let mut listening = if whole_system {
+            listeners(self.driver.listening_pids().unwrap_or_default())
         } else {
             Vec::new()
         };
-        listening.sort();
-        listening.dedup();
         let audio = self.driver.endpoint_audio().unwrap_or_default();
         let silent = self
             .default_switch
@@ -2087,6 +2086,16 @@ impl<D: Driver> Controller<D> {
             .flat_map(|endpoint| endpoint.active_pids.iter().filter_map(exe))
             .collect();
         let now = self.calls_clock.elapsed().as_secs_f64();
+        // Read again before an app rejoins: a call may have begun while the
+        // outputs were read (S485).
+        let quiet = |out: &str| !listening.iter().any(|app| app == out);
+        let rejoining = self.call_listeners.left_out().any(quiet);
+        if whole_system
+            && rejoining
+            && let Ok(pids) = self.driver.listening_pids()
+        {
+            listening = listeners(pids);
+        }
         let actions = self.call_listeners.update(
             Facts {
                 whole_system,
@@ -2159,6 +2168,10 @@ impl<D: Driver> Controller<D> {
                     }
                 }
             }
+        }
+        if !self.default_switch.switched() {
+            // Nothing is pinned now, so no refusal keeps a call in the stream.
+            self.calls_refused.clear();
         }
         // Before the pins below, so no moved stream is captured on its way.
         self.leave_out_of_capture(&self.left_out_pids(&table));
@@ -5533,6 +5546,9 @@ impl<D: Driver> Controller<D> {
         if !self.driver.new_audio_sessions() {
             return false;
         }
+        // A call leaves the stream first: the other apps are heard from their
+        // own streams then, which follow the default however late this pass is.
+        self.sync_call_listeners();
         // A call's microphone on a cable's recording side ends the cable's
         // use as the silent endpoint (S469). Checked before the routing, so
         // the capture moves once for the call, not again at the next poll.
@@ -5714,6 +5730,19 @@ impl<D: Driver> Controller<D> {
                 self.system_endpoint.as_deref(),
                 &self.left_out_pids(&processes),
             );
+            // A loopback of AudioSync's own copy would come back as an echo, so
+            // the endpoint captured so far stays (S480).
+            let taken = self.routing.route.as_ref().map(|route| &route.endpoint);
+            let taken = taken
+                .or(self.routing.leaving.as_ref())
+                .filter(|id| !rendered.contains(id));
+            let route = route.and_then(|route| {
+                if !local.contains(&route.endpoint) {
+                    return Some(route);
+                }
+                let endpoint = taken.cloned()?;
+                Some(SystemRoute { endpoint, ..route })
+            });
             let players: Vec<String> = if route.is_none() {
                 playing_endpoints(&endpoints, activation.target_pid, &processes)
                     .map(|endpoint| format!("{} {:?}", endpoint.name, endpoint.active_pids))
@@ -9248,6 +9277,22 @@ mod tests {
         backend.stop();
     }
 
+    // covers: S485
+    #[test]
+    fn a_call_that_begins_while_the_last_one_is_let_back_in_stays_left_out() {
+        let mut backend = backend();
+        let _fakes = with_a_call_app(&mut backend);
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.listen(CALL_PID, false);
+        backend.calls_clock -= Duration::from_secs_f64(HOLD);
+        backend.listen_after_a_reading(CALL_PID);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
+        backend.stop();
+    }
+
     // covers: S485, S486
     #[test]
     fn a_call_whose_microphone_is_the_cable_is_left_out_without_the_switch() {
@@ -9418,6 +9463,22 @@ mod tests {
     // covers: S480, S485
     #[cfg(windows)]
     #[test]
+    fn a_call_is_never_captured_while_the_copy_on_its_output_still_plays() {
+        let mut backend = backend();
+        with_the_default_back_on_an_output_that_plays(&mut backend, switch_fakes::SPEAKERS);
+        assert!(backend.is_playing(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        // The copy's own output is never the endpoint captured.
+        assert_eq!(
+            backend.driver().capture_routes().last(),
+            Some(&Some(switch_fakes::CABLE.to_owned()))
+        );
+        backend.stop();
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
     fn a_call_on_another_output_moves_no_capture_as_the_copy_stops() {
         let mut backend = backend();
         with_the_default_back_on_an_output_that_plays(&mut backend, HEADPHONES);
@@ -9454,6 +9515,71 @@ mod tests {
         let moved = backend.driver().capture_routes();
         backend.poll();
         assert_eq!(backend.driver().capture_routes(), moved);
+        backend.stop();
+    }
+
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn the_music_is_on_its_own_stream_before_a_call_gives_the_default_back() {
+        let (mut backend, log, dir) = logged_backend("controller-call-before-default");
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        let calls = app_fakes::Calls::default();
+        let known = [app_fakes::process(CALL_PID, "call.exe")];
+        let apps = app_fakes::Fake::new(&calls, &known);
+        let store = app_fakes::Store {
+            calls,
+            record: None,
+            failing: false,
+        };
+        backend.set_app_output(
+            Box::new(app_fakes::Shared(Arc::new(SyncRefCell::new(apps)))),
+            Box::new(app_fakes::Shared(Arc::new(SyncRefCell::new(store)))),
+        );
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.play_on(PLAYER_PID, switch_fakes::CABLE);
+        backend.poll();
+        // The call records the cable, so the default goes back (S469) and
+        // takes the music's stream along.
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.listen(CALL_PID, true);
+        backend.open_session(CALL_PID, switch_fakes::CABLE);
+        backend.follow_new_sessions();
+        assert_in_order(
+            &logged(&log, &dir),
+            &[
+                "whole system: a call plays on endpoint",
+                "default output: Console restored",
+            ],
+        );
+        backend.stop();
+    }
+
+    // covers: S486, S510
+    #[test]
+    fn a_call_whose_pin_was_refused_is_left_out_once_the_default_is_back() {
+        let mut backend = backend();
+        backend.connect_output(switch_fakes::CABLE, "Cable");
+        backend.add_app(CALL_PID, "call.exe");
+        let (_, switch, _) = with_switch(&mut backend);
+        // Its fake knows no call, so it refuses the pin.
+        with_app_outputs(&mut backend, None);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        assert_eq!(backend.driver().capture_left_out(), Vec::<u32>::new());
+        // The call records the cable, so the default goes back (S469) and
+        // nothing needs a pin (S470).
+        switch.0.borrow_mut().endpoints[2].relayed = true;
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
+        assert_eq!(backend.driver().capture_left_out(), [CALL_PID]);
         backend.stop();
     }
 
