@@ -205,10 +205,13 @@ impl App {
 
 #[cfg(test)]
 mod tests {
+    use i_slint_backend_testing::{ElementHandle, ElementQuery};
     use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize};
 
     use super::super::tests::{app_over, draw_frames};
     use crate::ui_model::MockBackend;
+    use crate::window_rules::FocusInput;
+    use crate::{KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
 
     macro_rules! each_window {
         ($check:ident) => {
@@ -312,6 +315,39 @@ mod tests {
         each_window!(freed);
     }
 
+    /// A window built after a Tab shows the ring as one that was open then.
+    // covers: S452
+    #[test]
+    fn the_focus_ring_follows_the_keyboard_and_the_pointer_in_every_window() {
+        let app = app_over(MockBackend::new());
+        let mut wrong = Vec::new();
+        macro_rules! follows {
+            ($name:ident) => {
+                app.note_focus_input(FocusInput::Tab);
+                let window = app.$name();
+                for (input, shown, when) in [
+                    (None, true, "built after a Tab"),
+                    (Some(FocusInput::Pointer), false, "a press while open"),
+                    (Some(FocusInput::Tab), true, "a Tab while open"),
+                ] {
+                    if let Some(input) = input {
+                        app.note_focus_input(input);
+                    }
+                    if window.global::<KeyboardFocus>().get_shown() != shown {
+                        wrong.push(format!("{}: {when}", stringify!($name)));
+                    }
+                }
+            };
+        }
+        each_window!(follows);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+        for (input, shown) in [(FocusInput::Pointer, false), (FocusInput::Tab, true)] {
+            app.note_focus_input(input);
+            assert_eq!(app.main.global::<KeyboardFocus>().get_shown(), shown);
+            assert_eq!(app.flyout.global::<KeyboardFocus>().get_shown(), shown);
+        }
+    }
+
     /// A window adapter that sizes a window as slint's winit backend 1.18
     /// does: before the native window exists it holds the layout's minimum
     /// size, and the native window, made later in the event loop, takes the
@@ -359,12 +395,12 @@ mod tests {
         }
 
         fn size(&self) -> PhysicalSize {
-            self.size.get().to_physical(1.0)
+            self.size.get().to_physical(self.window.scale_factor())
         }
 
         fn set_size(&self, size: slint::WindowSize) {
             self.explicit.set(true);
-            self.resize(size.to_logical(1.0));
+            self.resize(size.to_logical(self.window.scale_factor()));
         }
 
         fn set_visible(&self, visible: bool) -> Result<(), slint::PlatformError> {
@@ -449,6 +485,83 @@ mod tests {
         opens_at!(remote_window, 460);
         opens_at!(setup, 480);
         opens_at!(settings, 460);
+    }
+
+    /// The rows of Setup that draw into the 14 px they leave free at their
+    /// bottom (`SetupRow`, ui/setup.slint), and a Done button cut off by the
+    /// window's end.
+    fn setup_overlaps(setup: &SetupWindow) -> Vec<String> {
+        let shot = setup.window().take_snapshot().expect("Setup draws");
+        let scale = setup.window().scale_factor();
+        let window_end = shot.height() as f32 / scale;
+        let px = |logical: f32| (logical * scale) as usize;
+        let pixel = |x: usize, y: usize| shot.as_slice()[y * shot.width() as usize + x];
+        let rows = ElementQuery::from_root(setup)
+            .match_inherits("SetupRow")
+            .find_all();
+        assert_eq!(rows.len(), 4, "Setup's rows");
+        let mut overlaps = Vec::new();
+        for (row, name) in rows
+            .iter()
+            .zip(["network", "firewall", "capture", "microphone"])
+        {
+            let (at, size) = (row.absolute_position(), row.size());
+            let end = (at.y + size.height).min(window_end);
+            let blank = pixel(px(at.x + 6.0), px(at.y + 7.0));
+            // From the texts' left edge, clear of the card's border.
+            let (left, right) = (px(at.x + 50.0), px(at.x + size.width - 16.0));
+            let drawn = (px(end - 12.0)..px(end - 2.0))
+                .any(|y| (left..right).any(|x| pixel(x, y) != blank));
+            if drawn {
+                overlaps.push(format!("the {name} row, {} px high", size.height));
+            }
+        }
+        let done = ElementHandle::find_by_accessible_label(setup, "Done")
+            .next()
+            .expect("the Done button");
+        if done.absolute_position().y + done.size().height > window_end {
+            overlaps.push(format!("Done, in a window {window_end} px high"));
+        }
+        overlaps
+    }
+
+    /// On a Public network the state's three lines ran into the next row.
+    // covers: S435
+    #[test]
+    fn setups_rows_hold_their_texts_in_every_state_and_at_every_scale() {
+        slint::platform::set_platform(Box::new(WinitLikePlatform)).expect("a fresh test thread");
+        let app = app_over(MockBackend::new());
+        let mut overlaps = Vec::new();
+        for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+            for (network, microphone) in [
+                (SetupNetwork::Unknown, SetupMicrophone::NotUsed),
+                (SetupNetwork::Private, SetupMicrophone::Working),
+                (SetupNetwork::Public, SetupMicrophone::Blocked),
+                (SetupNetwork::Offline, SetupMicrophone::NotUsed),
+            ] {
+                let setup = app.setup();
+                setup
+                    .window()
+                    .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged {
+                        scale_factor,
+                    });
+                app.show_setup();
+                WinitLike::make_native_windows();
+                // As a reading that comes in while the window shows.
+                setup.set_network(network);
+                setup.set_microphone(microphone);
+                slint::platform::update_timers_and_animations();
+                for overlap in setup_overlaps(&setup) {
+                    overlaps.push(format!(
+                        "{scale_factor}x, {network:?}, {microphone:?}: {overlap}"
+                    ));
+                }
+                app.hide_setup();
+                drop(setup);
+                app.drop_closed_windows();
+            }
+        }
+        assert!(overlaps.is_empty(), "{overlaps:#?}");
     }
 
     #[test]
