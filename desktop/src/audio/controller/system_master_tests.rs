@@ -2798,6 +2798,35 @@ fn a_master_move_that_shows_only_after_the_first_start_moves_no_other_speaker() 
 
 // covers: S502
 #[test]
+fn a_master_turned_down_right_before_the_first_start_is_no_louder_after_it() {
+    for stand_in in [false, true] {
+        for untagged in [false, true] {
+            for to in [10.0, 0.0] {
+                let mut backend = updated(50.0);
+                backend.read_decibels(untagged);
+                let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+                backend.delay_volume_writes();
+                backend.set_master_volume(to);
+                backend.start(&SourceId::WholeSystem).unwrap();
+                let others = gain_db(&backend, DESK);
+                all_show(&mut backend);
+                let case = format!("stand-in {stand_in}, untagged {untagged}, to {to}");
+                let now = level(&mut backend, SPEAKERS) * 100.0;
+                assert!(now < to + 0.6, "{case}: the speakers at {now}");
+                let shown = backend.master_volume();
+                assert!((shown - now).abs() < 0.6, "{case}: the slider at {shown}");
+                let after = gain_db(&backend, DESK);
+                assert!(
+                    after <= others + 0.02,
+                    "{case}: the desk from {others} to {after}"
+                );
+            }
+        }
+    }
+}
+
+// covers: S502
+#[test]
 fn a_master_move_from_before_the_first_start_that_shows_half_a_second_later_still_counts_for_nothing()
  {
     for stand_in in [false, true] {
