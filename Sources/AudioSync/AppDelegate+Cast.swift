@@ -234,7 +234,8 @@ extension AppDelegate {
             castModel.startSent(id)
             nativeAirPlay?.demandSwitchedOn(CastID.app(id))
             let level = castModel.levelSet(of: id)
-            sender.startSession(castModel.senderID(of: id), level: level) { [weak self, weak sender] attempt, refused in
+            let muted = castModel.volumes[id]?.muted ?? false
+            sender.startSession(castModel.senderID(of: id), level: level, muted: muted) { [weak self, weak sender] attempt, refused in
                 guard let self, let sender, self.castSender === sender else { return }
                 DebugTrace.log("[AudioSync] Cast: \(self.castLabel(id)) "
                     + (attempt == 0 ? "was refused (\(refused))" : "connects (attempt \(attempt))"))
