@@ -1903,14 +1903,29 @@ class Proof:
         self.row("2-sweep-70-50-30-70", checks, **steps)
         for tag, level in (("m50", 50), ("m70", 70)):
             self.marks.append((now(), clock(), f"master {level}", level == 70))
-            self.host.remote.call("POST", "/api/master", {"volume": level})
+            # As the page does: with the epoch the slider was taken at (S502).
+            epoch = self.host.state()["master"]["epoch"]
+            self.host.remote.call("POST", "/api/master", {"volume": level, "epoch": epoch})
             time.sleep(SETTLE)
             steps.update(self.levels(tag))
+            steps[f"epoch_{tag}"] = epoch
         self.row("2b-master-moved-in-audiosync",
                  [(f"computer_at_{level}", abs(steps[f"a_volume_m{level}"] - level) <= 1) for level in (50, 70)]
                  + [(f"{s}_as_by_the_computer_{level}", abs(steps[f"{s}_m{level}"] - steps[f"{s}_{level}"]) <= 1)
                     for s in ["a", *self.others()] for level in (50, 70)],
                  **{key: value for key, value in steps.items() if "_m" in key})
+
+    def older_page(self):
+        """Master moved by the page of 0.9.4, which names no epoch: the first move after AudioSync put the master on
+        another number counts for nothing, the same move after a rest counts."""
+        steps = {}
+        for tag, level in (("p1", 50), ("p2", 50), ("p3", 70)):
+            self.host.remote.call("POST", "/api/master", {"volume": level})
+            time.sleep(SETTLE)
+            steps.update(self.levels(tag))
+        self.row("2c-master-moved-by-a-0.9.4-page",
+                 [(f"computer_at_{level}_{tag}", abs(steps[f"a_volume_{tag}"] - level) <= 1)
+                  for tag, level in (("p1", 70), ("p2", 50), ("p3", 70))], **steps)
 
     def edges(self):
         host = self.host
@@ -3752,6 +3767,7 @@ class Proof:
         # Each list goes on from the session its first row started.
         plans = {"6": [[self.start_muted], [self.start_at_zero], [self.muted_while_streaming]],
                  "1": [[self.start_at_70, self.sweep, self.edges, self.quit_and_relaunch]],
+                 "2": [[self.start_at_70, self.sweep, self.older_page]],
                  "4": [[self.change_while_streaming], [self.change_between_sessions]],
                  "4c": [[self.timeline]],
                  "4d": [[self.switches]],

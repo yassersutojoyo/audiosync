@@ -389,7 +389,7 @@ jobs:
       matrix:
         # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other.
         include: >-
-          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}}]', inputs.rows) || '[
+          ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}},{{"rows":"{0}","take":2}},{{"rows":"{0}","take":3}}]', inputs.rows) || '[
           {"rows":"12-linux-together","take":1},{"rows":"12-linux-together","take":2},
           {"rows":"12-linux-together","take":3},{"rows":"12-linux-together","take":4},
           {"rows":"12-linux-mic-first,12-linux-running","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
