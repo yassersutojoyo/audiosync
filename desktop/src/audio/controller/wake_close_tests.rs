@@ -323,8 +323,8 @@ fn end_cast(backend: &mut MockBackend, cast: &FakeCast, error: LaunchError) {
 
 // The TV dropped the app over the sleep. The sound from before it doesn't
 // count: the TV stays as it is while nothing plays, and music that goes on
-// starts it once it has lasted, looking at it first (C150).
-// covers: C141, C150, S481, S482
+// starts it once it has lasted, looking at it first (C150, partly C141).
+// covers: C150, S481, S482
 #[test]
 fn a_tv_that_dropped_the_app_over_a_sleep_starts_only_for_music_that_goes_on() {
     for (notice, counts) in WAKES {
@@ -355,8 +355,8 @@ fn a_tv_that_dropped_the_app_over_a_sleep_starts_only_for_music_that_goes_on() {
     }
 }
 
-// An outage on the way to sleep is no reason to launch the app again.
-// covers: C141
+// Partly C141: an outage on the way to sleep is no reason to launch the app
+// again.
 #[test]
 fn a_cast_session_is_quiet_from_the_sleep_notice_on() {
     let cast = FakeCast::default();
