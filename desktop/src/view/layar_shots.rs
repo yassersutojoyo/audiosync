@@ -2255,3 +2255,84 @@ fn by_hand_photos() {
         }
     }
 }
+
+/// Setup's two cards with the pointer over and pressed on the corner of their
+/// first and last rows and on their buttons, and while a row that turned OK
+/// is highlighted.
+#[test]
+#[ignore = "writes photos"]
+fn setup_card_photos() {
+    let dir = photo_dir();
+    std::fs::create_dir_all(&dir).expect("the photo folder is made");
+    for (theme, appearance) in [
+        ("light", ui_model::Appearance::Light),
+        ("dark", ui_model::Appearance::Dark),
+    ] {
+        let s = Scene::new(appearance);
+        for scale_factor in [1.0_f32, 1.75] {
+            s.app.show_setup();
+            let setup = s.app.setup();
+            setup.global::<Motion>().set_on(true);
+            setup.set_room(700.0);
+            setup.set_network(crate::SetupNetwork::Public);
+            setup.set_network_needs_attention(true);
+            setup.set_microphone(crate::SetupMicrophone::Blocked);
+            setup.set_microphone_needs_attention(true);
+            let window = leaked(s.app.setup());
+            window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+            window.set_size(LogicalSize::new(480.0, 700.0));
+            settle(window);
+            let save = |name: &str| {
+                let shot = window.take_snapshot().expect("a photo");
+                let file = png(shot.width(), shot.height(), shot.as_bytes());
+                let name = format!("card-{theme}-{scale_factor}x-{name}.png");
+                std::fs::write(dir.join(name), file).expect("the photo is written");
+            };
+            let button = |label: &str| {
+                let found = find(&setup, label).expect("a row's button");
+                let (at, size) = (found.absolute_position(), found.size());
+                LogicalPosition::new(at.x + size.width / 2.0, at.y + size.height / 2.0)
+            };
+            let network = button("Open Network Settings");
+            let privacy = button("Open Privacy Settings");
+            let microphone = find(&setup, "Microphone.").expect("the row's text");
+            // A row pads its text by 14 px; its button is 32 px high.
+            let end = microphone.absolute_position().y + microphone.size().height + 14.0;
+            let corner = |x: f32, y: f32| LogicalPosition::new(x, y);
+            let away = corner(2.0, 2.0);
+            for (place, position) in [
+                ("first-row", corner(27.0, network.y - 27.0)),
+                ("last-row", corner(27.0, privacy.y - 75.0)),
+                ("microphone-top", corner(453.0, privacy.y - 27.0)),
+                ("microphone-end", corner(27.0, end - 3.0)),
+                ("network-button", network),
+                ("privacy-button", privacy),
+            ] {
+                let button = PointerEventButton::Left;
+                window.dispatch_event(WindowEvent::PointerMoved { position });
+                settle(window);
+                save(&format!("{place}-hover"));
+                window.dispatch_event(WindowEvent::PointerPressed { position, button });
+                settle(window);
+                save(&format!("{place}-press"));
+                // Let go outside, so nothing opens.
+                window.dispatch_event(WindowEvent::PointerMoved { position: away });
+                window.dispatch_event(WindowEvent::PointerReleased {
+                    position: away,
+                    button,
+                });
+                settle(window);
+            }
+            save("rest");
+            setup.set_network(crate::SetupNetwork::Private);
+            setup.set_network_changes(1);
+            setup.set_microphone(crate::SetupMicrophone::Working);
+            setup.set_microphone_changes(1);
+            render(window);
+            save("turned-ok");
+            setup.set_network_changes(0);
+            setup.set_microphone_changes(0);
+            setup.hide().expect("Setup hides");
+        }
+    }
+}

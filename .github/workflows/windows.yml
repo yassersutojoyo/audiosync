@@ -11,9 +11,10 @@ env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
   AUDIOSYNC_LAN_TESTS: '1'
-  # The windows before the repairs.
-  RED: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
-  FIX: ddce1fed131ff7834deaecf2bb6a1b227820c265
+  # The windows while Setup's cards always clipped.
+  BEFORE: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
+  RED: be3168b970fc50b5a47ecad8f3bc4df24e0350c0
+  FIX: cd3fbd560ba627c022819da9b4c195c23f4deb9c
 
 jobs:
   linux:
@@ -90,18 +91,14 @@ jobs:
           key: ${{ steps.skia.outputs.key }}
           fail-on-cache-miss: true
 
-      - name: Red (a control Tab passes over where a window scrolls, and a ring cut off)
+      - name: Red (a window at the edge of a second screen is fitted to the first)
         run: |
-          git checkout -q "$FIX"
-          git checkout -q "$RED" -- ui
-          git diff --cached --stat
+          git checkout -q "$RED"
           status=0
           cargo test --locked view::on_demand:: 2>&1 | tee ../red.log || status=$?
           [ "$status" -ne 0 ]
-          grep -q "tab_shows_the_whole_control_it_reaches_where_a_window_scrolls ... FAILED" ../red.log
-          for window in Setup Settings "Web Remote"; do
-            grep -q "\"$window, key [0-9]*: .* shows for " ../red.log
-          done
+          grep -q "a_window_at_the_edge_of_a_second_screen_is_fitted_to_that_screen ... FAILED" ../red.log
+          grep -q "a window at 1913" ../red.log
           grep -q "; 1 failed;" ../red.log
 
       - name: Green (the same tests on the repairs)
@@ -114,7 +111,10 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           git checkout -q -f "$GITHUB_SHA"
-          AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos" cargo test --locked by_hand_photos -- --ignored --nocapture
+          AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos/after" cargo test --locked setup_card_photos -- --ignored --nocapture
+          git checkout -q "$BEFORE" -- ui
+          git diff --cached --stat
+          AUDIOSYNC_LAYAR_DIR="$GITHUB_WORKSPACE/photos/before" cargo test --locked setup_card_photos -- --ignored --nocapture
 
       - name: The app on a small screen
         if: ${{ !cancelled() }}
