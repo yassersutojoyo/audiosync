@@ -1956,7 +1956,6 @@ impl<D: Driver> Controller<D> {
         if let Some((ignored, _)) = live.ignored.take_if(|_| asked || fold.is_some() || ignored)
             && !same(ignored, shown)
             && let Some(stand_in) = &live.heard.stand_in
-            && self.still_stands_in(&live)
             && self.device_volumes.reading(stand_in) == Some(ignored)
         {
             let folded = self.system_master.since_fold.or(since_fold).is_some();
