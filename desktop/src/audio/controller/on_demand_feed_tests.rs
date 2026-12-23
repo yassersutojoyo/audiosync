@@ -166,7 +166,8 @@ fn a_cast_start_asked_by_sound_is_over_before_a_lost_network_is_back() {
     assert_eq!(cast.state().started.len(), 2, "the sound asked for a start");
     assert!(!backend.on_demand.playing(), "and it is over");
 
-    let (attempt, stops) = (cast.state().next, cast.state().stops);
+    let attempt = cast.state().next;
+    let stops = cast.state().stops;
     for _ in 0..3 {
         cast.report(connect_failed(attempt, KITCHEN, network_down()));
     }
