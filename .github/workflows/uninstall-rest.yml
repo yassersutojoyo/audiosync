@@ -1,6 +1,6 @@
 name: Uninstall rest
 
-# What an uninstall leaves behind, with the app before and after the change.
+# The uninstaller's and the updater's tests, before and after the change.
 on:
   push:
     branches: ['ci/setup-rest-*']
@@ -11,65 +11,58 @@ concurrency:
 
 permissions:
   contents: read
-  actions: read
-  checks: write
 
-# The builds of run 51370983163: 3c75cc8d1 (before) and 3cdb18fb0 (after).
 env:
-  BUILDS: '51370983163'
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  BEFORE: 05d84db679cbd036b87a07feb7a7564b9f96632f
+  AFTER: 1d6cacf330b6fe5253e9a3b4ae9e64b1837d304b
 
 jobs:
-  measure:
-    name: Rows (${{ matrix.path }})
+  build:
+    name: ${{ matrix.what }} (${{ matrix.path }})
     runs-on: windows-latest
-    timeout-minutes: 55
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
+        what: [Tests]
         path: [before, after]
+    defaults:
+      run:
+        shell: bash
     steps:
+      # Before is the commit of the failing tests.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          ref: ${{ matrix.path == 'before' && env.BEFORE || env.AFTER }}
 
-      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          pattern: pkg-${{ matrix.path }}-*
-          path: pkg
-          merge-multiple: true
-          run-id: ${{ env.BUILDS }}
-          github-token: ${{ github.token }}
-
-      - name: Update and uninstall
-        shell: pwsh
-        timeout-minutes: 32
-        env:
-          GH_TOKEN: ${{ github.token }}
-          HEARTBEAT_NAME: Uninstall rest heartbeat (${{ matrix.path }}, run ${{ github.run_id }})
-        run: ./scripts/stranger/with_deadline.ps1 -Minutes 28 -Work rest -Script scripts/stranger/uninstall_rest.ps1 -Pkg pkg
-
-      - name: The rows
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        run: if (Test-Path rest/result.txt) { Get-Content rest/result.txt }; if (Test-Path rest/update.txt) { Get-Content rest/update.txt }
-
-      - name: Install, launch, uninstall
-        if: ${{ !cancelled() }}
-        shell: pwsh
-        timeout-minutes: 12
+      - name: Rust toolchain (1.100.1)
         run: |
-          $failed = 0
-          foreach ($for in 'ALLUSERS', 'CURRENTUSER') {
-            try {
-              ./scripts/stranger/windows_run.ps1 -Setup pkg/AudioSync-Setup.exe -Work rest/run-$for -For $for *>&1 | Tee-Object rest/install-run-$for.txt
-              if ($LASTEXITCODE -ne 0) { $failed = 1 }
-            } catch { "$_"; $failed = 1 }
-          }
-          exit $failed
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
 
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: ${{ !cancelled() }}
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          name: rest-${{ matrix.path }}
-          path: rest
-          retention-days: 7
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      - name: Format and clippy
+        if: matrix.what == 'Tests' && matrix.path == 'after'
+        working-directory: desktop
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+
+      - name: The uninstaller's and the updater's tests
+        if: ${{ !cancelled() && matrix.what == 'Tests' }}
+        working-directory: desktop
+        run: 'cargo test --locked -- restore_guard updater::'
