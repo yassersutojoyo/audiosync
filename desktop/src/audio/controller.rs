@@ -9694,6 +9694,54 @@ mod tests {
         assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
     }
 
+    /// The user makes `id` the default during that call. The music follows
+    /// first, and the call still plays on the speakers.
+    #[cfg(windows)]
+    fn the_music_follows_to(backend: &mut MockBackend, id: &str) {
+        let (endpoints, _) = backend.default_output.as_mut().unwrap();
+        for role in [Role::Console, Role::Multimedia] {
+            endpoints.set_default(id, role).unwrap();
+        }
+        backend.set_default_output(id);
+        backend.stop_new_defaults_copy();
+        assert!(!playing(backend).iter().any(|on| on == id));
+        backend.pause_on(PLAYER_PID, SPEAKERS);
+        backend.open_session(PLAYER_PID, id);
+        backend.follow_new_sessions();
+    }
+
+    // covers: S470, S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_that_follows_the_music_to_a_speaker_made_the_default_stays_out() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        the_music_follows_to(&mut backend, HEADPHONES);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.move_session(CALL_PID, SPEAKERS, HEADPHONES);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        call_was_never_captured(&backend, before);
+    }
+
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_that_follows_the_music_to_an_output_without_a_copy_stays_out() {
+        let mut backend = in_a_call_on_the_default();
+        let before = backend.driver().capture_routes().len();
+        the_music_follows_to(&mut backend, TV);
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        // However long it takes.
+        backend.calls_clock -= Duration::from_millis(250);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        backend.move_session(CALL_PID, SPEAKERS, TV);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        call_was_never_captured(&backend, before);
+    }
+
     /// Its old stream sounds on for a moment as the one on the other output
     /// starts, and the endpoint's loopback brings what was mixed before.
     // covers: S480, S485
