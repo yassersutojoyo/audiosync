@@ -3964,6 +3964,31 @@ fn a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it() {
     assert!(now <= turned_down + 0.02, "{now}, not {turned_down}");
 }
 
+// covers: S212, S506
+#[test]
+fn a_move_before_a_late_settings_file_ends_the_silence_it_tells_of() {
+    for output in [SPEAKERS, HEADSET] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_master_volume(50.0);
+        let heard = gain_db(&backend, DESK);
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(output.to_owned()),
+            system_volume: true,
+            gain_db: Some(-5.0),
+            position: 0.5,
+            silent: true,
+            folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+    }
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
@@ -4362,6 +4387,8 @@ struct Walk {
     held: Option<(u32, f64)>,
     /// The others' last gain above position 0, in dB.
     kept: f64,
+    /// The same as it was last played.
+    heard: f64,
     /// The last default output went muted or at 0, and the user hasn't moved
     /// the volume or unmuted since.
     silent: bool,
@@ -4427,6 +4454,7 @@ impl Walk {
             offset: Offset::default(),
             held: None,
             kept: position_db(50.0),
+            heard: position_db(50.0),
             silent: false,
             unplugged: false,
             taken: 0.33,
@@ -4489,14 +4517,13 @@ impl Walk {
         let (left, mut before) = (self.default, volume(&mut self.backend, self.default));
         // The level the output an arrival finds has, and another jack's.
         let (mut arrived, mut found, mut jack) = (false, 0.0, None);
-        // The user's last move hasn't shown as the session starts.
-        let mut waits = false;
         self.passed = 0.0;
         self.disk.lock().unwrap().take();
         match self.random.below(17) {
             0 | 1 if !self.streams => {
                 self.steps.push("start".to_owned());
-                waits = self.late && self.random.coin();
+                // The user's last move hasn't shown as the session starts.
+                let waits = self.late && self.random.coin();
                 if self.folding.is_none() {
                     if !waits {
                         self.lands_first(self.default);
@@ -4508,9 +4535,16 @@ impl Walk {
                 }
                 found = level(&mut self.backend, self.default) as f32;
                 self.taken = level(&mut self.backend, CABLE) as f32;
+                let saved = self.backend.stored_master().map(|stored| stored.position);
                 self.backend.start(&SourceId::WholeSystem).unwrap();
                 self.streams = true;
                 arrived = self.last != Some(self.place());
+                // A move at rest on the last session's output ends the wait
+                // there, muted or not (S506).
+                let moved = |saved: f64| (saved - f64::from(found)).abs() > 1e-4;
+                if !arrived && found > 0.0 && saved.is_some_and(moved) {
+                    self.silent = false;
+                }
             }
             0 => {
                 self.steps.push("stop".to_owned());
@@ -4531,9 +4565,9 @@ impl Walk {
                 self.steps.push(format!("the system's slider to {to}"));
                 self.lands_first(id);
                 self.moves_on(to);
+                let was = volume(&mut self.backend, id);
                 self.backend.set_output_level(id, to);
-                let now = volume(&mut self.backend, id);
-                self.moves(now);
+                self.slides(was, id);
             }
             5 => {
                 let (id, muted) = (self.shown(), self.random.coin());
@@ -4552,6 +4586,10 @@ impl Walk {
                 self.backend.mute_master(muted);
                 let now = self.backend.master_volume();
                 self.mutes((now / 100.0) as f32, muted);
+                if now != at {
+                    // Unmuting at 0 gives the last level back (S493).
+                    self.wanted.0 = (now / 100.0) as f32;
+                }
                 self.silent &= now == at && (muted || !was);
             }
             7 if self.default == SPEAKERS => {
@@ -4568,8 +4606,13 @@ impl Walk {
                 // The others' gain by the law, and at least.
                 let was = level(&mut self.backend, SPEAKERS) as f32;
                 let mut gains = [self.kept, self.kept];
+                // Neither a level of 0 on the new jack nor the user's move
+                // right before it can be told from the other (S506).
+                let mut unsure = channel == Some(0.0);
                 if !self.late && self.random.coin() {
+                    let silent = self.silent;
                     let own = self.moves_the_master();
+                    unsure |= silent && !own;
                     gains = if own {
                         [self.kept; 2]
                     } else {
@@ -4634,6 +4677,7 @@ impl Walk {
                     );
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
+                    self.silent |= unsure && stored.silent;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
@@ -4752,6 +4796,9 @@ impl Walk {
             return;
         }
         self.steps.push("AudioSync is killed".to_owned());
+        // What a fold saves at once may have the others silent where they
+        // play again already: only quieter, until the next move (S502).
+        self.silent |= saved.as_ref().is_some_and(|(saved, _)| saved.silent);
         let whole = |file: &StoredMaster| file.output.is_some() && file.gain_db.is_some();
         let file = self.backend.stored_master().filter(whole);
         self.file = file.map(|file| (file, self.backend.in_app_master()));
@@ -4797,16 +4844,29 @@ impl Walk {
         self.steps
             .push(format!("to {to} right before, in the system {system}"));
         if system {
+            let was = volume(&mut self.backend, id);
             self.backend.set_output_level(id, to);
+            self.slides(was, id);
         } else {
             self.backend.set_master_volume(f64::from(to) * 100.0);
+            let now = volume(&mut self.backend, id);
+            self.moves(now);
         }
         self.backend.follow_volumes();
-        let now = volume(&mut self.backend, id);
-        self.moves(now);
         self.check();
         self.writes = self.backend.volume_record().writes().len();
         !system || id == CABLE
+    }
+
+    /// The user moves the slider of output `id` from `was`. Back where it
+    /// was, nothing shows that anyone touched it.
+    fn slides(&mut self, was: (f32, bool), id: &str) {
+        let now = volume(&mut self.backend, id);
+        if now == was {
+            self.wanted = now;
+        } else {
+            self.moves(now);
+        }
     }
 
     /// The user has the volume at `to` now, and the others play again.
@@ -4843,21 +4903,35 @@ impl Walk {
         self.kept = saved.gain_db.min(0.0);
         let position = level(&mut self.backend, self.default);
         let turned = std::mem::take(&mut self.turned);
+        // The user's own move on its output ended the silence it tells of.
+        let waits = another || (saved.position - position).abs() <= 1e-4;
+        let waits = saved.silent && waits && !turned;
+        self.silent |= waits;
         if turned {
             // It raises nobody over the user's moves since the launch (S212).
             self.kept = self.kept.min(kept);
         }
         if !another {
-            let had = self.law_at(position, false);
-            self.offset = saved.offset;
-            if turned && had < self.law_at(position, false) {
-                self.offset = offset;
-            }
-            let waits = saved.silent && (saved.position - position).abs() <= 1e-4;
+            // What each gives here, before the others reach full level.
+            let at = |offset: Offset| {
+                if position > 0.0 {
+                    offset.gain_db(position_db(position * 100.0))
+                } else {
+                    offset.k_db
+                }
+            };
+            self.offset = if turned && at(offset) < at(saved.offset) {
+                offset
+            } else {
+                saved.offset
+            };
             if position > 0.0 && !waits {
                 self.kept = self.law(false);
             }
         }
+        // A stream on an output that kept its row folds it now (S470, S502).
+        let keeps = self.fake.is_some() && self.shown() != CABLE;
+        let another = another || !keeps && !self.folded.contains(self.default);
         self.wanted = volume(&mut self.backend, self.default);
         self.backend.set_stored_master(Some(file));
         self.backend.restore_in_app_master(in_app);
@@ -4902,6 +4976,7 @@ impl Walk {
         self.backend.hold_ui_loop(LATE_WRITE * 2);
         self.backend.follow_volumes();
         self.check_stand_in();
+        self.keeps_last_heard();
         // At the others' gain (S505), and never above 0 from there.
         let gain = master_for_gain(self.kept + 3.0 * STEP_DB) / 100.0;
         let highest = if chosen > 0.0 { chosen.max(gain) } else { 0.0 };
@@ -5029,7 +5104,10 @@ impl Walk {
             return;
         }
         let position = level(&mut self.backend, self.default) as f32;
-        let shows = |to: f32| (to - position).abs() < ROUNDED;
+        // A move from before the fold may have been to about the same level.
+        let shows = |to: f32| {
+            (to - position).abs() < ROUNDED && !self.backend.awaits_level(self.default, to)
+        };
         if self.folding.is_some_and(shows) {
             self.folding = None;
         }
@@ -5087,7 +5165,10 @@ impl Walk {
                     // The slider the user sees rises to no other level than
                     // the default output's own, or its own after a session.
                     let highest = self.wanted.0.max(before.0).max(now.0).max(self.passed);
-                    let mut given = [0.33, self.taken].into_iter().chain(self.put_back);
+                    // Until the fold shows, the slider is where it was found.
+                    let shows = self.folding.map(|_| self.folded_at.0);
+                    let given = [0.33, self.taken].into_iter().chain(self.put_back);
+                    let mut given = given.chain(shows);
                     let given_back = given.any(|given| (given - level).abs() < ROUNDED);
                     assert!(
                         id != CABLE || given_back || *level <= highest + ROUNDED,
@@ -5120,6 +5201,7 @@ impl Walk {
     /// The others keep their gain at the new default output's level, which
     /// is `fold` once that write shows.
     fn arrives(&mut self, fold: Option<f32>) {
+        self.keeps_last_heard();
         let position = fold.map_or_else(|| level(&mut self.backend, self.default), f64::from);
         let db = position_db(position * 100.0);
         self.offset = if position > 0.0 {
@@ -5132,20 +5214,35 @@ impl Walk {
         };
     }
 
+    /// A move that shows only after a stop, or while the others are silent,
+    /// was never heard: what they played before it may count instead (S506).
+    fn keeps_last_heard(&mut self) {
+        let stored = self.backend.stored_master();
+        let gain = stored
+            .and_then(|stored| stored.gain_db)
+            .map(|gain| gain.min(0.0));
+        let last = gain.filter(|gain| self.late && (gain - self.heard).abs() < 3.0 * STEP_DB);
+        self.kept = last.unwrap_or(self.kept);
+    }
+
     /// Once everything has settled, a move of the user's gives what the law
     /// says, on the default output too.
     fn ends(&mut self) {
         self.lands();
-        self.steps.push("the last move to 0.4".to_owned());
-        self.since_fold = None;
         let id = self.shown();
-        self.backend.set_output_level(id, 0.4);
+        // Where it already stands there is no move.
+        let at = level(&mut self.backend, id);
+        let to: f32 = if (at - 0.4).abs() < 0.05 { 0.5 } else { 0.4 };
+        self.steps.push(format!("the last move to {to}"));
+        self.since_fold = None;
+        self.backend.set_output_level(id, to);
         self.silent = false;
         self.backend.follow_volumes();
         self.late = false;
         self.lands();
         let position = level(&mut self.backend, self.default);
-        assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
+        let there = (position - f64::from(to)).abs() < 0.01;
+        assert!(there, "the output is at {position}");
     }
 
     /// The default output, the others in dB, the stand-in and the slider.
@@ -5222,6 +5319,8 @@ impl Walk {
         let others = 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0);
         // The device's rounding, at the arrival and now.
         let slack = 3.0 * STEP_DB;
+        // The user's unmuting counts before it shows, as the level does.
+        let muted = muted && (self.folding.is_none() || self.wanted.1);
         let older = |top: f32| position > top + ROUNDED;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
             // The level they had, or the one the user's highest number gives.
@@ -5239,6 +5338,9 @@ impl Walk {
                 law == others || others >= law - slack,
                 "the others play at only {others} dB where the law gives {law}"
             );
+        }
+        if gain > 0.0 {
+            self.heard = others;
         }
         // What a held slider sends next is a move from the number it was
         // taken at, or counts for nothing.
