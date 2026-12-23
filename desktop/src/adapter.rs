@@ -18087,6 +18087,19 @@ mod tests {
         disk.let_go();
     }
 
+    // covers: S351, S385
+    #[test]
+    fn a_save_that_fails_during_the_quit_is_tried_once_more() {
+        let (mut adapter, disk, path) = on_a_busy_disk("adapter-settings-quit-retry");
+        disk.fail_once();
+        adapter.set_speaker_volume(&key(SPEAKERS), 20.0);
+        adapter.poll();
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
+        assert_eq!(saved_volume(&path), Some(20.0));
+    }
+
     // covers: S385
     #[test]
     fn a_slow_save_that_fails_is_told_once_it_ends() {
@@ -24216,6 +24229,48 @@ mod tests {
             DeviceMemory::from_json(&saved).offset(&cast_device(CAST_KITCHEN)),
             Some(std::time::Duration::from_millis(250))
         );
+    }
+
+    // covers: S385, S394
+    #[test]
+    fn a_slow_save_of_the_cast_file_stops_no_poll_and_a_quit_saves_the_last_offset() {
+        let (mut adapter, fake) = cast_adapter();
+        let file = test_dir("cast-memory-slow-disk").join("cast-speakers.json");
+        adapter.set_cast_file(Some(file.clone()), false);
+        adapter.wait_for_saves_as_the_app();
+        let offset = |bytes: &[u8]| {
+            let memory = DeviceMemory::from_json(&String::from_utf8_lossy(bytes));
+            let offset = memory.offset(&cast_device(CAST_KITCHEN));
+            offset.map(|offset| offset.as_millis())
+        };
+        let on_disk = || offset(&std::fs::read(&file).unwrap_or_default());
+        let disk = hold(&file);
+        for delay in [100.0, 200.0, 250.0] {
+            adapter.set_speaker_delay(&cc(CAST_KITCHEN), delay);
+            adapter.poll();
+        }
+        assert!(disk.is_busy(), "no poll waited for the disk");
+        disk.let_go();
+        poll_until(&mut adapter, |_| on_disk() == Some(250));
+        let written: Vec<_> = disk.writes().iter().map(|bytes| offset(bytes)).collect();
+        assert_eq!(
+            written,
+            [Some(100), Some(250)],
+            "in order, and the last state wins"
+        );
+
+        // One that fails as the app quits is tried once more, with the offset set since.
+        let disk = hold(&file);
+        disk.fail_once();
+        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 300.0);
+        adapter.poll();
+        adapter.set_speaker_delay(&cc(CAST_KITCHEN), 350.0);
+        disk.let_go();
+        adapter.save_settings();
+        adapter.shut_down();
+        assert_eq!(on_disk(), Some(350));
+        let saved = std::fs::read_to_string(&file).expect("the file is written");
+        assert_eq!(DeviceMemory::from_json(&saved), fake.state().memory);
     }
 
     // covers: S385

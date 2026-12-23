@@ -330,6 +330,29 @@ mod tests {
         assert_eq!(changed.switched_on(ID, Some(0.3)), None);
     }
 
+    /// Killed after the found level went back and before the file said so.
+    // covers: S472
+    #[test]
+    fn a_kill_between_the_put_back_and_its_save_makes_the_next_start_no_louder() {
+        let left_by = |found: f64, remembered: f64| {
+            let mut memory = LocalVolumeMemory::default();
+            memory.switched_on(ID, Some(found));
+            memory.reported(ID, remembered);
+            LocalVolumeMemory {
+                stored: memory.stored,
+                ..LocalVolumeMemory::default()
+            }
+        };
+        let mut turned_down = left_by(0.8, 0.2);
+        assert_eq!(turned_down.recover(&levels(0.8)), BTreeMap::new());
+        assert_eq!(turned_down.switched_on(ID, Some(0.8)), Some(0.2));
+
+        // The louder level in the file may be older than the last one set.
+        let mut turned_up = left_by(0.2, 0.8);
+        assert_eq!(turned_up.recover(&levels(0.2)), BTreeMap::new());
+        assert_eq!(turned_up.switched_on(ID, Some(0.2)), None);
+    }
+
     // covers: S472
     #[test]
     fn a_file_read_late_keeps_its_own_found_level_for_a_playing_output() {
