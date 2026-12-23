@@ -1052,6 +1052,13 @@ impl<D: Driver> Controller<D> {
             if fold.shows(level) {
                 ended.push(output);
             } else if followed || fold.returns(now) || (level == found && !lost) {
+                if followed
+                    && reading.is_some()
+                    && let Some(kept) = &mut state.fold
+                {
+                    // One behind a stand-in is only marked once it is back.
+                    kept.gone = fold.gone;
+                }
                 let way = 10f64.powf((target.db - found.db) / 20.0);
                 gains.insert(output.clone(), way);
                 state.holds.insert(output, fold);
@@ -1423,8 +1430,11 @@ impl<D: Driver> Controller<D> {
         // there, and the fold's own level only passes.
         let from_found = |fold: Fold| fold.settled_on != fold.target && fold.target.position > 0.0;
         let gives_way = !folds && self.system_master.fold.is_some_and(from_found);
+        // An unplugged output takes no move, so none ends its fold.
+        let listed = self.present.iter().any(|endpoint| endpoint.id == output);
         if !folds
             && !gives_way
+            && listed
             && let Some(master) = self.close_fold(&output)
         {
             let held = live.master.held;

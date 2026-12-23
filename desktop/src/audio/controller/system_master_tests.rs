@@ -1978,6 +1978,106 @@ fn a_speaker_back_at_another_volume_first_is_as_loud_with_or_without_its_fold() 
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// AudioSync quit and started again on the speakers, which are at 70 then.
+fn next_launch(old: &mut MockBackend) -> MockBackend {
+    let fold = old.fold_on_its_way();
+    let row = fold
+        .filter(|fold| fold.output == SPEAKERS)
+        .map_or(old.policy.settings(SPEAKERS).volume, |fold| fold.own.1);
+    let stored = old.stored_master().unwrap();
+    plugs_in(old, 0.7);
+    let mut next = relaunched(old, SPEAKERS, Some((stored, row)));
+    next.read_decibels(true);
+    next.list_outputs().unwrap();
+    next.start(&SourceId::WholeSystem).unwrap();
+    next.poll();
+    next
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker_as_loud() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for source in [SourceId::WholeSystem, SourceId::App { root_pid: 4242 }] {
+        for away in [1, 6] {
+            for slider in [10.0, 60.0] {
+                for quits in [false, true] {
+                    let mut backend = loses_its_fold(&source, true);
+                    follow_default(&mut backend);
+                    backend.set_master_volume(slider);
+                    passes(&mut backend, Duration::from_secs(away));
+                    let mut by = 0.0;
+                    if quits {
+                        backend = next_launch(&mut backend);
+                    } else {
+                        plugs_in(&mut backend, 0.7);
+                        backend.set_default_output(SPEAKERS);
+                        backend.poll();
+                        passes(&mut backend, Duration::from_secs(1));
+                        backend.set_output_level(SPEAKERS, 0.65);
+                        backend.follow_volumes();
+                        by = position_db(65.0) - position_db(70.0);
+                    }
+                    let now = output_db(&mut backend, SPEAKERS);
+                    let others = gain_db(&backend, DESK);
+                    if (now - chosen - by).abs() > 0.8 || (others - desk - by).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{source:?}, {away} s away, the slider at {slider}, quits {quits}: \
+                             {now:.2} dB, not {:.2}, and the desk {others:.2}, not {:.2}",
+                            chosen + by,
+                            desk + by
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: S502
+#[test]
+fn with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for away in [100, 1000] {
+        for back in [None, Some(0), Some(1000)] {
+            let mut backend = updated(50.0);
+            backend.read_decibels(true);
+            backend.connect_output(HEADSET, "Headset");
+            backend.list_outputs().unwrap();
+            let _fakes = with_stand_in(&mut backend);
+            backend.delay_volume_writes();
+            backend.start(&SourceId::WholeSystem).unwrap();
+            stand_in_shows(&mut backend);
+            backend.disconnect_output(SPEAKERS);
+            // What was on its way to it is lost.
+            backend.delay_volume_writes();
+            follow_default(&mut backend);
+            stand_in_shows(&mut backend);
+            passes(&mut backend, Duration::from_millis(away));
+            stand_in_shows(&mut backend);
+            if let Some(back) = back {
+                plugs_in(&mut backend, 0.7);
+                backend.poll();
+                stand_in_shows(&mut backend);
+                passes(&mut backend, Duration::from_millis(back));
+                stand_in_shows(&mut backend);
+            }
+            let mut next = next_launch(&mut backend);
+            let (now, others) = (output_db(&mut next, SPEAKERS), gain_db(&next, DESK));
+            if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                wrong.push(format!(
+                    "{away} ms away, back {back:?} ms before the quit: {now:.2} dB, not \
+                     {chosen:.2}, and the desk {others:.2}, not {desk:.2}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S505, S507
 #[test]
 fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
