@@ -596,7 +596,7 @@ impl Mirror {
 }
 
 /// An output that was the master's and plays on beside another default output
-/// (S523).
+/// (S528).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Follower {
     /// D_o: its own volume as it stopped being the default, or as its user

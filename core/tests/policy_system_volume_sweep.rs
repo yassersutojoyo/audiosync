@@ -340,7 +340,7 @@ impl Turns {
     }
 }
 
-// covers: S523
+// covers: S528
 #[test]
 fn no_order_of_moves_changes_and_stops_makes_an_output_louder_than_its_user_set_it() {
     let mut random = 0x2545_f491_4f6c_dd1d_u64;
@@ -395,7 +395,7 @@ fn no_order_of_moves_changes_and_stops_makes_an_output_louder_than_its_user_set_
     }
 }
 
-// covers: S523
+// covers: S528
 #[test]
 fn an_output_that_was_the_default_follows_the_others_down_and_stops_at_its_own_level() {
     let follower = Follower {

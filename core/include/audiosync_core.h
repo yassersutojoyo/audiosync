@@ -1454,7 +1454,7 @@ double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel la
    output's volume as read back, and `row` itself at volume 0. */
 double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
 
-/* The volume in dB of an output that was the master's and plays on beside another default output (S523): own_db is its
+/* The volume in dB of an output that was the master's and plays on beside another default output (S528): own_db is its
    own volume as it left and own_gain_db the other speakers' gain then, gain_db their gain now. Never above own_db. */
 double asc_master_follower(double own_db, double own_gain_db, double gain_db);
 

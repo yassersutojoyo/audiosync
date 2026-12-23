@@ -23348,7 +23348,7 @@ do {
         app.master.follow(headphones)
         check(mac.volumeWrites == writes && near(app.others, 27) && app.rows["headphones"] == 100
                 && near(app.master.shown, 40) && app.notices.count == 1
-                && mac.listened == [41, 52],   // both, since its user may set either (S523)
+                && mac.listened == [41, 52],   // both, since its user may set either (S528)
               "system master: an output met for the first time takes over with no write, and the others stay", "\(app.others) \(app.rows)")
         app.master.follow(speakers)
         check(mac.volumeWrites == writes && near(app.others, 27), "system master: and so does the way back", "\(app.others)")
@@ -23403,7 +23403,7 @@ do {
         check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
     }
 
-    // covers: S523, S524, S525, S526, S527 (the output that was the master's, on the Mac)
+    // covers: S528, S524, S525, S526, S527 (the output that was the master's, on the Mac)
     do {
         func playsOn(_ rows: [String: Double] = [:]) -> FakeApp {
             let app = FakeApp(macWith(0.5), rows: rows, kept: MasterMemory(fresh: true))

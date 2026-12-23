@@ -22427,7 +22427,7 @@ mod tests {
                     (SPEAKERS, [70.0, 80.0, 50.0]),
                     (HEADPHONES, [50.0, 40.0, 50.0]),
                 ] {
-                    // Beside another default output each keeps the level it had (S523).
+                    // Beside another default output each keeps the level it had (S528).
                     let chosen = chosen.map(position_db).iter().sum::<f64>();
                     let now = heard(&mut next, id);
                     if (now - chosen).abs() > 0.8 {

@@ -33,7 +33,7 @@ struct MasterMemory: Codable, Equatable {
     var lastHeard: Double?
     /// The channels' volumes the user last had, by output and data source, on one with a volume per channel.
     var balances: [String: [Double]] = [:]
-    /// The outputs that were the master's and play on beside another, by UID (S523); nil in 0.9.5's.
+    /// The outputs that were the master's and play on beside another, by UID (S528); nil in 0.9.5's.
     var followers: [String: KeptFollower]?
 }
 
@@ -384,7 +384,7 @@ final class SystemMaster {
         return db.isFinite ? Int((-db).rounded()) : nil
     }
 
-    // MARK: The outputs that were the master's (S523 to S527)
+    // MARK: The outputs that were the master's (S528 to S527)
 
     /// Each that goes down with the others now, at its own volume.
     var followersOwn: [String: DeviceVolumeReading] { followers.own }

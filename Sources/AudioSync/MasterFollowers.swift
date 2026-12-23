@@ -3,7 +3,7 @@ import CoreAudio
 import Foundation
 
 /// What is kept of an output that was the master's and plays on beside another
-/// default output (S523).
+/// default output (S528).
 struct KeptFollower: Codable, Equatable {
     struct Level: Codable, Equatable {
         /// Each volume control's own position, in `DeviceVolumeControls.volume`'s order.
@@ -29,7 +29,7 @@ struct KeptFollower: Codable, Equatable {
 }
 
 /// The outputs that were the master's and play on beside another default
-/// output (S523 to S527): each goes down with the others in its own macOS
+/// output (S528 to S527): each goes down with the others in its own macOS
 /// volume and gets its level back when it stops. The core decides how far.
 /// Main thread.
 final class MasterFollowers {
@@ -137,7 +137,7 @@ final class MasterFollowers {
         lower(uid)
     }
 
-    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S523);
+    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S528);
     /// `found`: the one a stop gives back.
     func adopts(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
         guard let read = access.reading(device, DeviceVolumeControls.find(on: device, access)) else { return false }
@@ -306,7 +306,7 @@ final class MasterFollowers {
     }
 
     /// What output `uid` reads that AudioSync didn't write is its user's: the level it has from here, with
-    /// the others' gain now (S523), or the mute it gets back (S525).
+    /// the others' gain now (S528), or the mute it gets back (S525).
     private func take(_ uid: String, _ read: SystemMaster.Reading) {
         guard var kept = kept[uid], var now = following[uid] else { return }
         now.readsDb = read.db

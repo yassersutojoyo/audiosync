@@ -43,12 +43,12 @@ pub struct StoredMaster {
     /// version may play the other speakers: another value there at the next
     /// start is an older version's (S516).
     pub in_app: Option<f64>,
-    /// The outputs that were the master's, by endpoint ID (S523).
+    /// The outputs that were the master's, by endpoint ID (S528).
     pub followers: BTreeMap<String, StoredFollower>,
 }
 
 /// An output that was the master's and plays on beside another default output
-/// (S523).
+/// (S528).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredFollower {

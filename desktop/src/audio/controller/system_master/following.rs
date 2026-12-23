@@ -1,5 +1,5 @@
 //! An output that was the master's and plays on beside another default output
-//! (S523 to S527): it goes down with the others in its own volume, and gets
+//! (S528 to S527): it goes down with the others in its own volume, and gets
 //! its level back when it stops. The core decides how far.
 
 use audiosync_core::policy::device_volume::DeviceVolume;
@@ -102,7 +102,7 @@ impl SystemMaster {
         sent.map(|_| (Level { position, db }, muted))
     }
 
-    /// Whether the level of output `id` is stored here (S523), and so not as
+    /// Whether the level of output `id` is stored here (S528), and so not as
     /// S472 has it.
     pub(in crate::audio::controller) fn has_follower(&self, id: &str) -> bool {
         self.follower(id).is_some()
@@ -296,7 +296,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The others play at another gain, or somewhere else: every output that
-    /// follows goes where that takes it (S523).
+    /// follows goes where that takes it (S528).
     pub(in crate::audio::controller) fn lower_followers(&mut self) {
         if self.system_master.rests() {
             return;
@@ -309,7 +309,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Output `id` is about to play. One folded by a version that kept no
-    /// level for it goes down from the one it has now (S523).
+    /// level for it goes down from the one it has now (S528).
     pub(in crate::audio::controller) fn starts_beside(&mut self, id: &str, in_call: bool) {
         if !self.follows_the_others(id) || self.system_master.live.is_none() {
             return;
@@ -575,7 +575,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// What output `id` reads that AudioSync didn't write is its user's: the
-    /// level it has from here, with the others' gain now (S523), or the mute
+    /// level it has from here, with the others' gain now (S528), or the mute
     /// it gets back (S525).
     pub(in crate::audio::controller) fn follower_takes(&mut self, id: &str) {
         let Some(kept) = self.system_master.follower(id) else {
