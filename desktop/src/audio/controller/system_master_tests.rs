@@ -5095,3 +5095,44 @@ fn a_speaker_back_at_its_folded_volume_right_before_a_start_is_followed_at_once(
         );
     }
 }
+
+// covers: S502, S500
+#[test]
+fn a_start_right_after_the_replug_never_raises_a_speaker_over_a_move_before_it() {
+    let (chosen, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    let mut wrong = Vec::new();
+    for slider in [10.0, 60.0] {
+        let took = slider / 100.0;
+        for shown in [1.0, 0.7, 0.4, took] {
+            let (own, others) = if shown == took {
+                let own = position_db(slider);
+                (own, desk + (own - folded).min(-position_db(50.0)))
+            } else {
+                (chosen, desk)
+            };
+            let mut backend = folding(&SourceId::WholeSystem, false);
+            backend.set_master_volume(slider);
+            unplugs(&mut backend, Duration::from_millis(600));
+            backend.stop();
+            passes(&mut backend, Duration::from_secs(1));
+            comes_back(&mut backend, shown, false);
+            passes(&mut backend, Duration::from_millis(100));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            for wait in [0, 300, 2000] {
+                passes(&mut backend, Duration::from_millis(wait));
+                let now = output_db(&mut backend, SPEAKERS) - own;
+                let desk = gain_db(&backend, DESK) - others;
+                if now > 0.8 || desk > 0.8 || (wait == 2000 && now.min(desk) < -0.8) {
+                    wrong.push(format!(
+                        "the slider at {slider}, back at {shown}, {wait} ms on: {now:+.2} dB and \
+                         the desk {desk:+.2}"
+                    ));
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
