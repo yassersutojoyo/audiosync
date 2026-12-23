@@ -1325,6 +1325,23 @@ pub(crate) mod tests {
         assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
     }
 
+    // covers: S174, S469
+    #[test]
+    fn a_previous_default_no_longer_active_restores_to_a_cards_speaker_not_its_jack() {
+        const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
+        const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+        let (_, mut fake, mut store) = world();
+        fake.console = Some(HEADSET.to_owned());
+        fake.multimedia = Some(HEADSET.to_owned());
+        let mut switch = switched(&mut fake, &mut store);
+        fake.endpoints
+            .retain(|candidate| candidate.kind == OutputKind::Virtual);
+        fake.endpoints
+            .extend([CARD_JACK, CARD_SPEAKER].map(|id| candidate(id, OutputKind::BuiltIn)));
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(CARD_SPEAKER), Some(CARD_SPEAKER)));
+    }
+
     // covers: S469, S470
     #[test]
     fn the_users_own_change_wins() {
