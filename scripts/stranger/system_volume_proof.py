@@ -2799,6 +2799,43 @@ class Proof:
             self.row(f"12-mic-only-{which}-{self.round}", [], **steps, measured_ms=1000 * (end - began))
             self.tell_routes(said)
 
+    def default_returns(self):
+        """The default output moved from A, which AudioSync plays on too, to C and back ten times while music streams: for
+        how long A plays the original and AudioSync's copy together once it is the default again, how long it is silent
+        when it stops being that, and what the receiver plays meanwhile."""
+        host = self.host
+        self.round += 1
+        self.set_up(0.7)
+        host.set_volume(host.ids["C"], 0.7)
+        host.launch()
+        time.sleep(3)
+        found = {name: {"loud": [], "gap": []} for name in "AC"}
+        for number in range(1, 11):
+            for name in "CA":
+                began, at = now(), clock()
+                host.set_default(host.ids[name])
+                time.sleep(2.5)
+                told = []
+                for who in "AR":
+                    blocks = [(1000 * (when - began), db) for when, db in list(host.recordings[who].blocks) if began <= when < began + 2.3]
+                    steady = statistics.median([db for ms, db in blocks if ms > 1300] or [SILENT])
+                    loud = [ms for ms, db in blocks if db > steady + 1]
+                    # Two copies may cancel as well as add up.
+                    off = [ms for ms, db in blocks if db > steady - 20 and abs(db - steady) > 1]
+                    gap = 10 * sum(db < steady - 20 for _, db in blocks)
+                    if who == "A":
+                        found[name]["loud"].append(10 * len(loud))
+                        found[name]["gap"].append(gap)
+                    told.append(f"{who.lower()}_loud_ms={10 * len(loud)} {who.lower()}_loud_until_ms={max(loud, default=-10) + 10:.0f} "
+                                f"{who.lower()}_most_db={max((db for _, db in blocks), default=SILENT) - steady:.1f} "
+                                f"{who.lower()}_off_ms={10 * len(off)} {who.lower()}_off_until_ms={max(off, default=-10) + 10:.0f} "
+                                f"{who.lower()}_gap_ms={gap}")
+                self.line(f"RETURN row=12-default-return-{self.round} n={number} to={name} at={at} t={began:.4f} {' '.join(told)}")
+        most = 120 if WINDOWS else 60
+        self.row(f"12-default-return-{self.round}", [("a_loud_too_long", max(found["A"]["loud"]) <= most)],
+                 a_loud_median_ms=statistics.median(found["A"]["loud"]), a_loud_worst_ms=max(found["A"]["loud"]),
+                 a_gap_median_ms=statistics.median(found["C"]["gap"]), a_gap_worst_ms=max(found["C"]["gap"]))
+
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
         runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
@@ -3574,6 +3611,7 @@ class Proof:
                  "12-each": [[step] for _, step in ways.values()],
                  **{row: [[step]] * 4 for row, step in linux.items()},
                  "12-linux-each": [[step] for step in linux.values()],
+                 "12-default-return": [[self.default_returns]] * 4,
                  "12-linux-sound-after-call": [[self.linux_sound_after_a_call]] * 10,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
