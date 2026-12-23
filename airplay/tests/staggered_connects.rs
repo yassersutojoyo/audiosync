@@ -209,34 +209,36 @@ fn session_requests(receiver: &NetReceiver) -> usize {
         .sum()
 }
 
-/// What `run` returned, and how long the process went unscheduled meanwhile.
-fn probed<T>(run: impl FnOnce() -> T) -> (T, Duration) {
-    let stop = Arc::new(AtomicBool::new(false));
-    let probe = scheduling_probe(Arc::clone(&stop));
-    let began = Instant::now();
-    let result = run();
-    let ended = Instant::now();
-    stop.store(true, Ordering::SeqCst);
-    let wakes = probe.join().expect("the probe");
-    (result, unscheduled(&wakes, began, ended))
-}
-
 // covers: P222, P223, P224, P225
 #[test]
 fn six_starts_connect_in_turn_without_disturbing_a_playing_speaker() {
     let _serial = serial();
     let deadline = Instant::now() + CALM_WITHIN;
     let mut first: Option<String> = None;
+    let mut longest = Duration::ZERO;
     loop {
-        let (outcome, stalled) = probed(|| std::panic::catch_unwind(six_starts_once));
+        let stop = Arc::new(AtomicBool::new(false));
+        let probe = scheduling_probe(Arc::clone(&stop));
+        let began = Instant::now();
+        let outcome = std::panic::catch_unwind(six_starts_once);
+        let ended = Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        let wakes = probe.join().expect("the probe");
+        let calm = unscheduled(&wakes, began, ended).is_zero();
+        longest = wakes
+            .windows(2)
+            .map(|wait| wait[1].duration_since(wait[0]))
+            .fold(longest, Duration::max);
         let failure = match outcome {
             Ok(Ok(())) => return,
             Ok(Err(failure)) => failure,
+            // No load excuses the checks that panic on a calm host.
+            Err(panic) if calm => std::panic::resume_unwind(panic),
             Err(panic) => panic
                 .downcast_ref::<String>()
                 .map_or_else(|| "a check above".to_owned(), String::clone),
         };
-        if stalled.is_zero() {
+        if calm {
             // A loaded runner can hold one thread past MAX_GAP while the probe
             // runs on time (104 ms seen); a connect that blocks the stream
             // does so every run.
@@ -249,13 +251,10 @@ fn six_starts_connect_in_turn_without_disturbing_a_playing_speaker() {
             // speaker itself, so such a failure says nothing of the connects.
             assert!(
                 Instant::now() < deadline,
-                "inconclusive: {failure}; the process went unscheduled for {stalled:?}"
+                "the machine was busy: no calm run in {CALM_WITHIN:?}, the process waited up to {longest:?} for the CPU; the last run: {failure}"
             );
         }
         eprintln!("rerun after: {failure}");
-        while Instant::now() < deadline
-            && !probed(|| thread::sleep(Duration::from_secs(1))).1.is_zero()
-        {}
     }
 }
 
