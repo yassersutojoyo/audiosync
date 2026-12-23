@@ -35,6 +35,9 @@ const SIGN_IN_ARG: &str = "--restore-at-sign-in";
 /// (S517). An older version, which would open its window for an argument it
 /// doesn't know, puts the outputs back and ends.
 const STOP_ARG: &str = "--stop-copies";
+/// What it passes behind [`STOP_ARG`] when nothing needs the program file any
+/// more. The uninstaller of 0.9.5 doesn't: it starts the file once again.
+const REMOVE_ARG: &str = "--remove";
 /// How long the copies asked to quit have.
 const QUIT_WAIT: Duration = Duration::from_secs(10);
 /// How long a guard has to restore once its AudioSync was ended.
@@ -116,20 +119,25 @@ pub fn run(command: Command) {
 
 /// Whether the uninstaller started this copy to end the others (S517).
 pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
-    args.into_iter().skip(1).eq([RESTORE_ARG, STOP_ARG])
+    args.into_iter().skip(1).take(2).eq([RESTORE_ARG, STOP_ARG])
 }
 
-/// Ends the other copies that run from this one's folder. It needs no
-/// settings and writes no log (S517).
-pub fn stop_others() {
+/// Ends the other copies that run from this one's folder, and does the
+/// uninstaller's restore too when its file goes. It writes no log (S517).
+pub fn stop_others(args: impl IntoIterator<Item = OsString>) {
+    let remove = args.into_iter().nth(3).is_some_and(|arg| arg == REMOVE_ARG);
     crate::audio::wasapi::reach_other_accounts();
-    stop_copies(std::process::id(), crate::platform::ask_to_quit);
+    stop_copies(std::process::id(), remove, crate::platform::ask_to_quit);
+    if remove {
+        run(Command::Restore);
+    }
 }
 
 /// Ends the other copies that run from process `own`'s folder. One that `ask`
 /// doesn't make quit is ended by force, the oldest first: AudioSync ends before
-/// its guard, which then restores in the account that streamed (S517).
-fn stop_copies(own: u32, ask: impl Fn(&[u32])) {
+/// its guard, which then restores in the account that streamed. With `remove`
+/// the program file is moved aside first, so nothing starts one more (S517).
+fn stop_copies(own: u32, remove: bool, ask: impl Fn(&[u32])) {
     let path = crate::audio::wasapi::app_path(own).map(PathBuf::from);
     let Some(folder) = path.as_deref().and_then(Path::parent) else {
         return;
@@ -139,11 +147,13 @@ fn stop_copies(own: u32, ask: impl Fn(&[u32])) {
         copies.iter().for_each(|copy| copy.wait(deadline));
     };
     let copies = running_copies(folder);
-    if copies.is_empty() {
-        return;
-    }
     ask(&copies.iter().map(|copy| copy.pid).collect::<Vec<_>>());
     wait(&copies, QUIT_WAIT);
+    if remove {
+        // The uninstaller deletes this name too (S301).
+        let exe = folder.join("audiosync.exe");
+        let _ = std::fs::rename(&exe, exe.with_extension("exe.new"));
+    }
     for _ in 0..5 {
         let copies = running_copies(folder);
         let Some(oldest) = copies.first() else {
@@ -921,7 +931,7 @@ class StandIn : Form {
             let (id, window) = ready.split_once(' ').unwrap();
             let id: u32 = id.parse().unwrap();
             let window = HWND(window.parse::<isize>().unwrap() as *mut core::ffi::c_void);
-            stop_copies(id, |ids| {
+            stop_copies(id, true, |ids| {
                 assert!(ids.contains(&id), "{ids:?}");
                 // SAFETY: a message without pointers; the call fails for a
                 // window that is gone.

@@ -267,7 +267,97 @@ fn swap_zip(
     for (step, code) in &steps {
         log.log(|| format!("updater: elevated swap {step} (error {code})"));
     }
+    if swapped.is_ok()
+        && let Some(setup) = &unpacked.uninstaller
+        && let Err(error) = renew_uninstaller(install_dir, setup, &files)
+    {
+        log.log(|| format!("updater: the old uninstaller stays ({error})"));
+    }
     flow::outcome(swapped)
+}
+
+/// Runs `setup`, which writes the uninstaller in `install_dir` anew, and puts
+/// the old one back when it fails (spec S540).
+#[cfg(windows)]
+fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io::Result<()> {
+    use std::fs;
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Storage::FileSystem::FILE_SHARE_READ;
+
+    // Inno Setup's names for the program and its list of what to remove.
+    const PAIR: [&str; 2] = ["unins000.exe", "unins000.dat"];
+    // A copy put there without the installer has none.
+    if !install_dir.join(PAIR[1]).exists() {
+        return Ok(());
+    }
+    let work = install_dir.join("uninstaller.new");
+    let _ = fs::remove_dir_all(&work);
+    fs::create_dir(&work)?;
+    for name in PAIR {
+        fs::copy(install_dir.join(name), work.join(name))?;
+    }
+    let run = || {
+        let path = work.join("setup.exe");
+        fs::write(&path, setup)?;
+        // Held while it runs, so nothing takes the place of the checked bytes.
+        let mut held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ.0)
+            .open(&path)?;
+        let mut written = Vec::new();
+        held.read_to_end(&mut written)?;
+        if written != setup {
+            return Err(io::Error::other("another file took its place"));
+        }
+        let mut dir = OsString::from("/DIR=");
+        dir.push(for_the_shell(install_dir));
+        // None of the user's variables, and temporary files where only an
+        // administrator can write.
+        let status = std::process::Command::new(&path)
+            .args([
+                "/ALLUSERS",
+                "/VERYSILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+            ])
+            .arg(dir)
+            .current_dir(&work)
+            .env_clear()
+            .env("SystemRoot", windows_folder())
+            .env("TEMP", &work)
+            .env("TMP", &work)
+            .status()?;
+        if !status.success() {
+            return Err(io::Error::other(status.to_string()));
+        }
+        Ok(())
+    };
+    let renewed = run();
+    if renewed.is_err() {
+        for name in PAIR {
+            files.replace(&work.join(name), &install_dir.join(name))?;
+        }
+    }
+    let _ = fs::remove_dir_all(&work);
+    renewed
+}
+
+/// Linux has no install for all users.
+#[cfg(not(windows))]
+fn renew_uninstaller(_: &Path, _: &[u8], _: &dyn Files) -> io::Result<()> {
+    Ok(())
+}
+
+/// Windows' own folder, from Windows and not from a variable.
+#[cfg(windows)]
+fn windows_folder() -> OsString {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
+
+    let mut wide = [0u16; 260];
+    // SAFETY: a writable buffer, whose length the call is told.
+    let length = unsafe { GetSystemWindowsDirectoryW(Some(&mut wide)) } as usize;
+    OsString::from_wide(wide.get(..length).unwrap_or_default())
 }
 
 /// The program folders of the machine, from the environment.

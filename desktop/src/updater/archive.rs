@@ -7,6 +7,8 @@ use super::version::Version;
 
 pub const EXE_NAME: &str = "audiosync.exe";
 pub const NOTICES_NAME: &str = "THIRD-PARTY-NOTICES.txt";
+/// The program that writes an install's uninstaller anew (spec S540).
+pub const UNINSTALLER_NAME: &str = "uninstaller.bin";
 pub const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -45,6 +47,7 @@ impl From<io::Error> for ArchiveError {
 pub struct Unpacked {
     pub exe: Vec<u8>,
     pub notices: Option<Vec<u8>>,
+    pub uninstaller: Option<Vec<u8>>,
 }
 
 /// Whether `name` is a plain file name at the top of the archive.
@@ -56,13 +59,14 @@ pub fn plain_name(name: &str) -> bool {
         && name != "."
 }
 
-/// Unpacks the verified `zip` bytes in memory: the one `audiosync.exe` and
-/// the notices, if there, checked before either is read.
+/// Unpacks the verified `zip` bytes in memory: the one `audiosync.exe`, the
+/// notices and the uninstaller, if there, checked before any is read.
 pub fn unpack(zip: &[u8], arch: Arch) -> Result<Unpacked, ArchiveError> {
     let mut archive = zip::ZipArchive::new(io::Cursor::new(zip))
         .map_err(|error| ArchiveError::NotAZip(error.to_string()))?;
     let mut exe = None;
     let mut notices = None;
+    let mut uninstaller = None;
     for index in 0..archive.len() {
         let entry = archive
             .by_index_raw(index)
@@ -77,6 +81,8 @@ pub fn unpack(zip: &[u8], arch: Arch) -> Result<Unpacked, ArchiveError> {
             }
         } else if name.eq_ignore_ascii_case(NOTICES_NAME) {
             notices = Some(index);
+        } else if name.eq_ignore_ascii_case(UNINSTALLER_NAME) {
+            uninstaller = Some(index);
         }
     }
     let exe = exe.ok_or(ArchiveError::NoExe)?;
@@ -85,11 +91,16 @@ pub fn unpack(zip: &[u8], arch: Arch) -> Result<Unpacked, ArchiveError> {
     if pe_machine(&exe) != Some(arch.pe_machine()) {
         return Err(ArchiveError::WrongMachine);
     }
-    let notices = match notices {
-        Some(index) => Some(read_entry(&mut archive, index, &mut budget)?),
-        None => None,
+    let mut read = |entry: Option<usize>| {
+        entry
+            .map(|index| read_entry(&mut archive, index, &mut budget))
+            .transpose()
     };
-    Ok(Unpacked { exe, notices })
+    Ok(Unpacked {
+        exe,
+        notices: read(notices)?,
+        uninstaller: read(uninstaller)?,
+    })
 }
 
 fn read_entry(

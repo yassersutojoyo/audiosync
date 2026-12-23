@@ -11,7 +11,7 @@ one enclosure with a sparkle:edSignature, a url ending in
 releases/download/v<version>/<zip name> and a length; every
 item carries the release's sparkle:shortVersionString and one shared
 sparkle:version. Each zip given must match its item's url name and length,
-and each Windows zip must hold exactly audiosync.exe and
+and each Windows zip must hold exactly audiosync.exe, uninstaller.bin and
 THIRD-PARTY-NOTICES.txt at its top level, with an audiosync.exe whose
 version information names VERSION as its ProductVersion and marks it as a
 release build (AudioSyncReleaseBuild 1). A zip whose name has windows-x64
@@ -85,7 +85,7 @@ OTHER_ARCHES = WINDOWS_ARCHES + LINUX_ARCHES
 ELF_MACHINES = {"linux-x86_64": 62, "linux-aarch64": 183}
 MAC_OS = ("", "macos")
 MAC_ONLY_HINT = "pass --mac-only for a release without Windows and Linux"
-WINDOWS_ZIP_FILES = {"audiosync.exe", "THIRD-PARTY-NOTICES.txt"}
+WINDOWS_ZIP_FILES = {"audiosync.exe", "THIRD-PARTY-NOTICES.txt", "uninstaller.bin"}
 ED25519_SIGNATURE_BYTES = 64
 FEED_SIGNATURE_PREFIX = b"<!-- sparkle-signatures:\n"
 # The S310 check runs once: set this to the date it passed, so later releases need no variable.
