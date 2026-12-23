@@ -44,6 +44,8 @@ const MAX_GAP: Duration = Duration::from_millis(100);
 /// spacing is judged on the starts.
 const ACCEPT_LAG: Duration = Duration::from_secs(5);
 const FRAME: f64 = 1.0 / 44_100.0;
+/// How long the six starts wait for a run the host leaves alone.
+const CALM_WITHIN: Duration = Duration::from_secs(120);
 
 const PCM_TXT: &[&str] = &[
     "txtvers=1",
@@ -211,11 +213,48 @@ fn session_requests(receiver: &NetReceiver) -> usize {
 #[test]
 fn six_starts_connect_in_turn_without_disturbing_a_playing_speaker() {
     let _serial = serial();
-    // A loaded runner can hold one thread past MAX_GAP while the probe runs on
-    // time (104 ms seen); a connect that blocks the stream does so every run.
-    if let Err(first) = six_starts_once() {
-        eprintln!("rerun after: {first}");
-        six_starts_once().unwrap_or_else(|second| panic!("{second}; before it: {first}"));
+    let deadline = Instant::now() + CALM_WITHIN;
+    let mut first: Option<String> = None;
+    let mut longest = Duration::ZERO;
+    loop {
+        let stop = Arc::new(AtomicBool::new(false));
+        let probe = scheduling_probe(Arc::clone(&stop));
+        let began = Instant::now();
+        let outcome = std::panic::catch_unwind(six_starts_once);
+        let ended = Instant::now();
+        stop.store(true, Ordering::SeqCst);
+        let wakes = probe.join().expect("the probe");
+        let calm = unscheduled(&wakes, began, ended).is_zero();
+        longest = wakes
+            .windows(2)
+            .map(|wait| wait[1].duration_since(wait[0]))
+            .fold(longest, Duration::max);
+        let failure = match outcome {
+            Ok(Ok(())) => return,
+            Ok(Err(failure)) => failure,
+            // No load excuses the checks that panic on a calm host.
+            Err(panic) if calm => std::panic::resume_unwind(panic),
+            Err(panic) => panic
+                .downcast_ref::<String>()
+                .map_or_else(|| "a check above".to_owned(), String::clone),
+        };
+        if calm {
+            // A loaded runner can hold one thread past MAX_GAP while the probe
+            // runs on time (104 ms seen); a connect that blocks the stream
+            // does so every run.
+            if let Some(first) = first {
+                panic!("{failure}; before it: {first}");
+            }
+            first = Some(failure.clone());
+        } else {
+            // A host that keeps the process off the CPU disturbs the playing
+            // speaker itself, so such a failure says nothing of the connects.
+            assert!(
+                Instant::now() < deadline,
+                "the machine was busy: no calm run in {CALM_WITHIN:?}, the process waited up to {longest:?} for the CPU; the last run: {failure}"
+            );
+        }
+        eprintln!("rerun after: {failure}");
     }
 }
 

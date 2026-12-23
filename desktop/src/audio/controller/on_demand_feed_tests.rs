@@ -129,6 +129,56 @@ fn an_off_and_on_between_two_polls_brings_a_waiting_cast_speaker_back() {
     );
 }
 
+// Lasting sound starts a waiting Cast speaker while the computer's own network
+// is down, and then ends. That start is over before the network is back, so
+// no TV starts into silence.
+// covers: C80, S482
+#[test]
+fn a_cast_start_asked_by_sound_is_over_before_a_lost_network_is_back() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, connect_failed, id, network_down};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+    });
+    backend.poll();
+    backend.poll();
+    let base = Instant::now();
+    let poll = Duration::from_millis(500);
+    for k in 1..=60u32 {
+        if (11..=22).contains(&k) {
+            backend.feed_capture_level(480, 0.1);
+        }
+        backend.feed_on_demand(base + poll * k);
+    }
+    assert_eq!(cast.state().started.len(), 2, "the sound asked for a start");
+    assert!(!backend.on_demand.playing(), "and it is over");
+
+    let attempt = cast.state().next;
+    let stops = cast.state().stops;
+    for _ in 0..3 {
+        cast.report(connect_failed(attempt, KITCHEN, network_down()));
+    }
+    backend.poll();
+    assert!(
+        cast.state().stops > stops,
+        "the start still waits for the network, to launch into silence"
+    );
+    assert_eq!(cast.state().started.len(), 2);
+}
+
 // A zone click while streaming is off switches a Cast member that is already
 // on again, which the Mac takes as picking it again: the sender starts it and
 // the policy holds it Active (`CastModel.turnOn`, `syncCast`). Here the

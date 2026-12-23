@@ -131,6 +131,10 @@ Every speaker row shows a short status, and the (i) next to it opens the rest. T
 - **Mac:** Bluetooth headphones or a Bluetooth speaker listed for the first time start with a delay worked out from the latency macOS reports for them, since on the two Bluetooth devices I measured macOS reports part of the delay the ear set, and the rest was about 80 ms on both. You can change it like any other delay, or use Calibrate.
 - **Windows and Linux:** they start at 0 ms. How well the latency Windows or PipeWire reports matches what you hear hasn't been measured yet, and a guessed delay in the audio path would do more harm than none, so set it by hand or with Calibrate.
 
+## The output that every delay counts from
+
+When the headphone jack is the only output of its own that a computer lists, the jack is the one without a delay field on the Mac and Linux. On Windows no output is then, since the jack counts as headphones there, so every output has the field.
+
 ## A local output's own latency
 
 Only Linux takes the latency a local output reports off its delay: without that, a PC speaker on PipeWire was heard about one PipeWire quantum after the AirPlay speakers on a test run. The Mac and Windows leave it in; how much later that makes a Windows PC's own speaker isn't measured yet.

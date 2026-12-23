@@ -794,16 +794,22 @@ mod tests {
             })
         };
         assert_eq!(ring.take_band_peaks(48_000), [0.0; 3], "off until taken");
-        let mut heard = 0;
-        for _ in 0..30 {
-            std::thread::sleep(std::time::Duration::from_millis(33));
-            if ring.take_band_peaks(48_000).iter().all(|&band| band > 0.03) {
-                heard += 1;
+        let mut missed = Vec::new();
+        for poll in 0..30 {
+            // Four blocks later, however long a busy machine takes to write them.
+            let next = ring.frames_written() + 4 * 480;
+            while ring.frames_written() < next {
+                assert!(!capture.is_finished(), "the capture stopped");
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            let bands = ring.take_band_peaks(48_000);
+            if bands.iter().any(|&band| band <= 0.03) {
+                missed.push((poll, bands));
             }
         }
         stop.store(true, Ordering::Relaxed);
         capture.join().unwrap();
-        assert!(heard >= 25, "{heard} of 30 polls heard every band");
+        assert!(missed.is_empty(), "polls without every band: {missed:?}");
     }
 
     // covers: S35

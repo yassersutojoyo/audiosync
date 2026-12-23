@@ -101,15 +101,16 @@ fn dropped_over_a_sleep_is_retried(mut notify: impl FnMut(&mut MockBackend, Powe
 }
 
 // The Cast twin: a Google speaker whose session went over the sleep with the
-// music paused finds its device idle at the wake and ends Quiet (C141). The
-// sleep cut it, not another sender, so it starts again (S482).
+// music paused finds its device idle at the wake and ends Quiet (C141).
+// Somebody may be watching another input there, so nothing starts on it
+// until sound lasts (S482).
 // covers: S482
 #[test]
-fn a_cast_speaker_that_ends_quiet_after_a_sleep_is_started_again_not_yielded() {
+fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
     use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
     use audiosync_cast::error::LaunchError;
     use audiosync_cast::host::{AttemptId, HostEvent};
-    use audiosync_cast::session::{SessionEnd, SessionError, SessionEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
     let mut backend = MockBackend::empty();
     backend.connect_output("speakers", "Speakers");
     backend.set_output_enabled("speakers", true).unwrap();
@@ -137,40 +138,23 @@ fn a_cast_speaker_that_ends_quiet_after_a_sleep_is_started_again_not_yielded() {
     events.extend(backend.poll());
     events.extend(backend.poll());
 
-    assert_eq!(
-        backend.on_demand.status(&KITCHEN.to_owned()),
-        Some(on_demand::Status::Active)
-    );
-    assert_eq!(cast.state().started.len(), 2, "started again");
-    let taken = events
-        .iter()
-        .any(|event| matches!(event, BackendEvent::SpeakersTaken { ids } if ids.contains(KITCHEN)));
-    assert!(!taken, "and it is not listed as in use by another device");
-
-    // After the next wake its device plays again: a later idle device is
-    // no longer the sleep's doing, so it waits for sound.
-    backend.notify_power(PowerNotice::Suspend);
-    backend.poll();
-    backend.pass_wall_time(Duration::from_secs(3600));
-    backend.notify_power(PowerNotice::Resume);
-    backend.poll();
-    let attempt = cast.state().next;
-    cast.report(HostEvent::Session {
-        attempt: AttemptId(attempt),
-        device: id(KITCHEN),
-        event: SessionEvent::Playing,
-    });
-    backend.poll();
-    cast.report(HostEvent::Ended {
-        attempt: AttemptId(attempt),
-        device: id(KITCHEN),
-        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
-    });
-    backend.poll();
-    backend.poll();
     assert!(matches!(
         backend.on_demand.status(&KITCHEN.to_owned()),
         Some(on_demand::Status::Waiting { .. })
     ));
-    assert_eq!(cast.state().started.len(), 2, "not started again");
+    let waits = events
+        .iter()
+        .any(|event| matches!(event, BackendEvent::SpeakersTaken { ids } if ids.contains(KITCHEN)));
+    assert!(waits, "its row says it waits");
+
+    let base = Instant::now();
+    let poll = Duration::from_millis(500);
+    for k in 1..=80u32 {
+        if k > 20 {
+            backend.feed_capture_level(480, 0.1);
+        }
+        backend.feed_on_demand(base + poll * k);
+        let starts = if k > 30 { 2 } else { 1 };
+        assert_eq!(cast.state().started.len(), starts, "poll {k}");
+    }
 }

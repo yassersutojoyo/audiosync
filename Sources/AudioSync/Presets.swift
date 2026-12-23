@@ -202,7 +202,6 @@ extension SpeakerPreset {
     /// preset a member had.
     func foldingMaster(at oldMaster: Double, output: String? = nil, zones current: [SpeakerZone]) -> SpeakerPreset {
         guard let savedAt = heldAt else { return self }
-        let oldMaster = oldMaster > 0 ? oldMaster : 100
         var out = self
         out.members = members.map { member in
             let zone = current.first { $0.members.contains(member.key) }?.id

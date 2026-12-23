@@ -586,12 +586,12 @@ impl<D: Driver> Controller<D> {
             let master = self.waiting_master(&heard.output);
             self.system_master.fold_waits = master.map(|master| Wait { master, began });
         }
+        if held && (!streaming || reading.is_ok()) {
+            self.system_master.holds_the_others();
+        }
         if !streaming || self.system_master.fold_waits.is_some() {
             heard.streaming = false;
             let first = (renews && !held) || self.system_master.live.is_none();
-            if held {
-                self.system_master.holds_the_others();
-            }
             self.master_rests(heard, reading, first);
             return;
         }
@@ -919,23 +919,20 @@ impl<D: Driver> Controller<D> {
         if let Some(live) = self.resume_fold(heard, found) {
             return Ok(live);
         }
-        let before = self.came_from(output);
+        let arrival = Arrival {
+            fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
+            ..self.arrival(output, found)
+        };
         let state = &mut self.system_master;
+        if matches!(before, Before::Changed(_)) {
+            // Another jack at the same number has an offset of its own too.
+            state.epoch = state.epoch.wrapping_add(1);
+        }
         let stored = state.stored.as_ref();
         state.old_number = if stored.is_some_and(|stored| stored.system_volume) {
             found.level.position * 100.0
         } else {
             state.in_app
-        };
-        let folded = stored.is_some_and(|stored| stored.folded.contains(output));
-        let arrival = Arrival {
-            before,
-            found: found.level,
-            muted: found.muted,
-            lowest_db: found.lowest_db,
-            folded,
-            row: self.row_heard(output),
-            fell_db: began.map_or(0.0, |began| turned_down(began, found.level)),
         };
         let lowered = arrival.lower().and_then(|lower| {
             let written = self.driver.lower_endpoint(output, lower, found.level);
@@ -975,6 +972,40 @@ impl<D: Driver> Controller<D> {
             owed: false,
             ignored: None,
         })
+    }
+
+    /// `output` as a start takes it when it reads `found`.
+    fn arrival(&mut self, output: &str, found: MasterReading) -> Arrival {
+        let stored = self.system_master.stored.as_ref();
+        Arrival {
+            before: self.came_from(output),
+            found: found.level,
+            muted: found.muted,
+            lowest_db: found.lowest_db,
+            folded: stored.is_some_and(|stored| stored.folded.contains(output)),
+            row: self.row_heard(output),
+            fell_db: 0.0,
+        }
+    }
+
+    /// Whether the presets lose the old master once a stream starts (S516).
+    pub(super) fn start_loses_the_old_master(&mut self) -> bool {
+        let Some((output, stand_in)) = self.heard_output() else {
+            return false;
+        };
+        let heard = Heard {
+            listed: self.present.iter().any(|endpoint| endpoint.id == output),
+            output,
+            stand_in,
+            streaming: false,
+        };
+        let Ok(found) = self.read_heard(&heard) else {
+            return false;
+        };
+        let arrival = self.arrival(&heard.output, found);
+        !found.hands_free
+            && arrival.lower() != Some(Lower::Zero)
+            && arrival.loses_the_old_master(None)
     }
 
     /// The writes to the stand-in that may still show from the last session.
@@ -1251,8 +1282,10 @@ impl<D: Driver> Controller<D> {
             notice,
         } = arrival.settle(lowered)?;
         let level = lowered.unwrap_or(arrival.found);
+        let asked = self.system_master.asked.filter(|asked| !asked.shown);
         if let Some(since) = &mut self.system_master.since_fold {
-            since.top = level.position;
+            // A move that has yet to show is newer than the fold too.
+            since.top = asked.map_or(level.position, |asked| asked.position.max(level.position));
         }
         let own = self.policy.settings(output).volume;
         let row = match last {
@@ -1287,12 +1320,13 @@ impl<D: Driver> Controller<D> {
             self.system_master.notice = shown;
         }
         self.system_master.stored = Some(stored);
-        if !arrival.folded && matches!(arrival.before, Before::Update { .. } | Before::Changed(_)) {
+        let arrives = matches!(arrival.before, Before::Update { .. } | Before::Changed(_));
+        if arrives && (!arrival.folded || arrival.loses_the_old_master(lowered)) {
             self.system_master.row_folds.push(RowFold {
                 output: output.to_owned(),
                 // Its rows in the presets wait for the fold too (S516).
                 arrival: Arrival {
-                    folded: refused,
+                    folded: refused || arrival.folded,
                     ..arrival
                 },
                 read_back: lowered,
@@ -1777,6 +1811,10 @@ impl<D: Driver> Controller<D> {
         if let Some(stand_in) = live.heard.stand_in.clone() {
             let Master { level, muted, .. } = live.master;
             self.write_stand_in(&mut live.mirror, &stand_in, level.position, muted);
+            // What it shows from before the fold may come as late as the fold.
+            if self.system_master.since_fold.is_some() {
+                live.mirror.outlast(self.driver.awake_clock(), LATE_FOLD);
+            }
         }
     }
 
@@ -1901,7 +1939,13 @@ impl<D: Driver> Controller<D> {
             && let Some(stand_in) = &live.heard.stand_in
             && self.device_volumes.reading(stand_in) == Some(ignored)
         {
-            self.mirror_move(&mut live, ignored);
+            let folded = self.system_master.since_fold.or(since_fold).is_some();
+            if folded && louder(ignored, shown) {
+                // From before the fold, and no move of the user's (S496).
+                self.show_on_stand_in(&mut live);
+            } else {
+                self.mirror_move(&mut live, ignored);
+            }
         }
         self.system_master.live = Some(live);
         self.master_moved();
@@ -2319,6 +2363,12 @@ fn same(a: DeviceVolume, b: DeviceVolume) -> bool {
         && a.volume
             .zip(b.volume)
             .is_some_and(|(a, b)| (a - b).abs() <= POSITION_SLACK)
+}
+
+/// Whether an output at `a` is heard louder than at `b`.
+fn louder(a: DeviceVolume, b: DeviceVolume) -> bool {
+    let higher = |(a, b): (f64, f64)| a > b + ROUNDED;
+    (a.muted == Some(false) && b.muted == Some(true)) || a.volume.zip(b.volume).is_some_and(higher)
 }
 
 /// The system keeps a volume for each port, so each has its own level.

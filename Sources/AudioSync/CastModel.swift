@@ -133,8 +133,6 @@ enum CastError: Equatable {
     case notGenuine
     /// The device's TLS certificate is outside its dates by this Mac's clock (C124).
     case clock
-    /// This Mac's own network is down, unrouted or without its address (C80).
-    case ownNetwork
     case other(Int32)
 
     init?(_ code: Int32) {
@@ -153,7 +151,6 @@ enum CastError: Equatable {
         case ASC_CAST_ERROR_NO_ADDRESS: self = .noAddress
         case ASC_CAST_ERROR_REFUSED: self = .notGenuine
         case ASC_CAST_ERROR_CLOCK: self = .clock
-        case ASC_CAST_ERROR_OWN_NETWORK: self = .ownNetwork
         default: self = .other(code)
         }
     }
@@ -451,12 +448,8 @@ enum CastOutcome: Equatable {
     case memoryChanged
     /// The sender stopped working; `wasOn`: the speaker that was on, now off.
     case senderFailed(wasOn: String?)
-    /// The device stays on and let go after an outage while Quiet; the
-    /// policy restarts it after a sleep, else it waits for sound (C141, S482).
+    /// The device stays on and let go, waiting for sound (C141).
     case waiting(String)
-    /// The device played, recovered or loaded again with no change to show:
-    /// it answered since the wake (S482).
-    case answered(String)
 }
 
 struct CastModel {
@@ -711,29 +704,36 @@ struct CastModel {
     /// about it moves too, so it stays on and playing, and Remove still
     /// forgets its address.
     private mutating func identified(_ old: String, as new: String) -> Double? {
+        // A session already under the new ID plays through that ID's zone, not the address's (S341).
+        let playedZone = attempt.map { zone(of: $0.device) } ?? 1
         if let address = manualAddresses.removeValue(forKey: old) {
             manualAddresses[new] = address
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
+        let waits = enabled == old && attempt == nil
+        if waits, let own = levels[old] {
+            // It starts at the level its row shows (S341).
+            let from = zone(of: old), to = zoneLevels[new] ?? from
+            if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
+        }
         if enabled == old { enabled = new }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
-        // With no session for the address, a level the ID already has stays (S341).
-        if let level = levels.removeValue(forKey: old), attempt?.device == old || levels[new] == nil {
+        // A level the ID already has stays only when the speaker is off (S341).
+        if let level = levels.removeValue(forKey: old), attempt?.device == old || waits || levels[new] == nil {
             levels[new] = level
         }
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
         if attempt?.device == old { attempt?.device = new }
         if let volume = volumes.removeValue(forKey: old), !reportedUnderNew { volumes[new] = volume }
-        let playedZone = zoneLevels.removeValue(forKey: old)
-        if let playedZone, zoneLevels[new] == nil { zoneLevels[new] = playedZone }
+        if let level = zoneLevels.removeValue(forKey: old), zoneLevels[new] == nil { zoneLevels[new] = level }
         if let wanted = requested, wanted.id == old { requested = (new, wanted.level) }
         if outrun == old { outrun = new }
         if let level = held?.level, held?.id == old { held = (new, level) }
         // As the sender: it moves the offset over none or 0 ms (a cleared one), and keeps any other.
         if offsets[new] == nil, let offset = offsets.removeValue(forKey: old) { offsets[new] = offset }
-        return keptLoudness(new, playedZone: playedZone ?? 1)
+        return keptLoudness(new, playedZone: playedZone)
     }
 
     /// The session's own level rescaled so zone × own still gives what it
@@ -1068,7 +1068,7 @@ struct CastModel {
             attempt?.format = format
             return nil
         case .playing, .recovered, .reloaded:
-            return setStatus(.playing) ?? .answered(id)
+            return setStatus(.playing)
         case .recovering:
             return setStatus(.reconnecting)
         case .paused:
@@ -1076,7 +1076,7 @@ struct CastModel {
         case .connectFailed(_, let error, _, _):
             guard current.status == .connecting else { return setStatus(.reconnecting) }
             // A group with no address yet waits for its records (C81).
-            guard !(error == .noAddress && devices[id]?.group == true), error != .ownNetwork, !asleep else { return nil }
+            guard !(error == .noAddress && devices[id]?.group == true), !asleep else { return nil }
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
             enabled = nil

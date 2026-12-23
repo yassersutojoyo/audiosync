@@ -867,12 +867,24 @@ fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
     for silent in [found_at_0, update(0.0, -10.0, Some(80.0))] {
         assert_eq!(silent.settle(Some(ZERO)).unwrap().row, Some(100.0));
         assert_eq!(silent.preset_row(30.0, Some(ZERO)), 30.0);
-        assert!(silent.loses_the_old_master(Some(ZERO)));
+        assert!(!silent.loses_the_old_master(Some(ZERO)));
     }
-    assert!(found_at_0.loses_the_old_master(None));
-    assert!(!change(-5.0, LOWEST, None).loses_the_old_master(None));
-    let silent = update(0.0, -10.0, Some(80.0));
-    assert_eq!(silent.preset_row(0.0, None), 0.0, "a refused write too");
+    // Refused, with no row to fold or on another output, it plays on.
+    let moved = Arrival {
+        before: Before::Changed(SavedMaster {
+            gain_db: f64::NEG_INFINITY,
+            ..SavedMaster::default()
+        }),
+        ..arrival
+    };
+    for loud in [
+        update(0.0, -10.0, Some(80.0)),
+        update(0.0, -10.0, None),
+        moved,
+    ] {
+        assert!(loud.loses_the_old_master(None));
+    }
+    assert!(!change(-5.0, -10.0, None).loses_the_old_master(None));
     let folded = Arrival {
         folded: true,
         ..arrival

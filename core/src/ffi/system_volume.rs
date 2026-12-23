@@ -547,13 +547,18 @@ mod tests {
         let moved = |row| asc_master_moved_row(update(), row, found, read_back);
         assert_eq!(moved(given), settled.row);
         assert!(moved(given / 2.0) > given / 2.0);
-        assert!(!asc_master_loses_old(update(), true, read_back));
         let zero = AscMasterLevel {
             position: 0.0,
             db: -65.25,
         };
-        assert!(asc_master_loses_old(update(), true, zero));
-        assert_eq!(asc_master_preset_row(update(), true, zero, 30.0), 30.0);
+        let old_zero = AscMasterArrival {
+            old_master: 0.0,
+            ..update()
+        };
+        assert_eq!(asc_master_preset_row(old_zero, true, zero, 30.0), 30.0);
+        assert!(!asc_master_loses_old(update(), true, read_back));
+        assert!(!asc_master_loses_old(old_zero, true, zero));
+        assert!(asc_master_loses_old(old_zero, true, found), "it plays on");
     }
 
     // covers: S516

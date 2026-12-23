@@ -198,10 +198,7 @@ extension AppDelegate {
             let key = SpeakerKey.make(id: uid, airplay: false)
             self.presets = self.presetFolds.folded(self.presets, key, own: self.localVolume[uid], fold, moved)
         }
-        host.foldPresetsWhole = { [weak self] in
-            guard let self else { return }
-            self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: self.zones) }
-        }
+        host.foldPresetsWhole = { [weak self] in self?.giveUpOldMaster() }
         host.inAppMaster = { [weak self] in self?.masterVolume ?? AppSettings.defaultMaster }
         host.setInAppMaster = { [weak self] in self?.masterVolume = $0 }
         host.setInAppUnmute = { [weak self] in self?.appModel.startMuted(from: $0) }
@@ -433,7 +430,7 @@ extension AppDelegate {
         localListed = devices.map(\.uid).filter { !$0.isEmpty }
         freshLinks.noteListing(localListed, now: ProcessInfo.processInfo.systemUptime,
                                session: engine.isRunning ? session : nil)
-        localReference = LocalDelay.reference(in: devices)
+        localReference = LocalDelay.reference(in: devices, offsetsAtStart: localOffsetsAtStart)
         let heldBefore = briefLoss.held
         briefLoss.noteListing(localListed, enabled: enabledLocal, reference: localReference,
                               now: ProcessInfo.processInfo.systemUptime)
@@ -557,7 +554,7 @@ extension AppDelegate {
         }
         var seen = (stored ?? (freshInstall ? [] : Set(outputs.map(\.uid))))
             .union(localVolume.keys).union(enabledLocal).union(keyed)
-        let referenceUID = LocalDelay.reference(in: outputs)
+        let referenceUID = LocalDelay.reference(in: outputs, offsetsAtStart: localOffsetsAtStart)
         let reference = outputs.first { $0.uid == referenceUID }
         for device in outputs where !seen.contains(device.uid) {
             let bluetooth = BluetoothIOBuffer.isBluetooth(transport: device.transport)

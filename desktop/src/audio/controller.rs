@@ -1300,11 +1300,8 @@ impl<D: Driver> Controller<D> {
             }
         }
         let mut actions = Vec::new();
-        if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_answered) {
-            self.on_demand.answered(&id, &id);
-        }
         if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
-            actions.extend(self.on_demand.quiet_end(&id, now));
+            self.on_demand.quiet_end(&id, now);
         }
         let takeovers = self
             .airplay
@@ -6721,6 +6718,10 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn take_row_folds(&mut self) -> Vec<RowFold> {
         std::mem::take(&mut self.system_master.row_folds)
+    }
+
+    fn loses_the_old_master(&mut self) -> bool {
+        self.start_loses_the_old_master()
     }
 
     fn set_stored_master(&mut self, stored: Option<StoredMaster>) {

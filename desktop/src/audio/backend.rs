@@ -1097,6 +1097,10 @@ pub trait AudioBackend {
     /// (S516).
     fn take_row_folds(&mut self) -> Vec<RowFold>;
 
+    /// Whether the presets lose the old master once a stream starts, before
+    /// a recall takes their rows (S516).
+    fn loses_the_old_master(&mut self) -> bool;
+
     /// Takes in [`AudioBackend::in_app_master`] as read, also from a file
     /// that reads only once the app runs: the system's volume never moves.
     fn restore_in_app_master(&mut self, position: f64);

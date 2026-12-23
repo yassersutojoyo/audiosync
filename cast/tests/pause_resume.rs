@@ -24,6 +24,9 @@ const PAUSE: Duration = Duration::from_secs(5);
 const RESUMED: Duration = Duration::from_secs(3);
 /// Slack for the pump's 100 ms underrun wait and a busy runner's timing.
 const MARGIN: Duration = Duration::from_millis(400);
+/// A longer gap than this between two writes of music brings the pump's
+/// silence (C52).
+const LATE: Duration = Duration::from_millis(100);
 const WAV_BYTES_PER_SECOND: f64 = 192_000.0;
 
 #[derive(Clone, Copy)]
@@ -45,10 +48,13 @@ fn config(device: &FakeDevice) -> SessionConfig {
     }
 }
 
-/// Body bytes the device read over each phase, and every session event.
+/// Body bytes the device read over each phase, every session event, and
+/// each gap over [`LATE`] between two writes of music: the pause, and the
+/// time a busy machine kept the feeder from writing.
 struct Run {
     phase_bytes: Vec<(Duration, usize)>,
     events: Vec<SessionEvent>,
+    gaps: Vec<Duration>,
 }
 
 fn play_pause_resume(device: &FakeDevice, paused: Paused) -> Run {
@@ -61,14 +67,24 @@ fn play_pause_resume(device: &FakeDevice, paused: Paused) -> Run {
     let feeder = thread::spawn(move || {
         let start = Instant::now();
         let mut ticks = 0u32;
+        let mut gaps = Vec::new();
+        let mut last = start;
         while !feed_done.load(Ordering::SeqCst) {
             if let Some(value) = *feed_mode.lock().expect("mode") {
+                if value == MUSIC {
+                    let now = Instant::now();
+                    gaps.push(now.duration_since(last));
+                    last = now;
+                }
                 writer.write_i16(&[value; 960]);
             }
             ticks += 1;
             let next = start + Duration::from_millis(10) * ticks;
             thread::sleep(next.saturating_duration_since(Instant::now()));
         }
+        gaps.push(last.elapsed());
+        gaps.retain(|gap| *gap > LATE);
+        gaps
     });
     let mut session =
         CastSession::start(config(device), reader, selected, |_, _| {}).expect("plays");
@@ -92,17 +108,18 @@ fn play_pause_resume(device: &FakeDevice, paused: Paused) -> Run {
         phase_bytes.push((began.elapsed(), device.bytes_read() - before));
     }
     done.store(true, Ordering::SeqCst);
-    feeder.join().expect("feeder");
+    let gaps = feeder.join().expect("feeder");
     session.stop();
     Run {
         phase_bytes,
         events,
+        gaps,
     }
 }
 
-/// The lengths in frames of each run of silence after the first audio,
-/// and whether audio follows the last one.
-fn silent_runs(device: &FakeDevice) -> (Vec<usize>, bool) {
+/// The lengths in frames of each run of silence between audio, and of the
+/// one the stream ended in.
+fn silent_runs(device: &FakeDevice) -> (Vec<usize>, usize) {
     let body = device.fetches()[0].body.clone();
     let frames: Vec<bool> = http::chunks(&body)
         .iter()
@@ -122,7 +139,7 @@ fn silent_runs(device: &FakeDevice) -> (Vec<usize>, bool) {
             run += 1;
         }
     }
-    (runs, run == 0)
+    (runs, run)
 }
 
 fn check(paused: Paused) {
@@ -161,19 +178,25 @@ fn check(paused: Paused) {
             "phase {index}: {bytes} bytes in {length:?}, expected {expected:.0}"
         );
     }
-    let (runs, audible_at_end) = silent_runs(&device);
-    assert!(audible_at_end, "the audio did not come back: {runs:?}");
-    // A feeder thread a loaded runner starts late gets the pump's underrun
-    // silence, tens of milliseconds; only the pause may last seconds.
+    let (runs, tail) = silent_runs(&device);
+    assert!(tail < 48_000, "the audio did not come back: {runs:?}");
+    let pause = run.gaps.iter().max().copied().unwrap_or_default();
+    let late = run.gaps.iter().sum::<Duration>() - pause;
+    // A feeder a loaded runner starts late gets the pump's underrun silence
+    // for as long; only the pause may last seconds.
     let (long, short): (Vec<usize>, Vec<usize>) = runs.iter().partition(|run| **run >= 48_000);
     assert_eq!(long.len(), 1, "silent runs in frames: {runs:?}");
     let silent = Duration::from_secs_f64(long[0] as f64 / 48_000.0);
     assert!(
-        silent.abs_diff(PAUSE) <= MARGIN,
-        "{silent:?} of silence for a {PAUSE:?} pause"
+        silent.abs_diff(pause) <= MARGIN,
+        "{silent:?} of silence for a {pause:?} pause"
     );
-    let stray = Duration::from_secs_f64(short.iter().sum::<usize>() as f64 / 48_000.0);
-    assert!(stray <= MARGIN, "{stray:?} of other silence: {runs:?}");
+    let stray = short.iter().sum::<usize>() + tail;
+    let stray = Duration::from_secs_f64(stray as f64 / 48_000.0);
+    assert!(
+        stray <= MARGIN + late,
+        "{stray:?} of other silence, the feeder late for {late:?}: {runs:?}"
+    );
     device.join();
 }
 
