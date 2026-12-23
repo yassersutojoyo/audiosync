@@ -18657,6 +18657,83 @@ do {
             && expired.rows == [castY] && expired.enabled == nil && expired.turnOn(castY) == nil,
           "cast model: a speaker that is on with no session leaves the list, says so in a notice "
             + "and no longer blocks another")
+    // A TV that sleeps during a pause leaves the network, and comes back later.
+    let kitchenBack = CastDeviceChange.appeared(CastDevice(id: castX, name: "Kitchen"), offsetMs: nil)
+    var asleepTV = CastModel()
+    asleepTV.apply(kitchenBack)
+    asleepTV.apply(.appeared(CastDevice(id: castY, name: "Den"), offsetMs: nil))
+    _ = asleepTV.turnOn(castX)
+    asleepTV.letGo = true
+    let asleepTVBusy = asleepTV.turnOn(castY)
+    let asleepTVGone = asleepTV.apply(.gone(id: castX))
+    // covers: S162, S339
+    check(asleepTVBusy == .busy && asleepTVGone == .changed && asleepTV.enabled == castX && asleepTV.letGo
+            && asleepTV.devices[castX]?.offline == true && !asleepTV.canBeHeard
+            && asleepTV.plan(streaming: true) == .none,
+          "cast model: a let-go speaker that leaves the network stays on and in the list, and can't be heard",
+          "\(String(describing: asleepTVGone)) \(asleepTV.rows)")
+    var backUnasked = asleepTV, backAfterSound = asleepTV, backAfterPick = asleepTV
+    let unaskedBack = backUnasked.apply(kitchenBack)
+    _ = backAfterSound.policyGone()
+    let soundWhileAway = backAfterSound.plan(streaming: true)
+    let soundBack = backAfterSound.apply(kitchenBack)
+    let pickWhileAway = backAfterPick.turnOn(castX)
+    let pickBack = backAfterPick.apply(kitchenBack)
+    let backWaiting = [backUnasked, backAfterSound, backAfterPick].allSatisfy {
+        $0.enabled == castX && $0.letGo && $0.devices[castX]?.offline == false && $0.plan(streaming: true) == .none
+    }
+    // covers: S339, S482
+    check(unaskedBack == .changed && soundWhileAway == .none && soundBack == .waiting(castX, quietEnd: true)
+            && pickWhileAway == nil && pickBack == .waiting(castX, quietEnd: true) && backWaiting,
+          "cast model: a let-go speaker back on the network waits for sound, also when sound or a pick asked meanwhile",
+          "\(String(describing: unaskedBack)) \(String(describing: soundBack)) \(String(describing: pickBack))")
+    backAfterPick.letGo = false
+    // covers: C151, S339
+    check(backAfterPick.plan(streaming: true) == .start(castX) && !backAfterPick.takePick(streaming: true),
+          "cast model: a let-go speaker picked while it was off the network is looked at first once it is back")
+    var gaveWay = asleepTV, switchedOffAway = asleepTV, searchOver = asleepTV
+    let gaveWayTo = gaveWay.turnOn(castY)
+    // covers: C2, S339
+    check(gaveWayTo == nil && gaveWay.enabled == castY && !gaveWay.letGo && gaveWay.rows == [castY]
+            && switchedOffAway.turnOff(castX) && switchedOffAway.rows == [castY]
+            && switchedOffAway.zoneListedName(castX, kept: nil) == "Kitchen",
+          "cast model: a let-go speaker off the network gives way to another, and leaves the list with its switch",
+          "\(String(describing: gaveWayTo)) \(gaveWay.rows) \(switchedOffAway.rows)")
+    let searchOverAway = searchOver.apply(.discoveryStopped)
+    // covers: S339
+    check(searchOverAway == .turnedOff(castX, problem: .searchStopped) && searchOver.enabled == nil && searchOver.rows.isEmpty,
+          "cast model: a let-go speaker off the network goes off when discovery stops")
+    // The sender's gone report comes before or after the session's end.
+    let awayEnds: [(CastEnd, Bool)] = [(.quiet, true), (.leftAlone(standby: true, detail: "no app"), true),
+                                       (.takenOver, false)]
+    for goneBefore in [true, false] {
+        for (end, stays) in awayEnds {
+            var endsAway = CastModel()
+            endsAway.apply(kitchenBack)
+            _ = endsAway.turnOn(castX)
+            endsAway.startSent(castX)
+            _ = endsAway.started(castX, attempt: 1, refusal: 0)
+            endsAway.apply(.changed(CastDevice(id: castX, name: "Kitchen", offline: true), offsetMs: nil))
+            if goneBefore { endsAway.apply(.gone(id: castX)) }
+            let endsAwayOutcome = endsAway.apply(.ended(attempt: 1, end))
+            if !goneBefore { endsAway.apply(.gone(id: castX)) }
+            let wanted: CastOutcome = stays ? .waiting(castX, quietEnd: end == .quiet)
+                                            : .turnedOff(castX, problem: .takenOver)
+            let rowStays = endsAway.enabled == castX && endsAway.devices[castX]?.offline == true
+            // covers: C17, S339
+            check(endsAwayOutcome == wanted && (stays ? rowStays : endsAway.rows.isEmpty),
+                  "cast model: the row of a speaker off the network stays when its session ends waiting for sound, "
+                    + "and goes with any other end",
+                  "\(end), gone first \(goneBefore): \(String(describing: endsAwayOutcome)) \(endsAway.rows)")
+        }
+    }
+    let awayRow = CastRow(status: .idle, muted: false, volumeFixed: false, group: nil)
+    // covers: S339
+    check(t.rowNote(cast: awayRow, waitingForAirPlay2: false, unannounced: true, target: nil) == t.notOnNetwork
+            && t.rowStatus(cast: awayRow, waitingForAirPlay2: false, name: "Kitchen", unannounced: true, target: nil,
+                           availability: .open)?.word == t.statusNotOnNetwork,
+          "cast: the row of a let-go speaker off the network says so, as an AirPlay speaker's does")
+
     var manualOn = CastModel()
     manualOn.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
     _ = manualOn.turnOn(manualID)

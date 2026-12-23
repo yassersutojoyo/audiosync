@@ -315,3 +315,65 @@ fn a_tv_found_in_use_or_in_standby_is_asked_again_by_fresh_sound_only() {
         assert_eq!(cast.state().clicked.last(), Some(&false));
     }
 }
+
+// A TV that sleeps during a pause leaves the network. It comes back let go,
+// and only sound that lasts starts it, which looks at it first.
+// covers: C150, S339, S482
+#[test]
+fn a_tv_let_go_while_quiet_plays_again_with_the_sound_once_it_is_back_on_the_network() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::discovery::DEVICE_PORT;
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let feed = |backend: &mut MockBackend, at: &mut Instant, seconds: u32, sound: bool| {
+        // `at` runs ahead of the clock a poll of the backend would read.
+        backend.cast.as_mut().expect("the Cast sender").poll();
+        for _ in 0..seconds * 2 {
+            *at += Duration::from_millis(500);
+            if sound {
+                backend.feed_capture_level(480, 0.1);
+            }
+            backend.feed_on_demand(*at);
+        }
+    };
+    for (meanwhile, at_return) in [(false, false), (true, false), (true, true)] {
+        let case = format!("sound meanwhile {meanwhile}, at its return {at_return}");
+        let mut backend = MockBackend::empty();
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.set_cast_enabled(KITCHEN, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let end = |error| {
+            let attempt = AttemptId(cast.state().next);
+            cast.report(HostEvent::Ended {
+                attempt,
+                device: id(KITCHEN),
+                end: SessionEnd::Failed(SessionError::Launch(error)),
+            });
+        };
+        end(LaunchError::Quiet);
+        let mut at = Instant::now();
+        feed(&mut backend, &mut at, 5, false);
+        cast.withdraw(KITCHEN, "Kitchen");
+        feed(&mut backend, &mut at, 20, meanwhile);
+        assert_eq!(cast.state().started.len(), 1, "{case}: off the network");
+        if !at_return {
+            feed(&mut backend, &mut at, 20, false);
+        }
+        cast.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        if !at_return {
+            feed(&mut backend, &mut at, 60, false);
+            assert_eq!(cast.state().started.len(), 1, "{case}: with no sound");
+        }
+        feed(&mut backend, &mut at, 8, true);
+        assert_eq!(cast.state().clicked, [true, false], "{case}");
+
+        end(LaunchError::InUse("app 2C6A6E3D".to_owned()));
+        feed(&mut backend, &mut at, 30, true);
+        assert_eq!(cast.state().started.len(), 2, "{case}: a film runs on it");
+    }
+}

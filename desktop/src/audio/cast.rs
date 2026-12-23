@@ -3349,29 +3349,177 @@ pub mod tests {
 
     // covers: C2, C17, S339
     #[test]
-    fn a_group_whose_row_went_offline_goes_off_when_its_session_ends_while_quiet() {
+    fn a_speaker_whose_row_went_offline_stays_on_when_its_session_ends_waiting_for_sound() {
+        let said = || "active input false, standby absent, no app".to_owned();
+        for (error, quiet) in [
+            (LaunchError::Quiet, true),
+            (LaunchError::InUse(said()), false),
+            (LaunchError::Standby(said()), false),
+        ] {
+            let (fake, mut cast) = listed();
+            cast.set_streaming(true);
+            cast.set_enabled(ATTIC, true).unwrap();
+            fake.withdraw(ATTIC, "Attic");
+            cast.poll();
+            let end = SessionEnd::Failed(SessionError::Launch(error));
+            let found = format!("{end:?}");
+            fake.report(HostEvent::Ended {
+                attempt: AttemptId(1),
+                device: id(ATTIC),
+                end,
+            });
+            let events = cast.poll();
+            assert_eq!(notices(&events), [] as [&BackendEvent; 0], "{found}");
+            let waiting = Some((ATTIC.to_owned(), quiet));
+            assert_eq!(cast.take_waiting(), waiting, "{found}");
+            let attic = listed_row(&cast, ATTIC).expect("its row stays");
+            assert!(attic.enabled && attic.offline, "{found}");
+            assert!(!cast.can_be_heard(), "{found}");
+
+            fake.announce(ATTIC, "Attic", 32_123);
+            cast.poll();
+            assert_eq!(fake.state().started.len(), 1, "{found}: started unasked");
+            cast.set_let_go(false);
+            assert_eq!(fake.state().clicked, [true, false], "{found}: with sound");
+        }
+    }
+
+    fn listed_row(cast: &CastSpeakers, id: &str) -> Option<CastInfo> {
+        cast.speakers().into_iter().find(|speaker| speaker.id == id)
+    }
+
+    fn notices(events: &[BackendEvent]) -> Vec<&BackendEvent> {
+        events
+            .iter()
+            .filter(|event| matches!(event, BackendEvent::CastFailed { .. }))
+            .collect()
+    }
+
+    /// Kitchen on, let go, and off the network since.
+    fn away() -> (FakeCast, CastSpeakers) {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
-        cast.set_enabled(ATTIC, true).unwrap();
-        cast.set_quiet(true);
-        fake.withdraw(ATTIC, "Attic");
-        cast.poll();
-        assert!(cast.speakers().iter().any(|speaker| speaker.id == ATTIC));
-        fake.report(HostEvent::Ended {
-            attempt: AttemptId(1),
-            device: id(ATTIC),
-            end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
-        });
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_let_go(true);
+        fake.withdraw(KITCHEN, "Kitchen");
         let events = cast.poll();
-        assert!(
-            events.contains(&BackendEvent::CastFailed {
-                id: ATTIC.to_owned(),
-                problem: CastProblem::NotResponding,
-            }),
-            "{events:?}"
-        );
-        assert!(!cast.is_on());
+        assert_eq!(notices(&events), [] as [&BackendEvent; 0]);
+        let kitchen = listed_row(&cast, KITCHEN).expect("its row stays");
+        assert!(kitchen.enabled && kitchen.offline);
+        assert_eq!(fake.state().started.len(), 1);
+        (fake, cast)
+    }
+
+    // covers: C151, S339
+    #[test]
+    fn a_let_go_speaker_back_on_the_network_waits_for_sound_whatever_asked_for_it_meanwhile() {
+        type Asks = fn(&mut CastSpeakers);
+        let sound: Asks = |cast| {
+            cast.set_let_go(true);
+            cast.set_let_go(false);
+        };
+        let pick: Asks = |cast| cast.set_enabled(KITCHEN, true).unwrap();
+        for (what, ask) in [
+            ("nothing", None),
+            ("sound", Some(sound)),
+            ("a pick", Some(pick)),
+        ] {
+            let (fake, mut cast) = away();
+            if let Some(ask) = ask {
+                ask(&mut cast);
+            }
+            cast.poll();
+            assert!(!cast.can_be_heard(), "{what}");
+            fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+            cast.poll();
+            assert_eq!(fake.state().started.len(), 1, "{what}: started unasked");
+            // The policy counts a speaker it was asked to start as started.
+            let waiting = ask.map(|_| (KITCHEN.to_owned(), true));
+            assert_eq!(cast.take_waiting(), waiting, "{what}");
+            let kitchen = listed_row(&cast, KITCHEN).expect("it is listed");
+            assert!(kitchen.enabled && !kitchen.offline, "{what}");
+            cast.set_let_go(false);
+            assert_eq!(fake.state().clicked, [true, false], "{what}");
+        }
+    }
+
+    // covers: C105, S339
+    #[test]
+    fn a_let_go_speaker_back_on_the_network_starts_at_the_level_its_row_shows() {
+        let (fake, mut cast) = away();
+        cast.set_volume(KITCHEN, 25.0);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        cast.set_let_go(false);
+        assert_eq!(fake.state().start_levels[1..], [Some(0.25)]);
+    }
+
+    // covers: C2, S339
+    #[test]
+    fn a_let_go_speaker_off_the_network_gives_way_to_another_and_leaves_with_its_switch() {
+        let (_fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_let_go(true);
+        assert_eq!(cast.set_enabled(LIVING, true), Err(CastProblem::Busy));
+
+        let (fake, mut cast) = away();
         assert_eq!(cast.set_enabled(LIVING, true), Ok(()));
+        assert_eq!(fake.state().started, [id(KITCHEN), id(LIVING)]);
+        assert_eq!(listed_row(&cast, KITCHEN), None);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(cast.enabled_id().as_deref(), Some(LIVING));
+        assert!(listed_row(&cast, KITCHEN).is_some_and(|row| !row.enabled));
+
+        let (fake, mut cast) = away();
+        cast.set_enabled(KITCHEN, false).unwrap();
+        assert_eq!(listed_row(&cast, KITCHEN), None);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(fake.state().started.len(), 1);
+    }
+
+    // covers: S339
+    #[test]
+    fn a_let_go_speaker_off_the_network_goes_off_when_discovery_stops() {
+        let (fake, mut cast) = away();
+        fake.state().discovery_stopped = true;
+        let events = cast.poll();
+        let stopped = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::SearchStopped,
+        };
+        assert_eq!(notices(&events), [&stopped]);
+        assert!(!cast.is_on());
+        assert_eq!(listed_row(&cast, KITCHEN), None);
+    }
+
+    // covers: C18, S339
+    #[test]
+    fn a_let_go_speaker_added_by_address_waits_for_sound_once_it_answers_again() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.add_address(address("192.0.2.30"));
+        let typed = address("192.0.2.30").device_id().to_string();
+        let answers = |cast: &mut CastSpeakers, reached: bool| {
+            cast.set_probe(if reached { |_| true } else { |_| false });
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while cast.speakers()[0].offline == reached && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+                cast.poll();
+            }
+        };
+        answers(&mut cast, true);
+        cast.set_streaming(true);
+        cast.set_enabled(&typed, true).unwrap();
+        cast.set_let_go(true);
+        answers(&mut cast, false);
+        cast.set_let_go(false);
+        assert!(cast.speakers()[0].offline);
+        answers(&mut cast, true);
+        assert_eq!(fake.state().started.len(), 1, "started unasked");
+        assert_eq!(cast.take_waiting(), Some((typed, true)));
     }
 
     // Partly C141 (pending): the end while nothing plays.

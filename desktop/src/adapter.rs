@@ -19267,6 +19267,74 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// Kitchen on in a stream, its session ended while nothing plays, and
+    /// off the network since.
+    fn quiet_kitchen_away(adapter: &mut AudioAdapter<MockBackend>, fake: &FakeCast) {
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.poll();
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: cast_device(CAST_KITCHEN),
+            end: SessionEnd::Failed(CastSessionError::Launch(LaunchError::Quiet)),
+        });
+        adapter.poll();
+        adapter.poll();
+        fake.withdraw(CAST_KITCHEN, "Kitchen");
+        adapter.poll();
+        assert_eq!(messages(adapter), []);
+    }
+
+    // covers: S246, S339
+    #[test]
+    fn a_zone_whose_only_member_is_a_let_go_tv_off_the_network_is_on_and_a_click_does_something() {
+        for streaming in [true, false] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.add_zone("Lounge", &[cc(CAST_KITCHEN)]);
+            quiet_kitchen_away(&mut adapter, &fake);
+            let state = adapter.snapshot();
+            let zone = state.zones[0].clone();
+            let kitchen = state.speaker(&cc(CAST_KITCHEN)).expect("its row stays");
+            let off_network = ui_model::Waiting::NotOnNetwork;
+            assert_eq!(kitchen.waiting, Some(off_network));
+            assert_eq!(state.zone_state(&zone), SpeakerState::Waiting(off_network));
+
+            if !streaming {
+                adapter.set_running(false);
+            }
+            adapter.toggle_zone(&zone.id);
+            let state = adapter.snapshot();
+            assert_eq!(state.running, !streaming, "the stream follows the click");
+            let kitchen = state.speaker(&cc(CAST_KITCHEN));
+            assert_eq!(kitchen.is_some_and(|row| row.enabled), !streaming);
+
+            fake.announce(CAST_KITCHEN, "Kitchen", DEVICE_PORT);
+            adapter.poll();
+            adapter.poll();
+            assert_eq!(fake.state().started.len(), 1, "started with no sound");
+        }
+    }
+
+    // covers: C2, S246, S339
+    #[test]
+    fn a_let_go_tv_off_the_network_keeps_no_other_cast_member_off() {
+        let (mut adapter, fake) = cast_adapter();
+        adapter.add_zone("Lounge", &[key(SPEAKERS), cc(CAST_LIVING)]);
+        adapter.set_speaker_enabled(&key(SPEAKERS), true);
+        quiet_kitchen_away(&mut adapter, &fake);
+        let state = adapter.snapshot();
+        let zone = state.zones[0].clone();
+        let living = state.speaker(&cc(CAST_LIVING)).expect("it is listed");
+        assert_eq!(
+            state.zone_note(&zone, ui_model::ZoneRow::Listed(living)),
+            None
+        );
+
+        adapter.toggle_zone(&zone.id);
+        let state = adapter.snapshot();
+        assert!(state.speaker(&cc(CAST_LIVING)).unwrap().enabled);
+        assert!(state.speaker(&cc(CAST_KITCHEN)).is_none());
+    }
+
     // covers: C152
     #[test]
     fn a_cast_device_found_in_use_or_in_standby_says_which_on_its_row() {
