@@ -1,0 +1,209 @@
+name: Cast pump late
+
+# Temporary, never merged: the clock-jump tests of the Cast stream's pump red
+# before its repair and green after, and whether a raised priority for the
+# stream's threads ends the failures of the pause test on a starved host.
+on:
+  push:
+    branches: [ci/cast-pump-late-red-1224]
+
+permissions:
+  contents: read
+
+env:
+  BASE: a4a54e6db
+  RED: 10cb80c5b
+  # The reviewed pause and start-up tests.
+  TESTS: 9f80e4c3b
+
+jobs:
+  message:
+    name: what six starts say on a machine that stays busy
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - name: Two runs under a load that never ends
+        run: |
+          git worktree add -q tests 844a0e229
+          exe=$(env -C tests/airplay cargo test --locked --test staggered_connects --no-run --message-format=json 2> build.log |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
+          [ -n "$exe" ] || { grep -A12 '^error' build.log | head -60; exit 1; }
+          cat > busy.sh <<'BUSY'
+          for _ in 1 2 3 4 5 6 7 8; do nice -n 5 sh -c 'while :; do :; done' & done
+          tests=()
+          for run in 1 2; do timeout 400 "$1" six_starts_connect_in_turn > "busy-$run.txt" 2>&1 & tests+=("$!"); done
+          wait "${tests[@]}" || true
+          kill $(jobs -p) || true
+          BUSY
+          sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" -p CPUQuota=200% -p CPUQuotaPeriodSec=400ms \
+            bash busy.sh "$exe" || true
+          tail -n 25 busy-*.txt | cut -c1-600
+
+  jumps:
+    name: clock jumps (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
+          rustup default 1.100.1
+      - name: OpenSSL headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - name: Red before the repair
+        run: |
+          git worktree add -q red "$RED"
+          env -C red/cast CARGO_TARGET_DIR="$PWD/target-ci" cargo test --locked --lib stream::tests > red.txt 2>&1 && exit 1
+          grep -a "^test .*\(held\|hold\|heard\)\|^test result\|^error\|panicked at" -A1 red.txt | cut -c1-260
+          grep -aq "^test result: FAILED" red.txt
+      - name: Green after it
+        run: |
+          env -C cast CARGO_TARGET_DIR="$PWD/target-ci" cargo test --locked > green.txt 2>&1 || { grep -a "FAILED\|panicked at\|^error" -A2 green.txt | head -60; exit 1; }
+          grep -a "^test .*\(held\|hold\)\|^test result" green.txt
+          env -C cast CARGO_TARGET_DIR="$PWD/target-ci" cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -3
+
+  starved:
+    name: ${{ matrix.id }}
+    needs: [jumps, message]
+    if: ${{ !cancelled() }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - id: priority
+          - id: freezes
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: OpenSSL headers
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - name: 40 runs per cell
+        env:
+          ID: ${{ matrix.id }}
+        run: |
+          tree() { # name commit: that app with the reviewed tests, and the stream threads at CAST_NICE when it is set
+            git worktree add -q "$RUNNER_TEMP/$1" "$2"
+            for file in pause_resume playback; do
+              git show "$TESTS:cast/tests/$file.rs" > "$RUNNER_TEMP/$1/cast/tests/$file.rs"
+            done
+            python3 - "$RUNNER_TEMP/$1/cast/src/worker.rs" <<'PY'
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          line = "    thread::Builder::new().name(name.to_owned()).spawn(move || {\n"
+          assert text.count(line) == 1
+          text = text.replace(line, line + "        nice();\n")
+          text += '''
+          /// This thread alone at the nice value of CAST_NICE.
+          fn nice() {
+              unsafe extern "C" {
+                  fn setpriority(which: u32, who: u32, nice: i32) -> i32;
+                  fn getpriority(which: u32, who: u32) -> i32;
+              }
+              if let Ok(value) = std::env::var("CAST_NICE") {
+                  let value: i32 = value.parse().expect("a nice value");
+                  // SAFETY: plain calls on the calling thread.
+                  let set = unsafe { (setpriority(0, 0, value), getpriority(0, 0)) };
+                  assert_eq!(set, (0, value), "the thread's priority");
+              }
+          }
+          '''
+          open(path, "w", encoding="utf-8").write(text)
+          PY
+            for test in pause_resume playback; do
+              env -C "$RUNNER_TEMP/$1/cast" CARGO_TARGET_DIR="$RUNNER_TEMP/$1-target" \
+                cargo test --locked --test "$test" --no-run --message-format=json 2> "$RUNNER_TEMP/$1.log" |
+                jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' |
+                tail -1 > "$RUNNER_TEMP/$1-$test.exe" || true
+              [ -s "$RUNNER_TEMP/$1-$test.exe" ] || { grep -A12 '^error' "$RUNNER_TEMP/$1.log" | head -60; exit 1; }
+            done
+          }
+
+          cat > "$RUNNER_TEMP/runs.sh" <<'RUNS'
+          # exe out runs nice loops
+          export exe=$1 out=$2 nice=$4
+          mkdir -p "$out"
+          loops=()
+          for _ in $(seq "$5"); do nice -n 5 sh -c 'while :; do :; done' & loops+=("$!"); done
+          seq "$3" | xargs -P 8 -I{} bash -c \
+            'nice -n "$nice" timeout 500 "$exe" $FILTER > "$out/{}.txt" 2>&1; code=$?; grep -q "^running 0 tests" "$out/{}.txt" && code=99; echo "$code" > "$out/{}.code"'
+          kill "${loops[@]}"
+          RUNS
+
+          cell() { # label tree test filter nice cast-nice quota period
+            local out=$RUNNER_TEMP/runs-$1 limit=() nice=() loops=8 failed run
+            [ "$7" = none ] && loops=32 || limit=(-p "CPUQuota=$7" -p "CPUQuotaPeriodSec=$8")
+            [ "$6" = as-is ] || nice=("CAST_NICE=$6")
+            # shellcheck disable=SC2016
+            sudo bash -c 'ulimit -e 40; exec "$@"' _ systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" "${limit[@]}" \
+              env -C "$RUNNER_TEMP/$2/cast" FILTER="$4" "${nice[@]}" \
+              bash "$RUNNER_TEMP/runs.sh" "$(cat "$RUNNER_TEMP/$2-$3.exe")" "$out" 40 "$5" "$loops" || true
+            failed=$((40 - $(cat "$out"/*.code | grep -cx 0 || true)))
+            echo "RESULT $1 failed $failed/40" | tee -a "$RUNNER_TEMP/results"
+            for run in $(seq 40); do
+              [ "$(cat "$out/$run.code")" != 0 ] || continue
+              grep -A1 'panicked at' "$out/$run.txt" | grep -v '^--$\|panicked at' | tail -1 | cut -c1-300 | sed "s/^/MSG $1 run $run: /"
+            done | head -40 || true
+          }
+
+          PAUSE=a_pause_that_captures_nothing_then_a_resume
+          START=the_start_up_buffering_after_a_load_is_neither
+          tree base "$BASE"
+          tree fix HEAD
+          if [ "$ID" = priority ]; then
+            # The whole test starved, as the load runs did: capture, device and app.
+            cell all-starved-base base pause_resume "$PAUSE" 19 as-is none none
+            cell all-starved-fix fix pause_resume "$PAUSE" 19 as-is none none
+            cell all-starved-fix-stream-raised fix pause_resume "$PAUSE" 19 -11 none none
+            # Capture and device on time, as an audio callback and another machine are: only the stream threads starved.
+            cell stream-starved-base base pause_resume "$PAUSE" -11 19 none none
+            cell stream-starved-fix fix pause_resume "$PAUSE" -11 19 none none
+            cell stream-normal-fix fix pause_resume "$PAUSE" -11 0 none none
+            cell stream-raised-fix fix pause_resume "$PAUSE" -11 -11 none none
+          else
+            for tree in base fix; do
+              cell "pause-100of200-$tree" "$tree" pause_resume "$PAUSE" 0 as-is 200% 200ms
+              cell "pause-200of400-$tree" "$tree" pause_resume "$PAUSE" 0 as-is 200% 400ms
+              cell "pause-350of500-$tree" "$tree" pause_resume "$PAUSE" 0 as-is 120% 500ms
+              cell "start-350of500-$tree" "$tree" playback "$START" 0 as-is 120% 500ms
+              cell "start-starved-$tree" "$tree" playback "$START" 19 as-is none none
+            done
+          fi
+          echo; cat "$RUNNER_TEMP/results"
