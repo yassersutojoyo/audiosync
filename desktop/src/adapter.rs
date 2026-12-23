@@ -5497,7 +5497,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn speaker(&self, output: OutputInfo) -> Speaker {
         let id = speaker_key(&output.id);
         let mic_left_out = left_out(&output);
-        // One that goes down with the master is judged by its own volume (S522).
+        // One that goes down with the master is judged by its own volume (S523).
         let own = self.audio.master_view().followers.get(&output.id).copied();
         Speaker {
             auto_connect: self.auto_connect.contains(&id),

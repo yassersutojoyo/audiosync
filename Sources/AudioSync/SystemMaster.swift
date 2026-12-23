@@ -33,7 +33,7 @@ struct MasterMemory: Codable, Equatable {
     var lastHeard: Double?
     /// The channels' volumes the user last had, by output and data source, on one with a volume per channel.
     var balances: [String: [Double]] = [:]
-    /// The outputs that were the master's and play on beside another, by UID (S521); nil in 0.9.5's.
+    /// The outputs that were the master's and play on beside another, by UID (S522); nil in 0.9.5's.
     var followers: [String: KeptFollower]?
 }
 
@@ -377,7 +377,7 @@ final class SystemMaster {
         return db.isFinite ? Int((-db).rounded()) : nil
     }
 
-    // MARK: The outputs that were the master's (S521 to S525)
+    // MARK: The outputs that were the master's (S522 to S526)
 
     /// Each that goes down with the others now, at its own volume.
     var followersOwn: [String: DeviceVolumeReading] { followers.own }
@@ -396,7 +396,7 @@ final class SystemMaster {
         return true
     }
 
-    /// Local output `uid` no longer plays, and the system's sound goes to `defaultUID` (S524).
+    /// Local output `uid` no longer plays, and the system's sound goes to `defaultUID` (S525).
     func givesBack(_ uid: String, _ device: AudioDeviceID, defaultUID: String?) {
         followers.givesBack(uid, device, isDefault: uid == defaultUID)
     }
@@ -423,7 +423,7 @@ final class SystemMaster {
         }
     }
 
-    /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S525), and a
+    /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S526), and a
     /// level it was written and doesn't show yet counts as there.
     private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
         if back.gainDb < 0, let row = host.row(next.uid) {

@@ -23392,7 +23392,7 @@ do {
         check(levels.allSatisfy { abs($0 - before) < 0.1 }, "system master: and through two rounds of headphones", "\(before) \(levels)")
     }
 
-    // covers: S521, S522, S523, S524, S525 (the output that was the master's, on the Mac)
+    // covers: S522, S523, S524, S525, S526 (the output that was the master's, on the Mac)
     do {
         func playsOn(_ rows: [String: Double] = [:]) -> FakeApp {
             let app = FakeApp(macWith(0.5), rows: rows, kept: MasterMemory(fresh: true))

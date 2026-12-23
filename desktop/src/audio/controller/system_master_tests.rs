@@ -703,7 +703,7 @@ fn lets_time_pass(backend: &mut MockBackend) {
     backend.poll();
 }
 
-// covers: S521
+// covers: S522
 #[test]
 fn a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_level() {
     for (source, untagged) in ways() {
@@ -722,7 +722,7 @@ fn a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_
     }
 }
 
-// covers: S521
+// covers: S522
 #[test]
 fn an_output_picked_by_hand_moves_neither_speaker() {
     for (source, untagged) in ways() {
@@ -750,7 +750,7 @@ fn an_output_picked_by_hand_moves_neither_speaker() {
     }
 }
 
-// covers: S522
+// covers: S523
 #[test]
 fn the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level() {
     for (source, untagged) in ways() {
@@ -773,7 +773,7 @@ fn the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level() 
     }
 }
 
-// covers: S521, S522
+// covers: S522, S523
 #[test]
 fn a_volume_the_user_sets_on_that_speaker_is_its_level_from_there() {
     for (source, untagged) in ways() {
@@ -801,7 +801,7 @@ fn a_volume_the_user_sets_on_that_speaker_is_its_level_from_there() {
     }
 }
 
-// covers: S523
+// covers: S524
 #[test]
 fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back() {
     for (source, untagged) in ways() {
@@ -836,7 +836,7 @@ fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back()
     }
 }
 
-// covers: S524
+// covers: S525
 #[test]
 fn a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to() {
     for (source, untagged) in ways() {
@@ -865,7 +865,7 @@ fn a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to() {
     }
 }
 
-// covers: S524
+// covers: S525
 #[test]
 fn that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switched_on() {
     for (source, untagged) in ways() {
@@ -884,7 +884,7 @@ fn that_speaker_switched_off_gets_its_level_back_and_goes_down_again_when_switch
     }
 }
 
-// covers: S524
+// covers: S525
 #[test]
 fn after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_then() {
     for untagged in [false, true] {
@@ -916,7 +916,7 @@ fn after_a_kill_the_next_launch_puts_the_level_back_unless_it_is_the_default_the
 
 /// Down to 40, AudioSync quits and starts with the headphones in, then they
 /// go: the speakers are heard no louder than before.
-// covers: S521, S524
+// covers: S522, S525
 #[test]
 fn the_next_session_goes_on_from_that_level_and_gain() {
     for untagged in [false, true] {
@@ -947,7 +947,7 @@ fn the_next_session_goes_on_from_that_level_and_gain() {
     }
 }
 
-// covers: S525
+// covers: S526
 #[test]
 fn a_speaker_that_refuses_the_write_goes_down_by_gain_and_its_row_takes_it() {
     let app = SourceId::App { root_pid: 4242 };
@@ -981,7 +981,7 @@ fn a_speaker_that_refuses_the_write_goes_down_by_gain_and_its_row_takes_it() {
 }
 
 /// PipeWire's writes show later: the headphones may be out before the last one.
-// covers: S521, S522
+// covers: S522, S523
 #[test]
 fn a_write_that_shows_after_that_speaker_is_the_default_again_moves_no_speaker() {
     for source in [SourceId::WholeSystem, SourceId::App { root_pid: 4242 }] {

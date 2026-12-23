@@ -564,7 +564,7 @@ pub trait Driver: Send {
     fn set_endpoint_level(&mut self, id: &str, level: f32) -> Result<(), BackendError>;
 
     /// Sets the endpoint `id`'s own volume to `db`, as an output that plays on
-    /// beside the default goes down with the others (S522).
+    /// beside the default goes down with the others (S523).
     fn set_endpoint_db(&mut self, id: &str, db: f64) -> Result<(), BackendError> {
         self.set_endpoint_level(id, (master_for_gain(db) / 100.0) as f32)
     }
@@ -6330,7 +6330,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.put_back_local_volumes();
         self.sync_app_output(true);
         self.sync_default_output(false);
-        // The default is known only now (S524).
+        // The default is known only now (S525).
         self.release_followers();
         self.sync_call_listeners();
         self.stop_following_device_volumes();

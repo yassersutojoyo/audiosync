@@ -150,7 +150,7 @@ extension AppDelegate {
     }
 
     /// The master shows the volume and mute of the output it drives, so that row has no hint of its own; one
-    /// that goes down with the master is judged by its own volume (S522).
+    /// that goes down with the master is judged by its own volume (S523).
     private var shownVolumeHints: [String: DeviceVolumeHint] {
         var hints = deviceVolumes.hints.filter { $0.key != systemMaster.systemOutputUID }
         for (uid, own) in systemMaster.followersOwn where hints[uid] != nil { hints[uid] = own.verdict.hint }

@@ -106,7 +106,7 @@ struct Asked {
     /// Asked before the session, when the user still saw this output's slider.
     at_rest: bool,
     /// Asked as it followed the others down: until it shows, or if it never
-    /// does, no other speaker moves (S522).
+    /// does, no other speaker moves (S523).
     followed: bool,
     at: Duration,
 }
@@ -208,7 +208,7 @@ pub(super) struct SystemMaster {
     pub(super) fold_saver: Option<FoldSaver>,
     /// The folds the presets haven't taken yet (S516).
     pub(super) row_folds: Vec<RowFold>,
-    /// The outputs that go down with the others in their own volume (S522).
+    /// The outputs that go down with the others in their own volume (S523).
     following: BTreeMap<String, Following>,
 }
 

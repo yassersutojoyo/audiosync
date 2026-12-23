@@ -641,7 +641,7 @@ mod tests {
         assert!(!asc_master_lower(unknown).writes);
     }
 
-    // covers: S521
+    // covers: S522
     #[test]
     fn the_rule_of_an_output_that_was_the_masters_crosses_the_boundary() {
         assert!((asc_master_follower(-18.0, -18.0, -39.0) + 39.0).abs() < 1e-9);
