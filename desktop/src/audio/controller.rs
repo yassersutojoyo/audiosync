@@ -1140,8 +1140,8 @@ pub struct Controller<D: Driver> {
     /// that is on can be: AudioSync's copies are silent until it has given
     /// way (S162).
     own_output_plays: bool,
-    /// The output whose copy stopped since it became the default, until the
-    /// outputs are listed again.
+    /// The output whose copy stopped since it became the default, until a
+    /// listing names another or the stream ends.
     new_default: Option<String>,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
@@ -2570,6 +2570,10 @@ impl<D: Driver> Controller<D> {
         };
         // Out of the controller while the mirror's start uses it.
         let mut switch = std::mem::take(&mut self.default_switch);
+        if !whole_system || !switch.engaged() {
+            // The next stream moves the default off that output itself (S469).
+            self.new_default = None;
+        }
         let chosen: Vec<String> = self
             .policy
             .enabled_ids()
@@ -3081,8 +3085,11 @@ impl<D: Driver> Controller<D> {
             .retain(|id, _| listed.iter().any(|endpoint| endpoint.id == *id));
         let first = !self.listed_once;
         self.listed_once = true;
+        let default = listed.iter().find(|endpoint| endpoint.is_default);
+        if self.new_default.as_ref() != default.map(|endpoint| &endpoint.id) {
+            self.new_default = None;
+        }
         self.present = listed;
-        self.new_default = None;
         self.policy.set_listed(&self.present);
         if first {
             self.recover_local_volumes();
@@ -9489,6 +9496,43 @@ mod tests {
         backend.set_output_enabled(SPEAKERS, true).unwrap();
         backend.poll();
         assert_eq!(playing(&backend), [HEADPHONES]);
+    }
+
+    // covers: S469, S470
+    #[test]
+    fn a_speaker_made_the_default_plays_a_copy_again_in_the_next_stream() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        backend.stop_new_defaults_copy();
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.stop();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
+    }
+
+    // covers: S162, S470
+    #[test]
+    fn a_speaker_made_the_default_plays_a_copy_again_once_every_speaker_was_off() {
+        let mut backend = backend();
+        let (_, fake, _) = with_switch(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        backend.stop_new_defaults_copy();
+        backend.follow_outputs();
+        for id in [SPEAKERS, HEADPHONES] {
+            backend.set_output_enabled(id, false).unwrap();
+        }
+        backend.poll();
+        backend.set_output_enabled(SPEAKERS, true).unwrap();
+        backend.poll();
+        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
+        assert_eq!(playing(&backend), [SPEAKERS]);
     }
 
     // covers: S469, S470
