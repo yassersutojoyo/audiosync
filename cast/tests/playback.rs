@@ -5,7 +5,7 @@
 mod common;
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -37,6 +37,9 @@ const HANG_GUARD: Duration = Duration::from_secs(10);
 
 struct Feed {
     stop: Arc<AtomicBool>,
+    /// Milliseconds of its gaps over 100 ms between two writes, the ones
+    /// C52 pays with silence.
+    late_ms: Arc<AtomicU64>,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -53,11 +56,19 @@ impl Drop for Feed {
 fn feed(writer: AudioWriter, value: i16) -> Feed {
     let stop = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&stop);
+    let late_ms = Arc::new(AtomicU64::new(0));
+    let late = Arc::clone(&late_ms);
     let thread = thread::spawn(move || {
         let block = vec![value; 960];
         let start = Instant::now();
+        let mut last = start;
         let mut written = 0u32;
         while !flag.load(Ordering::SeqCst) {
+            let gap = last.elapsed();
+            last += gap;
+            if gap > Duration::from_millis(100) {
+                late.fetch_add(gap.as_millis() as u64, Ordering::SeqCst);
+            }
             writer.write_i16(&block);
             written += 1;
             let next = start + Duration::from_millis(10) * written;
@@ -66,6 +77,7 @@ fn feed(writer: AudioWriter, value: i16) -> Feed {
     });
     Feed {
         stop,
+        late_ms,
         thread: Some(thread),
     }
 }
@@ -1359,7 +1371,7 @@ fn diagnostics_count_drift_and_resync_is_only_the_users() {
 #[test]
 fn the_start_up_buffering_after_a_load_is_neither_a_dry_run_nor_drift() {
     let device = FakeDevice::start(Behavior::default());
-    let (mut session, _feed) = start(&device);
+    let (mut session, feed) = start(&device);
     device.send(Command::Send(media_status(
         "transport-1",
         0,
@@ -1392,6 +1404,11 @@ fn the_start_up_buffering_after_a_load_is_neither_a_dry_run_nor_drift() {
     // A feed starved of the CPU drops frames of its own, which are drift too.
     let dropped = Duration::from_secs_f64(after.frames_dropped as f64 / 48_000.0);
     assert_eq!(after.drift, dropped, "no stall in the drift: {after:?}");
+    let late = Duration::from_millis(feed.late_ms.load(Ordering::SeqCst));
+    assert!(
+        dropped < late + Duration::from_millis(400),
+        "the feed was late for {late:?}: {after:?}"
+    );
     session.stop();
     device.join();
 }
@@ -1705,6 +1722,23 @@ fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> I
     *device.load_times().last().expect("a load")
 }
 
+/// Runs the session for `duration`; returns whether the device's lag passed
+/// `margin` over its baseline.
+fn lag_passes(session: &mut CastSession, margin: Duration, duration: Duration) -> bool {
+    let until = Instant::now() + duration;
+    let mut passed = false;
+    while Instant::now() < until {
+        // Shorter than the poll, so no status goes unseen between two looks.
+        session.run_for(Duration::from_millis(10));
+        let now = session.diagnostics();
+        passed |= now
+            .receiver_lag
+            .zip(now.lag_baseline)
+            .is_some_and(|(lag, baseline)| lag > baseline + margin);
+    }
+    passed
+}
+
 /// As [`stand_still_until_reload`]; returns the spacing that reload kept to.
 fn spacing_of_the_next_reload(session: &mut CastSession, device: &FakeDevice) -> Duration {
     stand_still_until_reload(session, device);
@@ -1744,24 +1778,28 @@ fn a_device_whose_reload_held_gets_the_first_spacing_again() {
     let (mut session, _feed) = start(&device);
     // A host that freezes the process for 350 ms puts the lag past the scaled
     // 300 ms margin: that reload did not hold, and the wait rightly grows.
+    let margin = Duration::from_millis(750);
     session.set_lag_rule(LagRule {
-        margin: Duration::from_millis(750),
+        margin,
         ..growing_lag_rule()
     });
     let first = growing_lag_rule().spacing;
     let grown = (0..5).any(|_| spacing_of_the_next_reload(&mut session, &device) > first);
     assert!(grown, "no reload that did not hold lengthened the wait");
     // The LOAD ended the hold: the device plays along past the first
-    // spacing, so that reload held, unless the host froze it again.
-    let mut spacings = Vec::new();
-    while spacings.len() < 5 && spacings.last() != Some(&first) {
-        session.run_for(Duration::from_millis(3500));
-        spacings.push(spacing_of_the_next_reload(&mut session, &device));
-    }
-    assert_eq!(
-        spacings.last(),
-        Some(&first),
-        "after a reload that held the wait is the first one again: {spacings:?}"
+    // spacing, so that reload held, unless the host froze it past the margin.
+    let held = (0..5).any(|_| {
+        let passed = lag_passes(&mut session, margin, Duration::from_millis(3500));
+        let spacing = spacing_of_the_next_reload(&mut session, &device);
+        assert!(
+            spacing == first || passed,
+            "after a reload that held the wait is the first {first:?} again, not {spacing:?}"
+        );
+        spacing == first
+    });
+    assert!(
+        held,
+        "the host put the lag past the margin after each reload"
     );
     session.stop();
     device.join();
