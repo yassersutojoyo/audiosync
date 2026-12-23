@@ -834,21 +834,37 @@ fn in_a_pinned_call_with_the_default_back() -> (World, app_fakes::Shared<app_fak
 impl World {
     /// The user picks the headset, and the music's stream follows.
     fn picks_the_headset(&mut self) {
-        let headset = Some(HEADSET.to_owned());
-        self.default.0.borrow_mut().console.clone_from(&headset);
-        self.default.0.borrow_mut().multimedia = headset;
-        self.backend.set_default_output(HEADSET);
         self.backend.move_session(PLAYER_PID, SPEAKERS, HEADSET);
+        self.picks(HEADSET);
+    }
+
+    /// The user picks output `id`.
+    fn picks(&mut self, id: &str) {
+        let picked = Some(id.to_owned());
+        self.default.0.borrow_mut().console.clone_from(&picked);
+        self.default.0.borrow_mut().multimedia = picked;
+        self.backend.set_default_output(id);
         self.backend.follow_outputs();
+    }
+
+    /// The next regular look at the calls, 0.5 s later.
+    fn looks_again(&mut self) {
+        self.backend.calls_clock -= Duration::from_millis(500);
+        self.backend.poll();
     }
 }
 
 /// As without AudioSync; the default's next move pins it to that output.
+/// Taking the pin off moves no sound that already plays, so the call is
+/// pinned to the headset until it plays there.
 // covers: S162, S486
 #[test]
 fn a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks() {
     let (mut world, apps) = in_a_pinned_call_with_the_default_back();
     world.picks_the_headset();
+    world.call_is_left_out(&apps, &render_interface(HEADSET));
+    world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
+    world.looks_again();
     world.call_is_left_out(&apps, "");
     world.den_is(SpeakerState::Connecting);
     world.den_is(SpeakerState::Playing);
@@ -863,7 +879,119 @@ fn a_call_pinned_as_the_default_came_back_follows_the_output_the_user_picks() {
 fn a_pinned_call_follows_the_output_the_user_picks_instead_of_the_silent_one() {
     let (mut world, apps) = in_a_pinned_call();
     world.picks_the_headset();
+    world.call_is_left_out(&apps, &render_interface(HEADSET));
+    world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
+    world.looks_again();
     world.call_is_left_out(&apps, "");
+}
+
+/// The default moves on before the call reached the output picked first,
+/// back to the one it was pinned to included.
+// covers: S486
+#[test]
+fn a_call_on_its_way_to_a_picked_output_goes_to_the_next_one_picked() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    for next in [DESK, SPEAKERS] {
+        world.picks(next);
+        world.call_is_left_out(&apps, &render_interface(next));
+    }
+    world.looks_again();
+    world.call_is_left_out(&apps, "");
+}
+
+// covers: S485, S486
+#[test]
+fn a_call_that_ends_on_its_way_to_a_picked_output_leaves_no_pin() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    world.call_is(false);
+    world.backend.calls_clock -= Duration::from_secs_f64(HOLD);
+    world.backend.poll();
+    assert!(world.backend.driver().capture_left_out().is_empty());
+    assert_eq!(apps.0.borrow().output("call.exe", Role::Console), "");
+    assert!(world.backend.app_redirect.record().is_none());
+}
+
+/// Windows tells a playing app only of a change of its output, so the pin is
+/// set anew at each look; an app that never follows keeps none.
+// covers: S486
+#[test]
+fn a_call_that_never_reaches_the_picked_output_loses_its_pin_after_five_tries() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.calls.borrow_mut().clear();
+    world.picks_the_headset();
+    let headset = render_interface(HEADSET);
+    let set = format!("set call.exe console {headset}");
+    for tries in 1..=5 {
+        // One look right after another sets nothing.
+        world.backend.poll();
+        world.call_is_left_out(&apps, &headset);
+        let calls = world.calls.borrow().clone();
+        assert_eq!(calls.iter().filter(|call| **call == set).count(), tries);
+        world.looks_again();
+    }
+    world.call_is_left_out(&apps, "");
+    world.looks_again();
+    world.call_is_left_out(&apps, "");
+}
+
+/// The speaker that dropped out plays again before the call reached the
+/// headset: the pin is the running stream's now, and stays.
+// covers: S162, S486
+#[test]
+fn a_call_on_its_way_to_a_picked_output_stays_pinned_there_once_a_speaker_plays() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    world.den_is(SpeakerState::Connecting);
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    assert_eq!(world.console().as_deref(), Some(CABLE));
+    world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
+    for _ in 0..6 {
+        world.looks_again();
+        world.call_is_left_out(&apps, &render_interface(HEADSET));
+    }
+}
+
+/// Before the call reached the headset the user moved the app in Windows'
+/// volume mixer.
+// covers: S486, S509
+#[test]
+fn a_call_on_its_way_to_a_picked_output_keeps_the_one_the_user_gave_its_app() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    let own = render_interface(DESK);
+    for role in [Role::Console, Role::Multimedia] {
+        apps.0.borrow_mut().put("call.exe", role, &own);
+    }
+    for _ in 0..2 {
+        world.looks_again();
+        world.call_is_left_out(&apps, &own);
+    }
+    assert!(world.backend.app_redirect.record().is_none());
+}
+
+/// Without AudioSync the app plays on the output the user gave it, whatever
+/// the default is.
+// covers: S471, S486
+#[test]
+fn a_call_app_with_an_output_of_its_own_goes_back_to_it_as_another_is_picked() {
+    let mut world = World::new();
+    let apps = world.with_call_app();
+    let own = render_interface(DESK);
+    for role in [Role::Console, Role::Multimedia] {
+        apps.0.borrow_mut().put("call.exe", role, &own);
+    }
+    world.backend.connect_output(HEADSET, "Headset");
+    world.turn_den_on();
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    world.call_is(true);
+    world.call_is_left_out(&apps, &render_interface(SPEAKERS));
+    world.den_is(SpeakerState::Unannounced);
+    world.picks(HEADSET);
+    world.call_is_left_out(&apps, &own);
 }
 
 /// The computer's speakers left in the call, so another output is the default
