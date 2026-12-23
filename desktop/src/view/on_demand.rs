@@ -692,15 +692,14 @@ mod tests {
                 }
             };
             turns(2);
-            let rows = || {
-                let rows = ElementQuery::from_root(&setup)
+            // Only the rows that show, at least in part, are found.
+            let rows = || -> Vec<f32> {
+                ElementQuery::from_root(&setup)
                     .match_inherits("SetupRow")
-                    .find_all();
-                let (first, last) = (&rows[0], &rows[3]);
-                (
-                    first.absolute_position().y,
-                    last.absolute_position().y + last.size().height,
-                )
+                    .find_all()
+                    .iter()
+                    .map(|row| row.absolute_position().y)
+                    .collect()
             };
             let done = ElementHandle::find_by_accessible_label(&setup, "Done")
                 .next()
@@ -714,7 +713,13 @@ mod tests {
             if done.absolute_position().y + done.size().height > height.min(room) {
                 wrong.push(format!("{scale_factor}x: Done is off the screen"));
             }
-            let (top, _) = rows();
+            if done.size().height > 40.0 {
+                wrong.push(format!(
+                    "{scale_factor}x: Done is {} px high",
+                    done.size().height
+                ));
+            }
+            let before = rows();
             let position = slint::LogicalPosition::new(200.0, 150.0);
             window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
             for _ in 0..10 {
@@ -727,14 +732,27 @@ mod tests {
                 std::thread::sleep(std::time::Duration::from_millis(50));
                 turns(1);
             }
-            let (scrolled, end) = rows();
-            if (scrolled < top - 1.0) != scrolls {
+            std::thread::sleep(std::time::Duration::from_millis(400));
+            turns(1);
+            let after = rows();
+            let moved = before.len() != after.len()
+                || before.iter().zip(&after).any(|(a, b)| (a - b).abs() > 1.0);
+            if moved != scrolls {
                 wrong.push(format!(
-                    "{scale_factor}x: the first row goes from {top} to {scrolled}"
+                    "{scale_factor}x: the wheel moves the rows from {before:?} to {after:?}"
                 ));
             }
-            if end > done.absolute_position().y {
-                wrong.push(format!("{scale_factor}x: the last row ends under Done"));
+            // The last row's button, above the line with Done once scrolled to.
+            let end = ElementHandle::find_by_accessible_label(
+                &setup,
+                "Open Privacy Settings, Microphone",
+            )
+            .next()
+            .map(|button| button.absolute_position().y + button.size().height);
+            if end.is_none_or(|end| end > done.absolute_position().y) {
+                wrong.push(format!(
+                    "{scale_factor}x: the last row's button ends at {end:?}"
+                ));
             }
             app.hide_setup();
             drop(setup);
