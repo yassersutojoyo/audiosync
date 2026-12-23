@@ -6692,6 +6692,7 @@ pub fn row_state(state: SpeakerState) -> RowState {
         SpeakerState::Waiting(ui_model::Waiting::ForPassword) => RowState::WaitingForPassword,
         SpeakerState::Waiting(ui_model::Waiting::ForPin) => RowState::WaitingForPin,
         SpeakerState::Waiting(ui_model::Waiting::Taken) => RowState::Taken,
+        SpeakerState::Waiting(ui_model::Waiting::Standby) => RowState::Standby,
     }
 }
 
@@ -6887,7 +6888,10 @@ pub fn speaker_item(
         // On while streaming, as the Mac's row state (MenuBar.swift:505-507):
         // a speaker that reconnects or waits still shows as playing.
         plays: SpeakerState::new(speaker.enabled, state.running) == SpeakerState::Playing
-            && speaker.waiting != Some(ui_model::Waiting::Taken)
+            && !matches!(
+                speaker.waiting,
+                Some(ui_model::Waiting::Taken | ui_model::Waiting::Standby)
+            )
             && speaker
                 .cast
                 .as_ref()
@@ -7114,6 +7118,7 @@ fn set_row_status(strings: &Strings<'_>, row: &mut SpeakerItem, speaker: &ui_mod
             s.get_status_in_use(),
             format!("{}.", s.get_in_use_by_another_device()).into(),
         )),
+        RowState::Standby => Some((s.get_status_standby(), none())),
         _ if row.cast && row.cast_state == CastState::Connecting => Some((
             s.invoke_cast_note(CastState::Connecting, false, none()),
             none(),
@@ -16935,6 +16940,44 @@ pub(crate) mod tests {
         });
         let row = speaker_item(&state, &speaker, true, false, None);
         assert_eq!(strings.invoke_speaker_note(row).to_string(), text);
+    }
+
+    // covers: S482
+    #[test]
+    fn a_cast_row_in_standby_says_so_and_offers_nothing_of_a_receivers() {
+        let mut backend = MockBackend::new();
+        backend.set_running(true);
+        let mut tv = backend
+            .snapshot()
+            .speaker("airplay:kitchen")
+            .unwrap()
+            .clone();
+        tv.id = "cast:tv".into();
+        tv.name = "TV".into();
+        tv.kind = ui_model::SpeakerKind::Cast;
+        tv.waiting = Some(ui_model::Waiting::Standby);
+        tv.cast = Some(ui_model::CastRow {
+            state: ui_model::CastState::Idle,
+            muted: false,
+            volume_fixed: false,
+            volume_step: 0.01,
+            group: None,
+            added_by_address: true,
+            offline: false,
+            taken_over: false,
+        });
+        backend.add_speaker(tv);
+        let app = app_over(backend);
+        let row = row_of(&app, "cast:tv");
+        assert_eq!(row.state, RowState::Standby);
+        assert!(!row.plays, "it waits");
+        assert_eq!(row.status, "Standby");
+        assert_eq!(row.status_detail, "");
+        assert!(!row.standby, "the receiver's network setting is not its");
+        let strings = app.strings();
+        let value = strings.invoke_value(RowState::Standby, "TV".into());
+        assert_eq!(value, "TV is in standby");
+        assert_eq!(strings.invoke_speaker_note(row), "TV is in standby");
     }
 
     #[test]

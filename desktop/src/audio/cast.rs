@@ -360,7 +360,7 @@ impl CastFeed {
 /// The Cast sender, as [`CastSpeakers`] uses it.
 pub trait CastLink: Send {
     /// `level` is the one the device's first sound comes at, when the host
-    /// has one (C105).
+    /// has one (C105); `clicked` says whether the user asked for it (C151).
     fn start(
         &mut self,
         target: CastTarget,
@@ -368,6 +368,7 @@ pub trait CastLink: Send {
         track: CastTrack,
         level: Option<f64>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused>;
     fn stop(&mut self);
     /// 0.0 to 1.0; returns the ask id that a report on this ask carries.
@@ -458,11 +459,12 @@ impl CastLink for HostLink {
         track: CastTrack,
         level: Option<f64>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused> {
         let artwork = track.artwork.map(|bytes| bytes.to_vec());
         let attempt =
             self.host
-                .start_with_artwork(target, rate, track.metadata, artwork, reader)?;
+                .start_with_artwork(target, rate, track.metadata, artwork, reader, clicked)?;
         if let Some(level) = level {
             self.host.set_volume(level);
         }
@@ -609,6 +611,8 @@ impl Manual {
 struct Attempt {
     id: AttemptId,
     device: DeviceId,
+    /// Whether the user asked for this start (C151).
+    clicked: bool,
     status: CastStatus,
     /// The format the device plays, once the session reports it.
     codec: Option<Codec>,
@@ -692,9 +696,14 @@ pub struct CastSpeakers {
     /// The device that is on is released: it stays on but runs no
     /// session (C142).
     let_go: bool,
-    /// Its session ended on an outage while Quiet, not yet handed to the
-    /// policy as waiting for sound (C141).
-    waiting: bool,
+    /// Its session ended on an outage while Quiet, or found the device in
+    /// use or in standby, not yet handed to the policy as waiting for sound
+    /// (C141, C152); true on the outage.
+    waiting: Option<bool>,
+    /// The last start found it in standby (C152).
+    standby: bool,
+    /// The user picked it and no start has used that up yet (C151).
+    picked: bool,
 }
 
 impl CastSpeakers {
@@ -723,7 +732,9 @@ impl CastSpeakers {
             streaming: false,
             asleep: false,
             let_go: false,
-            waiting: false,
+            waiting: None,
+            standby: false,
+            picked: false,
             track: Some(CastTrack::default()),
             sent: None,
             log,
@@ -1003,6 +1014,7 @@ impl CastSpeakers {
                     } else {
                         self.take_level_along(manual, id);
                     }
+                    self.picked = attempt.clicked;
                     self.stop_session();
                 } else {
                     self.take_level_along(manual, id);
@@ -1187,6 +1199,7 @@ impl CastSpeakers {
             address,
             offline: !self.entry(id).is_some_and(|entry| entry.online),
             enabled: self.enabled == Some(id),
+            standby: self.standby && self.let_go && self.enabled == Some(id),
             volume: (level.unwrap_or(1.0) * 100.0).max(0.0),
             device_level: fixed
                 .or_else(|| self.level_of(id))
@@ -1399,7 +1412,8 @@ impl CastSpeakers {
                     .log(|| format!("Cast: {} switched off", self.name(device)));
                 self.enabled = None;
                 self.let_go = false;
-                self.waiting = false;
+                self.waiting = None;
+                self.picked = false;
                 self.sync();
             }
             return Ok(());
@@ -1417,11 +1431,19 @@ impl CastSpeakers {
         self.saved_on = None;
         self.enabled = Some(device);
         self.let_go = false;
-        self.waiting = false;
+        self.waiting = None;
+        self.standby = false;
+        self.picked = self.attempt.is_none();
         self.log
             .log(|| format!("Cast: {} switched on", self.name(device)));
         self.sync();
         Ok(())
+    }
+
+    /// The user starts the stream: that picks a device that is on and not
+    /// waiting (C151).
+    pub fn pick(&mut self) {
+        self.picked |= self.enabled.is_some() && self.attempt.is_none() && !self.let_go;
     }
 
     /// Lets the device that is on go, or takes it back: let go, it stays
@@ -1443,12 +1465,13 @@ impl CastSpeakers {
     }
 
     /// The device that is on, once after its session ended on an outage
-    /// while Quiet: it stays on and let go until the policy starts it
-    /// (C141, S482).
-    pub fn take_waiting(&mut self) -> Option<String> {
-        std::mem::take(&mut self.waiting)
-            .then(|| self.enabled_id())
-            .flatten()
+    /// while Quiet or found it in use or in standby: it stays on and let go
+    /// until the policy starts it (C141, C152, S482). True after the outage.
+    pub fn take_waiting(&mut self) -> Option<(String, bool)> {
+        self.waiting
+            .take()
+            .zip(self.enabled_id())
+            .map(|(quiet, id)| (id, quiet))
     }
 
     /// The PC is going to sleep, or it woke (S412).
@@ -1474,15 +1497,17 @@ impl CastSpeakers {
         if self.attempt.is_some() || !self.streaming || self.let_go || self.track.is_none() {
             return;
         }
+        // A pick is for now: a device listed later is looked at first (C151).
+        let clicked = std::mem::take(&mut self.picked);
         let listed = self
             .enabled
             .filter(|&id| self.entry(id).is_some_and(|entry| entry.online));
         if let Some(id) = listed {
-            self.start_session(id);
+            self.start_session(id, clicked);
         }
     }
 
-    fn start_session(&mut self, id: DeviceId) {
+    fn start_session(&mut self, id: DeviceId, clicked: bool) {
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -1505,11 +1530,12 @@ impl CastSpeakers {
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
-        match link.start(target, SESSION_RATE, track.clone(), level, reader) {
+        match link.start(target, SESSION_RATE, track.clone(), level, reader, clicked) {
             Ok(attempt) => {
                 if muted {
                     link.set_muted(true);
                 }
+                self.standby = false;
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
                     self.log
@@ -1519,6 +1545,7 @@ impl CastSpeakers {
                 self.attempt = Some(Attempt {
                     id: attempt,
                     device: id,
+                    clicked,
                     status: CastStatus::Connecting,
                     codec: None,
                     heard_volume: false,
@@ -2173,18 +2200,19 @@ impl CastSpeakers {
                 self.list.set_in_session(key, false);
                 self.log
                     .log(|| format!("Cast: {} ended: {}", self.name(device), describe_end(&end)));
-                if matches!(
-                    end,
-                    SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet))
-                ) {
+                if let SessionEnd::Failed(SessionError::Launch(
+                    found @ (LaunchError::Quiet | LaunchError::InUse(_) | LaunchError::Standby(_)),
+                )) = &end
+                {
                     if listed && self.list.get(key).is_none() {
                         self.off_when_gone(device);
                     }
                     if self.enabled.is_none() {
                         return;
                     }
+                    self.standby = matches!(found, LaunchError::Standby(_));
                     self.let_go = true;
-                    self.waiting = true;
+                    self.waiting = Some(matches!(found, LaunchError::Quiet));
                     self.pending.push(BackendEvent::CastChanged);
                     return;
                 }
@@ -2293,6 +2321,7 @@ impl CastSpeakers {
             }
             SessionEvent::Stream(event) => self.log.log(|| format!("Cast stream: {event:?}")),
             SessionEvent::GroupMessage(kind) => self.log.log(|| format!("Cast group: {kind}")),
+            SessionEvent::DeviceState(said) => self.log.log(|| format!("Cast device: {said}")),
             SessionEvent::CertificateChanged { before, after } => self.log.log(|| {
                 format!(
                     "Cast: {}'s certificate changed from {before} to {after}",
@@ -2425,6 +2454,8 @@ pub mod tests {
         pub start_tracks: Vec<CastTrack>,
         /// The level each start was given.
         pub start_levels: Vec<Option<f64>>,
+        /// Whether each start was one the user asked for.
+        pub clicked: Vec<bool>,
         /// Tracks given to a session in progress.
         pub tracks: Vec<CastTrack>,
         pub resyncs: usize,
@@ -2506,6 +2537,7 @@ pub mod tests {
             track: CastTrack,
             level: Option<f64>,
             reader: AudioReader,
+            clicked: bool,
         ) -> Result<AttemptId, StartRefused> {
             let mut state = self.state();
             if let Some(refused) = state.refuse.take() {
@@ -2513,6 +2545,7 @@ pub mod tests {
             }
             state.start_tracks.push(track);
             state.start_levels.push(level);
+            state.clicked.push(clicked);
             state.started.push(target.id);
             state.targets.push(target.addresses);
             state.groups.push(target.group);
@@ -2854,13 +2887,95 @@ pub mod tests {
                 .any(|e| matches!(e, BackendEvent::CastFailed { .. }))
         );
         assert!(cast.speakers()[1].enabled);
-        assert_eq!(cast.take_waiting().as_deref(), Some(KITCHEN));
+        assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), true)));
         assert_eq!(cast.take_waiting(), None);
         cast.poll();
         assert_eq!(fake.state().started.len(), 1, "not relaunched on its own");
 
         cast.set_let_go(false);
         assert_eq!(fake.state().started.len(), 2);
+    }
+
+    // A pick counts for one start, and only while the device has no session.
+    // covers: C151
+    #[test]
+    fn only_a_pick_makes_the_next_start_one_the_user_asked_for() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        assert_eq!(fake.state().clicked, [true], "picked while streaming");
+
+        // Quiet let it go, and lasting sound takes it back.
+        cast.set_let_go(true);
+        cast.set_let_go(false);
+        assert_eq!(fake.state().clicked, [true, false], "fresh sound");
+
+        // A pick of a device that plays asks for nothing new.
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_streaming(false);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().clicked[2..], [false], "the stream again");
+
+        cast.set_enabled(KITCHEN, false).unwrap();
+        cast.set_streaming(false);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_streaming(true);
+        assert_eq!(
+            fake.state().clicked[3..],
+            [true],
+            "picked before the stream runs"
+        );
+    }
+
+    // covers: C112, C151
+    #[test]
+    fn a_device_that_joins_the_list_later_was_not_picked_for_that() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.turn_on_when_listed(KITCHEN);
+        cast.set_streaming(true);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(fake.state().clicked, [false], "on at the last quit");
+
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(fake.state().clicked, [false], "picked while it was away");
+    }
+
+    // covers: C152
+    #[test]
+    fn a_device_found_in_use_or_in_standby_stays_on_and_waits() {
+        let said = || "active input false, standby absent, no app".to_owned();
+        for error in [LaunchError::InUse(said()), LaunchError::Standby(said())] {
+            let (fake, mut cast) = listed();
+            cast.set_streaming(true);
+            cast.set_enabled(KITCHEN, true).unwrap();
+            let end = SessionEnd::Failed(SessionError::Launch(error));
+            let found = format!("{end:?}");
+            fake.report(HostEvent::Ended {
+                attempt: AttemptId(1),
+                device: id(KITCHEN),
+                end,
+            });
+            let events = cast.poll();
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
+                "{found}: a notice"
+            );
+            assert!(cast.speakers()[1].enabled, "{found}: switched off");
+            cast.poll();
+            assert_eq!(fake.state().started.len(), 1, "{found}: asked again");
+
+            cast.set_let_go(false);
+            assert_eq!(fake.state().clicked, [true, false], "{found}: fresh sound");
+        }
     }
 
     // A switch off and on before the policy took the waiting mark starts a
@@ -3278,7 +3393,7 @@ pub mod tests {
                 .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
             "{events:?}"
         );
-        assert_eq!(cast.take_waiting().as_deref(), Some(KITCHEN));
+        assert_eq!(cast.take_waiting(), Some((KITCHEN.to_owned(), true)));
     }
 
     fn members(device: &str, members: Vec<GroupMember>) -> HostEvent {
@@ -4760,6 +4875,37 @@ pub mod tests {
         assert_eq!(speakers[0].offset_ms, 400.0);
         assert_eq!(fake.state().started, [manual, id(KITCHEN)]);
         assert_eq!(fake.state().stops, 1);
+    }
+
+    // covers: C18, C151
+    #[test]
+    fn a_start_that_goes_on_under_the_id_a_browse_found_stays_picked_or_not() {
+        for (fresh_sound, clicked) in [(false, vec![true; 2]), (true, vec![true, false, false])] {
+            let fake = FakeCast::default();
+            let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+            cast.set_probe(|_| true);
+            cast.set_streaming(true);
+            cast.add_address(address("192.0.2.30"));
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while cast.speakers()[0].offline && Instant::now() < deadline {
+                thread::sleep(Duration::from_millis(5));
+                cast.poll();
+            }
+            let manual = address("192.0.2.30").device_id().to_string();
+            cast.set_enabled(&manual, true).unwrap();
+            if fresh_sound {
+                cast.set_let_go(true);
+                cast.set_let_go(false);
+            }
+            fake.announce_at(
+                KITCHEN,
+                "Kitchen",
+                DEVICE_PORT,
+                Ipv4Addr::new(192, 0, 2, 30),
+            );
+            cast.poll();
+            assert_eq!(fake.state().clicked, clicked);
+        }
     }
 
     // covers: C18, C77

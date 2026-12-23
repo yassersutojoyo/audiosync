@@ -2781,7 +2781,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
             let switch_on = match step {
                 // While streaming is off every member starts a new attempt.
-                Step::On | Step::Waiting if !running || !on => true,
+                Step::On | Step::Waiting if !running || !on || yielded(&state, key) => true,
                 Step::Off | Step::CastLeftOff(_) if *on => false,
                 Step::CastLeftOff(reason) => {
                     self.log
@@ -3112,7 +3112,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         let running = self.running();
         for ((key, _, _, facts), step) in members.iter().zip(&plan.steps) {
-            if matches!(step, RecallStep::On | RecallStep::Waiting) && (!running || !facts.on) {
+            if matches!(step, RecallStep::On | RecallStep::Waiting)
+                && (!running || !facts.on || yielded(&state, key))
+            {
                 self.switch_zone_member(key, true);
             }
         }
@@ -3319,7 +3321,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: speaker.volume_known.then_some(speaker.volume),
             device_volume: None,
             system_volume: None,
-            waiting: if speaker.enabled && self.taken.contains(&speaker.id) {
+            waiting: if speaker.standby {
+                Some(Waiting::Standby)
+            } else if speaker.enabled && self.taken.contains(&speaker.id) {
                 Some(Waiting::Taken)
             } else {
                 (speaker.enabled && speaker.status == CastStatus::Reconnecting)
@@ -5668,6 +5672,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         match action {
             // With no speaker on too: the first one switched on joins.
             StreamingAction::Start => {
+                self.audio.pick_cast();
                 self.start_session(StartOrigin::User);
             }
             StreamingAction::Stop => self.audio.stop(),
@@ -6939,6 +6944,13 @@ fn cast_key(id: &str) -> String {
     SpeakerKey::Cast(id.to_owned()).to_string()
 }
 
+/// Whether a click that switches `key` on starts it though it is on (S482).
+fn yielded(state: &AppState, key: &SpeakerKey) -> bool {
+    state
+        .speaker(&key.to_string())
+        .is_some_and(Speaker::yielded)
+}
+
 /// The device ID in a Cast speaker's UI ID; `None` for any other speaker.
 fn cast_id(key: &str) -> Option<&str> {
     SpeakerKey::cast_id(key)
@@ -7108,7 +7120,7 @@ mod tests {
     use audiosync_airplay::pairing::PairingEvent;
     use audiosync_airplay::sender::{SenderEvent, SpeakerState as AirPlayState};
     use audiosync_cast::discovery::DEVICE_PORT;
-    use audiosync_cast::error::ConnectError;
+    use audiosync_cast::error::{ConnectError, LaunchError};
     use audiosync_cast::group::GroupMember;
     use audiosync_cast::host::{AttemptId, DeviceMemory, HostEvent};
     use audiosync_cast::session::{SessionEnd, SessionError as CastSessionError, SessionEvent};
@@ -13366,6 +13378,33 @@ mod tests {
         );
     }
 
+    // covers: S246, S482
+    #[test]
+    fn only_this_speaker_and_a_preset_pick_a_taken_airplay_speaker_again_while_streaming() {
+        for with_a_preset in [false, true] {
+            let (mut adapter, fake, kitchen) = taken_in_a_zone();
+            adapter.save_preset("Evening").expect("saved");
+            let preset = adapter.snapshot().presets[0].id.clone();
+            fake.take_calls();
+            if with_a_preset {
+                Backend::recall_preset(&mut adapter, &preset);
+            } else {
+                adapter.only_this_speaker(&ap(&kitchen));
+            }
+            adapter.poll();
+            adapter.poll();
+            let added = fake
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, Call::Add { id, .. } if *id == id_of(&kitchen)));
+            assert!(added, "with a preset: {with_a_preset}");
+            assert_ne!(
+                state_of(&adapter, &ap(&kitchen)),
+                SpeakerState::Waiting(ui_model::Waiting::Taken)
+            );
+        }
+    }
+
     // Only the user's click picks it again (S482): not auto-connect when it
     // appears again, nor a wake.
     // covers: S482
@@ -18789,6 +18828,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A start right after a stop waits until the old session has faded out.
+    fn poll_until_cast_starts(
+        adapter: &mut AudioAdapter<MockBackend>,
+        fake: &FakeCast,
+        count: usize,
+    ) {
+        let until = Instant::now() + Duration::from_secs(5);
+        while fake.state().started.len() < count && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+            adapter.poll();
+        }
+    }
+
     /// The two outputs, and Kitchen and Living Room as Google Cast speakers.
     fn cast_adapter() -> (AudioAdapter<MockBackend>, FakeCast) {
         let mut audio = MockBackend::empty();
@@ -18879,6 +18931,91 @@ mod tests {
         adapter.poll();
         assert_eq!(adapter.current_settings().cast_on, None, "off on its own");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: C151
+    #[test]
+    fn every_way_to_switch_a_cast_speaker_on_is_a_start_the_user_asked_for() {
+        type Way = (&'static str, fn(&mut AudioAdapter<MockBackend>));
+        let ways: [Way; 7] = [
+            ("its switch", |adapter| {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            }),
+            ("its switch on the phone", |adapter| {
+                adapter.set_speaker_enabled_from_phone(&cc(CAST_KITCHEN), true);
+            }),
+            ("its zone", |adapter| adapter.toggle_zone("zone:1")),
+            ("its zone on the phone", |adapter| {
+                adapter.toggle_zone_from_phone("zone:1", &[]);
+            }),
+            ("a preset", |adapter| {
+                adapter.recall_preset("preset:1");
+            }),
+            ("a preset on the phone", |adapter| {
+                adapter.recall_preset_from_phone("preset:1", &[]);
+            }),
+            ("Only This Speaker", |adapter| {
+                adapter.only_this_speaker(&cc(CAST_KITCHEN));
+            }),
+        ];
+        for (way, switch_on) in ways {
+            for streaming in [false, true] {
+                let (mut adapter, fake) = cast_adapter();
+                adapter.restore(Settings {
+                    speaker_zones: vec![zone(vec![key(SPEAKERS), cc(CAST_KITCHEN)])],
+                    speaker_presets: vec![saved_preset(&[(cc(CAST_KITCHEN), None)])],
+                    ..Settings::default()
+                });
+                adapter.poll();
+                if streaming {
+                    turn_on(&mut adapter, HEADPHONES);
+                }
+                switch_on(&mut adapter);
+                adapter.poll();
+                assert_eq!(
+                    fake.state().clicked,
+                    [true],
+                    "{way}, streaming before it: {streaming}"
+                );
+            }
+        }
+    }
+
+    // covers: C112, C151
+    #[test]
+    fn a_cast_start_the_user_didnt_ask_for_says_so() {
+        let dir = test_dir("adapter-cast-not-clicked");
+        let path = dir.join(settings::FILE_NAME);
+        let kitchen = [(CAST_KITCHEN, "Kitchen")];
+        let (mut adapter, _fake) = cast_launch(&path, &kitchen, false);
+        adapter.set_auto_connect(&key(SPEAKERS), true);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        assert!(adapter.save_settings());
+        let (mut adapter, fake) = cast_launch(&path, &kitchen, false);
+        adapter.poll();
+        assert!(adapter.running(), "auto-connect started the stream");
+        assert_eq!(fake.state().clicked, [false], "on at the last quit");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (mut adapter, fake) = cast_adapter();
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.set_running(false);
+        turn_on(&mut adapter, SPEAKERS);
+        poll_until_cast_starts(&mut adapter, &fake, 2);
+        assert_eq!(
+            fake.state().clicked,
+            [true, false],
+            "another speaker's switch started the stream"
+        );
+        adapter.set_running(false);
+        adapter.set_running(true);
+        poll_until_cast_starts(&mut adapter, &fake, 3);
+        assert_eq!(
+            fake.state().clicked,
+            [true, false, true],
+            "the user started the stream"
+        );
     }
 
     // covers: C112
@@ -19172,6 +19309,95 @@ mod tests {
             Some("Study")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: C152
+    #[test]
+    fn a_cast_device_found_in_use_or_in_standby_says_which_on_its_row() {
+        let said = || "active input false, standby true, no app".to_owned();
+        for (found, row) in [
+            (LaunchError::InUse(said()), ui_model::Waiting::Taken),
+            (LaunchError::Standby(said()), ui_model::Waiting::Standby),
+        ] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter.poll();
+            fake.report(HostEvent::Ended {
+                attempt: AttemptId(1),
+                device: cast_device(CAST_KITCHEN),
+                end: SessionEnd::Failed(CastSessionError::Launch(found)),
+            });
+            adapter.poll();
+            adapter.poll();
+            let waiting = |adapter: &AudioAdapter<MockBackend>| {
+                let state = adapter.snapshot();
+                state.speaker(&cc(CAST_KITCHEN)).unwrap().waiting
+            };
+            assert_eq!(waiting(&adapter), Some(row));
+            assert_eq!(messages(&adapter), []);
+
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
+            assert_eq!(waiting(&adapter), None, "off");
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            poll_until_cast_starts(&mut adapter, &fake, 2);
+            assert_eq!(waiting(&adapter), None, "on again");
+            assert_eq!(fake.state().clicked, [true, true]);
+        }
+    }
+
+    // While another speaker plays on, the TV's row says In use or Standby and
+    // the user picks it. The zone click needs a member to switch on.
+    // covers: S246, S482, C151, C152
+    #[test]
+    fn a_pick_while_streaming_starts_a_tv_that_waits() {
+        type Pick = fn(&mut AudioAdapter<MockBackend>);
+        let picks: [(&str, bool, Pick); 3] = [
+            ("Only This Speaker", true, |adapter| {
+                adapter.only_this_speaker(&cc(CAST_KITCHEN));
+            }),
+            ("a preset", true, |adapter| {
+                Backend::recall_preset(adapter, "preset:1");
+            }),
+            ("its zone", false, |adapter| adapter.toggle_zone("zone:1")),
+        ];
+        let said = || "active input false, standby true, no app".to_owned();
+        let mut left_waiting = Vec::new();
+        for found in [LaunchError::InUse(said()), LaunchError::Standby(said())] {
+            for (picked_with, beside, pick) in picks {
+                let (mut adapter, fake) = cast_adapter();
+                let members = [cc(CAST_KITCHEN), key(SPEAKERS)];
+                adapter.restore(Settings {
+                    speaker_zones: vec![zone(members.to_vec())],
+                    speaker_presets: vec![saved_preset(&members.map(|key| (key, None)))],
+                    ..Settings::default()
+                });
+                adapter.poll();
+                adapter.set_speaker_enabled(&key(HEADPHONES), true);
+                adapter.set_speaker_enabled(&key(SPEAKERS), beside);
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+                adapter.poll();
+                fake.report(HostEvent::Ended {
+                    attempt: AttemptId(1),
+                    device: cast_device(CAST_KITCHEN),
+                    end: SessionEnd::Failed(CastSessionError::Launch(found.clone())),
+                });
+                adapter.poll();
+                adapter.poll();
+                let waiting = |adapter: &AudioAdapter<MockBackend>| {
+                    speaker_of(adapter, &cc(CAST_KITCHEN)).waiting
+                };
+                let told = format!("{picked_with}, {found}");
+                assert!(waiting(&adapter).is_some(), "{told}");
+
+                pick(&mut adapter);
+                poll_until_cast_starts(&mut adapter, &fake, 2);
+                if fake.state().clicked != [true, true] || waiting(&adapter).is_some() {
+                    left_waiting.push(told.clone());
+                }
+                assert!(adapter.snapshot().running, "{told}");
+            }
+        }
+        assert_eq!(left_waiting, Vec::<String>::new());
     }
 
     /// As on the Mac: the speakers leave the list, the one that was on goes

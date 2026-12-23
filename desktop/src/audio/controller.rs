@@ -1300,8 +1300,10 @@ impl<D: Driver> Controller<D> {
             }
         }
         let mut actions = Vec::new();
-        if let Some(id) = self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
-            self.on_demand.quiet_end(&id, now);
+        match self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
+            Some((id, true)) => self.on_demand.quiet_end(&id, now),
+            Some((id, false)) => self.on_demand.taken(&id, now),
+            None => {}
         }
         let takeovers = self
             .airplay
@@ -7070,6 +7072,12 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn cast_enabled(&self) -> Option<String> {
         self.cast.as_ref().and_then(CastSpeakers::enabled_id)
+    }
+
+    fn pick_cast(&mut self) {
+        if let Some(cast) = self.cast.as_mut() {
+            cast.pick();
+        }
     }
 
     fn set_cast_enabled(&mut self, id: &str, enabled: bool) -> Result<(), CastProblem> {

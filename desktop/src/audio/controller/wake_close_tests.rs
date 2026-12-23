@@ -103,8 +103,8 @@ fn dropped_over_a_sleep_is_retried(mut notify: impl FnMut(&mut MockBackend, Powe
 // The Cast twin: a Google speaker whose session went over the sleep with the
 // music paused finds its device idle at the wake and ends Quiet (C141).
 // Somebody may be watching another input there, so nothing starts on it
-// until sound lasts (S482).
-// covers: S482
+// until sound lasts (S482), and then the start looks first (C150).
+// covers: C150, S482
 #[test]
 fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
     use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
@@ -156,5 +156,82 @@ fn a_cast_speaker_that_ends_quiet_after_a_sleep_waits_for_lasting_sound() {
         backend.feed_on_demand(base + poll * k);
         let starts = if k > 30 { 2 } else { 1 };
         assert_eq!(cast.state().started.len(), starts, "poll {k}");
+    }
+
+    // That start looks at the TV first, where somebody watches a film: the
+    // sound that runs on asks nothing more of it.
+    assert_eq!(cast.state().clicked, [true, false]);
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: id(KITCHEN),
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::InUse(
+            "active input true, standby absent, app 2C6A6E3D".to_owned(),
+        ))),
+    });
+    // `base` runs ahead of the clock a poll of the backend would read.
+    backend.cast.as_mut().expect("the Cast sender").poll();
+    for k in 81..=160u32 {
+        backend.feed_capture_level(480, 0.1);
+        backend.feed_on_demand(base + poll * k);
+    }
+    assert_eq!(cast.state().started.len(), 2, "the film was cut");
+    assert!(matches!(
+        backend.on_demand.status(&KITCHEN.to_owned()),
+        Some(on_demand::Status::Waiting { .. })
+    ));
+}
+
+// The computer wakes, sound starts and the Cast sender finds a film on the
+// TV: that answer holds for the sound that runs on.
+// covers: C152, S482
+#[test]
+fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    for error in [
+        LaunchError::InUse("active input false".to_owned()),
+        LaunchError::Standby("standby true".to_owned()),
+    ] {
+        let mut backend = MockBackend::empty();
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.set_cast_enabled(KITCHEN, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.notify_power(PowerNotice::Suspend);
+        backend.poll();
+        backend.pass_wall_time(Duration::from_secs(3600));
+        backend.notify_power(PowerNotice::Resume);
+        backend.poll();
+
+        let base = Instant::now();
+        let poll = Duration::from_millis(500);
+        for k in 1..=60u32 {
+            if k == 10 {
+                let attempt = cast.state().next;
+                cast.report(HostEvent::Ended {
+                    attempt: AttemptId(attempt),
+                    device: id(KITCHEN),
+                    end: SessionEnd::Failed(SessionError::Launch(error.clone())),
+                });
+                // `base` runs ahead of the clock a poll of the backend would read.
+                backend.cast.as_mut().expect("the Cast sender").poll();
+            }
+            // The first 3 s stay silent, so the sound is fresh.
+            if k > 6 {
+                backend.feed_capture_level(480, 0.1);
+            }
+            backend.feed_on_demand(base + poll * k);
+        }
+        assert_eq!(cast.state().started.len(), 1, "{error}");
+        assert!(matches!(
+            backend.on_demand.status(&KITCHEN.to_owned()),
+            Some(on_demand::Status::Waiting { .. })
+        ));
     }
 }

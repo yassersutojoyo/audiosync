@@ -325,6 +325,7 @@ impl HostEvent {
                     | SessionEvent::Stream(_)
                     | SessionEvent::Rebuffering
                     | SessionEvent::GroupMessage(_)
+                    | SessionEvent::DeviceState(_)
             ),
             HostEvent::CommandFailed { .. } => true,
             _ => false,
@@ -343,11 +344,11 @@ enum Command {
         selected: Arc<AtomicBool>,
         announced: Arc<AtomicBool>,
         asked: AskedVolume,
-        muted: Arc<AtomicBool>,
+        clicked: bool,
     },
     Stop,
     SetVolume(f64, u64),
-    SetMuted(bool),
+    SetMuted(bool, u64),
     StepVolume(bool, u64),
     SetMetadata(Metadata),
     /// The number of the artwork in [`Shared`]; an older one is skipped.
@@ -362,7 +363,6 @@ struct Active {
     selected: Arc<AtomicBool>,
     announced: Arc<AtomicBool>,
     asked: AskedVolume,
-    muted: Arc<AtomicBool>,
 }
 
 struct Shared {
@@ -541,11 +541,12 @@ impl CastHost {
         metadata: Metadata,
         reader: AudioReader,
     ) -> Result<AttemptId, StartRefused> {
-        self.start_with_artwork(target, rate, metadata, None, reader)
+        self.start_with_artwork(target, rate, metadata, None, reader, true)
     }
 
     /// [`CastHost::start`] with PNG or JPEG artwork that the first `LOAD`
-    /// already names (C53).
+    /// already names (C53), and whether the user asked for this start: one
+    /// nobody `clicked` leaves a device in use or in standby alone (C150).
     pub fn start_with_artwork(
         &mut self,
         target: CastTarget,
@@ -553,6 +554,7 @@ impl CastHost {
         metadata: Metadata,
         artwork: Option<Vec<u8>>,
         reader: AudioReader,
+        clicked: bool,
     ) -> Result<AttemptId, StartRefused> {
         if self.worker.is_none() {
             return Err(StartRefused::Closed);
@@ -562,7 +564,6 @@ impl CastHost {
         let selected = Arc::new(AtomicBool::new(true));
         let announced = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
-        let muted = Arc::new(AtomicBool::new(false));
         let attempt = AttemptId(self.next_attempt);
         {
             let mut active = lock(&self.shared.active);
@@ -577,7 +578,6 @@ impl CastHost {
                 selected: Arc::clone(&selected),
                 announced: Arc::clone(&announced),
                 asked: Arc::clone(&asked),
-                muted: Arc::clone(&muted),
             });
         }
         self.next_attempt += 1;
@@ -591,7 +591,7 @@ impl CastHost {
             selected,
             announced,
             asked,
-            muted,
+            clicked,
         };
         if self.commands.send(command).is_err() {
             self.shared.release(attempt);
@@ -652,17 +652,18 @@ impl CastHost {
     pub fn set_volume(&self, level: f64) -> u64 {
         let ask = new_volume_ask();
         if let Some(active) = lock(&self.shared.active).as_ref() {
-            *lock(&active.asked) = Some((ask, level));
+            lock(&active.asked).level = Some((ask, level));
         }
         let _ = self.commands.send(Command::SetVolume(level, ask));
         ask
     }
 
     pub fn set_muted(&self, muted: bool) {
+        let ask = new_volume_ask();
         if let Some(active) = lock(&self.shared.active).as_ref() {
-            active.muted.store(muted, Ordering::SeqCst);
+            lock(&active.asked).mute = Some((ask, muted));
         }
-        let _ = self.commands.send(Command::SetMuted(muted));
+        let _ = self.commands.send(Command::SetMuted(muted, ask));
     }
 
     /// One `stepInterval` up or down (C69).
@@ -945,14 +946,14 @@ impl Worker {
                 selected,
                 announced,
                 asked,
-                muted,
+                clicked,
             } => self.start(
                 attempt,
                 target,
                 format,
                 (metadata, artwork),
                 reader,
-                (selected, announced, asked, muted),
+                (selected, announced, asked, clicked),
             ),
             Command::Stop => self.stop_running(),
             // The start or session it was meant for reported its own end (C105).
@@ -960,9 +961,9 @@ impl Worker {
             Command::SetVolume(level, ask) => self.with_session(|session| {
                 session.ask_volume(ask, level).map_err(CommandError::Volume)
             }),
-            Command::SetMuted(muted) => {
-                self.with_session(|session| session.set_muted(muted).map_err(CommandError::Volume))
-            }
+            Command::SetMuted(muted, ask) => self.with_session(|session| {
+                session.ask_muted(ask, muted).map_err(CommandError::Volume)
+            }),
             Command::StepVolume(up, ask) => {
                 self.with_session(|session| session.ask_step(ask, up).map_err(CommandError::Volume))
             }
@@ -1020,11 +1021,11 @@ impl Worker {
         format: StreamFormat,
         (metadata, artwork): (Metadata, Option<Vec<u8>>),
         reader: AudioReader,
-        (selected, announced, asked, muted): (
+        (selected, announced, asked, clicked): (
             Arc<AtomicBool>,
             Arc<AtomicBool>,
             AskedVolume,
-            Arc<AtomicBool>,
+            bool,
         ),
     ) {
         let device = target.id;
@@ -1071,7 +1072,7 @@ impl Worker {
             Arc::clone(&selected),
             quitting,
             asked,
-            &muted,
+            clicked,
             |error, retry_in| {
                 let event = SessionEvent::ConnectFailed { error, retry_in };
                 let session = HostEvent::Session {

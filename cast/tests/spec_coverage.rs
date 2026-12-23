@@ -24,6 +24,8 @@ use std::path::{Path, PathBuf};
 
 const MARKER: &str = "// covers:";
 const CORE_MARKER: &str = "// CAST_SPEC:";
+/// The numbers the spec's conventions leave open.
+const UNUSED: std::ops::RangeInclusive<u32> = 145..=149;
 
 fn crate_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -320,6 +322,7 @@ fn check_ids(ids: &[Id]) -> Result<(), String> {
     }
     let highest = sorted.iter().map(|id| id.number).max().unwrap_or(0);
     let mut missing: Vec<Id> = (1..=highest)
+        .filter(|number| !UNUSED.contains(number))
         .map(|number| Id {
             number,
             suffix: None,

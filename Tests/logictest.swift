@@ -9147,6 +9147,12 @@ do {
     // covers: S246
     check(onlyThis("cc:attic", [atticBusy, memberDen]) == ["ap:native:den off"],
           "zones: Only This Speaker on a Cast member already playing still turns the others off")
+    let atticYields = ZoneLayout.Member(key: "cc:attic", listed: true, on: true, cast: true, yielded: true)
+    let denYields = ZoneLayout.Member(key: "ap:native:den", listed: true, on: true, cast: false, yielded: true)
+    // covers: S246, S482
+    check(onlyThis("cc:attic", [atticYields, memberDen]) == ["cc:attic on", "ap:native:den off"]
+            && onlyThis("ap:native:den", [memberAttic, denYields]) == ["ap:native:den on", "cc:attic off"],
+          "zones: Only This Speaker on a speaker left to another device starts it and turns the others off")
 
     let living = SpeakerZone(id: "z1", name: "Living Room", members: ["lc:usb", "ap:native:den"], volume: 80)
     let kitchen = SpeakerZone(id: "z2", name: "Kitchen", members: ["cc:kitchen"], volume: 100)
@@ -15121,9 +15127,83 @@ do {
     quietEnd.reason = ASC_CAST_END_QUIET
     // covers: C141
     check(CastEvent(quietEnd) == .ended(attempt: 8, .quiet)
-            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den)
+            && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den, quietEnd: true)
             && quietCast.enabled == den && quietCast.letGo && quietCast.plan(streaming: true) == .none,
           "cast: an outage while nothing plays keeps the speaker on and let go, waiting for sound, with no notice")
+    for (reason, found) in [(ASC_CAST_END_IN_USE, "in use"), (ASC_CAST_END_STANDBY, "in standby")] {
+        var watchedTV = CastModel()
+        watchedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+        _ = watchedTV.turnOn(den)
+        _ = watchedTV.takePick(streaming: true)
+        watchedTV.startSent(den)
+        _ = watchedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+        var foundEnd = AscCastEvent()
+        foundEnd.kind = ASC_CAST_EVENT_ENDED
+        foundEnd.attempt = 8
+        foundEnd.reason = reason
+        let foundOutcome = CastEvent(foundEnd).flatMap { watchedTV.apply($0) }
+        // covers: C152
+        check(foundOutcome == .waiting(den, quietEnd: false) && watchedTV.enabled == den && watchedTV.letGo
+                && watchedTV.plan(streaming: true) == .none,
+              "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
+        let saysStandby = watchedTV.taken && watchedTV.standby == (found == "in standby")
+        let phoneRow = RemoteRow(RemoteRow.Facts(id: CastID.app(den), name: "Den", kind: "Google Cast",
+                                                 on: watchedTV.enabled == den, volume: 50, castVolumeFixed: false,
+                                                 key: CastID.key(den), taken: watchedTV.taken), text: UIStrings())
+        let phoneZone = RemoteZoneRow(SpeakerZone(id: "z", name: "Upstairs", members: [CastID.key(den)], volume: 100),
+                                      listed: [phoneRow])
+        // covers: C152, S482
+        check(phoneRow.on && phoneZone.on == 1 && phoneZone.waiting == 1,
+              "web remote: a TV found \(found) shows on and its zone counts it as waiting, as on Windows and Linux")
+        watchedTV.letGo = false
+        let askedAgain = watchedTV.takePick(streaming: true)
+        // covers: C151, C152
+        check(saysStandby && !askedAgain && !watchedTV.taken && !watchedTV.standby
+                && watchedTV.plan(streaming: true) == .start(den),
+              "cast: the row of a TV found \(found) says so until fresh sound asks it again, a start nobody asked for")
+    }
+    let loneWait = SoundWait(at: 100)
+    var loneNow = 100.0
+    func loneHears(_ seconds: Double, _ peak: Float) -> Bool {
+        (0..<Int(seconds * 4)).contains { _ in
+            loneNow += 0.25
+            return loneWait.heard(peak, at: loneNow)
+        }
+    }
+    let loneRanOn = loneHears(30, 0.1), lonePaused = loneHears(3, 0), loneFresh = loneHears(6, 0.1)
+    // covers: S482, C152
+    check(!loneRanOn && !lonePaused && loneFresh,
+          "cast: with no AirPlay sender a TV that waits is taken back by fresh sound that lasts, never by sound that runs on")
+    var pickedTV = CastModel()
+    pickedTV.savedOn = den
+    pickedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    let relaunchPick = pickedTV.takePick(streaming: true)
+    pickedTV.pick()
+    let stoppedPick = pickedTV.takePick(streaming: false)
+    let streamPick = pickedTV.takePick(streaming: true)
+    // covers: C112, C151
+    check(!relaunchPick && !stoppedPick && streamPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for is a speaker saved as on, one the user asked for is the Stream switch, for one start")
+    pickedTV.letGo = true
+    pickedTV.pick()
+    pickedTV.letGo = false
+    let waitingPick = pickedTV.takePick(streaming: true)
+    _ = pickedTV.turnOn(den)
+    let switchPick = pickedTV.takePick(streaming: true)
+    pickedTV.startSent(den)
+    _ = pickedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+    _ = pickedTV.turnOn(den)
+    pickedTV.stopSent()
+    // covers: C151
+    check(!waitingPick && switchPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for follows the Stream switch on a waiting speaker, its own switch asks, "
+            + "and a pick while it plays asks for nothing")
+    _ = pickedTV.turnOn(den)
+    pickedTV.turnOff(den)
+    pickedTV.savedOn = den
+    pickedTV.apply(.changed(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    // covers: C151
+    check(pickedTV.enabled == den && !pickedTV.takePick(streaming: true), "cast: switching off takes the pick back")
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")
@@ -17866,6 +17946,15 @@ do {
           "cast model: a manual device a browse finds keeps its address under the new id, and Remove there forgets "
             + "only the address")
 
+    var pickedEarly = CastModel()
+    pickedEarly.addedManually(manualID, address: lounge)
+    pickedEarly.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = pickedEarly.turnOn(manualID)
+    if let browsed { pickedEarly.apply(browsed) }
+    // covers: C18, C151
+    check(pickedEarly.enabled == realID && pickedEarly.takePick(streaming: true),
+          "cast: a speaker picked by its address right before a browse finds it still starts as one the user asked for")
+
     var moving = CastModel()
     moving.addedManually(manualID, address: lounge)
     moving.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
@@ -18301,21 +18390,29 @@ do {
           "cast model: a speaker added by address that a browse finds goes off when the start sent before is refused",
           "\(foundRefusal) \(foundRefused.status(of: realID))")
 
-    // It waits for sound when the browse finds it.
-    var foundWaiting = CastModel()
-    foundWaiting.addedManually(manualID, address: lounge)
-    foundWaiting.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
-    _ = foundWaiting.turnOn(manualID)
-    foundWaiting.startSent(manualID)
-    _ = foundWaiting.started(manualID, attempt: 7, refusal: 0)
-    _ = foundWaiting.apply(.ended(attempt: 7, .quiet))
-    foundWaiting.apply(.gone(id: manualID))
-    if let browsed { foundWaiting.apply(browsed) }
-    let foundWaitingPlan = foundWaiting.plan(streaming: true)
+    // It waits for sound when the browse finds it, after an outage while Quiet or found in standby.
+    func foundAfter(_ end: CastEnd) -> CastModel {
+        var m = CastModel()
+        m.addedManually(manualID, address: lounge)
+        m.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+        _ = m.turnOn(manualID)
+        m.startSent(manualID)
+        _ = m.started(manualID, attempt: 7, refusal: 0)
+        _ = m.apply(.ended(attempt: 7, end))
+        m.apply(.gone(id: manualID))
+        if let browsed { m.apply(browsed) }
+        return m
+    }
+    let foundWaiting = foundAfter(.quiet), foundWaitingPlan = foundWaiting.plan(streaming: true)
     // covers: S482
     check(foundWaiting.enabled == realID && foundWaiting.letGo && foundWaiting.taken && foundWaitingPlan == .none,
           "cast model: a speaker added by address that waits for sound still waits when a browse finds it",
           "\(foundWaitingPlan) \(foundWaiting.letGo) \(foundWaiting.taken)")
+    let foundStandby = foundAfter(.leftAlone(standby: true))
+    // covers: C152, S482
+    check(foundStandby.enabled == realID && foundStandby.letGo && foundStandby.taken && foundStandby.standby,
+          "cast model: a speaker added by address that waits in standby still says so when a browse finds it",
+          "\(foundStandby.letGo) \(foundStandby.taken) \(foundStandby.standby)")
 
     // On with no session when the browse finds it, let go or while streaming is stopped, with 80 kept for the
     // device ID from earlier in the run: its zone, the device ID's own zone and the level its row shows.
@@ -22359,6 +22456,13 @@ do {
             && takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true,
                                  unannounced: false, target: nil) == takenText.inUseByAnotherDevice,
           "taken: the row says In use by another device, over its reconnecting or Cast group note")
+    let onRow = SpeakerState(enabled: true, streaming: true)
+    // covers: S482
+    check(takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true, name: "TV",
+                            unannounced: false, target: nil, standby: true) == "TV is in standby"
+            && takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV") == "On, TV is in standby",
+          "taken: a Cast speaker that waits in standby says that instead",
+          takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV"))
     // covers: S482
     check(SpeakerState.look(.playing, taken: true) == .willPlay && SpeakerState.look(.playing, taken: false) == .playing
             && SpeakerState.look(.off, taken: true) == .off,
@@ -22505,6 +22609,9 @@ do {
             && t.statusInfoLabel("Standby", name: "Living Room") == "More about Standby on Living Room"
             && t.keepReachableInStandby == "Keep Reachable in Standby…",
           "row status: a receiver in standby names its network setting")
+    check(status(cast: CastRow(status: .idle, muted: false, volumeFixed: false, group: nil), taken: true, standby: true)
+            == RowStatus(word: "Standby", title: "Living Room is in standby", detail: nil, aside: nil),
+          "row status: a Cast speaker in standby says so and names no setting")
     check(status() == nil
             && t.rowNote(cast: nil, waitingForAirPlay2: false, unannounced: true, target: nil)
                 == "Not on the network right now, plays once it's back",

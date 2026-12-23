@@ -286,3 +286,70 @@ fn a_waiting_cast_speaker_added_by_address_plays_again_once_a_browse_found_it() 
 
     assert_eq!(cast.state().started, [typed, id(KITCHEN)]);
 }
+
+// The TV answers a start nobody asked for with an app of its own, then with
+// standby: each time it waits, sound that runs on asks nothing, and only
+// fresh lasting sound asks it again.
+// covers: C152, S482
+#[test]
+fn a_tv_found_in_use_or_in_standby_is_asked_again_by_fresh_sound_only() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+    backend.set_cast(cast.link());
+    backend.poll();
+    backend.set_cast_enabled(KITCHEN, true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let poll = Duration::from_millis(500);
+    let mut at = Instant::now();
+    let said = || "active input true, standby absent, app 2C6A6E3D".to_owned();
+    for (round, error) in [LaunchError::InUse(said()), LaunchError::Standby(said())]
+        .into_iter()
+        .enumerate()
+    {
+        let started = round + 1;
+        assert_eq!(cast.state().started.len(), started);
+        let attempt = AttemptId(cast.state().next);
+        cast.report(HostEvent::Ended {
+            attempt,
+            device: id(KITCHEN),
+            end: SessionEnd::Failed(SessionError::Launch(error)),
+        });
+        // `at` runs ahead of the clock a poll of the backend would read.
+        let events = backend.cast.as_mut().expect("the Cast sender").poll();
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
+            "a notice"
+        );
+        backend.feed_on_demand(at);
+        assert!(
+            matches!(
+                backend.on_demand.status(&KITCHEN.to_owned()),
+                Some(Status::Waiting { .. })
+            ),
+            "not waiting"
+        );
+        let mut feed = |seconds: u32, level: f32| {
+            for _ in 0..seconds * 2 {
+                at += poll;
+                if level > 0.0 {
+                    backend.feed_capture_level(480, level);
+                }
+                backend.feed_on_demand(at);
+            }
+        };
+        feed(20, 0.1);
+        assert_eq!(cast.state().started.len(), started, "sound that runs on");
+        feed(4, 0.0);
+        feed(20, 0.1);
+        assert_eq!(cast.state().started.len(), started + 1, "fresh sound");
+        assert_eq!(cast.state().clicked.last(), Some(&false));
+    }
+}

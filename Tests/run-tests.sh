@@ -325,6 +325,43 @@ else
   echo "PASSED"
 fi
 
+echo "▶ the phone's zones count a speaker another device uses as waiting"
+# covers: S482, C152 (the logic suite proves the count; this proves the Cast rows and the phone's rows pass it on)
+cast_rows=$(awk '/^    func castSnapshot\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -q 'taken: castModel\.enabled == id && castModel\.taken' <<< "$cast_rows" \
+  || ! grep -q 'taken: s\.taken,$' <<< "$remote_rows"; then
+  echo "FAIL: castSnapshot() or WebRemote's rows() doesn't say that another device uses the speaker"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ a TV that waits is asked by fresh sound with no AirPlay sender too"
+# covers: S482, C152 (the logic suite proves the policy; this proves the app runs it while no AirPlay sender does)
+cast_waits=$(awk '/^        case \.waiting\(let id/ { f = 1 } f { print } f && /^        }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+sound_wait=$(awk '/^    private func waitForSound\(\)/ { f = 1 } f { print } f && /^    }$/ { exit }' "$SRC/AppDelegate+Cast.swift")
+if ! grep -qE '^ +waitForSound\(\)$' <<< "$cast_waits" \
+  || ! grep -q 'guard !nativeStarts\.isUp' <<< "$sound_wait" \
+  || ! grep -q 'wait\.heard(self\.engine\.takeDemandPeak()' <<< "$sound_wait" \
+  || ! grep -qE '^ +self\.castPolicyGone\(\)$' <<< "$sound_wait"; then
+  echo "FAIL: with no AirPlay sender, nothing takes a waiting Cast speaker back"
+  status=1
+else
+  echo "PASSED"
+fi
+
+echo "▶ a zone, a preset and Only This Speaker start a speaker that waits for another device"
+# covers: S246, S482 (the logic suite proves Only This Speaker's plan; this proves each click acts on who yielded)
+if [ "$(grep -cE '^ +yielded: engine\.isRunning && .*taken' "$SRC/AppDelegate+Zones.swift")" -ne 2 ] \
+  || ! grep -q 'if !running || !member\.facts\.on || member\.yielded {' "$SRC/AppDelegate+Zones.swift" \
+  || ! grep -q 'facts\.busy, yielded: .*\.yielded)' "$SRC/AppDelegate+Zones.swift" \
+  || ! grep -q 'if !running || !state\.facts\.on || state\.yielded {' "$SRC/AppDelegate+Presets.swift"; then
+  echo "FAIL: a click leaves a speaker that waits for another device as it is"
+  status=1
+else
+  echo "PASSED"
+fi
+
 echo "▶ the whole system's switch marks its early stop as a rebuild"
 # covers: S223 (the logic suite proves a stop marked so ends the stream; this proves switchToSystem marks it)
 switch_system=$(awk '/^    private func switchToSystem/ { f = 1 } f { print } f && /^    }$/ { exit }' \

@@ -94,6 +94,11 @@ pub enum LaunchError {
     /// Not launched again after an outage while the host was Quiet, so
     /// the speaker waits for sound (C141).
     Quiet,
+    /// A start nobody asked for found the device in use and left it alone
+    /// (C150); what its status said, for the log.
+    InUse(String),
+    /// As [`LaunchError::InUse`], for a device in standby.
+    Standby(String),
 }
 
 impl fmt::Display for LaunchError {
@@ -106,6 +111,8 @@ impl fmt::Display for LaunchError {
             LaunchError::Timeout => f.write_str("the media player did not start in time"),
             LaunchError::Ended(reason) => write!(f, "the connection ended: {reason}"),
             LaunchError::Quiet => f.write_str("not launched again while nothing plays"),
+            LaunchError::InUse(said) => write!(f, "the device is in use ({said})"),
+            LaunchError::Standby(said) => write!(f, "the device is in standby ({said})"),
         }
     }
 }

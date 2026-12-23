@@ -1882,6 +1882,8 @@ mod tests {
             ("ASC_CAST_END_DESELECTED", CAST_END_DESELECTED.to_string()),
             ("ASC_CAST_END_FAILED", CAST_END_FAILED.to_string()),
             ("ASC_CAST_END_QUIET", CAST_END_QUIET.to_string()),
+            ("ASC_CAST_END_IN_USE", CAST_END_IN_USE.to_string()),
+            ("ASC_CAST_END_STANDBY", CAST_END_STANDBY.to_string()),
             ("ASC_CAST_ERROR_NONE", CAST_ERROR_NONE.to_string()),
             ("ASC_CAST_ERROR_CONNECT", CAST_ERROR_CONNECT.to_string()),
             ("ASC_CAST_ERROR_LAUNCH", CAST_ERROR_LAUNCH.to_string()),
@@ -2379,7 +2381,8 @@ mod realtime {
             // Nothing listens on port 9 of the loopback: the session
             // retries its connect while the input writes into its ring.
             assert!(asc_cast_add_device(cast, c"127.0.0.1:9".as_ptr()));
-            assert!(asc_cast_start(cast, c"manual:127.0.0.1:9".as_ptr(), std::ptr::null_mut()) > 0);
+            let id = c"manual:127.0.0.1:9".as_ptr();
+            assert!(asc_cast_start(cast, id, true, std::ptr::null_mut()) > 0);
             asc_cast_take_input(cast)
         };
         assert!(!input.is_null());

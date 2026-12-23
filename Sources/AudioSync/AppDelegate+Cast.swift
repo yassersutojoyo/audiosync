@@ -181,9 +181,23 @@ extension AppDelegate {
                 let notice = Notice.castStopped(speaker: name, text)
                 postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
             }
-        case .waiting(let id):
+        case .waiting(let id, let quietEnd):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
-            nativeAirPlay?.demandTaken(CastID.app(id))
+            nativeAirPlay?.demandTaken(CastID.app(id), quietEnd: quietEnd)
+            waitForSound()
+        }
+    }
+
+    /// With no AirPlay sender up, whose core holds the lasting-sound policy,
+    /// the Cast speaker that waits is asked again by a policy of its own (S482).
+    private func waitForSound() {
+        guard !nativeStarts.isUp else { return }
+        let wait = SoundWait(at: ProcessInfo.processInfo.systemUptime)
+        Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] timer in
+            guard let self, self.castModel.letGo, !self.nativeStarts.isUp else { return timer.invalidate() }
+            guard wait.heard(self.engine.takeDemandPeak() ?? 0, at: ProcessInfo.processInfo.systemUptime) else { return }
+            timer.invalidate()
+            self.castPolicyGone()
         }
     }
 
@@ -218,7 +232,9 @@ extension AppDelegate {
         clearNotices(Notice.castWarningsDone(in: appModel.notices, on: castModel.enabled))
         guard let sender = castSender else { return }
         nameCastSelection(to: sender)
-        switch castModel.plan(streaming: engine.isRunning) {
+        let plan = castModel.plan(streaming: engine.isRunning)
+        let clicked = castModel.takePick(streaming: engine.isRunning)
+        switch plan {
         case .none:
             return
         case .stop:
@@ -232,7 +248,8 @@ extension AppDelegate {
             nativeAirPlay?.demandSwitchedOn(CastID.app(id))
             let level = castModel.levelSet(of: id)
             let muted = castModel.volumes[id]?.muted ?? false
-            sender.startSession(castModel.senderID(of: id), level: level, muted: muted) { [weak self, weak sender] attempt, refused in
+            sender.startSession(castModel.senderID(of: id), level: level, muted: muted, clicked: clicked) {
+                [weak self, weak sender] attempt, refused in
                 guard let self, let sender, self.castSender === sender else { return }
                 DebugTrace.log("[AudioSync] Cast: \(self.castLabel(id)) "
                     + (attempt == 0 ? "was refused (\(refused))" : "connects (attempt \(attempt))"))
@@ -435,6 +452,7 @@ extension AppDelegate {
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
                                     taken: castModel.enabled == id && castModel.taken,
+                                    standby: castModel.enabled == id && castModel.standby,
                                     product: device.product)
         }
     }
@@ -470,6 +488,7 @@ extension AppDelegate {
             return "attempt \(a): volume \(Int((level * 100).rounded())) gets no answer"
         case .commandFailed(let a, let error): return "attempt \(a): a request failed (\(String(describing: error)))"
         case .ended(let a, .failed(_, let detail)): return "attempt \(a) ended: failed: \(detail)"
+        case .ended(let a, .leftAlone(_, let detail)): return "attempt \(a) ended: \(detail)"
         case .ended(let a, let end): return "attempt \(a) ended: \(end)"
         case .note(let a, let line): return "attempt \(a): \(line)"
         case .members(let a, let list):
