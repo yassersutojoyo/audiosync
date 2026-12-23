@@ -113,6 +113,10 @@ pub trait DefaultEndpoints: Send {
     fn is_configured(&mut self) -> Option<bool> {
         None
     }
+    /// AudioSync's own silent endpoint, where it has one (PipeWire, S477).
+    fn own(&self) -> Option<&'static str> {
+        None
+    }
     /// Clears the configured default, so the system picks one by itself.
     fn clear_default(&mut self) -> Result<(), String> {
         Err("there is no configured default to clear".to_owned())
@@ -160,6 +164,9 @@ pub struct DefaultSwitch {
     /// The Console default as the last put-back left it, `None` when it had
     /// been moved before (S486, S487).
     left_on: Option<String>,
+    /// The last switch that ended and the Console default it ended on: once
+    /// that output leaves, the system may take the silent endpoint again.
+    ended: Option<(Record, String)>,
     /// AudioSync is installing VB-CABLE, whose endpoints Windows may make
     /// the default until the install sets them back (VC41).
     installing: bool,
@@ -370,7 +377,20 @@ impl DefaultSwitch {
         let loaded = store.load();
         self.unread = loaded.is_err();
         match loaded {
-            Ok(None) => Vec::new(),
+            Ok(None) => {
+                // The system may still know the own one from the run before.
+                self.ended = endpoints.own().map(|own| {
+                    let record = Record {
+                        console: String::new(),
+                        multimedia: String::new(),
+                        silent: own.to_owned(),
+                        stand_in: None,
+                        configured: None,
+                    };
+                    (record, String::new())
+                });
+                Vec::new()
+            }
             Ok(Some(record)) => {
                 self.on_disk = Some(record.clone());
                 let mut lines = vec!["default output: a restore record is on disk".to_owned()];
@@ -602,14 +622,30 @@ impl DefaultSwitch {
         store: &mut dyn RecordStore,
         streaming: bool,
     ) -> Vec<String> {
-        let state = std::mem::take(&mut self.state);
+        let record = match std::mem::take(&mut self.state) {
+            State::Switched(record) => Some(record),
+            _ => self.fell_back(endpoints),
+        };
         if streaming {
             self.state = State::Fallback;
         }
-        match state {
-            State::Switched(record) => self.put_back(endpoints, store, &record, false),
-            _ => Vec::new(),
+        record.map_or_else(Vec::new, |record| {
+            self.put_back(endpoints, store, &record, false)
+        })
+    }
+
+    /// The last switch's record when the output it ended on has gone, the
+    /// system took the silent endpoint again by itself and there is another
+    /// output to go to. With that output there, the silent one is the user's
+    /// own pick.
+    fn fell_back(&self, endpoints: &mut dyn DefaultEndpoints) -> Option<Record> {
+        let (record, ended_on) = self.ended.as_ref()?;
+        if endpoints.default_id(Role::Console).ok()?? != record.silent {
+            return None;
         }
+        let listed = endpoints.endpoints().ok()?;
+        let gone = listed.iter().all(|candidate| candidate.id != *ended_on);
+        (gone && reference(&listed).is_some()).then(|| record.clone())
     }
 
     /// Where an app left out for a call is pinned (S486, S509, S511): the
@@ -728,6 +764,14 @@ impl DefaultSwitch {
             }
         }
         let now = endpoints.default_id(Role::Console).ok().flatten();
+        // The silent endpoint has its own volume back from here on, and a
+        // clear would only have the system take it once more.
+        let ended = Record {
+            stand_in: None,
+            configured: None,
+            ..record.clone()
+        };
+        self.ended = now.clone().map(|now| (ended, now));
         self.left_on = now.filter(|_| !moved_before);
         if failed {
             lines.push("default output: the restore record stays for the next launch".to_owned());
@@ -931,6 +975,10 @@ pub(crate) mod tests {
 
         fn is_configured(&mut self) -> Option<bool> {
             self.0.borrow_mut().is_configured()
+        }
+
+        fn own(&self) -> Option<&'static str> {
+            self.0.borrow().own()
         }
 
         fn clear_default(&mut self) -> Result<(), String> {
@@ -1166,6 +1214,10 @@ pub(crate) mod tests {
 
         fn is_configured(&mut self) -> Option<bool> {
             Some(self.configured.is_some())
+        }
+
+        fn own(&self) -> Option<&'static str> {
+            Some(OWN_SINK)
         }
 
         fn clear_default(&mut self) -> Result<(), String> {
