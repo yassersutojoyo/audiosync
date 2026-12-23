@@ -1190,6 +1190,10 @@ impl<D: Driver> Controller<D> {
         let last = Some(fold.settled_on);
         let mut master = self.settle_on(&heard.output, fold.arrival, Some(level), last)?;
         master.muted = found.muted;
+        // Back at the move that closed the fold, the others keep that move.
+        if fold.took(found.level) {
+            master.level = found.level;
+        }
         self.local_volumes.master_takes(&heard.output);
         Some(Live {
             heard: heard.clone(),
@@ -1877,9 +1881,7 @@ impl<D: Driver> Controller<D> {
             let older = state.passed_top(reading.level).is_some()
                 || (waits && state.echo.echoes(shown, now));
             // Back at the move that closed the fold, the output took both.
-            let at_move = |at: f64| (reading.level.position - at).abs() <= ROUNDED;
-            let took =
-                fold.is_some_and(|fold| fold.gone.is_some() && fold.moved.is_some_and(at_move));
+            let took = fold.is_some_and(|fold| fold.took(reading.level));
             if took {
                 state.fold = None;
                 state.holds.remove(&live.heard.output);
@@ -2347,6 +2349,12 @@ impl Fold {
     fn counts_from(&self) -> Level {
         let found = self.arrival.found;
         self.back.filter(|back| back.db > found.db).unwrap_or(found)
+    }
+
+    /// Unplugged since, its output shows the move that closed it.
+    fn took(&self, level: Level) -> bool {
+        let at_move = |at: f64| (level.position - at).abs() <= ROUNDED;
+        self.gone.is_some() && self.moved.is_some_and(at_move)
     }
 
     /// Whether its output is unplugged or only just back, when the system may
