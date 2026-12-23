@@ -48,6 +48,8 @@ component StatusLine inherits Rectangle {
     property <float> shown: root.enter ? 0 : 1;
     property <length> lift: root.enter && Motion.on ? 3px : 0px;
 
+    // Slint leaves a layout with its own y out of its parent's height.
+    min-height: line.min-height;
     opacity: root.shown;
     init => {
         root.shown = 1;
@@ -62,7 +64,7 @@ component StatusLine inherits Rectangle {
         easing: cubic-bezier(0.2, 0.8, 0.2, 1);
     }
 
-    HorizontalLayout {
+    line := HorizontalLayout {
         y: root.lift;
         spacing: 6px;
 

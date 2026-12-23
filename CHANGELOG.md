@@ -138,6 +138,7 @@ On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Progra
 - On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
 - On the Mac, Windows and Linux, the debug log no longer gives the folder of a player or of a file it couldn't read or save, because that folder can hold your account name.
 - On Windows and Linux, the controls in Settings, the switch in Web Remote and the link in About show the focus ring when you move with Tab, as in the main window.
+- On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below.
 
 ### Security
 
