@@ -564,8 +564,9 @@ pub struct AudioAdapter<A: AudioBackend> {
     /// The AirPlay speakers listed as open that refused a session for want
     /// of a pairing, went off asking for a PIN outside the user's attempt,
     /// or refused again right after pairing in it, and the pairs and groups
-    /// a member refused for a password: auto-connect leaves them
-    /// off until the user turns one on, so a refusal never loops (S349).
+    /// a member refused for a password, and those whose prompt the user
+    /// cancelled (S520): auto-connect leaves them off until the user turns
+    /// one on, so a refusal never loops (S349).
     airplay_refused: BTreeMap<String, AirPlayProblem>,
     /// Set while a web remote command runs: the AirPlay speakers it switches
     /// on start no attempt, so they never pair or prompt (S257).
@@ -4486,6 +4487,28 @@ impl<A: AudioBackend> AudioAdapter<A> {
         self.airplay_cant_play(id, problem);
     }
 
+    /// The user cancelled the prompt of the speaker `id`: it stays off until
+    /// the user turns it on, or, for a member, its pair or group does (S520).
+    fn cancel_prompt(&mut self, id: String, problem: AirPlayProblem) {
+        let owner = self
+            .audio
+            .airplay_holding_target(&id)
+            .map_or_else(|| id.clone(), |target| target.id);
+        if problem == AirPlayProblem::NeedsPin {
+            self.audio.cancel_airplay_pairing(&id);
+        } else {
+            self.audio.cancel_airplay_password(&id);
+        }
+        if !self.audio.enabled_airplay().contains(&owner) {
+            let by_hand = self.airplay_on_by_hand.remove(&owner);
+            if pairing_rules::stays_refused(OffReason::Cancelled, by_hand) {
+                self.airplay_refused.insert(owner, problem);
+            }
+        }
+        self.stop_if_idle();
+        self.take_events();
+    }
+
     /// Stops streaming when a speaker was switched off and none is left on
     /// (S118, S162).
     fn stop_if_idle(&mut self) {
@@ -6088,19 +6111,25 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         }
         let was_on = speaker.enabled;
         let name = speaker.name.clone();
-        if state
+        let asks_pin = state
             .pin_prompt
             .as_ref()
-            .is_some_and(|prompt| prompt.speaker_id == id)
-        {
+            .is_some_and(|prompt| prompt.speaker_id == id);
+        if asks_pin {
             self.cancel_pairing(id);
         }
-        if state
+        let asks_password = state
             .password_prompt
             .as_ref()
-            .is_some_and(|prompt| prompt.speaker_id == id)
-        {
+            .is_some_and(|prompt| prompt.speaker_id == id);
+        if asks_password {
             self.cancel_password(id);
+        }
+        // Hidden, not cancelled: nothing keeps it off once shown again (S520).
+        if (asks_pin || asks_password)
+            && let Some(SpeakerKey::AirPlay(airplay_id)) = SpeakerKey::parse(id)
+        {
+            self.airplay_refused.remove(&airplay_id);
         }
         if self
             .snapshot()
@@ -6442,10 +6471,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
                 self.airplay_name(&airplay_id)
             )
         });
-        self.airplay_on_by_hand.remove(&airplay_id);
-        self.audio.cancel_airplay_pairing(&airplay_id);
-        self.stop_if_idle();
-        self.take_events();
+        self.cancel_prompt(airplay_id, AirPlayProblem::NeedsPin);
     }
 
     /// The password itself is never logged.
@@ -6478,10 +6504,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
                 self.airplay_name(&airplay_id)
             )
         });
-        self.airplay_on_by_hand.remove(&airplay_id);
-        self.audio.cancel_airplay_password(&airplay_id);
-        self.stop_if_idle();
-        self.take_events();
+        self.cancel_prompt(airplay_id, AirPlayProblem::NeedsPassword);
     }
 
     fn forget_pairing(&mut self, id: &str) {
@@ -12853,6 +12876,259 @@ mod tests {
                 problem: ui_model::AirPlayProblem::NeedsPassword,
             }]
         );
+    }
+
+    /// Each way a speaker asks for a password or a code: in its listing
+    /// (`true`), or only by the error its first session ends with.
+    fn asking_speakers() -> [(Device, bool, ErrorKind); 4] {
+        let password = ErrorKind::PasswordRequired;
+        let code = ErrorKind::PairingRequired;
+        [
+            (device(2, "Study", PASSWORD_TXT), true, password),
+            (device(2, "Study", OPEN_TXT), false, password),
+            (airplay2_tv(9, "Loft"), true, code),
+            (airplay2_device(9, "Loft", false), false, code),
+        ]
+    }
+
+    /// An adapter that streams to the PC's speakers, with `speaker` listed.
+    fn streaming_beside(speaker: &Device) -> (AudioAdapter<MockBackend>, FakeAirPlay) {
+        let mut audio = MockBackend::empty();
+        audio.connect_output(SPEAKERS, "Speakers");
+        let fake = FakeAirPlay::new();
+        fake.set_airplay2(true);
+        audio.set_airplay(fake.link(), None);
+        fake.appear(speaker);
+        let mut adapter = AudioAdapter::new(audio, || "09.41".to_owned(), DebugLog::default());
+        adapter.poll();
+        turn_on(&mut adapter, SPEAKERS);
+        (adapter, fake)
+    }
+
+    fn asks(adapter: &AudioAdapter<MockBackend>) -> bool {
+        let state = adapter.snapshot();
+        state.password_prompt.is_some() || state.pin_prompt.is_some()
+    }
+
+    /// The user switches `speaker` on, and it asks; one that doesn't
+    /// announce it asks once a retry reached it.
+    fn switched_on_it_asks(
+        adapter: &mut AudioAdapter<MockBackend>,
+        fake: &FakeAirPlay,
+        (speaker, announced, kind): &(Device, bool, ErrorKind),
+    ) {
+        adapter.set_speaker_enabled(&ap(speaker), true);
+        if !announced {
+            fake.fail(speaker, ErrorKind::Unreachable);
+            fake.fail(speaker, *kind);
+            adapter.poll();
+        }
+        if *kind == ErrorKind::PairingRequired {
+            fake.pairing(speaker, PairingEvent::PinRequested);
+            adapter.poll();
+        }
+        assert!(asks(adapter), "{} {announced} {kind:?}", speaker.name);
+    }
+
+    /// The user cancels what `speaker` asks for, while it still answers.
+    fn cancel_prompt_of(
+        adapter: &mut AudioAdapter<MockBackend>,
+        fake: &FakeAirPlay,
+        speaker: &Device,
+    ) {
+        if adapter.snapshot().pin_prompt.is_some() {
+            adapter.cancel_pairing(&ap(speaker));
+            fake.pairing(speaker, PairingEvent::PinRequested);
+            fake.pairing(speaker, PairingEvent::Stopped);
+        } else {
+            adapter.cancel_password(&ap(speaker));
+        }
+        adapter.poll();
+        fake.take_calls();
+    }
+
+    /// Whether a session or pairing started among `calls`.
+    fn reaches_out(calls: &[Call]) -> bool {
+        starts_a_pairing(calls)
+            || calls
+                .iter()
+                .any(|call| matches!(call, Call::Add { .. } | Call::AddTarget { .. }))
+    }
+
+    type AfterCancel = fn(&mut AudioAdapter<MockBackend>, &FakeAirPlay, &Device, ErrorKind);
+
+    /// What can happen to a speaker without the user.
+    const AFTER_CANCEL: [(&str, AfterCancel); 6] = [
+        ("listed again", |_, fake, speaker, _| fake.change(speaker)),
+        ("gone and back", |adapter, fake, speaker, _| {
+            fake.gone(speaker);
+            adapter.poll();
+            fake.appear(speaker);
+        }),
+        ("back at another address", |adapter, fake, speaker, _| {
+            use audiosync_airplay::discovery::ScopedAddr;
+
+            let mut moved = speaker.clone();
+            for endpoint in [&mut moved.raop, &mut moved.airplay].into_iter().flatten() {
+                endpoint.addresses = vec![ScopedAddr::new("192.0.2.77".parse().unwrap())];
+            }
+            fake.change(&moved);
+            adapter.poll();
+            fake.gone(speaker);
+            adapter.poll();
+            fake.appear(&moved);
+        }),
+        ("a retry fails", |_, fake, speaker, _| {
+            fake.lose(speaker, ErrorKind::Unreachable);
+        }),
+        ("a late answer", |_, fake, speaker, kind| {
+            fake.fail(speaker, kind);
+        }),
+        ("streaming stops and starts", |adapter, _, _, _| {
+            adapter.set_running(false);
+            adapter.poll();
+            adapter.set_running(true);
+        }),
+    ];
+
+    /// What goes wrong after a Cancel, by the way the speaker asks and what
+    /// happens then, for a speaker `marked` auto-connect or not.
+    fn wrong_after_cancel(marked: bool) -> Vec<String> {
+        let mut wrong = Vec::new();
+        for asking in asking_speakers() {
+            let (speaker, announced, kind) = &asking;
+            for (order, happens) in AFTER_CANCEL {
+                let (mut adapter, fake) = streaming_beside(speaker);
+                let id = ap(speaker);
+                adapter.set_auto_connect(&id, marked);
+                switched_on_it_asks(&mut adapter, &fake, &asking);
+                cancel_prompt_of(&mut adapter, &fake, speaker);
+                assert!(!speaker_of(&adapter, &id).enabled);
+                assert!(messages(&adapter).is_empty(), "no notice for a cancel");
+
+                for _ in 0..2 {
+                    happens(&mut adapter, &fake, speaker, *kind);
+                    adapter.poll();
+                    let on = speaker_of(&adapter, &id).enabled;
+                    let reached = reaches_out(&fake.take_calls());
+                    if on {
+                        fake.fail(speaker, *kind);
+                        adapter.poll();
+                    }
+                    let asked = asks(&adapter);
+                    let notices = messages(&adapter);
+                    adapter.dismiss_all_notices();
+                    if on || reached || asked || !notices.is_empty() {
+                        wrong.push(format!(
+                            "{kind:?}, announced {announced}, {order}: on {on}, reached {reached}, asked {asked}, {notices:?}"
+                        ));
+                    }
+                }
+
+                switched_on_it_asks(&mut adapter, &fake, &asking);
+                cancel_prompt_of(&mut adapter, &fake, speaker);
+                assert!(!asks(&adapter), "asked once: {kind:?} {order}");
+            }
+        }
+        wrong
+    }
+
+    // covers: S520
+    #[test]
+    fn a_speaker_whose_prompt_was_cancelled_stays_off_until_turned_on() {
+        let wrong = wrong_after_cancel(false);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    // covers: S520
+    #[test]
+    fn auto_connect_leaves_a_speaker_off_whose_prompt_was_cancelled() {
+        let wrong = wrong_after_cancel(true);
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The stereo pair of Left and Right, marked auto-connect and switched on
+    /// by the user, who cancelled the password Right asked for.
+    fn pair_cancelled() -> (AudioAdapter<MockBackend>, FakeAirPlay) {
+        let (mut adapter, fake, _) = airplay2_adapter(true);
+        pair_appears(&fake);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        let id = "ap:pair:5f0c";
+        adapter.set_auto_connect(id, true);
+        adapter.set_speaker_enabled(id, true);
+        let (_, _, right) = crate::audio::airplay::tests::stereo_pair();
+        fake.fail(&right, ErrorKind::PasswordRequired);
+        adapter.poll();
+        adapter.cancel_password(&ap(&right));
+        assert!(!speaker_of(&adapter, id).enabled);
+        fake.take_calls();
+        (adapter, fake)
+    }
+
+    fn pair_appears(fake: &FakeAirPlay) {
+        let (pair, left, right) = crate::audio::airplay::tests::stereo_pair();
+        fake.appear_in(&left, &pair);
+        fake.appear_in(&right, &pair);
+        fake.target(&pair);
+    }
+
+    fn pair_goes(fake: &FakeAirPlay) {
+        let (pair, left, right) = crate::audio::airplay::tests::stereo_pair();
+        fake.target_gone(&pair);
+        fake.gone(&left);
+        fake.gone(&right);
+    }
+
+    // covers: S520, P176
+    #[test]
+    fn a_member_split_from_a_pair_turned_on_after_a_cancel_is_free_for_auto_connect() {
+        let (mut adapter, fake) = pair_cancelled();
+        adapter.set_speaker_enabled("ap:pair:5f0c", true);
+        adapter.set_speaker_enabled("ap:pair:5f0c", false);
+        pair_goes(&fake);
+        adapter.poll();
+        let (_, _, right) = crate::audio::airplay::tests::stereo_pair();
+        adapter.set_auto_connect(&ap(&right), true);
+        fake.appear(&right);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, &ap(&right)).refused_for_code);
+        assert!(speaker_of(&adapter, &ap(&right)).enabled);
+    }
+
+    // covers: S520, S349
+    #[test]
+    fn a_speaker_hidden_while_its_prompt_is_open_is_free_once_shown_again() {
+        for asking in asking_speakers() {
+            let (speaker, announced, kind) = &asking;
+            let (mut adapter, fake) = streaming_beside(speaker);
+            let id = ap(speaker);
+            switched_on_it_asks(&mut adapter, &fake, &asking);
+            adapter.hide_speaker(&id, "AirPlay");
+            assert!(!asks(&adapter));
+            adapter.unhide_speaker(&id);
+            assert!(
+                !speaker_of(&adapter, &id).refused_for_code,
+                "{kind:?}, announced {announced}"
+            );
+        }
+    }
+
+    // covers: S520, P176
+    #[test]
+    fn auto_connect_leaves_a_pair_off_whose_members_prompt_was_cancelled() {
+        let (mut adapter, fake) = pair_cancelled();
+        let id = "ap:pair:5f0c";
+        pair_goes(&fake);
+        adapter.poll();
+        pair_appears(&fake);
+        adapter.poll();
+        assert!(!speaker_of(&adapter, id).enabled);
+        assert!(!reaches_out(&fake.take_calls()), "Left stays silent");
+        assert!(messages(&adapter).is_empty(), "{:?}", messages(&adapter));
+
+        adapter.set_speaker_enabled(id, true);
+        assert!(speaker_of(&adapter, id).enabled, "the user's switch-on");
     }
 
     // covers: S222, S223, S349
