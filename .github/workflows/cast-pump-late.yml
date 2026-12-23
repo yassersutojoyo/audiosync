@@ -1,11 +1,7 @@
 name: Cast pump late
 
-# Temporary, never merged: the pause and start-up tests on a starved host,
-# before and after the Cast stream's two threads run at audio priority. On
-# Windows the shipped registration itself; on Linux, where the app raises
-# nothing, a lower nice value stands for it. This push, on Windows only: whether
-# the runs still red with the raise were the test's own late stop, and the
-# starved cell with only the two raised threads slowed at their start.
+# Temporary, never merged: the tests of the Cast stream's raised threads
+# against a plain spawn of each thread, before the log line, and at the head.
 on:
   push:
     branches: [ci/cast-pump-late-red-1224]
@@ -14,20 +10,17 @@ permissions:
   contents: read
 
 env:
-  # The pump's repair alone.
-  BEFORE: 1acabc492
-  # The reviewed pause and start-up tests.
-  TESTS: 9f80e4c3b
+  RED: df8805d13
 
 jobs:
-  starved:
-    name: starved (${{ matrix.os }})
+  raised:
+    name: raised threads (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash
@@ -43,140 +36,40 @@ jobs:
       - name: OpenSSL headers
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
-      - name: 40 runs per cell
+      - name: Four versions
         run: |
-          cat > hook.py <<'PY'
-          # What the measurement adds: threads of the app started at a priority
-          # of its choice, and on Linux the raise the app has none for.
+          cat > plain.py <<'PY'
+          # Puts one thread back to a plain spawn.
           import sys
-          path, system = sys.argv[1:]
+          path, name, gone = sys.argv[1:]
           text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
-          line = "    thread::Builder::new().name(name.to_owned()).spawn(move || {\n"
-          assert text.count(line) == 1
-          text = text.replace(line, line + '        if matches!(thread::current().name(), Some("cast-pump" | "cast-http-conn")) {\n            priority("CAST_START");\n        }\n')
-          end = "    let _task = mmcss::ProAudioTask::join();\n    body()\n"
-          if system == "Linux" and end in text:
-              text = text.replace(end, end.replace("    body()", '    priority("CAST_RAISE");\n    body()'))
-          if system == "Linux":
-              text += '''
-          fn priority(name: &str) {
-              unsafe extern "C" {
-                  fn setpriority(which: u32, who: u32, nice: i32) -> i32;
-                  fn getpriority(which: u32, who: u32) -> i32;
-              }
-              if let Ok(value) = std::env::var(name) {
-                  let value: i32 = value.parse().expect("a nice value");
-                  let set = unsafe { (setpriority(0, 0, value), getpriority(0, 0)) };
-                  assert_eq!(set, (0, value), "the thread's priority");
-              }
-          }
-          '''
-          else:
-              text += '''
-          fn priority(name: &str) {
-              unsafe extern "system" {
-                  fn GetCurrentThread() -> *mut std::ffi::c_void;
-                  fn SetThreadPriority(thread: *mut std::ffi::c_void, priority: i32) -> i32;
-              }
-              if let Ok(value) = std::env::var(name) {
-                  let value: i32 = value.parse().expect("a priority");
-                  assert_ne!(unsafe { SetThreadPriority(GetCurrentThread(), value) }, 0);
-              }
-          }
-          '''
+          at = text.index(f'"{name}",\n')
+          call = text.rindex("spawn_audio(", 0, at)
+          assert at - call < 60, name
+          line = text.index(gone + "\n", at)
+          start = text.rindex("\n", 0, line) + 1
+          text = text[:call] + "spawn(" + text[call + len("spawn_audio("):start] + text[line + len(gone) + 1:]
           open(path, "w", encoding="utf-8", newline="").write(text)
           PY
-
-          cat > tail.py <<'PY'
-          # The pause test's tail excused by the time from the last write to the
-          # end of the stop, not to the end of the feeder.
-          import sys
-          path = sys.argv[1]
-          text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
-          def one(old, new):
-              global text
-              assert text.count(old) == 1, old
-              text = text.replace(old, new)
-          one("        gaps.push(last.elapsed());\n        gaps.retain(|gap| *gap > LATE);\n        gaps\n", "        (gaps, last, last.elapsed())\n")
-          one('    let gaps = feeder.join().expect("feeder");\n    session.stop();\n',
-              '    let (mut gaps, last, feeder_end) = feeder.join().expect("feeder");\n    session.stop();\n'
-              '    let stopped = last.elapsed();\n    gaps.push(stopped);\n    gaps.retain(|gap| *gap > LATE);\n'
-              '    eprintln!("STOP {} {}", feeder_end.as_millis(), stopped.as_millis());\n')
-          one("    let stray = short.iter()", '    eprintln!("TAIL {}", tail / 48);\n    let stray = short.iter()')
-          open(path, "w", encoding="utf-8", newline="").write(text)
-          PY
-
-          cat > cells.py <<'PY'
-          import os, re, subprocess, sys, time
-          from concurrent.futures import ThreadPoolExecutor
-
-          WINDOWS = os.name == "nt"
-          PAUSE = "a_pause_that_captures_nothing_then_a_resume"
-          START = "the_start_up_buffering_after_a_load_is_neither"
-          HIGH = 0x80
-
-          def cell(label, tree, test, name, loops, nice=0, **env):
-              exe = open(f"{tree}-{test}.exe").read().strip()
-              # The loops: Python at normal priority on Windows, at nice 5 on Linux.
-              loop = [sys.executable, "-c", "while True: pass"]
-              busy = [subprocess.Popen(loop if WINDOWS else ["nice", "-n", "5", *loop]) for _ in range(loops)]
-              time.sleep(2)
-
-              def run(number):
-                  command = [exe, name, "--nocapture"] if WINDOWS else ["nice", "-n", str(nice), exe, name]
-                  flags = {"creationflags": HIGH} if WINDOWS and nice else {}
-                  try:
-                      done = subprocess.run(command, cwd=f"{tree}/cast", env={**os.environ, **env}, timeout=500,
-                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, **flags)
-                  except subprocess.TimeoutExpired:
-                      return number, "no end in 500 s"
-                  text = done.stdout.decode("utf-8", "replace")
-                  timing = re.search(r"STOP (\d+) (\d+)\s+TAIL (\d+)", text)
-                  if timing and int(timing[3]) > 400:
-                      print(f"TAIL {label} run {number}: {timing[3]} ms of silence at the end; the feeder ended {timing[1]} ms after its last write, the stop {timing[2]} ms after it", flush=True)
-                  assert "running 1 test" in text, text
-                  if done.returncode == 0:
-                      return number, None
-                  said = re.search(r"panicked at [^\n]*\n([^\n]*)", text)
-                  return number, said.group(1)[:200] if said else f"exit {done.returncode}"
-
-              with ThreadPoolExecutor(8) as pool:
-                  failed = [(number, said) for number, said in pool.map(run, range(1, 41)) if said is not None]
-              for process in busy:
-                  process.kill()
-              line = f"RESULT {label} failed {len(failed)}/40"
-              print(line, flush=True)
-              for number, said in failed[:4]:
-                  print(f"MSG {label} run {number}: {said}", flush=True)
-              open("results", "a").write(line + "\n")
-
-          for tree in ["before", "after"]:
-              cell(f"busy-host-{tree}", tree, "pause_resume", PAUSE, 32)
-              cell(f"stream-starved-{tree}", tree, "pause_resume", PAUSE, 32, nice=1, CAST_START="-15")
-          cell("busy-host-after-again", "after", "pause_resume", PAUSE, 32)
-          print(open("results").read())
-          PY
-
-          tree() { # name commit
-            git worktree add -q "$1" "$2"
-            for file in pause_resume playback; do
-              git show "$TESTS:cast/tests/$file.rs" > "$1/cast/tests/$file.rs"
-            done
-            python3 hook.py "$1/cast/src/worker.rs" "$RUNNER_OS"
-            python3 tail.py "$1/cast/tests/pause_resume.rs"
-            for test in pause_resume; do
-              env -C "$1/cast" CARGO_TARGET_DIR="$PWD/target-$1" \
-                cargo test --locked --test "$test" --no-run --message-format=json 2> "$1.log" |
-                jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' |
-                tail -1 | tr -d '\r' > "$1-$test.exe" || true
-              [ -s "$1-$test.exe" ] || { grep -A12 '^error' "$1.log" | head -60; exit 1; }
-            done
+          stream() { # label tree: the stream's tests, each version in a target folder of its own
+            local code=0
+            env -C "$2/cast" CARGO_TARGET_DIR="$PWD/target-$1" cargo test --locked --lib stream::tests > "$1.txt" 2>&1 || code=$?
+            echo "== $1: exit $code"
+            grep -a "^error\|audio_priority\|refused_priority\|left:\|right:\|^test result" "$1.txt" | grep -v "^---- \|^    stream" || true
           }
-          tree before "$BEFORE"
-          tree after HEAD
-          if [ "$RUNNER_OS" = Linux ]; then
-            sudo bash -c 'ulimit -e 40; exec "$@"' _ setpriv --reuid="$(id -u)" --regid="$(id -g)" --init-groups python3 cells.py
-          else
-            powershell -NoProfile -Command "Get-Service MMCSS -ErrorAction SilentlyContinue | Format-List Name, Status; (Get-CimInstance Win32_Processor).NumberOfLogicalProcessors"
-            python3 cells.py
-          fi
+          git worktree add -q red "$RED"
+          stream before-the-log-line red
+          for thread in cast-pump cast-http-conn; do
+            git worktree add -q "plain-$thread" HEAD
+            gone='|| {},'
+            [ "$thread" = cast-http-conn ] || gone='move || refused.report(ServerEvent::PriorityRefused),'
+            python3 plain.py "plain-$thread/cast/src/stream.rs" "$thread" "$gone"
+            git -C "plain-$thread" diff | cat
+            stream "plain-$thread" "plain-$thread"
+          done
+          stream head .
+      - name: The whole crate and clippy at the head
+        run: |
+          env -C cast CARGO_TARGET_DIR="$PWD/target-head" cargo test --locked > all.txt 2>&1 || { grep -a "FAILED\|panicked at\|^error" -A6 all.txt | head -60; exit 1; }
+          grep -a "^test result" all.txt
+          env -C cast CARGO_TARGET_DIR="$PWD/target-head" cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -3
