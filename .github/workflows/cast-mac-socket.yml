@@ -8,14 +8,18 @@ permissions:
   contents: read
 
 jobs:
-  measure:
-    name: Measure (${{ matrix.os }})
+  prove:
+    name: Prove (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26, ubuntu-latest]
+        os: [macos-15, macos-26, ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    env:
+      AUDIOSYNC_LAN_TESTS: '1'
+      TEST: a_device_that_stops_reading_leaves_about_200_ms_in_the_socket_and_then_gets_fresh_audio
+      HELD: 'print "    println!(\"HELD {} of {most}, receive buffer {receive}\", (server.stats().frames_sent as usize * 4).saturating_sub(read));\n" if /let resumed = newest\.load/'
     defaults:
       run:
         shell: bash
@@ -34,16 +38,59 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
 
-      - name: System and its TCP settings
+      - name: The test as committed, 5 times, must pass
         run: |
-          uname -a
-          if [ "$RUNNER_OS" = macOS ]; then
-            sw_vers
-            sysctl kern.ipc.maxsockbuf net.inet.tcp.sendspace net.inet.tcp.recvspace \
-              net.inet.tcp.doautosndbuf net.inet.tcp.doautorcvbuf \
-              net.inet.tcp.autosndbufmax net.inet.tcp.autorcvbufmax || true
-            ifconfig lo0 | head -1
-          fi
+          cargo test --locked --test stream --no-run
+          failed=0
+          for i in 1 2 3 4 5; do
+            if cargo test --locked --test stream -- --exact "$TEST" > out.txt 2>&1 &&
+              grep -q '^test result: ok. 1 passed' out.txt; then
+              echo "PROOF shipped $i: green"
+            else
+              failed=1
+              echo "PROOF shipped $i: RED $(grep -E 'at most|ms old|bytes read' out.txt)"
+            fi
+          done
+          exit $failed
 
-      - name: Measure
-        run: cargo test --test mac_socket -- --nocapture
+      - name: The whole stream test file, once
+        if: always()
+        run: cargo test --locked --test stream 2>&1 | grep -E '^test |^error' | sed 's/^/PROOF file, /'
+
+      - name: What it held, against its limit
+        if: always()
+        run: |
+          perl -pi -e "$HELD" tests/stream.rs
+          for i in 1 2 3; do
+            { cargo test --locked --test stream -- --exact "$TEST" --nocapture 2>&1 || true; } |
+              grep -E 'HELD|at most|ms old|^error' | sed "s/^/PROOF shipped numbers $i: /"
+          done
+          git checkout -- tests/stream.rs
+
+      - name: Without the send buffer call, 5 times, must fail
+        if: always()
+        run: |
+          perl -ni -e 'print unless /set_send_buffer_size/' src/stream.rs
+          if grep -q set_send_buffer_size src/stream.rs; then exit 1; fi
+          cargo test --locked --test stream --no-run 2>&1 | tee build.txt
+          grep -q 'Compiling audiosync-cast' build.txt
+          passed=0
+          for i in 1 2 3 4 5; do
+            if cargo test --locked --test stream -- --exact "$TEST" > out.txt 2>&1; then
+              passed=1
+              echo "PROOF without $i: GREEN"
+            else
+              echo "PROOF without $i: red $(grep -E 'at most|ms old|bytes read|^error' out.txt)"
+            fi
+          done
+          exit $passed
+
+      - name: What is held without the call
+        if: always()
+        run: |
+          perl -pi -e "$HELD" tests/stream.rs
+          perl -ni -e 'print unless /swallowed <= most/' tests/stream.rs
+          for i in 1 2 3; do
+            { cargo test --locked --test stream -- --exact "$TEST" --nocapture 2>&1 || true; } |
+              grep -E 'HELD|ms old|^error' | sed "s/^/PROOF without numbers $i: /"
+          done
