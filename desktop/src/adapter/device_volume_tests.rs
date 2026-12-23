@@ -517,3 +517,29 @@ fn headphones_show_no_device_volume_hint_and_speakers_still_do() {
         "a reference in the ears"
     );
 }
+
+/// Headphones took the default over, and the master went down on them.
+// covers: S196, S522
+#[test]
+fn a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume() {
+    for (own, expected) in [(50.0, None), (20.0, Some(Hint::Low { percent: 20 }))] {
+        let mut audio = audio();
+        audio.read_decibels(false);
+        audio.set_default_output(SPEAKERS);
+        audio.set_output_level(HEADPHONES, 0.9);
+        let mut adapter = adapter(audio);
+        adapter.set_speaker_enabled(&key(SPEAKERS), true);
+        adapter.set_running(true);
+        adapter.set_master_volume(own);
+        adapter.poll();
+        adapter.set_running(false);
+        adapter.poll();
+        adapter.audio_mut().set_default_output(HEADPHONES);
+        adapter.poll();
+        adapter.set_running(true);
+        adapter.poll();
+        adapter.set_master_volume(10.0);
+        adapter.poll();
+        assert_eq!(hint(&adapter, SPEAKERS), expected, "at {own} %");
+    }
+}
