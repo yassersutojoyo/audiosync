@@ -25,6 +25,10 @@ it fails when a larger share of the calls hung with AudioSync than without. A
 call whose page lost a request and made it again was measured whole: DROPPED
 only prints how many, on both sides.
 
+Where the original takes over from AudioSync's copy on A, as a call begins or
+the default output moves to A in it, A may play both for 20 ms in 8 of 75, and
+neither A nor R may be silent for longer than a listener lets pass (TAKEN_OVER).
+
 It fails too when, after a call, the computer's own output and R both play what
 else the call's app plays (row 12-sound-after-call), or R never gets it back.
 
@@ -63,6 +67,11 @@ FOLLOWS = 1000
 MICROPHONES, HOLES, HOLE_MS, LOST_MS = 5, 2, 20, 100
 REST = "12-mic-first-late"
 OUTPUTS = "acr"
+# Where the original takes over from AudioSync's copy on A: as a call begins that gives the default output back to A, and at
+# a move to A in a call. How long A and R may be silent then, in ms, as (median, longest): A so briefly that nobody hears a
+# drop-out, R no longer than before the repair (run 51420294587). And how long A may play both, and in how many of them.
+TAKEN_OVER = ("mic-first", "call-new-default")
+A_SILENT, R_SILENT, BOTH_ON_A_MS, BOTH_ON_A = (40, 100), (0, 100), 20, 8 / 75
 OVER = re.compile(r"^OVER row=(12-\S+) ")
 # The own output switched on and off beside a receiver that plays: how often each, without a call and in one; the ms of
 # music that may go; and how much louder, in dB, a block may read.
@@ -101,8 +110,10 @@ def levels(rows, name):
     return f"{name.upper()} {share(over)}, the most it read {f'{most:+.2f} dB' if most > -100 else 'silent'}"
 
 
-def louder(values):
-    return any(float(values[f"{name}_over_ms"]) > 0 for name in OUTPUTS if name != "c" or "c_over_ms" in values)
+def louder(way, values):
+    """Whether an output was too loud; what A plays as the original takes over is judged by itself."""
+    return any(float(values[f"{name}_over_ms"]) > 0 for name in OUTPUTS
+               if (name != "c" or "c_over_ms" in values) and not (name == "a" and way in TAKEN_OVER))
 
 
 def numbers(rows, key):
@@ -145,6 +156,25 @@ def own_output(rows, ticks):
     return passed and not bad, bad
 
 
+def takeovers(way, calls, returns, stretches):
+    """Prints how the original took over from AudioSync's copy on A; whether that holds. `returns` are the moves to A, none
+    where the call's beginning is one, and `stretches` the lines of what was too loud."""
+    begins = {name: numbers(calls, key) for name, key in (("A", "a_start_gap_ms"), ("R", "start_gap_ms"))}
+    moved = numbers(returns, "a_gap_ms")
+    on_a = [values for line in stretches if (values := dict(part.split("=", 1) for part in line.split() if "=" in part))["output"] == "A"]
+    both = [round(float(values["for_ms"]), -1) for values in on_a if values["what"] == "music"]
+    taken = len(returns or calls)
+    print(f"TAKEN OVER {way}: as the call began, music silent on A {share(begins['A'])}, on R {share(begins['R'])}\n"
+          + (f"  at a move to A, music silent on A {share(moved)}\n" if returns else "")
+          + f"  copy and original both on A in {len(both)} of {taken}, longest {max(both, default=0):.0f} ms")
+
+    def within(gaps, most):
+        return bool(gaps) and median(gaps) <= most[0] and max(gaps) <= most[1]
+
+    return (within(begins["A"], A_SILENT) and within(begins["R"], R_SILENT) and (not returns or within(moved, A_SILENT))
+            and len(both) == len(on_a) and len(both) <= BOTH_ON_A * taken and max(both, default=0) <= BOTH_ON_A_MS)
+
+
 def ways(rows, changes, judged, stretches):
     """Prints what the ways a caller could still reach R came to; whether all hold, and what doesn't."""
     passed, bad = True, []
@@ -164,10 +194,13 @@ def ways(rows, changes, judged, stretches):
               f"{max(numbers(counts, after), default=float('nan')):.0f} ms\n"
               f"  music lost on R as the call began {share(numbers(calls, 'start_lost_ms'))}"
               + ("" if first else f"; at a change {share(numbers(counts, 'r_lost_ms'))}") + "\n" + between(calls, "r"))
-        loud = [where for where, values in calls if louder(values)]
+        loud = [where for where, values in calls if louder(way, values)]
         print("  louder than set: " + "; ".join(levels([values for _, values in calls], name) for name in OUTPUTS))
         for what in dict.fromkeys(values["what"] for _, values in counts if not first):
             print(f"  music lost on R at {what} {share([float(values['r_lost_ms']) for _, values in counts if values['what'] == what])}")
+        if way in TAKEN_OVER:
+            returns = [change for change in changes[way] if change[1]["what"] == "default-to-A"]
+            passed &= takeovers(way, calls, returns, [line for (of, _), told in stretches.items() if of == way for line in told])
         passed &= counted >= needed and not heard and not lost and not loud
         bad += [f"  {way}, {where}: {line}" for where in loud for line in stretches[way, where.rpartition(" at ")[0]]]
         bad += [f"  {way}, {where}: R plays {values['r_call_ms']} ms of the call from {values['r_call_from_ms']} ms"
@@ -313,11 +346,13 @@ def main(folders, only=()):
 
 def self_test():
     """One set of rows that passes and, per rule, one that breaks it alone."""
-    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=(), told=None, faults=()):
-        """`change` gives what differs in a row, or None for a row that isn't there; `faults` are pages' lines."""
+    def verdict(change=lambda kind, side, n: {}, calls=CALLS, only=(), told=None, faults=(), over=()):
+        """`change` gives what differs in a row, or None for a row that isn't there; `faults` are pages' lines, `over` what
+        was too loud."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
                 out.writelines(f"{fault} at=00:00:00.000Z words=tone-on\n" for fault in faults)
+                out.writelines(f"OVER row=12-{way}-1 output=A what={what} for_ms={ms}\n" for way, what, ms in over)
 
                 def row(start, kind, side, n, **values):
                     if (differs := change(kind, side, n)) is not None:
@@ -335,11 +370,12 @@ def self_test():
                 for way, needed in WAYS.items():
                     for n in range(needed if way == "mic-first" else needed // 10):
                         played = {"a_call_ms": 3900, "a_call_from_ms": 90, "r_played_ms": 3900} if way == "mic-first" else {}
-                        row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, **no_holes("r"), **played,
+                        row(f"ROW row=12-{way}-{n}", way, "call", n, r_call_ms=0, r_call_from_ms="nan", start_lost_ms=70, start_gap_ms=0,
+                            a_start_gap_ms=30, **no_holes("r"), **played,
                             **{f"{name}_over_ms": 0 for name in OUTPUTS}, **{f"{name}_most_db": 0.01 for name in OUTPUTS})
                     for n in range(0 if way == "mic-first" else needed):
-                        row(f"CHANGE row=12-{way}-{n // 10}", way, "change", n, what="default-to-C", caller_after_ms=200, r_call_ms=0,
-                            caller_elsewhere_ms="A:30", r_played_ms=1900, r_lost_ms=30)
+                        row(f"CHANGE row=12-{way}-{n // 10}", way, "change", n, what=f"default-to-{'CA'[n % 2]}", caller_after_ms=200,
+                            r_call_ms=0, caller_elsewhere_ms="A:30", r_played_ms=1900, r_lost_ms=30, a_gap_ms=30)
                 for n in range(MICROPHONES):
                     row(f"ROW row=12-mic-first-late-{n}", "mic-first-late", "call", n, r_call_ms=60, r_played_ms=3900, **no_holes("r"))
                     for which, holes in (("first", HOLES), ("second", 0)):
@@ -407,11 +443,28 @@ def self_test():
               ("a page hung on each side", verdict(faults=[ours, alone]), True),
               ("two pages hung with AudioSync and one without", verdict(faults=[ours, ours, alone]), False),
               ("a request lost with AudioSync and made again", verdict(faults=[ours.replace("HUNG", "DROPPED")]), True)]
+    for way in TAKEN_OVER:
+        # Eight of 75, of the calls or the moves to A made up here.
+        few = int(8 / 75 * (WAYS[way] if way == "mic-first" else WAYS[way] // 2))
+
+        def every(**values):
+            return lambda k, s, n: values if (k, s) == (way, "call") else {}
+        cases += [(f"copy and original for 21 ms in {few} of {way}", verdict(over=[(way, "music", 21)] * few), True),
+                  (f"copy and original in one more of {way}", verdict(over=[(way, "music", 10)] * (few + 1)), False),
+                  (f"copy and original for 30 ms in one of {way}", verdict(over=[(way, "music", 30)]), False),
+                  (f"a caller too loud on A in one of {way}", verdict(over=[(way, "call", 10)]), False),
+                  (f"A silent for 100 ms in one of {way}", verdict(once(way, "call", 1, a_start_gap_ms=100)), True),
+                  (f"A silent for longer in one of {way}", verdict(once(way, "call", 1, a_start_gap_ms=110)), False),
+                  (f"A silent for 50 ms in every one of {way}", verdict(every(a_start_gap_ms=50)), False),
+                  (f"R silent for longer in one of {way}", verdict(once(way, "call", 1, start_gap_ms=110)), False),
+                  (f"R silent for 10 ms in every one of {way}", verdict(every(start_gap_ms=10)), False)]
+    cases += [("A silent for longer at a move to it", verdict(once("call-new-default", "change", a_gap_ms=110)), False),
+              ("A silent for longer at a move away from it", verdict(once("call-new-default", "change", 6, a_gap_ms=400)), True)]
     for way in WAYS:
         side = "call" if way == "mic-first" else "change"
         cases += [(f"one call of {way} heard on R", verdict(once(way, "call", 1, r_call_ms=10)), False),
                   *((f"one block of {way} too loud on {name.upper()}", verdict(once(way, "call", 1, **{f"{name}_over_ms": 10})), False)
-                    for name in OUTPUTS),
+                    for name in OUTPUTS if name != "a" or way not in TAKEN_OVER),
                   (f"one caller of {way} never on its output",
                    verdict(once(way, side, a_call_ms=0, a_call_from_ms="nan", caller_after_ms="nan")), False),
                   (f"one of {way} with no music on R", verdict(once(way, side, r_played_ms=0)), False),
