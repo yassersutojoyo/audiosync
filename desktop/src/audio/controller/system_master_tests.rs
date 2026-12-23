@@ -4739,3 +4739,89 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
 }
+
+/// Run by name with `--ignored --nocapture`.
+#[test]
+#[ignore = "prints a table"]
+fn what_sets_the_others_right_after_a_volume_a_stop_lost() {
+    let right = row_db(60.0, position_db(11.0));
+    let over = |backend: &MockBackend| gain_db(backend, DESK) - right;
+    let moves_to = |backend: &mut MockBackend, id: &str| {
+        backend.set_default_output(id);
+        follow_default(backend);
+        all_show(backend);
+    };
+    let starts = |backend: &mut MockBackend| {
+        backend.start(&SourceId::WholeSystem).unwrap();
+        all_show(backend);
+    };
+    let stops = |backend: &mut MockBackend| {
+        backend.stop();
+        all_show(backend);
+        backend.hold_ui_loop(Duration::from_secs(2));
+        backend.follow_volumes();
+        backend.poll();
+    };
+    // 70 to 11 %, a stop before the PC shows it, a headset at 50 %, a start.
+    let too_loud = |untagged: bool| {
+        let mut backend = backend(untagged);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.5);
+        backend.list_outputs().unwrap();
+        starts(&mut backend);
+        backend.delay_volume_writes();
+        backend.set_master_volume(11.0);
+        stops(&mut backend);
+        near(level(&mut backend, SPEAKERS), 0.11);
+        moves_to(&mut backend, HEADSET);
+        starts(&mut backend);
+        backend
+    };
+    for untagged in [true, false] {
+        let pc = if untagged { "Linux" } else { "Windows" };
+        let mut line = format!("WAYOUT {pc}:");
+        let mut tell = |what: &str, backend: &mut MockBackend, id: &str| {
+            let own = level(backend, id) * 100.0;
+            line += &format!(" {what} {:+.1} dB, own {own:.1} |", over(backend));
+        };
+        let mut backend = too_loud(untagged);
+        tell("started", &mut backend, HEADSET);
+        stops(&mut backend);
+        starts(&mut backend);
+        tell("stop and start", &mut backend, HEADSET);
+        let mut again = relaunched(&mut backend, HEADSET, None);
+        again.list_outputs().unwrap();
+        starts(&mut again);
+        tell("quit and opened", &mut again, HEADSET);
+        // The master down until the others are right, then the other output,
+        // whose own volume is set while nothing streams.
+        backend.set_master_volume(50.0 * 11.0 / 70.0);
+        all_show(&mut backend);
+        tell("master down", &mut backend, HEADSET);
+        stops(&mut backend);
+        moves_to(&mut backend, SPEAKERS);
+        backend.set_output_level(SPEAKERS, 0.4);
+        backend.follow_volumes();
+        backend.poll();
+        starts(&mut backend);
+        tell("stop, speakers, start", &mut backend, SPEAKERS);
+        stops(&mut backend);
+        moves_to(&mut backend, HEADSET);
+        backend.set_output_level(HEADSET, 0.5);
+        backend.follow_volumes();
+        backend.poll();
+        starts(&mut backend);
+        tell("stop, headset, start", &mut backend, HEADSET);
+        // The same without a stop.
+        let mut backend = too_loud(untagged);
+        backend.set_master_volume(50.0 * 11.0 / 70.0);
+        all_show(&mut backend);
+        moves_to(&mut backend, SPEAKERS);
+        tell("streaming: speakers", &mut backend, SPEAKERS);
+        backend.set_output_level(HEADSET, 0.5);
+        backend.follow_volumes();
+        moves_to(&mut backend, HEADSET);
+        tell("streaming: headset", &mut backend, HEADSET);
+        eprintln!("{line}");
+    }
+}
