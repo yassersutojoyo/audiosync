@@ -6950,7 +6950,9 @@ fn cast_key(id: &str) -> String {
 
 /// Whether a click that switches `key` on starts it though it is on (S482).
 fn yielded(state: &AppState, key: &SpeakerKey) -> bool {
-    (state.speaker(&key.to_string())).is_some_and(Speaker::yielded)
+    state
+        .speaker(&key.to_string())
+        .is_some_and(Speaker::yielded)
 }
 
 /// The device ID in a Cast speaker's UI ID; `None` for any other speaker.
@@ -19315,6 +19317,7 @@ mod tests {
             ("its zone", false, |adapter| adapter.toggle_zone("zone:1")),
         ];
         let said = || "active input false, standby true, no app".to_owned();
+        let mut left_waiting = Vec::new();
         for found in [LaunchError::InUse(said()), LaunchError::Standby(said())] {
             for (picked_with, beside, pick) in picks {
                 let (mut adapter, fake) = cast_adapter();
@@ -19344,11 +19347,13 @@ mod tests {
 
                 pick(&mut adapter);
                 poll_until_cast_starts(&mut adapter, &fake, 2);
-                assert_eq!(fake.state().clicked, [true, true], "{told}");
-                assert_eq!(waiting(&adapter), None, "{told}");
+                if fake.state().clicked != [true, true] || waiting(&adapter).is_some() {
+                    left_waiting.push(told.clone());
+                }
                 assert!(adapter.snapshot().running, "{told}");
             }
         }
+        assert_eq!(left_waiting, Vec::<String>::new());
     }
 
     /// As on the Mac: the speakers leave the list, the one that was on goes

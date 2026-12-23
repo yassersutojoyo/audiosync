@@ -212,7 +212,7 @@ fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
         let base = Instant::now();
         let poll = Duration::from_millis(500);
         for k in 1..=60u32 {
-            if k == 4 {
+            if k == 10 {
                 let attempt = cast.state().next;
                 cast.report(HostEvent::Ended {
                     attempt: AttemptId(attempt),
@@ -222,7 +222,10 @@ fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
                 // `base` runs ahead of the clock a poll of the backend would read.
                 backend.cast.as_mut().expect("the Cast sender").poll();
             }
-            backend.feed_capture_level(480, 0.1);
+            // The first 3 s stay silent, so the sound is fresh.
+            if k > 6 {
+                backend.feed_capture_level(480, 0.1);
+            }
             backend.feed_on_demand(base + poll * k);
         }
         assert_eq!(cast.state().started.len(), 1, "{error}");

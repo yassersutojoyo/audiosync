@@ -12833,8 +12833,9 @@ mod tests {
             asc_airplay_set_asleep(handle, false);
         }
         // The take is timed by the clock, which these feeds run behind.
-        inside(handle).created_at -= Duration::from_secs(3);
-        at -= Duration::from_secs(3);
+        inside(handle).created_at -= Duration::from_secs(6);
+        at -= Duration::from_secs(6);
+        feed_for(handle, &mut at, 3.0, 0.0);
         feed_for(handle, &mut at, 2.9, 0.1);
         // SAFETY: as above.
         unsafe { asc_airplay_demand_taken(handle, c_id.as_ptr()) };
