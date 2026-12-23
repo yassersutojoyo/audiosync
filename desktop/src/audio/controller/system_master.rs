@@ -17,6 +17,7 @@ use crate::audio::default_output::{DefaultSwitch, MirrorStart, Record, Role, Sta
 use crate::audio::system_master::{
     FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
 };
+use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
 /// An output's own volume as the master reads it (S499).
@@ -175,6 +176,9 @@ pub(super) struct SystemMaster {
     /// The output the writes below were for.
     written_to: Option<String>,
     fold: Option<Fold>,
+    /// The outputs whose fold counts as through before they show it, each with
+    /// the level found and the gain for the way down from there.
+    holds: BTreeMap<String, (Level, f64)>,
     since_fold: Option<SinceFold>,
     asked: Option<Asked>,
     /// AudioSync's writes to the output heard, where events carry no tag.
@@ -209,6 +213,7 @@ impl Default for SystemMaster {
             unmute: UnmuteLevels::default(),
             written_to: None,
             fold: None,
+            holds: BTreeMap::new(),
             since_fold: None,
             asked: None,
             echo: Mirror::default(),
@@ -711,6 +716,7 @@ impl<D: Driver> Controller<D> {
                 Some(fold.settled_on),
             );
             let state = &mut self.system_master;
+            state.holds.remove(&heard.output);
             if let Some(stored) = &mut state.stored {
                 stored.silent = silent;
             }
@@ -1010,10 +1016,34 @@ impl<D: Driver> Controller<D> {
             at: now,
         });
         if untagged {
+            let way = 10f64.powf((target.db - arrival.found.db) / 20.0);
+            state.holds.insert(output.to_owned(), (arrival.found, way));
             let written = reading_at(target.position, arrival.muted);
             state.echo.outlast(now, LATE_FOLD);
             state.echo.wrote(written, now);
         }
+    }
+
+    /// An output that counts as folded and doesn't show it yet goes the way
+    /// down as a gain, so its row at 100 is never heard at the level found.
+    fn hold_down(&mut self) {
+        let mut holds = std::mem::take(&mut self.system_master.holds);
+        let mut gains = BTreeMap::new();
+        holds.retain(|output, (found, way)| {
+            let level = self
+                .read_move(output, false)
+                .map_or(*found, |now| now.level);
+            let state = &self.system_master;
+            let folds = state.written_to.as_ref() == Some(output);
+            let older = |fold: Fold| folds && !fold.closed && !fold.shows(level);
+            let waits = level == *found || state.fold.is_some_and(older);
+            if waits {
+                gains.insert(output.clone(), *way);
+            }
+            waits
+        });
+        self.system_master.holds = holds;
+        self.policy.hold_down(gains);
     }
 
     /// The write is on its way, so what is saved counts it as through (S502).
@@ -1508,11 +1538,14 @@ impl<D: Driver> Controller<D> {
             self.master_rests(heard, Ok(reading), true);
             return;
         }
-        if self.follow_into(&mut live, id, own) {
-            self.system_master.live = Some(live);
+        let moved = self.follow_into(&mut live, id, own);
+        self.system_master.live = Some(live);
+        if moved {
             self.master_moved();
-        } else {
-            self.system_master.live = Some(live);
+        } else if self.system_master.holds.contains_key(id) {
+            // Another output is the default by now.
+            self.hold_down();
+            self.apply_gain(id);
         }
     }
 
@@ -1655,6 +1688,7 @@ impl<D: Driver> Controller<D> {
         let Some(master) = self.settle_on(&output, fold.arrival, Some(level), last) else {
             return false;
         };
+        self.system_master.holds.remove(&output);
         self.system_master
             .renumbers(live.master.level.position, level.position);
         // Any level still asked is from before the fold.
@@ -1819,6 +1853,7 @@ impl<D: Driver> Controller<D> {
         let mut arrived = false;
         let mut renumbered = false;
         if known && live.master.model == MasterModel::SystemVolume {
+            self.system_master.holds.remove(&live.heard.output);
             let now = self.driver.awake_clock();
             let reads = self.driver.master_reading(&live.heard.output);
             let came = reads.is_ok_and(|reads| reads.level.db != live.master.level.db);
@@ -1945,6 +1980,7 @@ impl<D: Driver> Controller<D> {
             let position = |gain: f64| 100.0 * gain.cbrt();
             self.policy
                 .set_driven(Some((output, position(gains.default_output))));
+            self.hold_down();
             self.set_others_master(position(gains.others));
         }
         self.others_wait();
