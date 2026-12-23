@@ -1496,6 +1496,7 @@ impl CastSpeakers {
             self.list.follow(self.key_of(id), records);
         }
         let level = self.level_of(id);
+        let muted = self.volumes.get(&id).is_some_and(|volume| volume.muted);
         let Some(link) = self.link.as_mut() else {
             return;
         };
@@ -1504,6 +1505,9 @@ impl CastSpeakers {
         let reader = reader.with_master(self.master.clone());
         match link.start(target, SESSION_RATE, track.clone(), level, reader) {
             Ok(attempt) => {
+                if muted {
+                    link.set_muted(true);
+                }
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
                     self.log
@@ -3756,6 +3760,28 @@ pub mod tests {
 
         report(&fake, &mut cast, 0.4);
         assert!(!cast.speakers()[1].muted);
+    }
+
+    // covers: C105
+    #[test]
+    fn a_speaker_its_row_shows_muted_starts_its_next_session_muted() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        report(&fake, &mut cast, 0.4);
+        assert!(fake.state().mutes.is_empty());
+        cast.set_muted(KITCHEN, true);
+        cast.set_streaming(false);
+        assert!(cast.speakers()[1].muted);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 2);
+        assert_eq!(fake.state().mutes, [true, true]);
+
+        cast.set_muted(KITCHEN, false);
+        cast.set_streaming(false);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().started.len(), 3);
+        assert_eq!(fake.state().mutes, [true, true, false]);
     }
 
     // covers: C70
