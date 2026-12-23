@@ -3549,20 +3549,16 @@ impl<A: AudioBackend> AudioAdapter<A> {
 
     /// On a first install, switches on a built-in output of the first
     /// listing that has any output, and never again (S162): the Windows
-    /// default when it is built in, else the first listed.
+    /// default when it is built in, else the reference.
     fn turn_on_first_built_in(&mut self, outputs: &[OutputInfo]) {
         if !self.first_install || outputs.is_empty() {
             return;
         }
         self.first_install = false;
-        let built_in = || {
-            outputs
-                .iter()
-                .filter(|output| output.kind == OutputKind::BuiltIn)
-        };
-        let Some(output) = built_in()
-            .find(|output| output.is_default)
-            .or_else(|| built_in().next())
+        let Some(output) = outputs
+            .iter()
+            .find(|output| output.is_default && output.kind == OutputKind::BuiltIn)
+            .or_else(|| outputs.iter().find(|output| output.is_reference))
         else {
             return;
         };

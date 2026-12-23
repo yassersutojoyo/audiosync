@@ -14,6 +14,7 @@ use crate::audio::backend::{BackendError, OutputKind};
 use crate::audio::controller::LISTENS_ONLY_AFTER;
 use crate::audio::outputs::{
     DeviceTraits, Endpoint, EndpointProperties, EndpointReading, Listing, ListingNote, form_factor,
+    names_headphones,
 };
 use crate::audio::process::ProcessTable;
 use crate::audio::routing::{EndpointAudio, EndpointVolume};
@@ -134,7 +135,7 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         Some("headphone") => Some(form_factor::HEADPHONES),
         Some("headset") => Some(form_factor::HEADSET),
         Some("handset") => Some(form_factor::HANDSET),
-        _ if node.name().contains("__Headphones") => Some(form_factor::HEADPHONES),
+        _ if names_headphones(node.name()) => Some(form_factor::HEADPHONES),
         _ => None,
     };
     let enumerator = if sink_kind(node) == OutputKind::Virtual {
@@ -147,6 +148,16 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         enumerator: enumerator.map(str::to_owned),
         vb_cable: false,
     }
+}
+
+/// Whether node name `name`, in lower case, is an analog output of a sound
+/// card on the PCI bus: PipeWire keeps the form factor on the card, never on
+/// its sinks. In the Pro Audio profile only device 0 counts, since a display
+/// may be any other under a name of its own.
+fn onboard(name: &str) -> bool {
+    name.starts_with("alsa_output.pci-")
+        && !name.contains("iec958")
+        && (!name.contains(".pro-output-") || name.contains(".pro-output-0"))
 }
 
 /// The kind of an output, from its node's properties.
@@ -170,13 +181,13 @@ pub fn sink_kind(node: &Node) -> OutputKind {
         return OutputKind::Virtual;
     }
     let name = node.name().to_ascii_lowercase();
-    if name.contains("hdmi") {
+    if name.contains("hdmi") || node.prop("alsa.id").is_some_and(|id| id.contains("HDMI")) {
         return OutputKind::Hdmi;
     }
     if name.contains("displayport") {
         return OutputKind::DisplayPort;
     }
-    if matches!(form, "internal" | "speaker") {
+    if matches!(form, "internal" | "speaker") || onboard(&name) {
         return OutputKind::BuiltIn;
     }
     OutputKind::Other
