@@ -486,6 +486,8 @@ pub struct OutputPolicy {
     /// The output whose own volume the master is, with the master position
     /// it gets in place of `master` (S494).
     driven: Option<(String, f64)>,
+    /// The gain on top of its own that an output is held down by (S502).
+    held_down: BTreeMap<String, f64>,
     /// The zone volume of each endpoint ID in a zone (S249); one not here
     /// is in no zone.
     zones: BTreeMap<String, f64>,
@@ -516,6 +518,7 @@ impl OutputPolicy {
             settings: BTreeMap::new(),
             master: DEFAULT_MASTER_POSITION,
             driven: None,
+            held_down: BTreeMap::new(),
             zones: BTreeMap::new(),
             airplay,
             airplay_adjustment_ms: 0.0,
@@ -772,6 +775,10 @@ impl OutputPolicy {
         self.driven = driven;
     }
 
+    pub fn hold_down(&mut self, held_down: BTreeMap<String, f64>) {
+        self.held_down = held_down;
+    }
+
     /// The master slider position.
     pub fn master(&self) -> f64 {
         self.master
@@ -839,9 +846,10 @@ impl OutputPolicy {
             Some((driven, master)) if driven == id => *master,
             _ => self.master,
         };
+        let held = self.held_down.get(id).copied().unwrap_or(1.0);
         OutputParams {
             delay_frames: delay_ms_to_frames(delay_ms, SESSION_RATE).unwrap_or(0),
-            gain: zoned_output_gain(settings.volume, self.zone(id), master) as f32,
+            gain: (zoned_output_gain(settings.volume, self.zone(id), master) * held) as f32,
         }
     }
 

@@ -992,6 +992,51 @@ fn a_call_the_user_moved_on_its_way_to_a_picked_output_stays_there_once_a_speake
     world.call_is_left_out(&apps, &own);
 }
 
+/// The app misses a pin set while it opens its sound again for the new default,
+/// so the next one comes 0.3 s later, not at the next regular look.
+// covers: S486
+#[test]
+fn a_call_that_missed_its_pin_to_a_picked_output_is_pinned_again_as_soon_as_that_is_due() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    assert!(!world.backend.follow_outputs(), "nothing changed");
+    world.calls.borrow_mut().clear();
+    world.picks_the_headset();
+    let headset = render_interface(HEADSET);
+    let set = format!("set call.exe console {headset}");
+    let pins = |world: &World| {
+        world
+            .calls
+            .borrow()
+            .iter()
+            .filter(|call| **call == set)
+            .count()
+    };
+    assert!(world.backend.follow_outputs(), "the UI doesn't ask again");
+    assert_eq!(pins(&world), 1);
+    world.backend.calls_clock -= Duration::from_millis(300);
+    assert!(
+        !world.backend.follow_outputs(),
+        "the regular looks take over"
+    );
+    assert_eq!(pins(&world), 2);
+    world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
+    world.looks_again();
+    world.call_is_left_out(&apps, "");
+    assert!(!world.backend.follow_outputs(), "the call is there");
+    assert_eq!(pins(&world), 2);
+}
+
+/// The app has no sound to pin when the next pin is due.
+// covers: S486
+#[test]
+fn a_call_that_fell_silent_on_its_way_to_a_picked_output_is_left_to_the_regular_looks() {
+    let (mut world, _apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    world.backend.pause_on(CALL_PID, SPEAKERS);
+    world.backend.calls_clock -= Duration::from_millis(500);
+    assert!(!world.backend.follow_outputs());
+}
+
 /// A look that can't read the default says nothing of where the call belongs.
 // covers: S486
 #[test]
