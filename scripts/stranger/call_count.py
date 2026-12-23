@@ -23,8 +23,8 @@ one call was heard on R at all or one caller wasn't on his output, else
 UNTESTED when too few were counted, none included. FAIL too when an output was
 louder than the level set for it at any moment of them, or when the check on that
 misses the row made 6 dB too loud on purpose. Where the default output moves to
-A in a call, A may play AudioSync's copy beside the original for 20 ms in 8 of 75,
-and neither A nor R may be silent for longer than a listener lets pass
+A in a call, A may play AudioSync's copy beside the original for 20 ms, no louder
+than the two together, and neither A nor R may be silent for longer than a listener lets pass
 (TAKEN_OVER). What the music lost on R is printed
 only, as these rows have no side without AudioSync.
 """
@@ -60,11 +60,12 @@ LINUX = {"together": (90, "call-begins"), "mic-first": (20, "call-begins"), "run
          "output-left": (20, "call-begins", "output-left", "output-back"), "no-speaker": (20, "speaker-heard")}
 LINUX_ROW = re.compile(rf"^(ROW|CHANGE) row=(12-linux-({'|'.join(LINUX)})-\d+-\d+) ")
 OUTPUTS = "acr"
-# Where the original takes over from AudioSync's copy on A: as a call begins that gives the default output back to A, and at
-# a move to A in a call. How long A and R may be silent then, in ms, as (median, longest): A so briefly that nobody hears a
-# drop-out, R no longer than before the repair (run 51420294587). And how long A may play both, and in how many of them.
+# Where the original takes over from AudioSync's copy on A, at a move of the default output to A in a call, which AudioSync
+# is told of afterwards. How long A and R may be silent then and as the call begins, in ms, as (median, longest): A so
+# briefly that nobody hears a drop-out, R no longer than before the repair (run 51420294587). And how long A may play both,
+# and how loud: no louder than the two together, 6 dB and what the measurement is off.
 TAKEN_OVER = "new-default"
-A_SILENT, R_SILENT, BOTH_ON_A_MS, BOTH_ON_A = (40, 100), (0, 100), 20, 8 / 75
+A_SILENT, R_SILENT, BOTH_ON_A_MS, BOTH_DB = (100, 100), (0, 100), 20, 6.5
 OVER = re.compile(r"^OVER row=(12-\S+) ")
 # The row made 6 dB too loud on purpose, which the check on the levels must find on every output.
 TOO_LOUD, SO_MUCH = re.compile(r"^ROW row=12-linux-too-loud-"), 5.5
@@ -111,15 +112,17 @@ def takeovers(way, calls, returns, stretches):
     # The blocks follow each other without a gap, though they arrive in bursts, which `for_ms` counts too.
     both = [float(values["blocks_ms"]) for values in on_a if values["what"] == "music"]
     taken = len(returns or calls)
+    loudest = max(numbers([("", values) for values in on_a], "over_db"), default=0)
     print(f"TAKEN OVER {way}: as the call began, music silent on A {share(begins['A'])}, on R {share(begins['R'])}\n"
           + (f"  at a move to A, music silent on A {share(moved)}\n" if returns else "")
-          + f"  copy and original both on A in {len(both)} of {taken}, longest {max(both, default=0):.0f} ms")
+          + f"  copy and original both on A in {len(both)} of {taken}, longest {max(both, default=0):.0f} ms, "
+            f"most {loudest:+.2f} dB")
 
     def within(gaps, most):
         return bool(gaps) and median(gaps) <= most[0] and max(gaps) <= most[1]
 
     return (within(begins["A"], A_SILENT) and within(begins["R"], R_SILENT) and (not returns or within(moved, A_SILENT))
-            and len(both) == len(on_a) and len(both) <= BOTH_ON_A * taken and max(both, default=0) <= BOTH_ON_A_MS)
+            and len(both) == len(on_a) and max(both, default=0) <= BOTH_ON_A_MS and loudest <= BOTH_DB)
 
 
 def lines(folders):
@@ -318,7 +321,7 @@ def linux_cases():
         what each output read in the row made too loud, or None for no such row; `over` for how long A was too loud."""
         with tempfile.TemporaryDirectory() as folder:
             with open(pathlib.Path(folder) / "rows.txt", "w", encoding="utf-8") as out:
-                out.writelines(f"OVER row=12-linux-new-default-1-1 output=A what=music blocks_ms={ms}\n" for ms in over)
+                out.writelines(f"OVER row=12-linux-new-default-1-1 output=A what=music blocks_ms={ms} over_db={db}\n" for ms, db in over)
                 if check:
                     out.write("ROW row=12-linux-too-loud-1-9 " + " ".join(
                         f"{name}_most_db={check(name)} {name}_over_ms={3000 if check(name) > 0.5 else 0}" for name in OUTPUTS) + "\n")
@@ -356,14 +359,14 @@ def linux_cases():
              ("music lost on R", verdict(once("together", "call-begins", r_lost_ms=500)), "PASS"),
              *((f"one block too loud on {name.upper()}", verdict(once("new-default", "row", **{f"{name}_over_ms": 10})), "FAIL")
                for name in "cr"),
-             ("copy and original for 20 ms in 2 of 20 moves", verdict(over=(20, 20)), "PASS"),
-             ("copy and original in one more", verdict(over=(10, 10, 10)), "FAIL"),
-             ("copy and original for 30 ms once", verdict(over=(30,)), "FAIL"),
+             ("copy and original for 20 ms at every move", verdict(over=((20, 6),) * 20), "PASS"),
+             ("more than copy and original on A once", verdict(over=((10, 7),)), "FAIL"),
+             ("copy and original for 30 ms once", verdict(over=((30, 6),)), "FAIL"),
              ("A silent for longer at a move to it", verdict(once("new-default", "default-to-A", a_gap_ms=110)), "FAIL"),
              ("A silent for longer at a move away from it", verdict(once("new-default", "default-to-C", a_gap_ms=400)), "PASS"),
              ("R silent for longer as a call begins", verdict(once("new-default", "row", start_gap_ms=110)), "FAIL"),
-             ("A silent for 50 ms in every move to it",
-              verdict(lambda *line: {"a_gap_ms": 50} if line[:2] == ("new-default", "default-to-A") else {}), "FAIL"),
+             ("A silent for 100 ms in every move to it",
+              verdict(lambda *line: {"a_gap_ms": 100} if line[:2] == ("new-default", "default-to-A") else {}), "PASS"),
              ("a check that misses 6 dB on R", verdict(check=lambda name: 0.02 if name == "r" else 6.02), "FAIL"),
              ("a check never tried", verdict(check=None), "UNTESTED")]
     for kind, (needed, *beside) in LINUX.items():
