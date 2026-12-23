@@ -371,10 +371,10 @@ fn a_device_that_stops_reading_leaves_about_200_ms_in_the_socket_and_then_gets_f
 
     const RECEIVE: usize = 8 * 1024;
     const BLOCK: usize = 960 * 4;
-    // Linux gives a socket twice the send buffer it asks for, and Windows holds
-    // about twice the device's receive buffer (53,760 bytes in all, 84,480
-    // with the send buffer left alone).
-    let doubled = if cfg!(target_os = "linux") { 2 } else { 1 };
+    // Linux gives a socket twice the send buffer it asks for, macOS has held
+    // 69,070 bytes, and Windows holds about twice the device's receive buffer
+    // (53,760 bytes in all, 84,480 with the send buffer left alone).
+    let doubled = if cfg!(windows) { 1 } else { 2 };
     let most = doubled * (48_000 * 4 / 5) + 2 * RECEIVE + 2 * BLOCK;
     let (server, writer) = server(vec![LOCAL]);
     // Each 10 ms of audio is its own number, so a block tells its age.
