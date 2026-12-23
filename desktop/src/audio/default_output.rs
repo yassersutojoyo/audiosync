@@ -1367,6 +1367,25 @@ pub(crate) mod tests {
         }
     }
 
+    // covers: S469, S477
+    #[test]
+    fn a_picked_sink_pulled_out_while_streaming_is_used_again_once_it_is_back() {
+        for crashed in [false, true] {
+            let mut metadata = Metadata::new(Some(DESK));
+            let mut store = Store::new(&Calls::default());
+            let mut switch = streaming(&mut metadata, &mut store);
+            metadata.unplug(DESK);
+            if crashed {
+                DefaultSwitch::default().restore_at_launch(&mut metadata, &mut store);
+            } else {
+                switch.restore(&mut metadata, &mut store, false);
+            }
+            assert_eq!(metadata.in_use(), Some(LAPTOP));
+            metadata.sinks.push((DESK, 900));
+            assert_eq!(metadata.in_use(), Some(DESK), "crashed: {crashed}");
+        }
+    }
+
     // covers: S469
     #[test]
     fn a_stop_the_system_answers_late_is_made_good_at_the_next_poll() {
