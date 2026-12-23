@@ -3943,6 +3943,62 @@ fn what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+// covers: S496
+#[test]
+fn a_write_that_shows_after_its_half_second_counts_after_all() {
+    type Act = fn(&mut MockBackend);
+    let nothing: Act = |_| {};
+    let mute: Act = |backend| backend.mute_master(true);
+    let unmute: Act = |backend| backend.mute_master(false);
+    let lower: Act = |backend| backend.set_master_volume(30.0);
+    let ends = |untagged: bool, before: Act, act: Act, stops: bool, late: bool| {
+        let mut backend = backend(untagged);
+        let _fakes = with_stand_in(&mut backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        before(&mut backend);
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        if late {
+            backend.delay_volume_writes();
+        }
+        act(&mut backend);
+        if stops {
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }
+        stand_in_shows(&mut backend);
+        backend.hold_ui_loop(LATE_WRITE * 2);
+        backend.follow_volumes();
+        stand_in_shows(&mut backend);
+        all_show(&mut backend);
+        (
+            volume(&mut backend, SPEAKERS),
+            volume(&mut backend, CABLE),
+            gain_db(&backend, DESK),
+        )
+    };
+    let mut wrong = Vec::new();
+    for (name, before, act) in [
+        ("a mute", nothing, mute),
+        ("an unmute", mute, unmute),
+        ("0.7 to 0.3", nothing, lower),
+    ] {
+        for (untagged, stops) in [(false, true), (true, true), (false, false), (true, false)] {
+            let at_once = ends(untagged, before, act, stops, false);
+            let late = ends(untagged, before, act, stops, true);
+            let near = |a: f64, b: f64| a == b || (a - b).abs() < 0.1;
+            let same = |a: (f32, bool), b: (f32, bool)| (a.0 - b.0).abs() < 0.01 && a.1 == b.1;
+            if !same(late.0, at_once.0) || !same(late.1, at_once.1) || !near(late.2, at_once.2) {
+                wrong.push(format!(
+                    "{name}, untagged {untagged}, stops {stops}: {late:?}, not {at_once:?}"
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
