@@ -2091,9 +2091,7 @@ impl<D: Driver> Controller<D> {
     /// still plays by itself (S162), where the capture alone leaves it out,
     /// and puts it back when the core says it rejoins (S485, S486).
     fn sync_call_listeners(&mut self) {
-        // Under S470 nothing is pinned, so no per-app interface is needed.
-        let pins = !self.default_switch.holds_out_default()
-            && (moves_default(self.running_source().as_ref()) || self.default_switch.switched());
+        let pins = moves_default(self.running_source().as_ref()) || self.default_switch.switched();
         if self.app_output.is_none()
             && pins
             && let Some(probe) = self.app_output_retry.as_mut()
