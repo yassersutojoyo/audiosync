@@ -72,7 +72,7 @@ use crate::audio::local_volume::{LevelSaver, LocalVolumes};
 use crate::audio::system_master::FoldSaver;
 use crate::audio::system_master::StoredMaster;
 #[cfg(test)]
-use crate::audio::system_master::UnmuteLevels;
+use crate::audio::system_master::{StoredFollower, UnmuteLevels};
 use crate::data_folder;
 use crate::debug_log::DebugLog;
 use crate::remote::RemoteSettings;
@@ -2540,6 +2540,17 @@ mod tests {
                 folded: BTreeSet::from(["cx".to_owned()]),
                 notice_shown: true,
                 in_app: Some(27.0),
+                followers: BTreeMap::from([(
+                    "hs".to_owned(),
+                    StoredFollower {
+                        position: 0.5,
+                        db: Some(-10.25),
+                        muted: true,
+                        gain_db: Some(-3.5),
+                        found: Some(0.8),
+                        lowered: Some((0.25, true)),
+                    },
+                )]),
             }),
             met_speakers: Some(BTreeSet::from([
                 "ap:AA:BB:CC:DD:EE:FF".to_owned(),

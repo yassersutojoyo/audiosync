@@ -17,8 +17,11 @@ use crate::audio::default_output::{DefaultSwitch, MirrorStart, Record, Role, Sta
 use crate::audio::system_master::{
     FoldSaver, MasterNotice, MasterSilence, MasterView, RowFold, StoredMaster, UnmuteLevels,
 };
+use following::Following;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
+
+mod following;
 
 /// An output's own volume as the master reads it (S499).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -102,6 +105,9 @@ struct Asked {
     shown: bool,
     /// Asked before the session, when the user still saw this output's slider.
     at_rest: bool,
+    /// Asked as it followed the others down: until it shows, or if it never
+    /// does, no other speaker moves (S522).
+    followed: bool,
     at: Duration,
 }
 
@@ -202,6 +208,8 @@ pub(super) struct SystemMaster {
     pub(super) fold_saver: Option<FoldSaver>,
     /// The folds the presets haven't taken yet (S516).
     pub(super) row_folds: Vec<RowFold>,
+    /// The outputs that go down with the others in their own volume (S522).
+    following: BTreeMap<String, Following>,
 }
 
 impl Default for SystemMaster {
@@ -231,6 +239,7 @@ impl Default for SystemMaster {
             rests_in_call: false,
             fold_saver: None,
             row_folds: Vec::new(),
+            following: BTreeMap::new(),
         }
     }
 }
@@ -289,7 +298,10 @@ impl SystemMaster {
         })
     }
 
-    pub(super) fn restore(&mut self, stored: Option<StoredMaster>) {
+    pub(super) fn restore(&mut self, mut stored: Option<StoredMaster>) {
+        if let Some(stored) = &mut stored {
+            self.keeps_followers(&mut stored.followers);
+        }
         self.unmute = stored
             .as_ref()
             .map(|stored| stored.unmute.clone())
@@ -578,6 +590,9 @@ impl<D: Driver> Controller<D> {
             // Another output has an offset of its own, at the same number too.
             self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
         }
+        let leaving = streaming
+            .then(|| self.last_masters_level(&heard.output))
+            .flatten();
         self.leave_written_output(&heard.output);
         let hold = self.system_master.holds.get(&heard.output);
         if another && heard.listed && hold.is_some_and(|fold| fold.gone.is_some()) {
@@ -626,6 +641,12 @@ impl<D: Driver> Controller<D> {
             return;
         }
         self.system_master.rests_in_call = false;
+        if let Some(leaving) = leaving {
+            self.plays_on_beside(leaving);
+        }
+        if reading.as_ref().is_ok_and(|reading| !reading.hands_free) {
+            self.follower_returns(&heard.output);
+        }
         let settled = reading.and_then(|reading| self.settle(&heard, reading, began));
         let mut live = match settled {
             Ok(live) => live,
@@ -686,6 +707,13 @@ impl<D: Driver> Controller<D> {
             && self.system_master.passed_top(reading.level).is_some()
         {
             reading.level = known;
+        }
+        if let Some((level, muted)) = self.system_master.unseen_level(&heard.output) {
+            return Ok(MasterReading {
+                level,
+                muted,
+                ..reading
+            });
         }
         // Over a write that hasn't shown, the level read would undo it.
         let waits = self.system_master.asked.is_some() || self.system_master.fold.is_some();
@@ -1538,6 +1566,8 @@ impl<D: Driver> Controller<D> {
         self.note_write(&mut echo, device_volume(shown), position, muted);
         let at = self.driver.awake_clock();
         let state = &mut self.system_master;
+        let followed = |asked: Asked| asked.followed && !asked.shown;
+        let followed = state.asked.is_some_and(followed);
         if gives_way {
             state.fold = None;
         }
@@ -1553,6 +1583,7 @@ impl<D: Driver> Controller<D> {
             muted,
             shown: false,
             at_rest: !live.heard.streaming,
+            followed,
             at,
         });
         if let Some(reading) = self.read_move(&output, muted) {
@@ -1575,7 +1606,9 @@ impl<D: Driver> Controller<D> {
             .system_master
             .fold
             .is_some_and(|fold| fold.arrival.found == reading.level);
-        if !folding {
+        let followed = |asked: Asked| asked.followed && !asked.shown;
+        let passes = live.late && self.system_master.asked.is_some_and(followed);
+        if !folding && !passes {
             let top = self.system_master.passed_top(reading.level);
             let over = top.map_or(0.0, |top| {
                 position_db(position * 100.0) - position_db(top * 100.0)
@@ -1885,6 +1918,7 @@ impl<D: Driver> Controller<D> {
     /// What AudioSync wrote has had its time: what the volumes read now is
     /// what counts.
     pub(super) fn settle_late_writes(&mut self) {
+        self.settle_followers();
         if !self.system_master.holds.is_empty() {
             self.hold_down();
         }
@@ -1923,6 +1957,13 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let written = state.asked.take_if(|_| asked);
+        if written.is_some_and(|asked| asked.followed && !asked.shown) {
+            let kept = self.system_master.left(&live);
+            self.port_arrives(&mut live, kept);
+            self.system_master.live = Some(live);
+            self.master_moved();
+            return;
+        }
         let at_rest = written.is_some_and(|asked| asked.at_rest);
         if (asked || fold.is_some() || since_fold.is_some())
             && live.master.model == MasterModel::SystemVolume
@@ -2373,6 +2414,7 @@ impl<D: Driver> Controller<D> {
                 .map(|db| (-db).round() as i32),
             notice: self.system_master.notice,
             epoch: self.system_master.epoch,
+            followers: self.followers_own(),
         }
     }
 

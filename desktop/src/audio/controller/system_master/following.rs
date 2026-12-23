@@ -1,0 +1,763 @@
+//! An output that was the master's and plays on beside another default output
+//! (S521 to S525): it goes down with the others in its own volume, and gets
+//! its level back when it stops. The core decides how far.
+
+use audiosync_core::policy::device_volume::DeviceVolume;
+use audiosync_core::policy::system_volume::{
+    Follower, LATE_WRITE, Level, Mirror, follower_gain_db, follower_row, master_for_gain,
+    position_db,
+};
+use audiosync_core::volume::MAX_POSITION;
+
+use super::{Asked, MasterReading, POSITION_SLACK, ROUNDED, SystemMaster, reading_at};
+use crate::audio::backend::BackendError;
+use crate::audio::controller::device_volume::{device_volume, outcome};
+use crate::audio::controller::{Controller, Driver, label};
+use crate::audio::system_master::StoredFollower;
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+/// What AudioSync last did to an output that goes down with the others.
+pub(super) struct Following {
+    /// Its writes, where events carry no tag.
+    echo: Mirror,
+    /// The level asked, in dB, and whether the output is silent with the
+    /// master; none while its volume can't be written.
+    asked: Option<(f64, bool)>,
+    /// When, until it shows.
+    sent: Option<Duration>,
+    reads_db: f64,
+    /// What AudioSync's gain takes of the way down (S525).
+    gain_db: f64,
+    mute_refused: bool,
+}
+
+impl Following {
+    fn new(reads_db: f64, gain_db: f64) -> Following {
+        Following {
+            echo: Mirror::default(),
+            asked: None,
+            sent: None,
+            reads_db,
+            gain_db,
+            mute_refused: false,
+        }
+    }
+}
+
+/// The output whose volume was the master, as another becomes the default.
+pub(super) struct Leaving {
+    output: String,
+    level: Level,
+    muted: bool,
+    echo: Mirror,
+    /// When its level was written, until it shows.
+    sent: Option<Duration>,
+}
+
+impl StoredFollower {
+    fn own_db(&self) -> f64 {
+        self.db.unwrap_or(f64::NEG_INFINITY)
+    }
+
+    fn level_db(&self, gain_db: f64) -> f64 {
+        let follower = Follower {
+            own_db: self.own_db(),
+            gain_db: self.gain_db.unwrap_or(0.0),
+        };
+        // At 0 it is as low as it goes.
+        if self.position <= 0.0 {
+            follower.own_db
+        } else {
+            follower.level_db(gain_db)
+        }
+    }
+
+    /// The position and mute a stop leaves it at.
+    fn home(&self) -> (f64, bool) {
+        (self.found.unwrap_or(self.position), self.muted)
+    }
+
+    fn takes(&mut self, level: Level) {
+        self.position = level.position;
+        self.db = Some(level.db).filter(|db| db.is_finite());
+        self.found = None;
+    }
+
+    fn wrote(&mut self, position: f64, muted: bool) {
+        let home = self.home();
+        self.lowered = Some((position, muted)).filter(|wrote| *wrote != home);
+    }
+}
+
+impl SystemMaster {
+    /// The level written to output `id` that its volume doesn't show yet.
+    pub(super) fn unseen_level(&self, id: &str) -> Option<(Level, bool)> {
+        let sent = self.following.get(id)?.sent;
+        let kept = self.stored.as_ref()?.followers.get(id)?;
+        let (position, muted) = kept.lowered.unwrap_or(kept.home());
+        let db = match self.following.get(id)?.asked {
+            Some((db, false)) => db,
+            _ => position_db(position * 100.0),
+        };
+        sent.map(|_| (Level { position, db }, muted))
+    }
+
+    /// Whether the level of output `id` is stored here (S521), and so not as
+    /// S472 has it.
+    pub(in crate::audio::controller) fn has_follower(&self, id: &str) -> bool {
+        self.follower(id).is_some()
+    }
+
+    fn follower(&self, id: &str) -> Option<StoredFollower> {
+        self.stored.as_ref()?.followers.get(id).copied()
+    }
+
+    fn follower_mut(&mut self, id: &str) -> Option<&mut StoredFollower> {
+        self.stored.as_mut()?.followers.get_mut(id)
+    }
+
+    /// Output `id` shows the level written to it at `position`.
+    fn rounds(&mut self, id: &str, position: f64) {
+        if let Some(kept) = self.follower_mut(id)
+            && let Some((written, _)) = &mut kept.lowered
+        {
+            *written = position;
+        }
+    }
+
+    /// The settings file was read late: its levels are from before
+    /// AudioSync's writes, and what those left stays known.
+    pub(super) fn keeps_followers(&self, file: &mut BTreeMap<String, StoredFollower>) {
+        for (id, now) in self.stored.iter().flat_map(|stored| &stored.followers) {
+            let kept = file.entry(id.clone()).or_insert(*now);
+            kept.lowered = now.lowered;
+        }
+    }
+}
+
+impl<D: Driver> Controller<D> {
+    /// The last output whose volume was the master, once `output` is the
+    /// default, with the level and mute it has: a write that hasn't shown
+    /// counts as through.
+    pub(super) fn last_masters_level(&mut self, output: &str) -> Option<Leaving> {
+        let stored = self.system_master.stored.clone()?;
+        let last = stored.output.as_ref().filter(|last| {
+            stored.system_volume && *last != output && !stored.followers.contains_key(*last)
+        })?;
+        let read = self.driver.master_reading(last).ok();
+        let read = read.filter(|read| !read.hands_free);
+        let untagged = self.driver.level_reads_back(0.0).is_some();
+        let state = &self.system_master;
+        let heard = state.live.as_ref().map(|live| (&live.heard, live.master));
+        let known = heard.and_then(|(heard, master)| (heard.output == *last).then_some(master));
+        let written = state.written_to.as_ref() == Some(last);
+        let asked = state
+            .asked
+            .filter(|asked| written && untagged && !asked.shown);
+        let asked_at = |asked: Asked| Level {
+            position: asked.position,
+            db: position_db(asked.position * 100.0),
+        };
+        let fold = state
+            .fold
+            .filter(|fold| written && !fold.closed && fold.settled_on != fold.target);
+        let level = fold
+            .map(|fold| fold.target)
+            .or(asked.map(asked_at))
+            .or(read.map(|read| read.level))
+            .or(known.map(|master| master.level))
+            .unwrap_or(Level {
+                position: stored.position,
+                db: stored.db.unwrap_or(position_db(stored.position * 100.0)),
+            });
+        let read = read.filter(|read| read.mute_known);
+        let muted = asked
+            .map(|asked| asked.muted)
+            .or(read.map(|read| read.muted))
+            .or(known.map(|master| master.muted));
+        Some(Leaving {
+            output: last.clone(),
+            level,
+            muted: muted.unwrap_or(false),
+            echo: state.echo.clone(),
+            sent: asked.map(|asked| asked.at),
+        })
+    }
+
+    /// That output plays on beside the new default from the level it has.
+    pub(super) fn plays_on_beside(&mut self, leaving: Leaving) {
+        let Leaving {
+            output: last,
+            level,
+            muted,
+            echo,
+            sent,
+        } = leaving;
+        let state = &mut self.system_master;
+        let following = Following {
+            echo,
+            asked: sent.map(|_| (level.db, false)),
+            sent,
+            ..Following::new(level.db, 0.0)
+        };
+        let Some(stored) = &mut state.stored else {
+            return;
+        };
+        let mut kept = StoredFollower {
+            muted,
+            gain_db: stored.gain_db,
+            ..StoredFollower::default()
+        };
+        kept.takes(level);
+        stored.followers.insert(last.clone(), kept);
+        state.following.insert(last.clone(), following);
+        // Its level is stored here, not as one found before it played (S472).
+        self.local_volumes.master_takes(&last);
+        self.policy.set_follower(&last, Some(MAX_POSITION));
+        self.log.log(|| {
+            format!(
+                "master: output {} plays on at {:.0}% of its own volume",
+                label(&self.names, &last),
+                level.position * 100.0
+            )
+        });
+    }
+
+    /// Output `id` is the default again: its volume as it stands is the
+    /// master, and nothing is written to it.
+    pub(super) fn follower_returns(&mut self, id: &str) {
+        let unseen = self.system_master.unseen_level(id);
+        let state = &mut self.system_master;
+        let stored = state.stored.as_mut();
+        if stored
+            .and_then(|stored| stored.followers.remove(id))
+            .is_none()
+        {
+            return;
+        }
+        self.policy.set_follower(id, None);
+        let Some(following) = state.following.remove(id) else {
+            return;
+        };
+        if let Some((level, muted)) = unseen
+            && let Some(at) = following.sent
+        {
+            state.written_to = Some(id.to_owned());
+            state.echo = following.echo;
+            state.asked = Some(Asked {
+                position: level.position,
+                muted,
+                shown: false,
+                at_rest: false,
+                followed: true,
+                at,
+            });
+        }
+        let silent = following.asked.is_some_and(|(_, silent)| silent);
+        let left_db = match (silent, following.mute_refused) {
+            (true, true) => f64::NEG_INFINITY,
+            (true, false) => 0.0,
+            (false, _) => following.gain_db,
+        };
+        if left_db < 0.0
+            && let Some(row) = self.row_heard(id)
+        {
+            self.gives_row(id, follower_row(row, left_db));
+        }
+    }
+
+    /// Whether output `id` goes down with the others now.
+    fn follows_the_others(&self, id: &str) -> bool {
+        let state = &self.system_master;
+        let heard = state.live.as_ref().map(|live| live.heard.output.as_str());
+        heard != Some(id)
+            && !self.leaves_system_outputs
+            && self.session.is_some()
+            && self.policy.settings(id).enabled
+            && self.present.iter().any(|endpoint| endpoint.id == id)
+    }
+
+    fn followers(&self) -> Vec<String> {
+        let stored = self.system_master.stored.iter();
+        stored
+            .flat_map(|stored| stored.followers.keys())
+            .cloned()
+            .collect()
+    }
+
+    /// The others play at another gain, or somewhere else: every output that
+    /// follows goes where that takes it (S521).
+    pub(in crate::audio::controller) fn lower_followers(&mut self) {
+        if self.system_master.rests() {
+            return;
+        }
+        for id in self.followers() {
+            if self.follows_the_others(&id) {
+                self.lower_follower(&id);
+            }
+        }
+    }
+
+    /// Output `id` is about to play. One folded by a version that kept no
+    /// level for it goes down from the one it has now (S521).
+    pub(in crate::audio::controller) fn starts_beside(&mut self, id: &str, in_call: bool) {
+        if !self.follows_the_others(id) || self.system_master.live.is_none() {
+            return;
+        }
+        let state = &mut self.system_master;
+        if let Some(following) = state.following.get_mut(id) {
+            // Back from an unplug it may read anything.
+            following.asked = None;
+        } else if state.follower(id).is_none() {
+            let folded = |stored: &super::StoredMaster| {
+                stored.folded.contains(id) && stored.output.as_deref() != Some(id)
+            };
+            if in_call || !state.stored.as_ref().is_some_and(folded) {
+                return;
+            }
+            let Ok(read) = self.driver.master_reading(id) else {
+                return;
+            };
+            let set = self.local_volumes.stored.remembered.get(id).copied();
+            let untagged = self.driver.level_reads_back(0.0).is_some();
+            let level = match set.filter(|_| untagged) {
+                Some(position) => Level {
+                    position,
+                    db: position_db(position * 100.0),
+                },
+                None => read.level,
+            };
+            let mut kept = StoredFollower::default();
+            kept.takes(level);
+            kept.muted = read.muted;
+            let found = self.local_volumes.stored.found.get(id).copied();
+            kept.found = found.filter(|found| (found - level.position).abs() > ROUNDED);
+            kept.wrote(level.position, read.muted);
+            let mut following = Following::new(level.db, f64::NEG_INFINITY);
+            let shown = reading_at(read.level.position, read.muted);
+            self.note_write(&mut following.echo, shown, level.position, read.muted);
+            self.local_volumes.master_takes(id);
+            let state = &mut self.system_master;
+            state.following.insert(id.to_owned(), following);
+            if let Some(stored) = &mut state.stored {
+                stored.followers.insert(id.to_owned(), kept);
+            }
+        }
+        if !self.system_master.rests() {
+            self.lower_follower(id);
+        }
+    }
+
+    /// Writes output `id`'s way down to its own volume, or takes it as a gain
+    /// where the volume doesn't take it (S522, S523, S525).
+    fn lower_follower(&mut self, id: &str) {
+        if !self.system_master.following.contains_key(id) {
+            let own_db = self.system_master.follower(id).map(|kept| kept.own_db());
+            let following = Following::new(own_db.unwrap_or(0.0), f64::NEG_INFINITY);
+            let state = &mut self.system_master;
+            state.following.insert(id.to_owned(), following);
+            // Its user may have set it since it last played.
+            self.follower_takes(id);
+        }
+        let gain_db = position_db(self.policy.master());
+        let silent = !gain_db.is_finite();
+        let state = &self.system_master;
+        let (Some(kept), Some(following)) = (state.follower(id), state.following.get(id)) else {
+            return;
+        };
+        let level_db = match following.asked {
+            // Muted where it stands.
+            Some((level_db, _)) if silent => level_db,
+            _ if silent => kept.own_db(),
+            _ => kept.level_db(gain_db),
+        };
+        let waits = state.holds.contains_key(id) || self.device_volumes.is_stalled(id);
+        if following.asked == Some((level_db, silent)) && !waits {
+            return;
+        }
+        let was_silent = following.asked.is_some_and(|(_, silent)| silent);
+        let before = if was_silent {
+            f64::NEG_INFINITY
+        } else {
+            following.gain_db
+        };
+        let found = if waits { None } else { self.reads(id) };
+        let Some(found) = found.filter(|found| !found.hands_free) else {
+            if let Some(following) = self.system_master.following.get_mut(id) {
+                following.asked = None;
+                following.gain_db = follower_gain_db(level_db, following.reads_db, None);
+            }
+            self.gives_follower_gain(id, silent);
+            return;
+        };
+        let settled = following_settled(&self.system_master, id);
+        let own = level_db >= kept.own_db();
+        let position = if silent {
+            kept.lowered.unwrap_or(kept.home()).0
+        } else if own {
+            kept.position
+        } else {
+            (master_for_gain(level_db) / 100.0).min(kept.position)
+        };
+        let there = (found.level.position - position).abs() <= POSITION_SLACK;
+        let level = if silent || (own && settled && there) {
+            Ok(())
+        } else if own {
+            self.driver.set_endpoint_level(id, position as f32)
+        } else {
+            let db = level_db.max(found.lowest_db);
+            self.driver.set_endpoint_db(id, db)
+        };
+        // After the level, so an unmute never plays the old one.
+        let muted = silent || kept.muted;
+        let mute = if settled && found.muted == muted {
+            Ok(())
+        } else {
+            self.driver.set_endpoint_mute(id, muted)
+        };
+        let now = self.driver.awake_clock();
+        let Some(mut following) = self.system_master.following.remove(id) else {
+            return;
+        };
+        let shown = reading_at(found.level.position, found.muted);
+        self.note_write(&mut following.echo, shown, position, muted);
+        following.asked = Some((level_db, silent));
+        following.sent = (level.is_ok() || mute.is_ok()).then_some(now);
+        following.mute_refused = silent && mute.is_err();
+        following.gain_db = before;
+        self.system_master
+            .following
+            .insert(id.to_owned(), following);
+        if let Some(kept) = self.system_master.follower_mut(id) {
+            let (at, was_muted) = kept.lowered.unwrap_or(kept.home());
+            kept.wrote(
+                if level.is_ok() { position } else { at },
+                if mute.is_ok() { muted } else { was_muted },
+            );
+        }
+        for result in [&level, &mute] {
+            if result.is_err() {
+                // Once, not at each step of a drag.
+                if before > -1.0 || !before.is_finite() {
+                    self.log.log(|| {
+                        format!(
+                            "master: output {} keeps its volume and goes down by gain: {}",
+                            label(&self.names, id),
+                            outcome(result)
+                        )
+                    });
+                }
+                self.stalls(id, result);
+            }
+        }
+        self.follower_shows(id, level.is_err());
+        self.gives_follower_gain(id, silent);
+    }
+
+    /// Output `id`'s volume as it reads now, none while it doesn't.
+    fn reads(&mut self, id: &str) -> Option<MasterReading> {
+        let read = self.driver.master_reading(id);
+        if self.stalls(id, &read) {
+            return None;
+        }
+        read.ok()
+    }
+
+    /// Takes what output `id` reads after a write, which it may still have to
+    /// show: until then it is no louder than before (S522). `refused`: it
+    /// won't.
+    fn follower_shows(&mut self, id: &str, refused: bool) {
+        let stalled = self.device_volumes.is_stalled(id);
+        let read = if stalled { None } else { self.reads(id) };
+        let Some(read) = read.filter(|read| !read.hands_free) else {
+            if let Some(following) = self.system_master.following.get_mut(id)
+                && let Some((level_db, false)) = following.asked
+            {
+                following.gain_db = follower_gain_db(level_db, following.reads_db, None);
+            }
+            return;
+        };
+        let now = self.driver.awake_clock();
+        let tagged = self.driver.level_reads_back(0.0).is_none();
+        let Some(following) = self.system_master.following.get_mut(id) else {
+            return;
+        };
+        following.reads_db = read.level.db;
+        let Some((level_db, silent)) = following.asked else {
+            return;
+        };
+        let Some(kept) = self.system_master.follower(id) else {
+            return;
+        };
+        let (position, muted) = kept.lowered.unwrap_or(kept.home());
+        let Some(following) = self.system_master.following.get_mut(id) else {
+            return;
+        };
+        let near = (read.level.position - position).abs() <= ROUNDED
+            || (tagged && (read.level.db - level_db).abs() < 1.0);
+        let shown = (silent || near) && (read.muted == muted || !read.mute_known);
+        let late = following
+            .sent
+            .is_none_or(|sent| now.saturating_sub(sent) > LATE_WRITE);
+        if shown || late {
+            following.sent = None;
+        }
+        following.mute_refused |= silent && late && !shown && muted && !read.muted;
+        if !silent {
+            let before = (!shown && !late && !refused).then_some(following.gain_db);
+            following.gain_db = follower_gain_db(level_db, read.level.db, before);
+        }
+        if shown && tagged && !silent {
+            self.system_master.rounds(id, read.level.position);
+        }
+    }
+
+    fn gives_follower_gain(&mut self, id: &str, silent: bool) {
+        let gain_db = self
+            .system_master
+            .following
+            .get(id)
+            .map_or(0.0, |following| following.gain_db);
+        let position = if silent {
+            0.0
+        } else {
+            master_for_gain(gain_db)
+        };
+        self.policy.set_follower(id, Some(position));
+        self.apply_gain(id);
+    }
+
+    /// Writes that may show now, and outputs whose volume couldn't be written
+    /// before.
+    pub(super) fn settle_followers(&mut self) {
+        let state = &self.system_master;
+        let sent = state.following.iter();
+        let sent: Vec<String> = sent
+            .filter(|(_, following)| following.sent.is_some())
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in sent {
+            if self.follows_the_others(&id) {
+                self.follower_shows(&id, false);
+                let silent = position_db(self.policy.master()) == f64::NEG_INFINITY;
+                self.gives_follower_gain(&id, silent);
+            }
+        }
+        self.lower_followers();
+    }
+
+    /// Output `id`'s own volume changed in the system; `own` when only
+    /// AudioSync's writes did it.
+    pub(in crate::audio::controller) fn follower_moved(&mut self, id: &str, own: bool) {
+        let now = self.driver.awake_clock();
+        let Some(reading) = self.device_volumes.reading(id) else {
+            return;
+        };
+        let Some(following) = self.system_master.following.get_mut(id) else {
+            return;
+        };
+        if own && let Some(position) = reading.volume {
+            self.system_master.rounds(id, position);
+        } else if !following.echo.echoes(reading, now) {
+            self.follower_takes(id);
+        }
+    }
+
+    /// What output `id` reads that AudioSync didn't write is its user's: the
+    /// level it has from here, with the others' gain now (S521), or the mute
+    /// it gets back (S523).
+    pub(in crate::audio::controller) fn follower_takes(&mut self, id: &str) {
+        let Some(kept) = self.system_master.follower(id) else {
+            return;
+        };
+        let Some(read) = self.reads(id).filter(|read| !read.hands_free) else {
+            return;
+        };
+        // Before a start is through, the others are still where the last left them.
+        let gain_db = if self.system_master.rests() {
+            f64::NAN
+        } else {
+            position_db(self.policy.master())
+        };
+        let (position, muted) = kept.lowered.unwrap_or(kept.home());
+        let moved = (read.level.position - position).abs() > ROUNDED;
+        let mutes = read.mute_known && read.muted != muted;
+        if let Some(following) = self.system_master.following.get_mut(id) {
+            following.reads_db = read.level.db;
+        }
+        if !moved && !mutes {
+            return;
+        }
+        let last = self
+            .system_master
+            .stored
+            .as_ref()
+            .and_then(|stored| stored.gain_db);
+        if let Some(kept) = self.system_master.follower_mut(id) {
+            if mutes {
+                kept.muted = read.muted;
+            }
+            if moved {
+                kept.takes(read.level);
+                kept.gain_db = Some(gain_db).filter(|gain| gain.is_finite()).or(last);
+            }
+            kept.wrote(read.level.position, read.muted);
+        }
+        if let Some(following) = self.system_master.following.get_mut(id) {
+            following.mute_refused = false;
+            if moved {
+                following.sent = None;
+                following.gain_db = 0.0;
+                following.asked = Some((read.level.db, gain_db == f64::NEG_INFINITY));
+            }
+        }
+        if moved && self.follows_the_others(id) {
+            self.gives_follower_gain(id, gain_db == f64::NEG_INFINITY);
+        }
+    }
+
+    /// Gives back the level of every output that no longer plays through
+    /// AudioSync, but not of the one the system's sound goes to (S524). It
+    /// waits while an output fades or the default isn't back yet.
+    pub(in crate::audio::controller) fn release_followers(&mut self) {
+        if !self.retiring.is_empty() || self.leaves_system_outputs {
+            return;
+        }
+        let now = self.driver.awake_clock();
+        let unseen = |following: &Following| {
+            following
+                .sent
+                .is_some_and(|sent| now.saturating_sub(sent) <= LATE_WRITE)
+        };
+        let ids = self.followers();
+        let rests: Vec<String> = ids
+            .into_iter()
+            .filter(|id| !self.follows_the_others(id))
+            .collect();
+        for id in &rests {
+            let state = &mut self.system_master;
+            let waits = state
+                .follower(id)
+                .is_some_and(|kept| kept.lowered.is_some())
+                || state.following.get(id).is_some_and(unseen);
+            if !waits {
+                state.following.remove(id);
+                self.policy.set_follower(id, None);
+            }
+        }
+        let lowered = |id: &String| {
+            let kept = self.system_master.follower(id);
+            kept.is_some_and(|kept| kept.lowered.is_some())
+                && self.present.iter().any(|endpoint| endpoint.id == *id)
+        };
+        let rests: Vec<String> = rests.into_iter().filter(lowered).collect();
+        if rests.is_empty() {
+            return;
+        }
+        let Some(default) = self.settled_default() else {
+            return;
+        };
+        for id in rests {
+            let Some(read) = self.reads(&id).filter(|read| !read.hands_free) else {
+                continue;
+            };
+            let unseen = self.system_master.following.get(&id).is_some_and(unseen);
+            if default == id {
+                self.stays_as_it_plays(&id, read);
+                continue;
+            }
+            if !unseen {
+                self.follower_takes(&id);
+            }
+            let Some(kept) = self.system_master.follower(&id) else {
+                continue;
+            };
+            let (position, muted) = kept.home();
+            let mut back = Ok(());
+            if unseen || (read.level.position - position).abs() > POSITION_SLACK {
+                back = self.driver.set_endpoint_level(&id, position as f32);
+            }
+            if back.is_ok() && (unseen || read.muted != muted) {
+                back = self.driver.set_endpoint_mute(&id, muted);
+            }
+            let mut following = self
+                .system_master
+                .following
+                .remove(&id)
+                .unwrap_or_else(|| Following::new(read.level.db, f64::NEG_INFINITY));
+            let shown = reading_at(read.level.position, read.muted);
+            self.note_write(&mut following.echo, shown, position, muted);
+            following.sent = Some(now);
+            following.asked = None;
+            following.gain_db = f64::NEG_INFINITY;
+            let state = &mut self.system_master;
+            state.following.insert(id.clone(), following);
+            self.policy.set_follower(&id, None);
+            if let Some(kept) = state.follower_mut(&id) {
+                kept.lowered = None;
+            }
+            self.log.log(|| {
+                format!(
+                    "master: output {} back at {:.0}% of its own volume: {}",
+                    label(&self.names, &id),
+                    position * 100.0,
+                    outcome(&back)
+                )
+            });
+        }
+    }
+
+    /// The system's sound goes to output `id` as it stops playing through
+    /// AudioSync: what it plays at is its level from there (S524).
+    fn stays_as_it_plays(&mut self, id: &str, read: MasterReading) {
+        let unseen = self.system_master.unseen_level(id);
+        let (level, muted) = unseen.unwrap_or((read.level, read.muted));
+        let state = &mut self.system_master;
+        state.following.remove(id);
+        let gain_db = state.stored.as_ref().and_then(|stored| stored.gain_db);
+        if let Some(kept) = state.follower_mut(id) {
+            kept.takes(level);
+            kept.muted = muted;
+            kept.gain_db = gain_db;
+            kept.lowered = None;
+        }
+    }
+
+    /// The default output, once nothing of AudioSync's is left in its place;
+    /// while a stream runs, the one heard.
+    fn settled_default(&mut self) -> Option<String> {
+        let (output, stand_in) = self.heard_output()?;
+        if self.session.is_some() {
+            return Some(output);
+        }
+        if stand_in.is_some() {
+            return None;
+        }
+        let owes = self.default_switch.record().is_some();
+        let chosen = self.policy.enabled_ids();
+        let switch = &self.default_switch;
+        let silent = self.default_output.as_mut().and_then(|(endpoints, _)| {
+            let listed = endpoints.endpoints().ok()?;
+            switch.silent(&listed, &chosen)
+        });
+        (!owes || silent.as_ref() != Some(&output)).then_some(output)
+    }
+
+    /// The outputs that follow, each at its own volume (S522).
+    pub(super) fn followers_own(&self) -> BTreeMap<String, DeviceVolume> {
+        self.followers()
+            .into_iter()
+            .filter(|id| self.follows_the_others(id))
+            .filter_map(|id| {
+                let kept = self.system_master.follower(&id)?;
+                Some((id, reading_at(kept.position, kept.muted)))
+            })
+            .collect()
+    }
+}
+
+fn following_settled(state: &SystemMaster, id: &str) -> bool {
+    let following = state.following.get(id);
+    following.is_none_or(|following| following.sent.is_none())
+}

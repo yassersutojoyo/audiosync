@@ -5497,6 +5497,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn speaker(&self, output: OutputInfo) -> Speaker {
         let id = speaker_key(&output.id);
         let mic_left_out = left_out(&output);
+        // One that goes down with the master is judged by its own volume (S522).
+        let own = self.audio.master_view().followers.get(&output.id).copied();
         Speaker {
             auto_connect: self.auto_connect.contains(&id),
             name: self.custom_names.shown(&id, &output.name),
@@ -5519,8 +5521,8 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: None,
             // The reference is read while off too, but hints only while on;
             // never in the ears, where a low level is already loud.
-            device_volume: output
-                .device_volume
+            device_volume: own
+                .or(output.device_volume)
                 .filter(|_| output.enabled && output.traits.mic_kind() != MicKind::Headphones)
                 .and_then(|device_volume| device_volume.hint()),
             system_volume: output.device_volume,
