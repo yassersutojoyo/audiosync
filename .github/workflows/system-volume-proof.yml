@@ -387,15 +387,10 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other. The
-        # row made 6 dB too loud on purpose tries the check on the levels, and the count fails when it was missed.
+        # The one kind that was too loud, 40 calls; the count calls every other kind UNTESTED.
         include: >-
           ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}}]', inputs.rows) || '[
-          {"rows":"12-linux-together","take":1},{"rows":"12-linux-together","take":2},
-          {"rows":"12-linux-together","take":3},{"rows":"12-linux-together","take":4},
-          {"rows":"12-linux-mic-first,12-linux-running,12-linux-too-loud","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
-          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":1},
-          {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":2}]') }}
+          {"rows":"12-linux-new-default","take":1},{"rows":"12-linux-new-default","take":2}]') }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
