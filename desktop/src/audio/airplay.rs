@@ -13140,6 +13140,67 @@ pub mod tests {
         assert!(fake.take_calls().is_empty());
     }
 
+    // covers: S527, P235
+    #[test]
+    fn cancelling_one_members_password_stops_the_other_members_pairing() {
+        use crate::audio::pairings::tests::homekit;
+
+        let fake = FakeAirPlay::new();
+        let (mut pair, _, _) = stereo_pair();
+        let left = airplay2_flagged(21, "Left", 0x80);
+        let right = airplay2_flagged(22, "Right", 0x80);
+        pair.members = vec![member_of(&left), member_of(&right)];
+        pair.leader = Some(left.key.clone());
+        let mut airplay = with_target(&fake, &pair, &[&left, &right]);
+        airplay.store.open_airplay2();
+        for member in [&left, &right] {
+            airplay
+                .store
+                .insert_homekit(&id_of(member), homekit(0x33))
+                .unwrap();
+        }
+        airplay.set_streaming(true);
+        // The owner reset both, and nobody switched the pair on at the PC.
+        airplay.set_enabled(PAIR, true).expect("the pair can play");
+        fake.fail(&left, ErrorKind::PairingRequired);
+        fake.fail(&right, ErrorKind::PairingRequired);
+        airplay.poll();
+        assert!(airplay.enabled_ids().is_empty());
+
+        assert_eq!(
+            airplay.set_enabled(PAIR, true),
+            Err(AirPlayProblem::NeedsPassword)
+        );
+        airplay.ask_password(PAIR).expect("the prompts open");
+        assert!(airplay.submit_password(&id_of(&left), "hunter1"));
+        assert_eq!(airplay.password_prompt().expect("the next").name, "Right");
+        airplay.cancel_password(&id_of(&right));
+        assert!(airplay.enabled_ids().is_empty());
+
+        fake.pairing(&left, pairing_failed(ErrorKind::WrongPassword, false));
+        airplay.poll();
+        assert_eq!(airplay.password_prompt(), None, "Left asks no more");
+        assert!(airplay.waiting_for_user().is_empty());
+    }
+
+    // covers: S526
+    #[test]
+    fn a_speaker_whose_prompt_was_cancelled_isnt_taken_back_when_sound_returns() {
+        let fake = FakeAirPlay::new();
+        let mut airplay = speakers(&fake);
+        let study = password_asked(&fake, &mut airplay);
+        let id = id_of(&study);
+        airplay.set_let_go(&id, true);
+        airplay.cancel_password(&id);
+        airplay.set_let_go(&id, false);
+        airplay.set_streaming(false);
+        airplay.set_streaming(true);
+        airplay.poll();
+        assert!(airplay.enabled_ids().is_empty());
+        assert_eq!(airplay.password_prompt(), None);
+        assert!(fake.take_calls().is_empty());
+    }
+
     // covers: P176
     #[test]
     fn a_password_only_member_over_airplay2_that_answers_pairing_required_is_asked_by_name() {
