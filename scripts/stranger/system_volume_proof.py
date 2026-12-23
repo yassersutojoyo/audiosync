@@ -2884,6 +2884,54 @@ class Proof:
                  moved_ms=1000 * (moved - began), told_ms=1000 * told, write_heard_ms=1000 * (lower - wrote),
                  spare_ms=1000 * (original - moved - (lower - wrote)))
 
+    def heard_after(self, row, before, there, ending, found):
+        """1, 5 and 15 s from now: the default output, and what each output in `there` plays."""
+        host = self.host
+        ended = now()
+        for seconds in (1, 5, 15):
+            time.sleep(max(0, ended + seconds - now()))
+            found[f"default_{seconds}"] = host.default()
+            heard = {name: host.recordings[name].level(0.5) for name in there}
+            found.update((f"{name.lower()}_db_{seconds}", level) for name, level in heard.items())
+            off = min((abs(level - before[name]) for name, level in heard.items()), default=math.inf)
+            found[f"off_db_{seconds}"] = off if max(heard.values()) > SILENT_BELOW else math.nan
+        first = min(host.recordings[name].first_sound(ending) for name in there)
+        if max(heard.values()) < SILENT_BELOW:
+            host.save_state("no output plays 15 s after the end", tag="silent-after")
+        self.row(f"{row}-{self.round}", [("silent_after_15_s", max(heard.values()) > SILENT_BELOW),
+                                         ("another_level", not found["off_db_15"] > 1)],
+                 a_before=before["A"], c_before=before["C"], player="ended" if host.player.poll() is not None else "plays",
+                 ending_ms=1000 * (ended - ending), heard_ms=1000 * (first - ending), **found)
+
+    def headphones_pulled_at_rest(self, row, relaunch=False):
+        """The headphones the computer plays on, in use since before the start, are pulled out 5 s after streaming is
+        switched off; with `relaunch` AudioSync quits in between and starts again, with nothing pressed, once they went."""
+        host, c = self.host, self.host.ids["C"]
+        self.round += 1
+        if self.round == 1:
+            host.only_a_and_c()
+        self.set_up(0.7, own=False)
+        before = {"A": host.played("A")}
+        host.set_default(c)
+        time.sleep(3)
+        before["C"] = host.played("C")
+        host.launch()
+        host.stream(False)
+        time.sleep(SETTLE)
+        found = {"c_stopped": host.played("C")}
+        if relaunch:
+            host.end_app()
+            time.sleep(SETTLE)
+        host.unplug("C")
+        try:
+            time.sleep(1)
+            found["default_unplugged"], ending = host.default(), now()
+            if relaunch:
+                host.start()
+            self.heard_after(row, before, "A", ending, found)
+        finally:
+            host.plug("C")
+
     def headphones_pulled(self, row, worn=False, back=False, leave=False):
         """The headphones the computer plays on are pulled out while a network speaker plays: picked as it played or, with
         `worn`, in use since before the start; with `back` they come back 2 s later. 5 s on, streaming is switched off or,
@@ -2919,21 +2967,7 @@ class Proof:
                 host.end_app()
             else:
                 host.stream(False)
-            ended = now()
-            for seconds in (1, 5, 15):
-                time.sleep(max(0, ended + seconds - now()))
-                found[f"default_{seconds}"] = host.default()
-                heard = {name: host.recordings[name].level(0.5) for name in there}
-                found.update((f"{name.lower()}_db_{seconds}", level) for name, level in heard.items())
-                off = min((abs(level - before[name]) for name, level in heard.items()), default=math.inf)
-                found[f"off_db_{seconds}"] = off if max(heard.values()) > SILENT_BELOW else math.nan
-            first = min(host.recordings[name].first_sound(ending) for name in there)
-            if max(heard.values()) < SILENT_BELOW:
-                host.save_state("no output plays 15 s after the end", tag="silent-after")
-            self.row(f"{row}-{self.round}", [("silent_after_15_s", max(heard.values()) > SILENT_BELOW),
-                                             ("another_level", not found["off_db_15"] > 1)],
-                     a_before=before["A"], c_before=before["C"], player="ended" if host.player.poll() is not None else "plays",
-                     ending_ms=1000 * (ended - ending), heard_ms=1000 * (first - ending), **found)
+            self.heard_after(row, before, there, ending, found)
         finally:
             if there == "A":
                 host.plug("C")
@@ -2955,6 +2989,12 @@ class Proof:
 
     def worn_pulled_quit(self):
         self.headphones_pulled("12-worn-pulled-quit", worn=True, leave=True)
+
+    def worn_stop_pulled(self):
+        self.headphones_pulled_at_rest("12-worn-stop-pulled")
+
+    def worn_quit_pulled_start(self):
+        self.headphones_pulled_at_rest("12-worn-quit-pulled-start", relaunch=True)
 
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
@@ -3739,6 +3779,8 @@ class Proof:
                  "12-worn-pulled-stop": [[self.worn_pulled_stop]] * 10,
                  "12-worn-pulled-back-stop": [[self.worn_pulled_back_stop]] * 10,
                  "12-worn-pulled-quit": [[self.worn_pulled_quit]] * 10,
+                 "12-worn-stop-pulled": [[self.worn_stop_pulled]] * 10,
+                 "12-worn-quit-pulled-start": [[self.worn_quit_pulled_start]] * 10,
                  "12-linux-sound-after-call": [[self.linux_sound_after_a_call]] * 10,
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
