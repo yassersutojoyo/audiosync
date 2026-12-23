@@ -183,6 +183,52 @@ def music_order(blocks, before):
     return skipped, twice, max(level for level, _ in heard) - steady
 
 
+def busy_disk(path, seconds):
+    """A Windows disk that takes `seconds` over the next program that opens the file at `path`: a batch oplock holds that
+    one until the handle here is closed. Returns the list that gets when it was opened and when it was let go."""
+    from ctypes import c_int, c_ulong, c_ulonglong, c_void_p, c_wchar_p
+
+    class Overlapped(ctypes.Structure):
+        _fields_ = [("status", c_void_p), ("count", c_void_p), ("offset", c_ulonglong), ("event", c_void_p)]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.restype = kernel.CreateEventW.restype = c_void_p
+    kernel.CreateFileW.argtypes = [c_wchar_p, c_ulong, c_ulong, c_void_p, c_ulong, c_ulong, c_void_p]
+    kernel.CreateEventW.argtypes = [c_void_p, c_int, c_int, c_wchar_p]
+    kernel.WaitForSingleObject.argtypes = [c_void_p, c_ulong]
+    kernel.CloseHandle.argtypes = [c_void_p]
+    kernel.DeviceIoControl.argtypes = [c_void_p, c_ulong, c_void_p, c_ulong, c_void_p, c_ulong, c_void_p, c_void_p]
+    asked, times = Overlapped(event=kernel.CreateEventW(None, 1, 0, None)), []
+
+    def granted():
+        # To read, shared with everyone, there already, overlapped.
+        handle = kernel.CreateFileW(path, 0x80000000, 7, None, 3, 0x40000000, None)
+        if handle == c_void_p(-1).value:
+            return None
+        # FSCTL_REQUEST_BATCH_OPLOCK stays pending for as long as it is held.
+        if not kernel.DeviceIoControl(handle, 0x90008, None, 0, None, 0, None, ctypes.byref(asked)) \
+                and ctypes.get_last_error() == 997:
+            return handle
+        kernel.CloseHandle(handle)
+        return None
+
+    handle, end = None, now() + 5
+    while not handle and now() < end:
+        handle = granted() or time.sleep(0.02)
+    if not handle:
+        raise OSError(f"no oplock on the file, error {ctypes.get_last_error()}")
+
+    def hold():
+        if kernel.WaitForSingleObject(asked.event, 60000) == 0:
+            times.append(now())
+            time.sleep(seconds)
+        kernel.CloseHandle(handle)
+        times.append(now())
+
+    threading.Thread(target=hold, daemon=True).start()
+    return times
+
+
 def needs_real_apps(rows):
     """The rows that measure nothing with this script's own player and call app."""
     return [row for row in rows if row.startswith(("12-", "12k", "12j"))]
@@ -4057,6 +4103,68 @@ class Proof:
                   *((f"{s}_back_{tag}", abs(steps[f"{s}_{tag}"] - steps[f"{s}_on"]) <= 0.5)
                     for s in ["a", *self.others()] for tag in ("unmuted", "back"))], **steps)
 
+    def busy_disk_while_playing(self):
+        """The settings file's disk takes 5 s as the receiver's slider moves, alone and with the default output going to
+        another one, as it does when one is plugged in: the receiver's longest time without sound, beside 10 s with nothing
+        touched and the same change of output on a free disk."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        self.set_up(0.5, own=False)
+        host.launch()
+        music, began = host.recordings["R"], now()
+        slider = "/api/speakers/" + urllib.parse.quote(host.speaker(RECEIVER)["id"], safe="")
+        file = os.path.join(host.data, "settings.json")
+        time.sleep(10)
+        found, checks = {"untouched_ms": music.longest_gap(began, now() - 0.5)}, []
+        for what, busy, sink, level in (("slider_busy", True, None, 60), ("output_free", False, c, 80),
+                                        ("output_busy", True, a, 60), ("output_busy_again", True, c, 80)):
+            began, times = now(), busy_disk(file, 5) if busy else []
+            # The answer may come from the thread that waits for the disk.
+            threading.Thread(target=host.remote.call, args=("POST", slider, {"volume": level}), daemon=True).start()
+            if sink:
+                until(3, lambda: times)
+                time.sleep(0.5)
+                host.set_default(sink)
+            time.sleep(14)
+            found[f"{what}_ms"] = music.longest_gap(began, now() - 0.5)
+            if busy:
+                found[f"{what}_disk_ms"] = 1000 * (times[1] - times[0]) if len(times) == 2 else math.nan
+                checks.append((f"{what}_met_the_busy_disk", len(times) == 2))
+        checks += [("slider", found["slider_busy_ms"] <= found["untouched_ms"] + 200),
+                   *((what, found[f"{what}_ms"] <= found["output_free_ms"] + 500) for what in ("output_busy", "output_busy_again"))]
+        self.row("16-busy-disk-while-playing", checks, **found)
+
+    def killed_on_a_busy_disk(self):
+        """A, turned down to 20 and at 80 when it last played in AudioSync, is switched on as the settings file's disk takes
+        5 s, and AudioSync is killed 3 s later and opened again: the level Windows has for A at each step."""
+        host, a = self.host, self.host.ids["A"]
+        self.set_up(0.5, own=False)
+        host.set_default(host.ids["C"])
+        host.set_volume(a, 0.2)
+        file = os.path.join(host.data, "settings.json")
+        with open(file, encoding="utf-8") as read:
+            settings = json.load(read)
+        settings["local_volumes"] = {"remembered": {a: 0.8}, "found": {}, "left": {a: 0.2}}
+        with open(file, "w", encoding="utf-8") as out:
+            json.dump(settings, out)
+        host.launch()
+        found = {"a_before": 100 * host.volume(a)}
+        began, times = now(), busy_disk(file, 5)
+        threading.Thread(target=host.turn, args=(a, True), daemon=True).start()
+        loudest = 0.0
+        while now() < began + 3:
+            loudest = max(loudest, host.volume(a))
+            time.sleep(0.02)
+        host.app.kill()
+        host.app.wait(15)
+        found.update(disk_asked_after_ms=1000 * (times[0] - began) if times else math.nan, a_loudest=100 * loudest,
+                     a_killed=100 * host.volume(a))
+        until(10, lambda: len(times) == 2)
+        host.start()
+        time.sleep(10)
+        found["a_opened_again"] = 100 * host.volume(a)
+        found["a_on"] = any(a in s["id"] and s.get("on") for s in host.state()["speakers"])
+        self.row("16-killed-on-a-busy-disk", [("met_the_busy_disk", bool(times)), ("no_louder", found["a_killed"] < 21)], **found)
+
     def run(self, rows):
         self.begin("calibrate")
         self.calibrate()
@@ -4113,6 +4221,8 @@ class Proof:
                  "12-headphones-out": [[self.headphones_out_with_a_silent_output]] * 10,
                  "12-headphones-out-no-silent-output": [[self.headphones_out_without_one]] * 10,
                  "12-headphones-out-call": [[self.headphones_out_in_a_call]] * 2,
+                 "16": [[self.busy_disk_while_playing]],
+                 "16k": [[self.killed_on_a_busy_disk]] * 2,
                  "15": [[self.pipe_delay]] + [[self.output_latency]] * 5,
                  "12-own-after-default-call": [[self.outputs_of_its_own_after_a_new_default_in_a_call]],
                  "12-each": [[step] for _, step in ways.values()],
