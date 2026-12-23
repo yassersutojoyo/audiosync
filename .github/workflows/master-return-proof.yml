@@ -1,0 +1,114 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  linux:
+    name: Linux (format, clippy and tests)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1, with rustfmt and clippy)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
+          rustup default 1.100.1
+          rustc --version
+
+      # Slint's fonts and windows, the Cast sender's native-tls (OpenSSL), and
+      # dbus-run-session for the now-playing tests' private session bus, and
+      # the PipeWire client library with libclang for its bindings. The
+      # daemon, WirePlumber and the pw-* tools run the live tests; the
+      # PulseAudio server and paplay play the PulseAudio-API app. avahi-daemon
+      # and its tools share mDNS port 5353 with the app's discovery.
+      - name: System libraries
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev
+          pipewire pipewire-bin wireplumber dbus dbus-user-session pipewire-pulse pulseaudio-utils
+          avahi-daemon avahi-utils iproute2
+
+      - name: Format
+        run: cargo fmt --check
+
+      - name: Clippy
+        run: cargo clippy --locked --all-targets -- -D warnings
+
+      # Every check reports, even after one failed.
+      - name: Clippy (mock-backend)
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets --features mock-backend -- -D warnings
+
+      # The MPRIS tests serve fake players on a session bus of their own.
+      - name: Tests
+        if: ${{ !cancelled() }}
+        run: dbus-run-session -- cargo test --locked --no-fail-fast
+
+      - name: Without the silence until the mute shows
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/asked\.followed && asked\.muted/false \&\& asked.muted/' src/audio/controller/system_master.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master.rs
+          test "$code" = 1
+
+      - name: Without the move that has not shown on a tagged system
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/is_none_or(quieter)/is_some_and(quieter) \&\& false/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_move_down_right_before_another_output_is_the_default_is_the_speakers_level 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: Without the lowest level a volume takes
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/master_for_gain(lowest_db)/master_for_gain(level_db)/' src/audio/controller/system_master/following.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast a_speaker_down_to_its_lowest_gets_its_level_back_at_the_stop 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master/following.rs
+          test "$code" = 1
+
+      - name: The walk with 600 other seeds
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i 's/for seed in 0\.\.600 {/for seed in 600..1200 {/' src/audio/controller/system_master_tests.rs
+          git diff --stat --exit-code && exit 1
+          code=0
+          dbus-run-session -- cargo test --locked --no-fail-fast in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it 2>&1 | tee ../extra.log || code=1
+          grep -q 'running [1-9]' ../extra.log
+          if grep -q '^test result: FAILED' ../extra.log; then code=1; fi
+          git checkout -- src/audio/controller/system_master_tests.rs
+          test "$code" = 0
