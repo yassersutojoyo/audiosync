@@ -3659,6 +3659,31 @@ fn a_slider_held_over_a_stop_and_another_jack_counts_for_nothing_after_the_start
     assert_ne!(backend.master_view().epoch, taken);
 }
 
+// covers: S502, S506
+#[test]
+fn a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_level() {
+    let mut backend = updated(50.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.8);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let (number, others) = (backend.master_volume(), gain_db(&backend, DESK));
+    silence(&mut backend, SPEAKERS, false);
+    backend.delay_volume_writes();
+    backend.set_master_volume(20.0);
+    backend.stop();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    let others = others + position_db(20.0) - position_db(number);
+    near(gain_db(&backend, DESK), others);
+    backend.hold_ui_loop(Duration::from_secs(10));
+    backend.follow_volumes();
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    all_show(&mut backend);
+    near(gain_db(&backend, DESK), others);
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
