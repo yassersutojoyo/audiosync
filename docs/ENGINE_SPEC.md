@@ -6118,7 +6118,8 @@ S231 has no Windows test: Windows reads no device latency.
 | hands_free_and_airplay_sinks_are_left_out_with_a_note (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | kinds_come_from_bus_form_factor_and_name (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
-| sinks_without_a_form_factor_leave_no_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
+| the_computers_own_output_is_the_reference_without_a_form_factor (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
+| usb_bluetooth_display_and_digital_sinks_are_never_the_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | calibration_leaves_out_worn_and_virtual_sinks (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | removing_a_sink_says_the_listing_changed (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | built_in_outputs_are_listed_under_this_pc (`desktop/src/adapter.rs`) | S381 |

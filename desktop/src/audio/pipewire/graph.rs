@@ -1300,10 +1300,84 @@ mod tests {
         );
     }
 
+    /// The reference among the sinks of one computer, each a node name and an
+    /// ALSA ID.
+    fn reference_of(sinks: &[(&str, &str)]) -> Option<String> {
+        let mut graph = Graph::default();
+        for (id, (name, alsa)) in (1..).zip(sinks) {
+            let extra = [
+                ("node.name", *name),
+                ("alsa.id", *alsa),
+                ("device.id", "42"),
+                ("device.api", "alsa"),
+            ];
+            sink(&mut graph, id, &extra);
+        }
+        reference_output(&graph.listing().endpoints).map(str::to_owned)
+    }
+
     // covers: S174, S381
     #[test]
-    fn sinks_without_a_form_factor_leave_no_reference() {
-        assert_eq!(card_reference(None), None, "every output has a delay");
+    fn the_computers_own_output_is_the_reference_without_a_form_factor() {
+        assert_eq!(card_reference(None).as_deref(), Some(CARD_SPEAKER));
+
+        // bbs.archlinux.org topic 312941: a Ryzen laptop, PipeWire 1.6.2.
+        let analog = "alsa_output.pci-0000_04_00.6.analog-stereo";
+        assert_eq!(
+            reference_of(&[(analog, "Generic_1")]).as_deref(),
+            Some(analog)
+        );
+
+        // forum.manjaro.org topic 113590: a Tiger Lake laptop, whose HDMI
+        // sinks say so in their ALSA ID only.
+        let card = "alsa_output.pci-0000_00_1f.3-platform-skl_hda_dsp_generic.HiFi__hw_sofhdadsp";
+        let speaker = format!("{card}__sink");
+        assert_eq!(
+            reference_of(&[
+                (format!("{card}_3__sink").as_str(), "HDMI1 (*)"),
+                (format!("{card}_4__sink").as_str(), "HDMI2 (*)"),
+                (speaker.as_str(), "HDA Analog (*)"),
+            ])
+            .as_deref(),
+            Some(speaker.as_str())
+        );
+
+        // bbs.archlinux.org topic 299232: a desktop in the Pro Audio profile,
+        // PipeWire 1.2.3. The NVidia sink is made up: a display whose ALSA ID
+        // doesn't say HDMI.
+        let onboard = "alsa_output.pci-0000_0c_00.3.pro-output-0";
+        assert_eq!(
+            reference_of(&[
+                ("alsa_output.pci-0000_01_00.1.pro-output-8", "NVidia"),
+                ("alsa_output.pci-0000_0a_00.1.pro-output-8", "HDMI"),
+                (onboard, "Generic"),
+                ("alsa_output.platform-snd_aloop.0.pro-output-0", "Loopback"),
+                ("alsa_output.usb-E1DA_9038D-00.pro-output-0", "DSD256"),
+            ])
+            .as_deref(),
+            Some(onboard)
+        );
+    }
+
+    // covers: S174, S381
+    #[test]
+    fn usb_bluetooth_display_and_digital_sinks_are_never_the_reference() {
+        // bbs.archlinux.org topic 265566, a desktop on its S/PDIF output.
+        assert_eq!(
+            reference_of(&[
+                (
+                    "alsa_output.usb-Corsair_Headset-00.analog-stereo",
+                    "USB Audio"
+                ),
+                ("alsa_output.pci-0000_0d_00.1.hdmi-stereo", "HDMI 0"),
+                (
+                    "alsa_output.pci-0000_0f_00.4.iec958-stereo",
+                    "ALC1220 Digital"
+                ),
+                ("bluez_output.00_00_5E_00_53_01.1", ""),
+            ]),
+            None
+        );
     }
 
     // covers: S381
