@@ -5836,6 +5836,8 @@ impl<D: Driver> Controller<D> {
         if !self.driver.new_audio_sessions() {
             return false;
         }
+        // What recorded a cable may have stopped, so its call is unheard (S545).
+        self.call_outputs = None;
         // A call leaves the stream first: the other apps are heard from their
         // own streams then, which follow the default however late this pass is.
         self.sync_call_listeners();
