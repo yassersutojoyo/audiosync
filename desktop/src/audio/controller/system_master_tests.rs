@@ -3925,10 +3925,16 @@ fn what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in() {
             backend.set_output_level(SPEAKERS, 0.7);
         }
         backend.start(&SourceId::WholeSystem).unwrap();
-        for _ in 0..2 {
-            backend.hold_ui_loop(LATE_WRITE * 2);
-            backend.follow_volumes();
+        // Until its half second is over, the write may still be on its way.
+        backend.hold_ui_loop(LATE_WRITE);
+        backend.follow_volumes();
+        let (level, muted) = volume(&mut backend, CABLE);
+        let written = if mute { 0.7 } else { 0.3 };
+        if (level - written).abs() > 0.01 || muted != mute {
+            wrong.push(format!("{case}: too early at {level:.2}, muted {muted}"));
         }
+        backend.hold_ui_loop(Duration::from_millis(1));
+        backend.follow_volumes();
         for id in [SPEAKERS, CABLE] {
             let (level, muted) = volume(&mut backend, id);
             if (level - 0.7).abs() > 0.01 || muted {
