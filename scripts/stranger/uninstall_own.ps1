@@ -58,9 +58,9 @@ function Watch-Uninstall([datetime] $From, [Collections.Generic.List[string]] $S
           if ($answer) {
             $key = if ($answer.Current.Name -match 'Yes') { 6 } else { 1 }
             $window = [IntPtr]$w.Current.NativeWindowHandle
-            try { $answer.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern).Invoke() } catch { $Said.Add("the button could not be invoked: $($_.Exception.Message)") }
+            [Ordinary]::Press($window, $key)
+            $Said.Add("pressed $($answer.Current.Name) in window $window")
             Start-Sleep -Milliseconds 700
-            if (Uninstallers | Where-Object { $_.MainWindowHandle -eq $window }) { [Ordinary]::Press($window, $key); Start-Sleep -Milliseconds 500 }
           }
         }
       } catch {
@@ -77,8 +77,9 @@ $ownRows = @(foreach ($version in 'released', 'candidate') {
 })
 $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed = 'ordinary'; By = 'runas trust level' }
 $ownRows += @{ Version = 'candidate'; Way = 'quiet'; State = 'closed'; Installed = 'as administrator'; By = 'runas trust level' }
-# What plays can freeze a runner, so those rows run after the others are uploaded.
-$ownRows = @($ownRows | Where-Object { $_.State -eq $env:OWN_STATE } | Sort-Object -Stable { $_.Version })
+# Run 51408996218 measured the quiet way; what is left is the plain one, whose
+# question that run read but left unanswered.
+$ownRows = @($ownRows | Where-Object { $_.State -eq $env:OWN_STATE -and $_.Way -eq 'plain' -and $_.Installed -eq 'ordinary' } | Sort-Object -Stable { $_.Version })
 $ownTable = @()
 $n = if ($env:OWN_STATE -eq 'playing') { 20 } else { 0 }
 foreach ($row in $ownRows) {
