@@ -6109,19 +6109,25 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         }
         let was_on = speaker.enabled;
         let name = speaker.name.clone();
-        if state
+        let asks_pin = state
             .pin_prompt
             .as_ref()
-            .is_some_and(|prompt| prompt.speaker_id == id)
-        {
+            .is_some_and(|prompt| prompt.speaker_id == id);
+        if asks_pin {
             self.cancel_pairing(id);
         }
-        if state
+        let asks_password = state
             .password_prompt
             .as_ref()
-            .is_some_and(|prompt| prompt.speaker_id == id)
-        {
+            .is_some_and(|prompt| prompt.speaker_id == id);
+        if asks_password {
             self.cancel_password(id);
+        }
+        // Hidden, not cancelled: nothing keeps it off once shown again (S520).
+        if (asks_pin || asks_password)
+            && let Some(SpeakerKey::AirPlay(airplay_id)) = SpeakerKey::parse(id)
+        {
+            self.airplay_refused.remove(&airplay_id);
         }
         if self
             .snapshot()
