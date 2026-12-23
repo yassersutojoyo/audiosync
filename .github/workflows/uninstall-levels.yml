@@ -11,91 +11,14 @@ concurrency:
 
 permissions:
   contents: read
-
-env:
-  SLINT_COMPILER_DENY_WARNINGS: '1'
-  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  actions: read
+  checks: write
 
 jobs:
-  build:
-    name: ${{ matrix.what }} (${{ matrix.path }})
-    runs-on: windows-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        what: [Installer, Tests]
-        path: [present, new]
-    defaults:
-      run:
-        shell: bash
-    steps:
-      # The present path is the red test's commit: the app of a4a54e6db.
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-        with:
-          persist-credentials: false
-          ref: ${{ matrix.path == 'present' && 'bdbd8d37df9f9d86d57152d504020c46f83768a4' || github.sha }}
-
-      - name: Rust toolchain (1.100.1)
-        run: |
-          rustup toolchain install 1.100.1 --profile minimal --component rustfmt,clippy
-          rustup default 1.100.1
-          rustup target add x86_64-pc-windows-msvc
-
-      - name: Skia cache key
-        id: skia
-        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
-
-      - name: Skia (stored by skia.yml)
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: skia-cache
-          key: ${{ steps.skia.outputs.key }}
-          fail-on-cache-miss: true
-
-      - name: Format and clippy
-        if: matrix.what == 'Tests' && matrix.path == 'new'
-        working-directory: desktop
-        run: |
-          cargo fmt --check
-          cargo clippy --locked --all-targets -- -D warnings
-
-      - name: The uninstaller's tests
-        if: ${{ !cancelled() && matrix.what == 'Tests' }}
-        working-directory: desktop
-        run: cargo test --locked restore_guard
-
-      - name: Release build and notices
-        if: matrix.what == 'Installer'
-        working-directory: desktop
-        run: |
-          cargo build --locked --release --target x86_64-pc-windows-msvc
-          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
-
-      - name: Inno Setup 6.7.3
-        if: matrix.what == 'Installer'
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
-          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
-          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
-
-      - name: Installer
-        if: matrix.what == 'Installer'
-        working-directory: desktop
-        run: bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
-
-      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
-        if: matrix.what == 'Installer'
-        with:
-          name: setup-${{ matrix.path }}
-          path: desktop/target/installer-x64/AudioSync-Setup.exe
-          if-no-files-found: error
-          retention-days: 7
-
+  # Run 51321781251 of this branch built the installers from bdbd8d37d (the app
+  # of a4a54e6db) and 6520e2c2d; only the measuring changed since.
   measure:
     name: Levels (${{ matrix.path }}, ${{ matrix.for }})
-    needs: build
-    if: ${{ !cancelled() }}
     runs-on: windows-latest
     timeout-minutes: 45
     strategy:
@@ -112,11 +35,16 @@ jobs:
         with:
           name: setup-${{ matrix.path }}
           path: pkg
+          run-id: 51321781251
+          github-token: ${{ github.token }}
 
       - name: Uninstall while it plays
         shell: pwsh
-        timeout-minutes: 30
-        run: ./scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -Work levels -For ${{ matrix.for }}
+        timeout-minutes: 26
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Uninstall levels heartbeat (${{ matrix.path }} ${{ matrix.for }}, run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work levels -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -For ${{ matrix.for }}
 
       - name: Install, launch, uninstall
         if: ${{ !cancelled() }}

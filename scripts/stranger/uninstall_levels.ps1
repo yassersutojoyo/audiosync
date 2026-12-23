@@ -16,6 +16,12 @@ $Work = (New-Item -ItemType Directory -Force -Path $Work).FullName
 $Setup = (Resolve-Path $Setup).Path
 $result = Join-Path $Work 'result.txt'
 function Say([string] $What) { $What | Tee-Object -FilePath $result -Append }
+function Step([string] $What) { Say "step $(Get-Date -Format HH:mm:ss): $What" }
+function Invoke-Bounded([int] $Seconds, [string] $File, [string[]] $Arguments) {
+  $p = Start-Process -FilePath $File -ArgumentList $Arguments -NoNewWindow -PassThru -RedirectStandardOutput "$Work/native-out.txt" -RedirectStandardError "$Work/native-err.txt"
+  $null = $p.Handle
+  if (-not $p.WaitForExit($Seconds * 1000)) { throw "$File did not end within $Seconds s" }
+}
 
 $rig = Get-Content -Raw (Join-Path $PSScriptRoot 'windows_default_device.ps1')
 Add-Type -TypeDefinition ([regex]::Match($rig, "(?s)Add-Type -TypeDefinition @'\r?\n(.*?)\r?\n'@").Groups[1].Value)
@@ -28,6 +34,7 @@ auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:ena
 $audit = New-Item -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
 Set-ItemProperty $audit.PSPath ProcessCreationIncludeCmdLine_Enabled 1 -Type DWord
 
+Step 'driver'
 $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
 $zip = Join-Path $fixture 'Scream4.0.zip'
 Invoke-WebRequest -TimeoutSec 60 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
@@ -40,10 +47,10 @@ Export-Certificate -Cert $cert -FilePath $cer | Out-Null
 foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
 $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
 & $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat') | Out-Null
-pnputil /add-driver (Join-Path $driver 'Scream.inf') /install | Out-Null
-$ids = @()
+Invoke-Bounded 120 'pnputil.exe' @('/add-driver', "`"$(Join-Path $driver 'Scream.inf')`"", '/install')
 foreach ($n in 1..3) {
-  & (Join-Path $fixture 'scream/Install/helpers/devcon-x64.exe') install (Join-Path $driver 'Scream.inf') '*Scream' | Out-Null
+  Step "output $n"
+  Invoke-Bounded 120 (Join-Path $fixture 'scream/Install/helpers/devcon-x64.exe') @('install', "`"$(Join-Path $driver 'Scream.inf')`"", '*Scream')
   for ($i = 0; $i -lt 60 -and [Endpoints]::ActiveCount() -lt $n; $i++) { Start-Sleep -Seconds 1 }
 }
 Start-Sleep -Seconds 5
@@ -89,6 +96,7 @@ function Get-On {
 }
 
 function Start-Playing {
+  Step 'launch'
   $env:AUDIOSYNC_DEBUG = '1'
   $script:app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
   Remove-Item Env:AUDIOSYNC_DEBUG
@@ -104,6 +112,7 @@ function Start-Playing {
     for ($i = 0; $i -lt 20 -and (Get-On).Count -eq $before.Count; $i++) { Start-Sleep -Milliseconds 500 }
     if ((Get-On) -contains 'C') { (Get-Rows)[$r].GetCurrentPattern($TogglePattern).Toggle(); Start-Sleep -Seconds 3 }
   }
+  Step 'streaming on'
   $streaming = Get-Toggles | Where-Object { $_.Current.Name -eq 'Streaming' } | Select-Object -First 1
   if (-not (Test-On $streaming)) { $streaming.GetCurrentPattern($TogglePattern).Toggle() }
   for ($i = 0; $i -lt 20 -and (Get-State).Default -eq 'A'; $i++) { Start-Sleep -Seconds 1 }
@@ -132,6 +141,7 @@ foreach ($row in $rows) {
   Set-Output $c 0.27 $true
   $before = Get-State
   Say "before: default $($before.Default); $($before.All)"
+  Step 'install'
   $install = Start-Process -FilePath $Setup -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/$For"
   if (-not $install.WaitForExit(240000) -or -not (Test-Path $exe)) { throw 'the install failed' }
   if ($row.Older) {
@@ -155,8 +165,9 @@ foreach ($row in $rows) {
       $during = Get-State
       Say "B moved: default $($during.Default); $($during.All)"
     }
-    if ($row.Hang) { Say "suspended: 0x$('{0:X8}' -f [Native.Process]::NtSuspendProcess($script:app.Handle))" }
+    if ($row.Hang) { Step 'suspend'; Say "suspended: 0x$('{0:X8}' -f [Native.Process]::NtSuspendProcess($script:app.Handle))" }
   }
+  Step 'uninstall'
   $from = Get-Date
   $uninstall = Start-Process -FilePath (Join-Path $dir 'unins000.exe') -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
   $modules = $null
@@ -171,6 +182,7 @@ foreach ($row in $rows) {
     }
     $busy = @(Get-Process | Where-Object { $_.Name -match '^(unins|_unins|_iu)' })
   } while ($busy -and ((Get-Date) - $from).TotalSeconds -lt 90)
+  Step 'uninstall ended'
   $seconds = [math]::Round(((Get-Date) - $from).TotalSeconds)
   if ($busy) { Say 'FAIL: the uninstaller still runs after 90 s'; $failed++; $busy | Stop-Process -Force -ErrorAction SilentlyContinue }
   if ($window) { Say "FAIL: the step showed a window: $window"; $failed++ }
@@ -186,6 +198,7 @@ foreach ($row in $rows) {
     $foreign = @($modules | Where-Object { $_ -notlike "$env:SystemRoot\System32\*" -and $_ -notlike "$env:SystemRoot\WinSxS\*" -and $_ -notlike "$dir\*" })
     Say "the step has $($modules.Count) modules loaded, $($foreign.Count) from outside System32, WinSxS and the install folder $($foreign -join ', ')"
   }
+  Step 'programs started'
   Get-WinEvent -ErrorAction SilentlyContinue -FilterHashtable @{ LogName = 'Security'; Id = 4688; StartTime = $from } |
     ForEach-Object {
       $f = @{}
