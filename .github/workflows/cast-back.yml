@@ -1,0 +1,88 @@
+name: Cast back after an outage
+
+# Temporary, never merged: how long a TV whose media ended in an outage waits
+# for its stream in v0.9.4 and now, and which tests a LOAD at once changes.
+on:
+  push:
+    branches: [wip/cast-move-3s-red-1224]
+
+permissions:
+  contents: read
+
+jobs:
+  back:
+    name: back after an outage (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      TEST: a_tv_whose_media_ended_in_an_outage_gets_its_stream_within_a_second_of_the_reconnect
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: OpenSSL headers
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+      - name: v0.9.4, the change before the wait, the wait, now, and a LOAD at once
+        run: |
+          cat > put.py <<'PY'
+          # Puts the test into an older tree, or a LOAD at once into this one.
+          import sys
+          def read(path):
+              return open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+          def write(path, text):
+              open(path, "w", encoding="utf-8", newline="").write(text)
+          kind, tree, name = sys.argv[1:]
+          if kind == "test":
+              now = read("cast/tests/playback.rs")
+              start = now.index("#[test]\nfn " + name)
+              end = now.index("\n}\n", start) + 3
+              path = tree + "/cast/tests/playback.rs"
+              text = read(path)
+              if name not in text:
+                  write(path, text + "\n" + now[start:end])
+          else:
+              path = tree + "/cast/src/session.rs"
+              text = read(path)
+              for old, new in [
+                  ("match self.own_media(self.media_session_id) {", "match self.own_media(self.media_session_id, Duration::ZERO) {"),
+                  ("self.own_media(None).map(|_| app)", "self.own_media(None, EMPTY_MEDIA_WAIT).map(|_| app)"),
+                  ("fn own_media(&mut self, known: Option<i64>) ->", "fn own_media(&mut self, known: Option<i64>, wait: Duration) ->"),
+                  ("Instant::now() + EMPTY_MEDIA_WAIT;", "Instant::now() + wait;"),
+              ]:
+                  assert text.count(old) == 1, old
+                  text = text.replace(old, new)
+              write(path, text)
+          PY
+          timed() { # label ref
+            git worktree add -q "$1" "$2"
+            python3 put.py test "$1" "$TEST"
+            local code=0
+            env -C "$1/cast" CARGO_TARGET_DIR="$PWD/target-$1" cargo test --locked --test playback "$TEST" -- --nocapture > "$1.txt" 2>&1 || code=$?
+            echo "== $1 ($2): exit $code"
+            grep -a "^error\|the second LOAD came\|^test result" "$1.txt" || true
+          }
+          timed released v0.9.4
+          timed before f65203888~1
+          timed since f65203888
+          timed now HEAD
+          git worktree add -q at-once HEAD
+          python3 put.py at-once at-once -
+          git -C at-once diff | cat
+          code=0
+          env -C at-once/cast CARGO_TARGET_DIR="$PWD/target-at-once" cargo test --locked --no-fail-fast > at-once.txt 2>&1 || code=$?
+          echo "== a LOAD at once: exit $code"
+          grep -a "^error\|\.\.\. FAILED\|panicked at\|^test result: F\|$TEST" at-once.txt || true
+          grep -a -A4 "panicked at" at-once.txt | cut -c1-400 || true
