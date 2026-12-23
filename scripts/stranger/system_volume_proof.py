@@ -1840,7 +1840,7 @@ class Proof:
             for at, until, what, above, ms in found:
                 last = next((change for change in reversed(self.changes) if change[0] <= at), None)
                 self.line(f"OVER row={row} output={name} what={what} after={last[2] if last else 'none'} "
-                          f"after_ms={1000 * (at - last[0]) if last else math.nan:.0f} for_ms={1000 * (until - at) + 10:.0f} "
+                          f"after_ms={1000 * (at - last[0]) if last else math.nan:.0f} for_ms={1000 * (until - at) + 10:.0f} blocks_ms={ms} "
                           f"over_db={above:.2f} chosen_db={chosen:.2f}")
             numbers |= {f"{name.lower()}_over_ms": sum(stretch[4] for stretch in found), f"{name.lower()}_most_db": most}
         return numbers
