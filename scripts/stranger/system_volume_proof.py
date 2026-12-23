@@ -1372,6 +1372,34 @@ def make_windows():
                     process.wait(10)
             self.recorders = [(name, process) for name, process in self.recorders if name not in names]
 
+        def be_there(self, name, there):
+            """An endpoint's own device enabled or disabled, which every stream on it notices as an unplugged one."""
+            sink = self.ids[name]
+
+            def active():
+                device, state = c_void_p(), c_ulong()
+                call(self.enumerator, 5, c_wchar_p(sink), byref(device))
+                call(device, 6, byref(state))
+                release(device)
+                return state.value == 1
+
+            word, device = "enable" if there else "disable", f"SWD\\MMDEVAPI\\{sink}"
+            for way in (["pnputil", f"/{word}-device", device],
+                        ["pwsh", "-NoProfile", "-Command", f"{word}-PnpDevice -InstanceId '{device}' -Confirm:$false"]):
+                done = subprocess.run(way, capture_output=True, text=True, timeout=60)
+                if until(10, lambda: active() == there):
+                    return
+                print(f"{way[0]} {word}: {done.returncode} {done.stdout.strip()} {done.stderr.strip()}", flush=True)
+            raise RuntimeError(f"{name} is {'not back' if there else 'still there'}")
+
+        def unplug(self, name):
+            self.stop_recorders(name)
+            self.be_there(name, False)
+
+        def plug(self, name):
+            self.be_there(name, True)
+            self.start_recorders()
+
         def drop_receiver(self):
             """The receiver ends in the middle of the stream. Its container stays, whose processes this machine sees as its own."""
             subprocess.run(["taskkill", "/IM", "stranger_rx.exe", "/F"], capture_output=True, check=True, timeout=30)
@@ -2925,6 +2953,52 @@ class Proof:
                  a_loud_median_ms=statistics.median(found["A"]["loud"]), a_loud_worst_ms=max(found["A"]["loud"]),
                  a_gap_median_ms=statistics.median(found["C"]["gap"]), a_gap_worst_ms=max(found["C"]["gap"]))
 
+    def default_unplugged(self):
+        """C, the default the user picked and then turned down, is unplugged while A plays on as an extra speaker: when the
+        source's own sound starts on A and how far over AudioSync's copy there, when the system has moved its default, when
+        AudioSync's log says it was told, and how soon a volume written to A is heard. `spare_ms` is what a volume written
+        at that move would be heard ahead of the source's own sound."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        self.round += 1
+        self.set_up(0.7)
+        host.launch()
+        host.set_volume(c, 0.7)
+        host.set_default(c)
+        time.sleep(SETTLE)
+        host.set_volume(c, 0.4)
+        time.sleep(SETTLE)
+        heard = host.recordings["A"]
+        moves = []
+
+        def watch():
+            end = now() + 40
+            while host.default() == c and now() < end:
+                time.sleep(0.002)
+            moves.append(now())
+
+        copy, began, left = heard.level(), now(), time.time()
+        watcher = threading.Thread(target=watch, daemon=True)
+        watcher.start()
+        host.unplug("C")
+        watcher.join(45)
+        time.sleep(SETTLE)
+        direct, default = heard.level(), host.default()
+        original = next((when for when, db in list(heard.blocks) if when >= began and db > copy + 1), math.nan)
+        with open(host.log, encoding="utf-8", errors="replace") as log:
+            notices = [line.split()[0] for line in log if "reported a change of the outputs" in line]
+        notices = [datetime.datetime.fromisoformat(at.replace("Z", "+00:00")).timestamp() - left for at in notices]
+        told = next((after for after in notices if after >= 0), math.nan)
+        wrote = now()
+        host.set_volume(a, 0.4)
+        time.sleep(1)
+        lower = next((when for when, db in list(heard.blocks) if when >= wrote and db < direct - 1), math.nan)
+        host.plug("C")
+        moved = moves[0] if moves else math.nan
+        self.row(f"12-default-unplugged-{self.round}", [], default="A" if default == a else default,
+                 copy_db=copy - (0 if WINDOWS else gain_db(40)), direct_db=direct, original_ms=1000 * (original - began),
+                 moved_ms=1000 * (moved - began), told_ms=1000 * told, write_heard_ms=1000 * (lower - wrote),
+                 spare_ms=1000 * (original - moved - (lower - wrote)))
+
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
         runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
@@ -3731,6 +3805,7 @@ class Proof:
                  "12-sound-after-call-earlier": [[self.sound_after_a_call_with_a_speaker_on]] * 12,
                  "12-own-after-default": [[self.outputs_of_its_own_after_a_new_default]],
                  "12-default-return": [[self.default_returns]] * 4,
+                 "12-default-unplugged": [[self.default_unplugged]] * 10,
                  "12-own-after-default-call": [[self.outputs_of_its_own_after_a_new_default_in_a_call]],
                  "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
