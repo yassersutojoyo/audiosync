@@ -3,7 +3,7 @@ name: Random orders
 # The tests that walk random orders, with seeds the ordinary suites never see.
 on:
   push:
-    branches: [ci/late-file-orders-1224]
+    branches: [ci/master-touch-1224]
 
 concurrency:
   group: random-orders.yml-${{ github.ref }}
