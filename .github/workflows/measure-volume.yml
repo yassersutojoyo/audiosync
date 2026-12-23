@@ -51,6 +51,9 @@ jobs:
                   text = text[end:]
                   for item in objects:
                       number, info = item["id"], item.get("info")
+                      for entry in item.get("metadata") or []:
+                          if entry.get("key") == "default.audio.sink":
+                              print(now(), "   default output:", entry.get("value"), flush=True)
                       if info is None:
                           if number in names:
                               print(now(), "  gone:", names.pop(number), flush=True)
@@ -93,34 +96,25 @@ jobs:
           say() { echo "$(date +%M:%S.%3N) == $*"; }
           sink() { pw-dump | python3 sink.py; }
           plug() { echo snd_dummy.0 | sudo tee "$driver/$1" > /dev/null; }
-          wpctl status
           make() {
-            pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=alsa-like-dock media.class=Audio/Sink object.linger=true audio.position=[FL FR] }' > /dev/null
+            pw-cli create-node adapter "{ factory.name=support.null-audio-sink node.name=alsa-like-$1 media.class=Audio/Sink object.linger=true priority.session=$2 audio.position=[FL FR] }" > /dev/null
           }
-          make; sleep 2
-          id=$(pw-dump | python3 -c 'import json, sys; print(next(i["id"] for i in json.load(sys.stdin) if ((i.get("info") or {}).get("props") or {}).get("node.name") == "alsa-like-dock"))')
-          say "virtual sink $id: the slider to 70"; wpctl set-volume "$id" 0.7; sleep 3
-          say "it goes"; pw-cli destroy "$id"; sleep 2
-          say "it is back"; make; sleep 4
-          for round in 1 2 3; do
-            id=$(pw-dump | python3 -c 'import json, sys; print(next(i["id"] for i in json.load(sys.stdin) if ((i.get("info") or {}).get("props") or {}).get("node.name") == "alsa-like-dock"))')
-            wpctl set-volume "$id" 0.7; sleep 2
-            say "virtual sink $id, round $round: 30 asked and gone in the same moment"
-            printf 'set-param %s Props { channelVolumes = [ 0.027 0.027 ] }\ndestroy %s\nquit\n' "$id" "$id" | pw-cli > /dev/null; sleep 2
-            say "it is back"; make; sleep 3
-          done
-          [ -d "$driver" ] || exit 0
-          id=$(sink)
-          say "the slider to 70 on $id"
-          wpctl set-volume "$id" 0.7; sleep 3
-          say "unplugged at rest"; plug unbind & sleep 3
-          say "back"; plug bind; sleep 5
-          for late in 0 0.01 0.02 0.03 0.04 0.06 0.1; do
-            id=$(sink)
-            wpctl set-volume "$id" 0.7; sleep 2
-            say "the slider to 30 on $id, with the plug $late s after its start"
-            (sleep "$late"; plug unbind) & wpctl set-volume "$id" 0.3; sleep 3
-            say "back"; plug bind; sleep 4
+          id() { pw-dump | python3 -c "import json, sys; print(next(i['id'] for i in json.load(sys.stdin) if ((i.get('info') or {}).get('props') or {}).get('node.name') == 'alsa-like-$1'))"; }
+          tell() { (sleep 0.5; printf "$1"; sleep 0.5; echo quit) | pw-cli > /dev/null; }
+          make desk 100; make b 200; make a 300; sleep 3
+          wpctl set-volume "$(id a)" 0.7; wpctl set-volume "$(id b)" 0.7; sleep 3
+          say "both of one dock go"; tell "destroy $(id a)\ndestroy $(id b)\n"; sleep 2
+          say "both are back"; make b 200; make a 300; sleep 4
+          say "30 asked of a, then it goes at once"; a=$(id a); tell "set-param $a Props { channelVolumes = [ 0.027 0.027 ] }\ndestroy $a\n"; sleep 2
+          say "a is back"; make a 300; sleep 3
+          wpctl set-volume "$(id a)" 0.7; sleep 3
+          say "a goes, then 30 asked of it at once"; a=$(id a); tell "destroy $a\nset-param $a Props { channelVolumes = [ 0.027 0.027 ] }\n"; sleep 2
+          say "a is back"; make a 300; sleep 3
+          for late in 0 0.002 0.004 0.006 0.008 0.01 0.015 0.02; do
+            a=$(id a); wpctl set-volume "$a" 0.7; sleep 2
+            say "30 asked of a, and gone $late s after that starts"
+            (sleep "$late"; pw-cli destroy "$a" > /dev/null) & wpctl set-volume "$a" 0.3; sleep 2
+            say "a is back"; make a 300; sleep 3
           done
           SH
           timeout 240 dbus-run-session -- bash run.sh 2>&1 || true
