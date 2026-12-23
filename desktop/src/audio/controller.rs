@@ -2475,6 +2475,10 @@ impl<D: Driver> Controller<D> {
             return lines;
         };
         let target = heard_instead(listed, &self.policy.enabled_ids());
+        let active: Vec<String> = listed
+            .iter()
+            .map(|output| render_interface(&output.id))
+            .collect();
         for exe in self.call_listeners.left_out() {
             let running = running(exe);
             let pids: Vec<u32> = running.iter().map(|process| process.pid).collect();
@@ -2489,6 +2493,7 @@ impl<D: Driver> Controller<D> {
             let (Some(cable), Some(process)) = (cable, running.first()) else {
                 continue;
             };
+            self.app_redirect.lost(endpoints.as_mut(), process, &active);
             let said = match target {
                 Some(target) if self.app_redirect.pinned_to(exe, target) => continue,
                 Some(target) => self.app_redirect.pin(
