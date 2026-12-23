@@ -2054,8 +2054,10 @@ impl<D: Driver> Controller<D> {
             if live.heard.streaming {
                 arrived = self.port_arrives(&mut live, kept);
             } else if kept.silent {
-                self.system_master.holds_the_others();
-                live.master.held = true;
+                let state = &mut self.system_master;
+                state.holds_the_others();
+                // Before the first session nobody waits.
+                live.master.held = state.fold_waits.is_some() || state.kept().silent;
             }
         }
         self.system_master.live = Some(live);

@@ -3044,6 +3044,27 @@ fn audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch() 
 
 // covers: S502, S506
 #[test]
+fn others_that_play_at_the_very_first_start_play_again_after_a_kill() {
+    let mut backend = updated(50.0);
+    plug(&mut backend, form_factor::SPEAKERS);
+    follow_default(&mut backend);
+    // No session before this jack left anybody waiting.
+    silence(&mut backend, SPEAKERS, true);
+    plug(&mut backend, form_factor::HEADPHONES);
+    backend.follow_volumes();
+    backend.mute_output(SPEAKERS, false);
+    backend.follow_volumes();
+    let disk = save_folds_on(&mut backend);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    let heard = gain_db(&backend, DESK);
+    assert!(heard.is_finite(), "the desk plays");
+    let (saved, _) = disk.lock().unwrap().take().expect("the fold is saved");
+    assert!(!saved.silent, "the desk would wait after a kill");
+}
+
+// covers: S502, S506
+#[test]
 fn audiosync_killed_right_after_a_fold_keeps_the_others_silent_as_they_were() {
     for late in [false, true] {
         let mut backend = updated(50.0);
@@ -4374,7 +4395,8 @@ struct Walk {
     wanted: (f32, bool),
     /// The user moved the volume in a session of this launch.
     turned: bool,
-    /// The jack changed in one, which AudioSync may take for such a move.
+    /// A jack's volume came right before the jack in one, which nothing tells
+    /// from such a move (S506).
     swapped: bool,
     /// The level of a fold's write that hasn't shown.
     folding: Option<f32>,
@@ -4683,7 +4705,7 @@ impl Walk {
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
-                    self.swapped = true;
+                    self.swapped |= order > 1 || order == 1 && channel.is_some();
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
@@ -4802,9 +4824,6 @@ impl Walk {
             return;
         }
         self.steps.push("AudioSync is killed".to_owned());
-        // What a fold saves at once may have the others silent where they
-        // play again already: only quieter, until the next move (S502).
-        self.silent |= saved.as_ref().is_some_and(|(saved, _)| saved.silent);
         let whole = |file: &StoredMaster| file.output.is_some() && file.gain_db.is_some();
         let file = self.backend.stored_master().filter(whole);
         self.file = file.map(|file| (file, self.backend.in_app_master()));
@@ -4910,12 +4929,11 @@ impl Walk {
         self.kept = saved.gain_db.min(0.0);
         let position = level(&mut self.backend, self.default);
         self.backend.set_stored_master(Some(file));
-        let merged = self.backend.stored_master().unwrap().saved();
-        let swapped = std::mem::take(&mut self.swapped) && merged != saved;
-        let turned = std::mem::take(&mut self.turned) || swapped;
+        let moved = std::mem::take(&mut self.turned);
+        let turned = moved || std::mem::take(&mut self.swapped);
         // The user's own move on its output ended the silence it tells of.
         let waits = another || (saved.position - position).abs() <= 1e-4;
-        let waits = saved.silent && waits && !turned;
+        let waits = saved.silent && waits && !moved;
         self.silent |= waits;
         if turned {
             // It raises nobody over the user's moves since the launch (S212).
@@ -5246,7 +5264,8 @@ impl Walk {
             .and_then(|stored| stored.gain_db)
             .map(|gain| gain.min(0.0));
         let near = |gain: &f64, heard: &f64| (gain - heard).abs() < 3.0 * STEP_DB;
-        let played = |gain: &f64| self.heard.iter().any(|heard| near(gain, heard));
+        let ends = [self.heard.first(), self.heard.last()];
+        let played = |gain: &f64| ends.iter().flatten().any(|heard| near(gain, heard));
         let last = gain.filter(|gain| self.late && played(gain));
         self.kept = last.unwrap_or(self.kept);
     }

@@ -5406,6 +5406,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_running_stream_takes_the_master_a_late_settings_file_had (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_late_read_never_moves_or_unmutes_the_computers_volume (`desktop/src/adapter.rs`) | S212, S493 |
 | audiosync_killed_right_after_the_fold_doesnt_fold_again_at_the_next_launch (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| others_that_play_at_the_very_first_start_play_again_after_a_kill (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left (`desktop/src/settings.rs`) | S502, S516, S518 |
 | a_fold_is_saved_into_the_settings_file_with_the_row (`desktop/src/settings.rs`) | S502, S516 |
 | an_older_versions_preset_is_folded_for_where_the_file_has_the_others (`desktop/src/settings.rs`) | S516 |
