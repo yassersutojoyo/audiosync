@@ -24,9 +24,9 @@ jobs:
           - { walk: again, block: 0 }
           - { walk: red, block: 0 }
           - { walk: fresh, block: 0 }
-          - { walk: levels, block: 27 }
-          - { walk: levels, block: 28 }
-          - { walk: levels, block: 29 }
+          - { walk: levels, block: 30 }
+          - { walk: levels, block: 31 }
+          - { walk: levels, block: 32 }
     defaults:
       run:
         shell: bash
