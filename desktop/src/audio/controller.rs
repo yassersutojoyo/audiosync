@@ -10431,8 +10431,9 @@ mod tests {
         backend.move_session(PLAYER_PID, switch_fakes::CABLE, switch_fakes::SPEAKERS);
         backend.listen(CALL_PID, true);
         backend.open_session(CALL_PID, call_output);
-        // The first half of the notice: the copy isn't told to stop yet.
+        // As at the notice, but the copy isn't told to stop yet.
         assert!(backend.take_new_sessions(Instant::now()));
+        backend.sync_call_listeners();
         assert_eq!(console(&switch).as_deref(), Some(switch_fakes::SPEAKERS));
     }
 
