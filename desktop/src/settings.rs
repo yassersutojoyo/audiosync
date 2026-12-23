@@ -4579,7 +4579,7 @@ mod tests {
         assert_eq!(rounded, [50.0, 40.0]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
 
-        // Lowered to 0, no offset carries the old master.
+        // Lowered to 0, it silences the others itself.
         file.save(&settings).expect("saved");
         let silent = RowFold {
             read_back: Some(Level {
@@ -4592,7 +4592,7 @@ mod tests {
         let (read, _) = file.load();
         let members = read.speaker_presets[0].members.iter();
         let rows: Vec<_> = members.map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(20.0), Some(20.0)]);
+        assert_eq!(rows, [Some(40.0), Some(40.0)]);
         assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
     }
 

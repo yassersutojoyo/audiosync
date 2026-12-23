@@ -5084,7 +5084,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | old presets: a second launch before the first start folds nothing again | S516 |
 | old presets: each gives up once what its master was below the last one, and plays as loud as it was saved (shown late: …, killed: …) | S516 |
 | old presets: one saved since the update keeps its rows | S516 |
-| old presets: after an old master of 0 each gives up the whole of its own | S516 |
+| old presets: after an old master of 0 each keeps its rows | S516 |
+| old presets: one saved at … under …, the Mac found at …, gives up only the difference (…) | S502, S516 |
+| old presets: an output that refuses the old master of 0 gives up the preset's own there | S516 |
 | system master: at full gain the others play at their number | S493 |
 | system master: the rows say how far under their number the others play | S493 |
 | system master: at 0 there is no number to say | S493 |
@@ -5147,6 +5149,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | an_older_version_never_plays_louder_than_this_one_left_it (`core/tests/policy_presets.rs`) | S516 |
 | a_volume_moved_at_rest_counts_for_a_preset_an_older_version_saves (`core/tests/policy_presets.rs`) | S516 |
 | no_way_through_the_update_makes_a_preset_louder_than_saved (`core/tests/policy_presets.rs`) | S502, S516 |
+| an_update_leaves_every_speaker_of_a_preset_its_level_but_for_the_difference (`core/tests/policy_presets.rs`) | S502, S516 |
 | an_old_presets_row_crosses_the_boundary (`core/src/ffi/presets.rs`) | S516 |
 | a_presets_row_of_the_folded_output_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S516 |
 | a_visit_to_an_older_version_crosses_the_boundary (`core/src/ffi/system_volume.rs`) | S516 |
@@ -5237,8 +5240,9 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_preset_saved_below_the_old_master_gives_up_the_difference_once (`desktop/src/adapter.rs`) | S516 |
 | what_the_user_sets_before_the_fold_shows_stays_as_loud (`desktop/src/adapter.rs`) | S502, S516, S518 |
 | audiosync_gone_before_the_fold_shows_starts_again_as_loud (`desktop/src/adapter.rs`) | S502, S506, S516 |
-| after_an_old_master_of_0_a_preset_gives_up_the_whole_of_its_own (`desktop/src/adapter.rs`) | S516 |
-| after_an_update_at_volume_0_a_preset_gives_up_the_whole_of_its_master (`desktop/src/adapter.rs`) | S516 |
+| an_update_takes_only_the_difference_to_the_old_master_out_of_a_preset (`desktop/src/adapter.rs`) | S502, S516 |
+| an_output_that_refuses_the_old_master_of_0_gives_it_up_in_the_presets (`desktop/src/adapter.rs`) | S516 |
+| the_presets_from_before_the_update_are_kept_once_as_they_were (`desktop/src/adapter.rs`) | S516 |
 | a_preset_saved_in_an_older_version_after_the_update_is_folded_too (`desktop/src/adapter.rs`) | S516 |
 | an_older_version_after_this_one_plays_the_others_as_low_as_they_are_now (`desktop/src/adapter.rs`) | S251, S516 |
 | an_in_app_master_changed_in_an_older_version_never_makes_a_speaker_louder (`desktop/src/adapter.rs`) | S502, S516 |
