@@ -4665,7 +4665,7 @@ mod tests {
 
     // On the Mac with no AirPlay sender the Cast speaker that waits has the
     // policy to itself, fed four times a second.
-    // covers: S482, C152
+    // covers: S482
     #[test]
     fn a_speaker_that_waits_alone_is_taken_back_by_fresh_lasting_sound_only() {
         let wait = asc_sound_wait_create(100.0);
