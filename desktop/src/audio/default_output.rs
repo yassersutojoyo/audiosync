@@ -1389,6 +1389,35 @@ pub(crate) mod tests {
         assert_eq!(metadata.in_use(), Some(DESK));
     }
 
+    // covers: S174, S469, S477
+    #[test]
+    fn an_output_pulled_out_leaves_a_cards_speaker_heard_not_its_jack() {
+        const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
+        const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+        // Pulled out before this launch, while streaming or after the stop.
+        for pulled in ["launch", "stream", "stop"] {
+            let mut metadata = Metadata::new(Some(HEADPHONES));
+            metadata.sinks = vec![(CARD_JACK, 1100), (CARD_SPEAKER, 1000), (OWN_SINK, 0)];
+            let mut store = Store::new(&Calls::default());
+            let mut switch = DefaultSwitch::default();
+            if pulled != "launch" {
+                metadata.sinks.push((HEADPHONES, 2000));
+                switch = streaming(&mut metadata, &mut store);
+            }
+            if pulled == "stop" {
+                switch.restore(&mut metadata, &mut store, false);
+                assert_eq!(metadata.in_use(), Some(HEADPHONES));
+            }
+            metadata.unplug(HEADPHONES);
+            metadata.remembered = Some(OWN_SINK);
+            if pulled == "launch" {
+                switch.restore_at_launch(&mut metadata, &mut store);
+            }
+            switch.restore(&mut metadata, &mut store, false);
+            assert_eq!(metadata.in_use(), Some(CARD_SPEAKER), "{pulled}");
+        }
+    }
+
     // covers: S469, S477
     #[test]
     fn a_record_without_configured_or_in_use_sets_its_sink() {
