@@ -1,0 +1,84 @@
+name: Linux hold proof (temporary)
+
+on:
+  push:
+    branches: ['ci/linux-hold-proof-1223']
+
+concurrency:
+  group: linux-hold-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+
+jobs:
+  tests:
+    name: ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Green, with the repair
+            commit: 1ff805261b5aad9ef4b2a29b38c832e294e89054
+            red: ''
+          - name: Red, before the repair
+            commit: 64e8072b3d7f999f5daabc0a7e89b4a7c6190ce9
+            red: a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_there
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          ref: ${{ matrix.commit }}
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version
+
+      # The list of linux.yml's build.
+      - name: System libraries and tools
+        run: >-
+          sudo apt-get update -q && sudo apt-get install -y --no-install-recommends
+          libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev libssl-dev pkg-config
+          libpipewire-0.3-dev clang libclang-dev rpm
+          xvfb dbus dbus-user-session appstream desktop-file-utils binutils file
+          libx11-xcb1 libxcursor1 libxkbcommon-x11-0 libxi6 libxrandr2
+
+      # The next step judges the result, since the red commit has to fail.
+      - name: Tests
+        run: |
+          git rev-parse HEAD
+          dbus-run-session -- cargo test --locked --no-fail-fast system_master_tests 2>&1 | tee "$RUNNER_TEMP/tests.log" || true
+
+      - name: Every test by name, and the only failure the one expected
+        env:
+          RED: ${{ matrix.red }}
+        run: |
+          python3 -I - "$RUNNER_TEMP/tests.log" <<'EOF'
+          import os, re, sys
+          log = open(sys.argv[1], encoding='utf-8', errors='replace').read()
+          source = open('src/audio/controller/system_master_tests.rs', encoding='utf-8').read()
+          names = set(re.findall(r'#\[test\]\s*(?:#\[[^\]]*\]\s*)*fn (\w+)', source))
+          ran = dict(re.findall(r'^test \S*system_master_tests::(\w+) \.\.\. (ok|FAILED|ignored)$', log, re.M))
+          failed = sorted(name for name, result in ran.items() if result != 'ok')
+          print(*re.findall(r'^ *Compiling audiosync\S* .*$', log, re.M), sep='\n')
+          print(f'{len(names)} tests in the source, {len(ran)} ran, {len(ran) - len(failed)} passed, not passed: {failed}')
+          wrong = []
+          if not re.search(r'^ *Compiling audiosync-desktop ', log, re.M):
+              wrong.append('the desktop crate was not compiled')
+          if len(names) != 109 or set(ran) != names:
+              wrong.append(f'not the 109 tests: {sorted(set(ran) ^ names)}')
+          if failed != [name for name in [os.environ['RED']] if name]:
+              wrong.append('not the expected failures')
+          sys.exit('; '.join(wrong) or None)
+          EOF
