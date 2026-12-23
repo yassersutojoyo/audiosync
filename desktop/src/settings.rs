@@ -1944,6 +1944,10 @@ pub struct SettingsFile {
     /// Polls left before [`SettingsFile::keep_ignored_aside_if_due`] tries
     /// again to keep that file aside.
     keep_aside_wait: Cell<u32>,
+    /// How many milliseconds each write takes, as on a busy disk; its
+    /// clones share it.
+    #[cfg(test)]
+    write_ms: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl SettingsFile {
@@ -1959,9 +1963,15 @@ impl SettingsFile {
     pub fn at(path: PathBuf) -> SettingsFile {
         SettingsFile {
             path: Some(path),
-            keep_aside: Cell::new(false),
-            keep_aside_wait: Cell::new(0),
+            ..SettingsFile::default()
         }
+    }
+
+    /// Makes every write of this file and its clones take `span`.
+    #[cfg(test)]
+    pub fn slow_writes(&self, span: std::time::Duration) {
+        let ms = span.as_millis() as u64;
+        self.write_ms.store(ms, std::sync::atomic::Ordering::SeqCst);
     }
 
     /// No file: the settings last until the app quits.
@@ -2118,6 +2128,10 @@ impl SettingsFile {
             _ => None,
         };
         self.keep_aside.set(false);
+        #[cfg(test)]
+        std::thread::sleep(std::time::Duration::from_millis(
+            self.write_ms.load(std::sync::atomic::Ordering::SeqCst),
+        ));
         data_folder::write_atomically(path, settings.to_json().as_bytes())?;
         Ok(kept)
     }

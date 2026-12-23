@@ -5292,10 +5292,15 @@ pub mod tests {
     use audiosync_airplay::volume::{MIN_DB, parse_reported};
 
     use super::*;
+    use crate::adapter::AudioAdapter;
     use crate::audio::backend::{AudioBackend, SourceId};
     use crate::audio::explicit_pause::STALE_READING;
     use crate::audio::mock::MockBackend;
     use crate::audio::test_cells::SyncRefCell;
+    use crate::debug_log::test_dir;
+    use crate::settings::{self, SettingsFile};
+    use crate::ui_model::Backend;
+    use audiosync_core::policy::speakers::SpeakerKey;
     use audiosync_core::volume::row_level;
 
     #[test]
@@ -14287,6 +14292,119 @@ pub mod tests {
         assert!(left.len() > full + ramp + 4410, "{measured}");
         assert!(
             left[full + ramp..].iter().all(|&sample| sample == 0),
+            "{measured}"
+        );
+    }
+
+    /// The longest the TV went without a loud frame between two of them, by
+    /// the frame numbers in its packets' RTP headers.
+    fn longest_silence(receiver: &LoopbackReceiver) -> Duration {
+        let audio = receiver
+            .audio
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut loud: Vec<u32> = audio
+            .iter()
+            .filter(|packet| packet.len() > 16)
+            .filter(|packet| i16::from_be_bytes([packet[12], packet[13]]) > 8_000)
+            .map(|packet| u32::from_be_bytes([packet[4], packet[5], packet[6], packet[7]]))
+            .collect();
+        let first = loud.first().copied().unwrap_or_default();
+        loud.sort_by_key(|frame| frame.wrapping_sub(first) as i32);
+        let gaps = loud.windows(2).map(|pair| pair[1].wrapping_sub(pair[0]));
+        Duration::from_secs_f64(f64::from(gaps.max().unwrap_or(0)) / 44_100.0)
+    }
+
+    /// Polls as the window does until `done` or for `span`; gives the
+    /// longest poll.
+    fn window_polls(
+        adapter: &mut AudioAdapter<MockBackend>,
+        span: Duration,
+        mut done: impl FnMut(&mut AudioAdapter<MockBackend>) -> bool,
+    ) -> Duration {
+        let (started, mut longest) = (Instant::now(), Duration::ZERO);
+        while !done(adapter) && started.elapsed() < span {
+            let poll = Instant::now();
+            adapter.poll();
+            longest = longest.max(poll.elapsed());
+            thread::sleep(Duration::from_millis(500).saturating_sub(poll.elapsed()));
+        }
+        longest
+    }
+
+    /// The disk takes 5 s for a settings save while the TV plays, once with
+    /// nothing else going on and once as the capture is lost, which only the
+    /// window's polls open again.
+    #[test]
+    fn a_settings_save_of_5_s_stops_neither_the_polls_nor_the_tv() {
+        const SAVE: Duration = Duration::from_secs(5);
+        const WAIT: Duration = Duration::from_secs(15);
+        let receiver = LoopbackReceiver::start();
+        let (link, input) = SenderLink::start_with(None).expect("the sender starts");
+        let mut record = receiver.record();
+        record.txt.retain(|entry| !entry.starts_with(b"cn="));
+        record.txt.push(b"cn=0".to_vec());
+        link.sender
+            .start_discovery_with(Box::new(OneService(Some(BrowseEvent::Resolved(record)))));
+        let mut backend = MockBackend::empty();
+        backend.connect_output("speakers", "Speakers");
+        backend.set_airplay(Box::new(link), Some(FeedSlot::new(input)));
+        let path = test_dir("airplay-slow-settings-save").join(settings::FILE_NAME);
+        let disk = SettingsFile::at(path.clone());
+        let mut adapter = AudioAdapter::with_settings(
+            backend,
+            || "09.41".to_owned(),
+            DebugLog::default(),
+            disk.clone(),
+        );
+        window_polls(&mut adapter, WAIT, |adapter| {
+            !adapter.audio_mut().airplay_speakers().is_empty()
+        });
+        let id = adapter.audio_mut().airplay_speakers()[0].id.clone();
+        adapter.set_speaker_enabled(&SpeakerKey::AirPlay(id).to_string(), true);
+        adapter.set_running(true);
+        let first = adapter.audio_mut().feed_airplay_live(0.5);
+        let loud = || receiver.left_channel().iter().any(|&sample| sample > 8_000);
+        window_polls(&mut adapter, WAIT, |_| loud());
+        assert!(loud(), "the TV plays: {:?}", receiver.methods());
+
+        disk.slow_writes(SAVE);
+        let speakers = SpeakerKey::Local("speakers".to_owned()).to_string();
+        adapter.set_speaker_volume(&speakers, 40.0);
+        let plain = window_polls(&mut adapter, SAVE + Duration::from_secs(1), |_| false);
+        let playing_on = longest_silence(&receiver);
+
+        adapter.set_speaker_volume(&speakers, 60.0);
+        adapter.audio_mut().fail_capture(BackendError::DeviceGone);
+        let mut second = None;
+        let losing = window_polls(&mut adapter, SAVE + Duration::from_secs(3), |adapter| {
+            let backend = adapter.audio_mut();
+            if second.is_none() && first.is_finished() && backend.driver().capture_feeds_airplay() {
+                second = Some(backend.feed_airplay_live(0.5));
+            }
+            false
+        });
+        let lost = longest_silence(&receiver);
+        disk.slow_writes(Duration::ZERO);
+        assert!(adapter.save_settings(), "the last change is saved");
+        let saved = SettingsFile::at(path).load().0.outputs["speakers"].volume;
+        adapter.audio_mut().shut_down();
+        first.join().expect("the first feed's thread");
+        let second = second.expect("the capture is back");
+        second.join().expect("the second feed's thread");
+        assert_eq!(saved, 60.0);
+        let measured = format!(
+            "longest poll {} ms; the TV's longest silence {} ms while it plays on and {} ms as \
+             the capture is lost",
+            plain.max(losing).as_millis(),
+            playing_on.as_millis(),
+            lost.as_millis()
+        );
+        eprintln!("{measured}");
+        assert!(
+            plain.max(losing) <= Duration::from_millis(200)
+                && playing_on <= Duration::from_millis(200)
+                && lost <= Duration::from_millis(2_500),
             "{measured}"
         );
     }
