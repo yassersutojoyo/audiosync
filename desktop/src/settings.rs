@@ -90,6 +90,9 @@ pub const NEWER_FILE_NAME: &str = "settings.newer.json";
 /// over it.
 pub const IGNORED_FILE_NAME: &str = "settings.ignored.json";
 
+/// The settings file as it was before its presets were folded (S516).
+const OLD_PRESETS_FILE_NAME: &str = "settings.old-presets.json";
+
 /// The format version this build writes, and the newest it reads.
 ///
 /// Version 2 (the local delay model, spec S180): an output's `delay_ms` is
@@ -1527,6 +1530,15 @@ impl Settings {
         self
     }
 
+    /// Whether [`Settings::with_presets_folded`] has a preset to fold that was
+    /// never folded.
+    pub fn has_old_presets(&self) -> bool {
+        self.speaker_presets.iter().any(|saved| {
+            let preset = saved.preset();
+            preset.held_at().is_some() && !preset.is_folded()
+        })
+    }
+
     /// The fold of the masters the presets keep from before the system
     /// volume was the master (spec S516), after
     /// [`Settings::with_presets_migrated`]: of all at the first start after
@@ -2053,6 +2065,20 @@ impl SettingsFile {
             return Ok(None);
         }
         self.keep_ignored_aside()
+    }
+
+    /// Copies the file next to it once, before its old presets are folded
+    /// (S516). Nothing reads the copy yet: it is there to bring back a level
+    /// the fold ran out of.
+    pub fn keep_old_presets(&self) -> io::Result<()> {
+        let Some(path) = &self.path else {
+            return Ok(());
+        };
+        let copy = path.with_file_name(OLD_PRESETS_FILE_NAME);
+        if copy.is_file() {
+            return Ok(());
+        }
+        data_folder::write_atomically(&copy, &fs::read(path)?)
     }
 
     /// Replaces the file with `settings`. Without a file it does nothing.

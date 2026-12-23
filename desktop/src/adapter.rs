@@ -960,11 +960,18 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// them when it appears. Nothing starts streaming here; auto-connect
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
-        let saved = saved
-            .with_zones_migrated()
-            .with_presets_migrated()
-            .with_left_zones_read()
-            .with_presets_folded();
+        let saved = saved.with_zones_migrated().with_presets_migrated();
+        if saved.has_old_presets()
+            && let Err(error) = self.settings_file.keep_old_presets()
+        {
+            self.log.log(|| {
+                format!(
+                    "presets: the ones from before the update couldn't be kept in a copy \
+                     ({error}); they are folded all the same"
+                )
+            });
+        }
+        let saved = saved.with_left_zones_read().with_presets_folded();
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();
         self.preset_folds.clear();
@@ -21549,9 +21556,9 @@ mod tests {
         start(&none);
         assert_eq!(std::fs::read(&copy).expect("kept"), old);
 
-        // A folder in its place takes no file.
+        // A folder with something in it can't be replaced.
         std::fs::remove_file(&copy).expect("removed");
-        std::fs::create_dir(&copy).expect("made");
+        std::fs::create_dir_all(copy.join("full")).expect("made");
         write(&settings_with_old_presets(50.0, &[25.0]));
         let log = DebugLog::new(Some(dir.join(FILE_NAME)));
         start(&log);
