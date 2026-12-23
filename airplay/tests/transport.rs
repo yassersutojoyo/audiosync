@@ -1100,7 +1100,10 @@ fn rtp_header_of_received_audio_carries_the_marker_first() {
             .is_some()
     );
     assert!(wait_until(LONG, || receiver.log().audio.len() >= 10));
-    // A loaded runner restarts the timeline too, whenever it stalls (P143).
+    // A loaded runner restarts the timeline too, whenever it stalls (P143), at
+    // times right beside the test's own: with no audio sent between the two,
+    // both FLUSHes name the same first packet.
+    sender.restart_timeline();
     sender.restart_timeline();
     let marked = |log: &Log| -> Vec<u16> {
         let headers = log.audio.iter().map(|packet| packet.header);
@@ -1109,14 +1112,16 @@ fn rtp_header_of_received_audio_carries_the_marker_first() {
     // What RECORD and each FLUSH call the first packet after them (P34).
     let named = |log: &Log| -> Vec<u16> {
         let requests = log.requests.iter().map(|(_, request)| request);
-        requests
+        let mut named: Vec<u16> = requests
             .filter(|request| matches!(request.method, Method::Record | Method::Flush))
             .map(|request| {
                 let info = request.headers.get("RTP-Info").expect("RTP-Info");
                 let seq = info.split(';').find_map(|part| part.strip_prefix("seq="));
                 seq.and_then(|seq| seq.parse().ok()).expect("seq")
             })
-            .collect()
+            .collect();
+        named.dedup();
+        named
     };
     // The audio doesn't wait for a restart's FLUSH, so either can come first.
     let same = wait_until(LONG, || {
