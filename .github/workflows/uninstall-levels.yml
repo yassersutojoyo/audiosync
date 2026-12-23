@@ -20,7 +20,7 @@ jobs:
   measure:
     name: Levels (${{ matrix.path }}, ${{ matrix.for }})
     runs-on: windows-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -57,4 +57,21 @@ jobs:
         with:
           name: levels-${{ matrix.path }}-${{ matrix.for }}
           path: levels
+          retention-days: 7
+
+      # Last, since two Scream outputs that play at once have frozen the runner.
+      - name: Uninstall while it plays on two outputs
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        timeout-minutes: 18
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Two outputs heartbeat (${{ matrix.path }} ${{ matrix.for }}, run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 14 -Work levels-two -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -For ${{ matrix.for }} -Play AB
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: levels-two-${{ matrix.path }}-${{ matrix.for }}
+          path: levels-two
           retention-days: 7

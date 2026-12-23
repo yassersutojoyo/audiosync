@@ -1,14 +1,17 @@
 # What an uninstall leaves of the computer's sound while AudioSync plays: each
 # output's level and mute and the default output before AudioSync is installed,
 # while it plays and after the uninstall. Three Scream virtual outputs: A is the
-# default, A and B play, C is free and muted, so AudioSync moves the default off A.
+# default and plays (with -Play AB, B too), C is free and muted, so AudioSync
+# moves the default off A. Two Scream outputs that play at once have frozen the
+# whole runner, so -Play AB runs last, after the first results are uploaded.
 # In the hang rows AudioSync's process is suspended, so it never hears the
 # request to quit.
 #   pwsh scripts/stranger/uninstall_levels.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> -For ALLUSERS|CURRENTUSER
 param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
-  [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS'
+  [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS',
+  [ValidateSet('A', 'AB')] [string] $Play = 'A'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this installs a driver and changes volumes: GitHub runners only' }
@@ -34,30 +37,39 @@ auditpol /set /subcategory:"{0CCE922B-69AE-11D9-BED3-505054503030}" /success:ena
 $audit = New-Item -Force 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\Audit'
 Set-ItemProperty $audit.PSPath ProcessCreationIncludeCmdLine_Enabled 1 -Type DWord
 
-Step 'driver'
-$fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
-$zip = Join-Path $fixture 'Scream4.0.zip'
-Invoke-WebRequest -TimeoutSec 60 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
-if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'Scream4.0.zip hash' }
-Expand-Archive -Force $zip (Join-Path $fixture 'scream')
-$driver = Join-Path $fixture 'scream/Install/driver/x64'
-$cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
-$cer = Join-Path $fixture 'ci-driver.cer'
-Export-Certificate -Cert $cert -FilePath $cer | Out-Null
-foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
-$signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
-& $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat') | Out-Null
-Invoke-Bounded 120 'pnputil.exe' @('/add-driver', "`"$(Join-Path $driver 'Scream.inf')`"", '/install')
-foreach ($n in 1..3) {
-  Step "output $n"
-  Invoke-Bounded 120 (Join-Path $fixture 'scream/Install/helpers/devcon-x64.exe') @('install', "`"$(Join-Path $driver 'Scream.inf')`"", '*Scream')
-  for ($i = 0; $i -lt 60 -and [Endpoints]::ActiveCount() -lt $n; $i++) { Start-Sleep -Seconds 1 }
+$known = Join-Path ([IO.Path]::GetTempPath()) 'levels-outputs.txt'
+if (-not (Test-Path $known)) {
+  Step 'driver'
+  # Its sound goes to this machine, not to a multicast group of the network.
+  $options = 'HKLM:\SYSTEM\CurrentControlSet\Services\Scream\Options'
+  New-Item -Force -Path $options | Out-Null
+  Set-ItemProperty -Path $options -Name UnicastIPv4 -Value '127.0.0.1'
+  Set-ItemProperty -Path $options -Name UnicastPort -Value 4010 -Type DWord
+  $fixture = (New-Item -ItemType Directory -Force -Path (Join-Path ([IO.Path]::GetTempPath()) 'audiosync-ci-driver')).FullName
+  $zip = Join-Path $fixture 'Scream4.0.zip'
+  Invoke-WebRequest -TimeoutSec 60 -Uri 'https://github.com/duncanthrax/scream/releases/download/4.0/Scream4.0.zip' -OutFile $zip
+  if ((Get-FileHash -Algorithm SHA256 $zip).Hash -ne 'FA33E25F9A46C61E4E0CD83362C51C3D2A45C6FE4091AAD7507E240E40F1A520') { throw 'Scream4.0.zip hash' }
+  Expand-Archive -Force $zip (Join-Path $fixture 'scream')
+  $driver = Join-Path $fixture 'scream/Install/driver/x64'
+  $cert = New-SelfSignedCertificate -Type CodeSigningCert -Subject 'CN=AudioSync CI test driver' -CertStoreLocation Cert:\LocalMachine\My
+  $cer = Join-Path $fixture 'ci-driver.cer'
+  Export-Certificate -Cert $cert -FilePath $cer | Out-Null
+  foreach ($store in 'Root', 'TrustedPublisher') { Import-Certificate -FilePath $cer -CertStoreLocation "Cert:\LocalMachine\$store" | Out-Null }
+  $signtool = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName | Select-Object -Last 1
+  & $signtool.FullName sign /fd SHA256 /sm /s My /sha1 $cert.Thumbprint (Join-Path $driver 'scream.cat') | Out-Null
+  Invoke-Bounded 120 'pnputil.exe' @('/add-driver', "`"$(Join-Path $driver 'Scream.inf')`"", '/install')
+  foreach ($n in 1..3) {
+    Step "output $n"
+    Invoke-Bounded 120 (Join-Path $fixture 'scream/Install/helpers/devcon-x64.exe') @('install', "`"$(Join-Path $driver 'Scream.inf')`"", '*Scream')
+    for ($i = 0; $i -lt 60 -and [Endpoints]::ActiveCount() -lt $n; $i++) { Start-Sleep -Seconds 1 }
+  }
+  Start-Sleep -Seconds 5
+  $ids = @([Endpoints]::Readings() -split "`n" | ForEach-Object { ($_ -split ' ')[0] })
+  if ($ids.Count -ne 3) { throw "$($ids.Count) outputs, three needed" }
+  $first = [Endpoints]::Default(0)
+  @($first) + @($ids | Where-Object { $_ -ne $first }) | Set-Content $known
 }
-Start-Sleep -Seconds 5
-$ids = @([Endpoints]::Readings() -split "`n" | ForEach-Object { ($_ -split ' ')[0] })
-if ($ids.Count -ne 3) { throw "$($ids.Count) outputs, three needed" }
-$a = [Endpoints]::Default(0)
-$b, $c = @($ids | Where-Object { $_ -ne $a })
+$a, $b, $c = Get-Content $known
 $letters = @{ $a = 'A'; $b = 'B'; $c = 'C' }
 function Get-Letter([string] $Id) { if ($letters[$Id]) { $letters[$Id] } else { 'cable' } }
 
@@ -104,13 +116,13 @@ function Start-Playing {
   for ($i = 0; $i -lt 40 -and -not (Get-Toggles); $i++) { Start-Sleep -Seconds 1 }
   Start-Sleep -Seconds 4
   # A row's switch says no endpoint ID, the settings file does.
-  for ($r = 0; $r -lt (Get-Rows).Count -and ((Get-On) -join '') -ne 'AB'; $r++) {
+  for ($r = 0; $r -lt (Get-Rows).Count -and ((Get-On) -join '') -ne $Play; $r++) {
     $row = (Get-Rows)[$r]
     if (Test-On $row) { continue }
     $before = Get-On
     $row.GetCurrentPattern($TogglePattern).Toggle()
     for ($i = 0; $i -lt 20 -and (Get-On).Count -eq $before.Count; $i++) { Start-Sleep -Milliseconds 500 }
-    if ((Get-On) -contains 'C') { (Get-Rows)[$r].GetCurrentPattern($TogglePattern).Toggle(); Start-Sleep -Seconds 3 }
+    if (Get-On | Where-Object { $_ -notin $Play.ToCharArray() }) { (Get-Rows)[$r].GetCurrentPattern($TogglePattern).Toggle(); Start-Sleep -Seconds 3 }
   }
   Step 'streaming on'
   $streaming = Get-Toggles | Where-Object { $_.Current.Name -eq 'Streaming' } | Select-Object -First 1
@@ -124,11 +136,11 @@ $failed = 0
 $n = 0
 $rows = @(
   @{ Name = 'quits' },
-  @{ Name = 'quits, B moved to 35% while it played'; Move = $true },
-  @{ Name = 'hangs'; Hang = $true },
-  @{ Name = 'hangs, B moved to 35% while it played'; Hang = $true; Move = $true }
+  @{ Name = 'hangs'; Hang = $true }
 )
-if ($For -eq 'CURRENTUSER') {
+if ($Play -eq 'AB') {
+  $rows += @{ Name = 'quits, B moved to 35% while it played'; Move = $true }, @{ Name = 'hangs, B moved to 35% while it played'; Hang = $true; Move = $true }
+} elseif ($For -eq 'CURRENTUSER') {
   $rows += @{ Name = '0.9.4 put into the folder, not running'; Older = $true; Idle = $true }, @{ Name = '0.9.4 put into the folder, playing'; Older = $true }
 }
 foreach ($row in $rows) {
@@ -141,6 +153,7 @@ foreach ($row in $rows) {
   Set-Output $c 0.27 $true
   $before = Get-State
   Say "before: default $($before.Default); $($before.All)"
+  if ($before.Default -ne 'A') { Say 'WEAK: A is not the default before the install'; $failed++ }
   Step 'install'
   $install = Start-Process -FilePath $Setup -PassThru -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/$For"
   if (-not $install.WaitForExit(240000) -or -not (Test-Path $exe)) { throw 'the install failed' }
@@ -150,7 +163,7 @@ foreach ($row in $rows) {
     Say "0.9.4 is in the folder: $((Get-FileHash $exe).Hash -ne $ours); the uninstaller is still there: $(Test-Path (Join-Path $dir 'unins000.exe'))"
   }
   New-Item -ItemType Directory -Force $data | Out-Null
-  @{ version = 3; show_virtual_devices = $true; outputs = @{ $a = @{ enabled = $true }; $b = @{ enabled = $true } } } |
+  @{ version = 3; show_virtual_devices = $true; outputs = @{ $a = @{ enabled = $true }; $b = @{ enabled = $Play -eq 'AB' } } } |
     ConvertTo-Json -Depth 4 | Set-Content -Encoding ascii $settings
   $during = $null
   if (-not $row.Idle) {
@@ -158,7 +171,7 @@ foreach ($row in $rows) {
     $during = Get-State
     Say "playing on $((Get-On) -join '+'): default $($during.Default); $($during.All); processes $(@(Get-Process audiosync).Count)"
     if ($during.Default -eq 'A') { Say 'WEAK: AudioSync moved no default'; $failed++ }
-    if (((Get-On) -join '') -ne 'AB') { Say 'WEAK: it does not play on A and B'; $failed++ }
+    if (((Get-On) -join '') -ne $Play) { Say "WEAK: it does not play on $Play"; $failed++ }
     if ($row.Move) {
       Set-Output $b 0.35 $false
       Start-Sleep -Seconds 3
