@@ -834,6 +834,28 @@ mod tests {
         assert!(!asks_to_stop(args.take(2)));
     }
 
+    // covers: S517
+    #[test]
+    fn each_version_in_the_folder_gets_the_arguments_it_knows() {
+        let script = include_str!("../installer/audiosync.iss");
+        let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
+        let step = step.split_once("[Messages]").unwrap().0;
+        let mut passed = Vec::new();
+        for branch in step.split("PackVersionComponents(").skip(1) {
+            let since = branch.split_once(')').unwrap().0;
+            let args = branch.split_once("'), '").unwrap().1;
+            passed.push((since, args.split_once('\'').unwrap().0));
+        }
+        // 0.9.5 takes the first two and refuses a third.
+        assert_eq!(
+            passed,
+            [
+                ("0, 9, 6, 0", "--restore-outputs --stop-copies --remove"),
+                ("0, 9, 3, 0", "--restore-outputs --stop-copies"),
+            ]
+        );
+    }
+
     // covers: S474
     #[test]
     fn the_uninstallers_restore_writes_no_debug_log() {

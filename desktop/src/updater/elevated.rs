@@ -276,6 +276,12 @@ fn swap_zip(
     flow::outcome(swapped)
 }
 
+/// How long the new uninstaller's program may take: a hundred times its
+/// slowest real run, 0.6 s, for a slow disk or a virus scan.
+#[cfg(windows)]
+const SETUP_WAIT: std::time::Duration =
+    std::time::Duration::from_secs(if cfg!(test) { 10 } else { 60 });
+
 /// Runs `setup`, which writes the uninstaller in `install_dir` anew, and puts
 /// the old one back when it fails (spec S540).
 #[cfg(windows)]
@@ -292,14 +298,13 @@ fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io:
     }
     let work = install_dir.join("uninstaller.new");
     let _ = fs::remove_dir_all(&work);
-    fs::create_dir(&work)?;
-    for name in PAIR {
-        fs::copy(install_dir.join(name), work.join(name))?;
-    }
-    let run = || {
-        let path = work.join("setup.exe");
+    let path = work.join("setup.exe");
+    let ready = || -> io::Result<fs::File> {
+        fs::create_dir(&work)?;
+        for name in PAIR {
+            fs::copy(install_dir.join(name), work.join(name))?;
+        }
         fs::write(&path, setup)?;
-        // Held while it runs, so nothing takes the place of the checked bytes.
         let mut held = fs::OpenOptions::new()
             .read(true)
             .share_mode(FILE_SHARE_READ.0)
@@ -309,37 +314,94 @@ fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io:
         if written != setup {
             return Err(io::Error::other("another file took its place"));
         }
-        let mut dir = OsString::from("/DIR=");
-        dir.push(for_the_shell(install_dir));
-        // None of the user's variables, and temporary files where only an
-        // administrator can write.
-        let status = std::process::Command::new(&path)
-            .args([
-                "/ALLUSERS",
-                "/VERYSILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-            ])
-            .arg(dir)
-            .current_dir(&work)
-            .env_clear()
-            .env("SystemRoot", windows_folder())
-            .env("TEMP", &work)
-            .env("TMP", &work)
-            .status()?;
-        if !status.success() {
-            return Err(io::Error::other(status.to_string()));
-        }
-        Ok(())
+        Ok(held)
     };
-    let renewed = run();
+    let renewed = match ready() {
+        // Held while it runs, so nothing takes the place of the checked bytes.
+        Ok(_held) => run_setup(&path, install_dir, &work),
+        Err(error) => {
+            clear(&work);
+            return Err(error);
+        }
+    };
     if renewed.is_err() {
         for name in PAIR {
+            // Until it is back, its copy in `work` is the only good one.
             files.replace(&work.join(name), &install_dir.join(name))?;
         }
     }
-    let _ = fs::remove_dir_all(&work);
+    clear(&work);
     renewed
+}
+
+/// Runs the program at `path` for [`SETUP_WAIT`] at most, then ends it with
+/// everything it started.
+#[cfg(windows)]
+fn run_setup(path: &Path, install_dir: &Path, work: &Path) -> io::Result<()> {
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::time::{Duration, Instant};
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, TerminateJobObject,
+    };
+
+    // SAFETY: a job without a name or attributes, owned at once.
+    let job = unsafe {
+        OwnedHandle::from_raw_handle(CreateJobObjectW(None, windows::core::PCWSTR::null())?.0)
+    };
+    let mut dir = OsString::from("/DIR=");
+    dir.push(for_the_shell(install_dir));
+    // None of the user's variables, and temporary files where only an
+    // administrator can write.
+    let mut setup = std::process::Command::new(path)
+        .args([
+            "/ALLUSERS",
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART",
+        ])
+        .arg(dir)
+        .current_dir(work)
+        .env_clear()
+        .env("SystemRoot", windows_folder())
+        .env("TEMP", work)
+        .env("TMP", work)
+        .spawn()?;
+    let deadline = Instant::now() + SETUP_WAIT;
+    // Setup unpacks its second program first, so that one starts in the job.
+    // SAFETY: both handles are open.
+    let joined = unsafe {
+        AssignProcessToJobObject(HANDLE(job.as_raw_handle()), HANDLE(setup.as_raw_handle()))
+    };
+    loop {
+        if let Some(status) = setup.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(status.to_string()))
+            };
+        }
+        if joined.is_err() || Instant::now() >= deadline {
+            // SAFETY: the job's handle is open.
+            let _ = unsafe { TerminateJobObject(HANDLE(job.as_raw_handle()), 1) };
+            let _ = setup.kill();
+            setup.wait()?;
+            joined?;
+            return Err(io::ErrorKind::TimedOut.into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Removes `work`. A program ended just now lets go of its file a moment later.
+#[cfg(windows)]
+fn clear(work: &Path) {
+    for _ in 0..50 {
+        if std::fs::remove_dir_all(work).is_ok() || !work.exists() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Linux has no install for all users.
@@ -941,13 +1003,31 @@ pub mod tests {
 
     #[cfg(windows)]
     const NEW_UNINSTALLER: &str = r#"
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
 class NewUninstaller {
+    // As Setup does: a second program, from the folder for temporary files.
+    static int Second(string arg) {
+        string own = Process.GetCurrentProcess().MainModule.FileName;
+        string second = Path.Combine(Path.GetTempPath(), "second.exe");
+        File.Copy(own, second);
+        var start = new ProcessStartInfo(second, "\"" + arg + "\"");
+        start.UseShellExecute = false;
+        using (var running = Process.Start(start)) {
+            running.WaitForExit();
+            return running.ExitCode;
+        }
+    }
     static int Main(string[] args) {
         foreach (string arg in args) {
             if (!arg.StartsWith("/DIR=")) continue;
             string dir = arg.Substring(5);
             File.WriteAllText(Path.Combine(dir, "unins000.dat"), "new list");
+            if (File.Exists(Path.Combine(dir, "hang"))) {
+                if (args.Length > 1) return Second(arg);
+                Thread.Sleep(25000);
+            }
             if (File.Exists(Path.Combine(dir, "refuse"))) return 1;
             File.WriteAllText(Path.Combine(dir, "unins000.exe"), "new uninstaller");
             return 0;
@@ -998,7 +1078,7 @@ class NewUninstaller {
         .unwrap();
         let installed = outcome_of(code, archive::EXE_NAME);
         assert!(matches!(installed, Installed::Done(_)), "{installed:?}");
-        let known = [archive::EXE_NAME, "audiosync.exe.bak", "refuse"];
+        let known = [archive::EXE_NAME, "audiosync.exe.bak", "refuse", "hang"];
         for entry in std::fs::read_dir(&install_dir).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             assert!(
@@ -1042,6 +1122,28 @@ class NewUninstaller {
         assert_eq!(
             after_an_update("uninstaller-fails", &[refuse, exe, list]).map(Option::unwrap),
             ["new exe", "old uninstaller", "old list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn a_new_uninstaller_that_never_ends_leaves_the_old_one_as_it_was() {
+        let [hang, exe, list] = [("hang", ""), UNINSTALLER[0], UNINSTALLER[1]];
+        assert_eq!(
+            after_an_update("uninstaller-hangs", &[hang, exe, list]).map(Option::unwrap),
+            ["new exe", "old uninstaller", "old list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn an_uninstaller_that_cant_be_kept_aside_leaves_nothing_behind() {
+        // Its program is missing, so the copy fails as on a full disk.
+        assert_eq!(
+            after_an_update("uninstaller-half", &UNINSTALLER[1..]),
+            [Some("new exe"), None, Some("old list")].map(|text| text.map(str::to_owned))
         );
     }
 
