@@ -2316,7 +2316,11 @@ void asc_airplay_demand_quiet_end(AscAirPlay *airplay, const char *id);
  */
 void asc_airplay_switched_off(AscAirPlay *airplay, const char *id);
 
-/* Whether the lasting-sound policy is Playing (S481); false for NULL. */
+/*
+ * Whether the lasting-sound policy is Playing by sound that has lasted since
+ * the last wake (S481), for the Cast sender's outages (C141); false while
+ * asleep and for NULL.
+ */
 bool asc_airplay_demand_playing(const AscAirPlay *airplay);
 
 /*

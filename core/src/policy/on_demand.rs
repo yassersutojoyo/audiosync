@@ -89,7 +89,7 @@ pub struct OnDemand<K> {
     released: bool,
     speakers: BTreeMap<K, Status>,
     asleep_since: Option<Seconds>,
-    /// No sound has lasted since the last noticed wake.
+    /// No sound has lasted since the last wake.
     woke: bool,
     /// Speakers on at a noticed wake, each with the receivers (a pair's
     /// members, or the speaker itself) that answered or closed since: a
@@ -126,6 +126,12 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// Playing (S481).
     pub fn playing(&self) -> bool {
         self.playing
+    }
+
+    /// Awake and Playing by sound that has lasted since the last wake: an
+    /// outage then relaunches a Cast session, and otherwise ends it (C141).
+    pub fn playing_since_wake(&self) -> bool {
+        self.playing && !self.woke && self.asleep_since.is_none()
     }
 
     pub fn status(&self, key: &K) -> Option<Status> {
@@ -165,7 +171,8 @@ impl<K: Ord + Clone> OnDemand<K> {
     /// The host's sleep notice (`true`) or a wake (S412). A close while
     /// asleep, or after a noticed wake before the receiver answered, is the
     /// sleep's loss (S482); a wake without a notice holds nothing. The sleep
-    /// is no idle time, on a clock that counts it too (S483).
+    /// is no idle time (S483) and no silence that ends Playing (S481), on a
+    /// clock that counts it too.
     pub fn set_asleep(&mut self, asleep: bool, now: Seconds) {
         if asleep {
             self.asleep_since.get_or_insert(now);
@@ -173,10 +180,14 @@ impl<K: Ord + Clone> OnDemand<K> {
         }
         let noticed = self.asleep_since.take();
         // Unnoticed, it slept at most since the last window.
-        let slept = now - noticed.unwrap_or(self.last_window);
-        self.idle_from = (self.idle_from + slept.max(0.0)).min(now);
+        let slept = (now - noticed.unwrap_or(self.last_window)).max(0.0);
+        self.idle_from = (self.idle_from + slept).min(now);
+        if self.playing {
+            self.last_audible = self.last_audible.map(|at| (at + slept).min(now));
+        }
+        self.windows = 0;
+        self.woke = true;
         if noticed.is_some() {
-            self.woke = true;
             self.unproven = self
                 .speakers
                 .keys()
@@ -225,11 +236,11 @@ impl<K: Ord + Clone> OnDemand<K> {
     }
 
     /// The Cast sender found the device idle after an outage while Quiet
-    /// and launched nothing (C141): it waits for sound. Music that plays on
-    /// over a sleep reads as Quiet until it has lasted after the wake, so
-    /// until then sound that began before this end counts as fresh (S482).
+    /// and launched nothing (C141): it waits for sound. After a sleep, or
+    /// when sound has lasted before this end was heard, any lasting sound
+    /// starts it, also sound that began before the end (S482).
     pub fn quiet_end(&mut self, key: &K, now: Seconds) {
-        let since = if self.woke {
+        let since = if self.playing || self.woke || self.asleep_since.is_some() {
             Seconds::NEG_INFINITY
         } else {
             now
@@ -319,8 +330,7 @@ impl<K: Ord + Clone> OnDemand<K> {
         let lasting = self.lasting();
         if lasting {
             self.playing = true;
-            // Right after a wake the span still holds sound from before the sleep.
-            self.woke &= !audible;
+            self.woke = false;
         } else if self.playing
             && self
                 .last_audible
@@ -334,8 +344,10 @@ impl<K: Ord + Clone> OnDemand<K> {
         let mut actions = Vec::new();
         if lasting {
             let stretch = self.stretch;
+            let awake = self.asleep_since.is_none();
             let fresh = move |status: &Status| match (*status, stretch) {
                 (Status::Released, _) => true,
+                (Status::Waiting { since }, _) if since == Seconds::NEG_INFINITY => awake,
                 (Status::Waiting { since }, Some((onset, quiet))) => {
                     onset - quiet.max(since) >= FRESH_SILENCE - SLACK
                 }
