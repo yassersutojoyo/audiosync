@@ -94,7 +94,7 @@ The app's text uses the system font on the Mac and Segoe UI Variable on Windows.
 
 ## Sleep and wake
 
-A speaker that drops out while the computer sleeps is tried again by itself after the wake. AudioSync learns of the sleep from macOS, from Windows, and on Linux from systemd-logind.
+An AirPlay speaker that drops out while the computer sleeps is tried again by itself after the wake. AudioSync learns of the sleep from macOS, from Windows, and on Linux from systemd-logind.
 
 - **Linux without logind** (another init system, or a sandbox with no system bus): AudioSync can't tell a sleep happened, so a speaker that drops out across it counts as taken over by another device and comes back once music has played for a few seconds.
 
