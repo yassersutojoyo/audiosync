@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use audiosync_core::channels::InputPair;
 use audiosync_core::eq::EqProcessor;
 use audiosync_core::ring::RingWriter;
 use pipewire as pw;
@@ -73,6 +74,11 @@ const SOURCE_QUIT: u8 = 4;
 
 /// How often a linked capture looks for streams to link.
 const RELINK_INTERVAL: Duration = Duration::from_millis(100);
+
+/// How many of those looks the default output's monitor waits, linked again
+/// after a call, until it plays: 200 to 300 ms, for its links to carry it and
+/// what still holds the call to pass (S540).
+const FRONT_WAIT: u8 = 2;
 
 /// How often a capture of apps checks that they still run.
 const QUIT_CHECK_INTERVAL: Duration = Duration::from_secs(1);
@@ -360,9 +366,18 @@ pub fn start_setup(
     feeds: Feeds,
 ) -> Result<MonitorCapture, BackendError> {
     let linked = plan.filter.is_some();
+    let whole_system = matches!(plan.filter, Some(Filter::Except(_)));
+    let asked = CaptureAttempt {
+        format: if whole_system {
+            format::WHOLE_SYSTEM_FORMAT
+        } else {
+            setup.format
+        },
+        ..setup
+    };
     // Every link into a capture port adds to it, so a monitor's or an app's
     // frames can be a sum of channels (S492).
-    let converter = CaptureConverter::new(setup.format, writer, equalizer, feeds)?
+    let converter = CaptureConverter::new(asked.format, writer, equalizer, feeds)?
         .reading(setup.pair)
         .summing(plan.wiring != Wiring::Input);
     let status = Arc::new(Status::default());
@@ -374,7 +389,7 @@ pub fn start_setup(
         .spawn(move || {
             let served = serve(
                 plan,
-                setup.format,
+                asked,
                 converter,
                 stop_receiver,
                 ready.clone(),
@@ -484,8 +499,9 @@ fn negotiated(param: &Pod) -> Negotiated {
 }
 
 /// The `EnumFormat` param that asks for `asked`, as a serialized pod: front
-/// left and right for stereo, else the device's channels in order.
-fn enum_format(asked: StreamFormat) -> Result<Vec<u8>, BackendError> {
+/// left and right for stereo and first in the `whole_system`'s capture, else
+/// the device's channels in order.
+fn enum_format(asked: StreamFormat, whole_system: bool) -> Result<Vec<u8>, BackendError> {
     if asked.channels > format::MAX_CHANNELS {
         return Err(BackendError::UnsupportedFormat);
     }
@@ -494,13 +510,16 @@ fn enum_format(asked: StreamFormat) -> Result<Vec<u8>, BackendError> {
     info.set_rate(asked.rate);
     info.set_channels(u32::from(asked.channels));
     let mut position = [0; spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
-    if asked.channels == 2 {
-        position[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
-        position[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+    let slots = &mut position[..usize::from(asked.channels)];
+    let numbered = if asked.channels == 2 || whole_system {
+        slots[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+        slots[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
+        &mut slots[2..]
     } else {
-        for (channel, slot) in (0..u32::from(asked.channels)).zip(&mut position) {
-            *slot = spa::sys::SPA_AUDIO_CHANNEL_AUX0 + channel;
-        }
+        slots
+    };
+    for (slot, channel) in numbered.iter_mut().zip(0..) {
+        *slot = spa::sys::SPA_AUDIO_CHANNEL_AUX0 + channel;
     }
     info.set_position(position);
     let object = Value::Object(Object {
@@ -518,13 +537,14 @@ fn enum_format(asked: StreamFormat) -> Result<Vec<u8>, BackendError> {
 /// it couldn't be; an `Err` returned is a failure before the loop ran.
 fn serve(
     plan: Plan,
-    asked: StreamFormat,
+    setup: CaptureAttempt,
     converter: CaptureConverter,
     stop: pw::channel::Receiver<Message>,
     ready: mpsc::Sender<Result<(), BackendError>>,
     status: &Arc<Status>,
 ) -> Result<(), BackendError> {
     let wiring = plan.wiring;
+    let asked = setup.format;
     pw::init();
     // Without a PipeWire daemon there is no connection to make.
     let main_loop =
@@ -588,6 +608,8 @@ fn serve(
     }));
 
     let process_feed = Rc::clone(&feed);
+    let pair = Rc::new(Cell::new(setup.pair));
+    let process_pair = Rc::clone(&pair);
     let _listener = stream
         .add_local_listener_with_user_data(())
         .state_changed({
@@ -639,6 +661,7 @@ fn serve(
             let Ok(mut feed) = process_feed.try_borrow_mut() else {
                 return;
             };
+            feed.converter.read(process_pair.get());
             let cycle = stream
                 .time()
                 .ok()
@@ -670,7 +693,8 @@ fn serve(
         .register()
         .map_err(|_| BackendError::DeviceGone)?;
 
-    connect(&stream, wiring, &enum_format(asked)?)?;
+    let whole_system = matches!(plan.filter, Some(Filter::Except(_)));
+    connect(&stream, wiring, &enum_format(asked, whole_system)?)?;
 
     // The `default` metadata and its listener, once the registry announces it.
     let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
@@ -750,12 +774,13 @@ fn serve(
 
     let linker = plan
         .filter
-        .map(|filter| Linker::follow(&registry, &core, &stream, filter, status));
+        .map(|filter| Linker::follow(&registry, &core, &stream, filter, pair, status));
     let _relink_timer = linker.as_ref().map(|following| {
         let linker = Rc::clone(&following.linker);
         let timer = main_loop.loop_().add_timer(move |_| {
             if let Ok(mut linker) = linker.try_borrow_mut() {
                 linker.tick();
+                linker.heard.wait();
             }
         });
         let _ = timer.update_timer(Some(RELINK_INTERVAL), Some(RELINK_INTERVAL));
@@ -810,6 +835,37 @@ fn serve(
     Ok(())
 }
 
+/// Which pair of the whole system's capture plays: the front one, the
+/// default output's monitor, or the apps' own streams while no monitor is
+/// linked (S540).
+struct HeardPair {
+    /// The pair the process callback reads.
+    pair: Rc<Cell<InputPair>>,
+    /// The waits left until the front pair plays; `None` while it may not.
+    front_in: Option<u8>,
+}
+
+impl HeardPair {
+    /// The front pair `whole` or not, as the links made now leave it. The
+    /// streams' pair plays at once.
+    fn front(&mut self, whole: bool) {
+        if whole {
+            self.front_in.get_or_insert(FRONT_WAIT);
+        } else {
+            self.front_in = None;
+            self.pair.set(format::STREAMS_PAIR);
+        }
+    }
+
+    fn wait(&mut self) {
+        match &mut self.front_in {
+            Some(0) => self.pair.set(InputPair::FIRST),
+            Some(waits) => *waits -= 1,
+            None => {}
+        }
+    }
+}
+
 /// The links of a linked capture: a graph of its own from the registry,
 /// the links it made, and, for a capture of apps, the apps it follows.
 struct Linker {
@@ -824,6 +880,7 @@ struct Linker {
     graph: Graph,
     /// The links made, each kept by its proxy.
     links: BTreeMap<graph::Link, MadeLink>,
+    heard: HeardPair,
     /// Watches the apps' top processes for having quit.
     quit: QuitWatch,
     status: Arc<Status>,
@@ -966,6 +1023,7 @@ impl Linker {
         core: &pw::core::CoreRc,
         stream: &StreamRc,
         filter: Filter,
+        pair: Rc<Cell<InputPair>>,
         status: &Arc<Status>,
     ) -> Following {
         let linker = Rc::new(RefCell::new(Linker {
@@ -977,6 +1035,10 @@ impl Linker {
             listened_since: BTreeMap::new(),
             graph: Graph::default(),
             links: BTreeMap::new(),
+            heard: HeardPair {
+                pair,
+                front_in: Some(0),
+            },
             status: Arc::clone(status),
             dirty: true,
             relink_sync: None,
@@ -1130,7 +1192,7 @@ impl Linker {
             processes,
         );
         let whole_system = matches!(filter, Filter::Except(_));
-        let wanted = graph.capture_links_leaving_out(
+        let kept = graph.capture_links_leaving_out(
             capture,
             whole_system,
             |id| filter.takes(graph.owner_pid(id, processes), processes),
@@ -1138,9 +1200,11 @@ impl Linker {
             &awaited,
             processes,
         );
+        self.heard.front(kept.front);
+        let wanted = kept.links;
         let mut missing = false;
-        // The new links go out before the old ones go, so a change of route
-        // lands in one graph cycle rather than leaving a gap.
+        // The new links go out before the old ones go, so another default
+        // output's monitor costs a cycle or two at most.
         for &link in &wanted {
             if self.links.contains_key(&link) {
                 continue;
@@ -1290,7 +1354,7 @@ mod tests {
 
     #[test]
     fn the_asked_format_serializes() {
-        let bytes = enum_format(CAPTURE_FORMAT).unwrap();
+        let bytes = enum_format(CAPTURE_FORMAT, false).unwrap();
         let pod = Pod::from_bytes(&bytes).unwrap();
         assert_eq!(
             negotiated(pod),
@@ -1309,8 +1373,37 @@ mod tests {
             channels,
             ..CAPTURE_FORMAT
         };
-        assert!(enum_format(asked(64)).is_ok());
-        assert_eq!(enum_format(asked(65)), Err(BackendError::UnsupportedFormat));
+        assert!(enum_format(asked(64), false).is_ok());
+        assert_eq!(
+            enum_format(asked(65), false),
+            Err(BackendError::UnsupportedFormat)
+        );
+    }
+
+    // The last period with the call in it may still be on its way when the
+    // default output's monitor is linked again.
+    // covers: S540
+    #[test]
+    fn a_call_moves_the_capture_at_once_and_the_monitor_comes_back_later() {
+        let pair = Rc::new(Cell::new(InputPair::FIRST));
+        let mut heard = HeardPair {
+            pair: Rc::clone(&pair),
+            front_in: Some(0),
+        };
+        heard.front(true);
+        assert_eq!(pair.get(), InputPair::FIRST);
+        heard.front(false);
+        assert_eq!(pair.get(), format::STREAMS_PAIR);
+        heard.wait();
+        heard.front(true);
+        for _ in 0..FRONT_WAIT {
+            heard.wait();
+            // Any other change of the graph meanwhile.
+            heard.front(true);
+            assert_eq!(pair.get(), format::STREAMS_PAIR);
+        }
+        heard.wait();
+        assert_eq!(pair.get(), InputPair::FIRST);
     }
 
     /// Needs a PipeWire daemon whose default output plays a tone (the Linux

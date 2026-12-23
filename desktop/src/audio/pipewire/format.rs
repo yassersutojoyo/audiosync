@@ -17,6 +17,22 @@ pub const CAPTURE_FORMAT: StreamFormat = StreamFormat {
     channels: 2,
 };
 
+/// What the whole system's capture asks for: the default output's monitor on
+/// its front pair, the apps' own streams on [`STREAMS_PAIR`] (S540).
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const WHOLE_SYSTEM_FORMAT: StreamFormat = StreamFormat {
+    channels: 4,
+    ..CAPTURE_FORMAT
+};
+
+/// The pair of [`WHOLE_SYSTEM_FORMAT`] that holds the apps' own streams.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub const STREAMS_PAIR: InputPair = InputPair {
+    index: 1,
+    left: 2,
+    right: 3,
+};
+
 /// How the capture is set up once PipeWire agreed: the adapter converts.
 pub const SETUP: CaptureAttempt = CaptureAttempt {
     format: CAPTURE_FORMAT,

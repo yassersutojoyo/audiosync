@@ -731,7 +731,7 @@ fn handed_on(reader: &mut AudioReader) -> Vec<f32> {
         .collect()
 }
 
-// covers: S487
+// covers: S487, S540
 #[test]
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_call_takes_nothing_from_the_music_and_is_never_captured() {
