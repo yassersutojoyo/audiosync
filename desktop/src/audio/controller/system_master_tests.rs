@@ -1913,13 +1913,19 @@ fn the_others_count_from_the_volume_a_speaker_shows_once_it_is_back_without_its_
                     } else {
                         position_db(to * 100.0) - position_db(70.0)
                     };
+                    // On the way up the others reach full with the default output (S500).
+                    let others_by = if by > 0.0 {
+                        position_db(50.0) * by / position_db(70.0)
+                    } else {
+                        by
+                    };
                     let now = output_db(&mut backend, SPEAKERS);
                     let others = gain_db(&backend, DESK);
-                    let off = |now: f64, was: f64| (now - was - by).abs() > 0.8;
-                    if off(now, chosen) || off(others, desk) {
+                    if (now - chosen - by).abs() > 0.8 || (others - desk - others_by).abs() > 0.8 {
                         wrong.push(format!(
                             "{source:?}, {away} s away, soon {soon}, to {to}: {now:.2} dB from \
-                             {chosen:.2} and the desk {others:.2} from {desk:.2}, not by {by:.2}"
+                             {chosen:.2}, not by {by:.2}, and the desk {others:.2} from {desk:.2}, \
+                             not by {others_by:.2}"
                         ));
                     }
                 }
