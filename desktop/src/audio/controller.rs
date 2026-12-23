@@ -3169,6 +3169,8 @@ impl<D: Driver> Controller<D> {
         if force || notified || !self.listing_ok {
             self.call_outputs = None;
             let (changed, listed) = self.refresh_outputs();
+            // The move's own notice may wait behind this pass, whose other steps can take 0.1 s.
+            self.stop_new_defaults_copy();
             if changed && !self.pending.contains(&BackendEvent::OutputsChanged) {
                 self.pending.push(BackendEvent::OutputsChanged);
             }
