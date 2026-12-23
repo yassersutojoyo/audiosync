@@ -4374,6 +4374,8 @@ struct Walk {
     wanted: (f32, bool),
     /// The user moved the volume in a session of this launch.
     turned: bool,
+    /// The jack changed in one, which AudioSync may take for such a move.
+    swapped: bool,
     /// The level of a fold's write that hasn't shown.
     folding: Option<f32>,
     /// The level that fold found, the writes up to it and how long ago it was.
@@ -4387,8 +4389,8 @@ struct Walk {
     held: Option<(u32, f64)>,
     /// The others' last gain above position 0, in dB.
     kept: f64,
-    /// The same as it was last played.
-    heard: f64,
+    /// The others' gains as they played since all last settled.
+    heard: Vec<f64>,
     /// The last default output went muted or at 0, and the user hasn't moved
     /// the volume or unmuted since.
     silent: bool,
@@ -4448,13 +4450,14 @@ impl Walk {
             folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             turned: false,
+            swapped: false,
             folding: None,
             folded_at: (0.0, 0, Duration::ZERO),
             since_fold: None,
             offset: Offset::default(),
             held: None,
             kept: position_db(50.0),
-            heard: position_db(50.0),
+            heard: vec![position_db(50.0)],
             silent: false,
             unplugged: false,
             taken: 0.33,
@@ -4589,6 +4592,7 @@ impl Walk {
                 if now != at {
                     // Unmuting at 0 gives the last level back (S493).
                     self.wanted.0 = (now / 100.0) as f32;
+                    self.turned |= self.streams;
                 }
                 self.silent &= now == at && (muted || !was);
             }
@@ -4604,13 +4608,14 @@ impl Walk {
                 self.lands();
                 self.written((left, before), None);
                 // The others' gain by the law, and at least.
-                let was = level(&mut self.backend, SPEAKERS) as f32;
+                let (was, muted_before) = volume(&mut self.backend, SPEAKERS);
+                self.keeps_last_heard();
                 let mut gains = [self.kept, self.kept];
                 // Neither a level of 0 on the new jack nor the user's move
                 // right before it can be told from the other (S506).
                 let mut unsure = channel == Some(0.0);
                 if !self.late && self.random.coin() {
-                    let silent = self.silent;
+                    let silent = self.silent || muted_before || was == 0.0;
                     let own = self.moves_the_master();
                     unsure |= silent && !own;
                     gains = if own {
@@ -4678,6 +4683,7 @@ impl Walk {
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
+                    self.swapped = true;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
@@ -4826,6 +4832,7 @@ impl Walk {
         }
         self.streams = false;
         self.turned = false;
+        self.swapped = false;
         self.folding = None;
         self.since_fold = None;
         self.held = None;
@@ -4902,7 +4909,10 @@ impl Walk {
         let (kept, offset) = (self.kept, self.offset);
         self.kept = saved.gain_db.min(0.0);
         let position = level(&mut self.backend, self.default);
-        let turned = std::mem::take(&mut self.turned);
+        self.backend.set_stored_master(Some(file));
+        let merged = self.backend.stored_master().unwrap().saved();
+        let swapped = std::mem::take(&mut self.swapped) && merged != saved;
+        let turned = std::mem::take(&mut self.turned) || swapped;
         // The user's own move on its output ended the silence it tells of.
         let waits = another || (saved.position - position).abs() <= 1e-4;
         let waits = saved.silent && waits && !turned;
@@ -4937,8 +4947,8 @@ impl Walk {
         // A stream on an output that kept its row folds it now (S470, S502).
         let keeps = self.fake.is_some() && self.shown() != CABLE;
         let another = another || !keeps && !self.folded.contains(self.default);
+        self.heard = vec![self.kept];
         self.wanted = volume(&mut self.backend, self.default);
-        self.backend.set_stored_master(Some(file));
         self.backend.restore_in_app_master(in_app);
         another
     }
@@ -5015,7 +5025,11 @@ impl Walk {
     fn refuses_writes(&mut self) {
         self.lands();
         let found = volume(&mut self.backend, self.default);
-        let (to, muted) = (self.random.position(), self.random.coin());
+        let (mut to, muted) = (self.random.position(), self.random.coin());
+        // Where it already stands there is no move.
+        if (to - found.0).abs() < 0.03 {
+            to = (to + 0.07) % 1.0;
+        }
         self.steps.push(format!(
             "the default output refuses the master at {to}, then muted {muted}"
         ));
@@ -5143,6 +5157,8 @@ impl Walk {
             );
         }
         self.check();
+        let last = self.heard.pop();
+        self.heard = last.into_iter().collect();
     }
 
     /// The writes since the last step: to the silent output any, to the
@@ -5153,6 +5169,7 @@ impl Walk {
         let shown = volume(&mut self.backend, id);
         let now = volume(&mut self.backend, self.default);
         let mut fold = None;
+        let mut by_chance = false;
         let writes = self.backend.volume_record().writes();
         for write in &writes[self.writes..] {
             let (id, allowed) = match write {
@@ -5162,10 +5179,11 @@ impl Walk {
                         .any(|user| (user - level).abs() < ROUNDED);
                     // It may be at a level of the user's by chance.
                     let folds = id == self.default
-                        && fold.is_none()
+                        && (fold.is_none() || by_chance && !users)
                         && found.is_some_and(|found| *level < found);
                     if folds {
                         fold = Some(*level);
+                        by_chance = users;
                     }
                     // The slider the user sees rises to no other level than
                     // the default output's own, or its own after a session.
@@ -5219,14 +5237,17 @@ impl Walk {
         };
     }
 
-    /// A move that shows only after a stop, or while the others are silent,
-    /// was never heard: what they played before it may count instead (S506).
+    /// A move without its half second (S496), or one that shows only after a
+    /// stop or while the others are silent, may not count: what they played
+    /// before it does (S506).
     fn keeps_last_heard(&mut self) {
         let stored = self.backend.stored_master();
         let gain = stored
             .and_then(|stored| stored.gain_db)
             .map(|gain| gain.min(0.0));
-        let last = gain.filter(|gain| self.late && (gain - self.heard).abs() < 3.0 * STEP_DB);
+        let near = |gain: &f64, heard: &f64| (gain - heard).abs() < 3.0 * STEP_DB;
+        let played = |gain: &f64| self.heard.iter().any(|heard| near(gain, heard));
+        let last = gain.filter(|gain| self.late && played(gain));
         self.kept = last.unwrap_or(self.kept);
     }
 
@@ -5345,7 +5366,7 @@ impl Walk {
             );
         }
         if gain > 0.0 {
-            self.heard = others;
+            self.heard.push(others);
         }
         // What a held slider sends next is a move from the number it was
         // taken at, or counts for nothing.
