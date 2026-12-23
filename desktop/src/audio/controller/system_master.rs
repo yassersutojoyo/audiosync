@@ -924,7 +924,7 @@ impl<D: Driver> Controller<D> {
             ..self.arrival(output, found)
         };
         let state = &mut self.system_master;
-        if matches!(before, Before::Changed(_)) {
+        if matches!(arrival.before, Before::Changed(_)) {
             // Another jack at the same number has an offset of its own too.
             state.epoch = state.epoch.wrapping_add(1);
         }
