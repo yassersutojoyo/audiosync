@@ -644,8 +644,9 @@ impl DefaultSwitch {
             return None;
         }
         let listed = endpoints.endpoints().ok()?;
-        let gone = listed.iter().all(|candidate| candidate.id != *ended_on);
-        (gone && reference(&listed).is_some()).then(|| record.clone())
+        let there = |id: &str| listed.iter().any(|candidate| candidate.id == id);
+        let target = there(&record.console) || reference(&listed).is_some();
+        (target && !there(ended_on)).then(|| record.clone())
     }
 
     /// Where an app left out for a call is pinned (S486, S509, S511): the
