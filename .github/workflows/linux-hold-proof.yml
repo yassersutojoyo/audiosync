@@ -23,20 +23,13 @@ jobs:
       matrix:
         include:
           - name: Green, with the repairs
-            commit: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
+            commit: 0c4f4a91fbdb584ac859f1d949b9577457d2f20f
             red: ''
           - name: Red, the tests alone
-            commit: 84234ed4c682b2b3055fc028a792f45617d2af5d
-            tests: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
+            commit: 87cdf69b2a1d6791dbc82e16ff3033e66632e42d
             red: >-
-              a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud
-              a_speaker_back_at_another_volume_first_is_as_loud_with_or_without_its_fold
-              a_speaker_that_lost_its_fold_is_as_loud_at_the_next_launch
-              the_others_count_from_the_volume_a_speaker_shows_once_it_is_back_without_its_fold
-          - name: For comparison, without the hold
-            commit: e354bb7ed2c37ec57cbb2b5b50198900b5d28a80
-            tests: 5f2f019f99bc5669eeae32dd1bd8140a158df09b
-            red: any
+              a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker_as_loud
+              with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud
     runs-on: ubuntu-latest
     timeout-minutes: 45
     defaults:
@@ -48,15 +41,6 @@ jobs:
         with:
           ref: ${{ matrix.commit }}
           persist-credentials: false
-
-      - name: The new tests on a commit from before them
-        if: matrix.tests
-        run: |
-          git fetch -q --depth=1 origin 84234ed4c682b2b3055fc028a792f45617d2af5d
-          git checkout -q FETCH_HEAD -- src/adapter.rs
-          git fetch -q --depth=1 origin ${{ matrix.tests }}
-          git checkout -q FETCH_HEAD -- src/audio/controller/system_master_tests.rs
-          git diff --cached --stat
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -95,8 +79,8 @@ jobs:
           wrong = []
           if not re.search(r'^ *Compiling audiosync-desktop ', log, re.M):
               wrong.append('the desktop crate was not compiled')
-          if len(names) != 113 or set(ran) != names:
-              wrong.append(f'not the 113 tests: {sorted(set(ran) ^ names)}')
+          if len(names) != 115 or set(ran) != names:
+              wrong.append(f'not the 115 tests: {sorted(set(ran) ^ names)}')
           red = os.environ['RED'].split()
           if red != ['any'] and failed != sorted(red):
               wrong.append('not the expected failures')
