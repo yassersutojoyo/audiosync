@@ -892,11 +892,20 @@ fn route_param(index: i32, device: i32, property: Property) -> Option<Vec<u8>> {
         .map(|(cursor, _)| cursor.into_inner())
 }
 
+/// One line of the order in which one connection hears and writes.
+fn trace(shared: &Arc<Shared>, what: &str) {
+    eprintln!(
+        "{:.1} [{:x}] {what}",
+        super::timing::monotonic_hns() as f64 / 1e4,
+        Arc::as_ptr(shared) as usize & 0xffff
+    );
+}
+
 /// Writes `change` to the output named `name`: on its device's active
 /// route when it has one, where the session manager keeps device volumes,
 /// else on its node's `Props`.
 fn set_volume(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     bound: &HashMap<u32, Bound>,
     devices: &HashMap<u32, Routes>,
     name: &str,
@@ -912,6 +921,22 @@ fn set_volume(
         (id, route)
     };
     let node = bound.get(&id).ok_or(BackendError::DeviceGone)?;
+    let named: Vec<u32> = locked(&shared.graph)
+        .nodes
+        .iter()
+        .filter(|(_, node)| node.name() == name)
+        .map(|(&id, _)| id)
+        .collect();
+    trace(
+        shared,
+        &format!(
+            "writes {} to node {id} {name}, of {named:?}",
+            match *change {
+                Change::Mute(muted) => format!("mute {muted}"),
+                Change::Level(level) => format!("level {level}"),
+            }
+        ),
+    );
     let property = match *change {
         Change::Mute(muted) => Property::new(spa::sys::SPA_PROP_mute, Value::Bool(muted)),
         Change::Level(level) => Property::new(
@@ -953,6 +978,23 @@ fn bind_node(
             move |info| {
                 let running = matches!(info.state(), NodeState::Running);
                 let mut graph = locked(&shared.graph);
+                if output {
+                    let params: Vec<String> = info
+                        .params()
+                        .iter()
+                        .filter(|param| param.id() == ParamType::Props)
+                        .map(|param| format!("{:?}", param.flags()))
+                        .collect();
+                    trace(
+                        &shared,
+                        &format!(
+                            "node {id} {} info {:?} {:?} Props {params:?}",
+                            graph.nodes.get(&id).map_or("?", |node| node.name()),
+                            info.state(),
+                            info.change_mask(),
+                        ),
+                    );
+                }
                 if let Some(node) = graph.nodes.get_mut(&id)
                     && node.running != running
                 {
@@ -972,9 +1014,19 @@ fn bind_node(
         .param({
             let shared = Arc::clone(shared);
             let balance = Rc::clone(&balance);
-            move |_seq, kind, _index, _next, param| {
+            move |seq, kind, index, next, param| {
                 let Some(param) = param else { return };
                 let mut graph = locked(&shared.graph);
+                if output && kind == ParamType::Props {
+                    trace(
+                        &shared,
+                        &format!(
+                            "node {id} {} param seq {seq} index {index} next {next} {:?}",
+                            graph.nodes.get(&id).map_or("?", |node| node.name()),
+                            read_props(param),
+                        ),
+                    );
+                }
                 let Some(node) = graph.nodes.get_mut(&id) else {
                     return;
                 };

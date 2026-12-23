@@ -1022,6 +1022,14 @@ fn an_outputs_own_mute_is_followed_and_undone() {
     wait();
 }
 
+/// A line of the test's own in the trace.
+fn note(what: &str) {
+    eprintln!(
+        "{:.1} [test] {what}",
+        super::timing::monotonic_hns() as f64 / 1e4
+    );
+}
+
 /// The default output is found muted or at 0, then the desktop unmutes or
 /// raises AudioSync's own sink in its place.
 // covers: S495, S496, S497
@@ -1048,26 +1056,42 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         for id in ["as-a", "as-b"] {
             backend.set_output_enabled(id, true).unwrap();
         }
+        note(&format!("start, found muted {muted}"));
         backend.start(&SourceId::WholeSystem).unwrap();
         let settle = |backend: &mut super::driver::PipeWireBackend| {
             for _ in 0..4 {
                 wait();
+                note("poll");
                 backend.poll();
             }
         };
         settle(&mut backend);
         let own = node_id(graph::OWN_SINK).to_string();
+        note(&format!("the own sink is node {own}, the observer starts"));
         let observer = Registry::start().unwrap();
         wait();
         let found = volume_of(&observer, graph::OWN_SINK);
         assert_eq!((found.muted, found.level > 0.0), (muted, muted));
+        note("the user's change");
         if muted {
             run("wpctl", &["set-mute", &own, "0"]);
         } else {
             run("wpctl", &["set-volume", &own, "0.7"]);
         }
+        note("changed");
         settle(&mut backend);
         let heard = volume_of(&observer, "as-a");
+        note(&format!(
+            "the observer has {:?}, as-a {heard:?}",
+            volume_of(&observer, graph::OWN_SINK)
+        ));
+        note(&run(
+            "sh",
+            &[
+                "-c",
+                "pw-dump | jq -c '.[] | select(.info.props[\"media.class\"] == \"Audio/Sink\") | [.id, .info.props[\"node.name\"], .info.state, .info.params.Props[0].mute, .info.params.Props[0].channelVolumes]'",
+            ],
+        ));
         assert!(
             !heard.muted && (heard.level - 0.7).abs() < 0.01,
             "{heard:?}"
