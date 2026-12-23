@@ -138,6 +138,8 @@ On Windows, AudioSync 0.9.3 or 0.9.4 installed for everyone on the PC (in Progra
 - On Windows, uninstalling AudioSync takes its Launch at Sign-In entry along, and no longer waits up to 10 minutes when a VB-CABLE install ended early.
 - On Windows, the PowerShell install line asks a running AudioSync to quit instead of ending it, so your outputs get their own volume back. If AudioSync is still running after 10 seconds, it installs nothing and tells you to quit it from its tray icon. Version 0.9.4 and older don't hear that request, so quit those yourself first.
 - On the Mac, Windows and Linux, the debug log no longer gives the folder of a player or of a file it couldn't read or save, because that folder can hold your account name.
+- On Windows and Linux, every window shows where you are when you move with Tab, as the main window does, and Tab no longer stops where nothing shows it. On Windows, when a window is too tall for the screen and scrolls, Tab brings the whole control into view.
+- On Windows, a row in Setup is as tall as its text. On a network set to Public, the lines ran into the row below. On a small screen the rows scroll, and Done stays under them. Setup and Settings move up if their end would be off the screen, so Done stays on it.
 
 ### Security
 
