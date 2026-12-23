@@ -215,7 +215,7 @@ final class MasterFollowers {
         }
         var to = kept.reads
         if !silent { to.levels = level >= now.ownDb ? kept.own.levels : lowered(kept.own, to: level, now) }
-        to.muted = silent || kept.own.muted
+        to.muted = kept.own.muted || silent && kept.own.position > 0   // at 0 it is silent, and a raise there unmutes nothing
         let settled = now.sent.isEmpty
         let movesLevel = !silent && !(settled && Self.isNear(read.levels, to.levels, 1e-4))
         let movesMute = !settled || read.muted != to.muted

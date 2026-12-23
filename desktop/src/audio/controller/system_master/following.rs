@@ -413,7 +413,8 @@ impl<D: Driver> Controller<D> {
             self.driver.set_endpoint_db(id, db)
         };
         // After the level, so an unmute never plays the old one.
-        let muted = silent || kept.muted;
+        // At 0 it is silent as it is, and a raise there unmutes nothing.
+        let muted = kept.muted || (silent && kept.position > 0.0);
         let mute = if settled && found.muted == muted {
             Ok(())
         } else {

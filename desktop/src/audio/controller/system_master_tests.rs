@@ -872,6 +872,24 @@ fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back()
     }
 }
 
+// covers: S525
+#[test]
+fn a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_it_back() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        backend.set_output_level(SPEAKERS, 0.0);
+        backend.follow_volumes();
+        headphones_in(&mut backend, &fake);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        assert_eq!(volume(&mut backend, SPEAKERS), (0.0, false), "{source:?}");
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.set_output_level(SPEAKERS, 0.5);
+        backend.follow_volumes();
+        assert!(speakers_heard_db(&mut backend).is_finite(), "{source:?}");
+    }
+}
+
 // covers: S526
 #[test]
 fn a_stop_puts_the_level_back_except_on_the_output_the_sound_goes_to() {
