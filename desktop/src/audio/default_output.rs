@@ -1484,6 +1484,34 @@ pub(crate) mod tests {
         assert_eq!(store.record, None);
     }
 
+    // Windows goes back to an output named while it is away once it is there
+    // again, and a later pick then stands (runs 51431096825, 51437334398).
+    // covers: S469
+    #[test]
+    fn a_default_pulled_out_while_streaming_is_named_before_the_one_that_stands_in() {
+        for picked in [false, true] {
+            let (calls, mut fake, mut store) = world();
+            fake.console = Some(HEADSET.to_owned());
+            fake.multimedia = Some(HEADSET.to_owned());
+            let mut switch = switched(&mut fake, &mut store);
+            fake.endpoints.retain(|candidate| candidate.id != HEADSET);
+            if picked {
+                fake.console = Some(SPEAKERS.to_owned());
+                fake.multimedia = Some(SPEAKERS.to_owned());
+            }
+            calls.borrow_mut().clear();
+            switch.restore(&mut fake, &mut store, false);
+            assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+            let calls = calls.borrow();
+            let set: Vec<&str> = calls
+                .iter()
+                .filter_map(|call| call.strip_prefix("set Console "))
+                .collect();
+            let expected: &[&str] = if picked { &[] } else { &[HEADSET, SPEAKERS] };
+            assert_eq!(set, expected, "picked meanwhile: {picked}");
+        }
+    }
+
     // covers: S469
     #[test]
     fn without_a_reference_a_gone_default_restores_to_another_real_endpoint() {
