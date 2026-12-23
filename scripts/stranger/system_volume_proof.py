@@ -44,6 +44,7 @@ on Linux. --self-test, anywhere, checks how music that skips or plays twice is t
 import argparse
 import array
 import collections
+import contextlib
 import ctypes
 import datetime
 import faulthandler
@@ -1508,13 +1509,24 @@ def make_windows():
                 raise OSError(f"the per-app output: 0x{result & 0xFFFFFFFF:08X}")
             return factory
 
-        def set_app_output(self, sink):
+        def set_app_output(self, sink, pid=None):
+            """The player's output, or that of the app this process belongs to; none of its own when `sink` is empty."""
             combase, name = ctypes.windll.combase, c_void_p()
-            text = rf"\\?\SWD#MMDEVAPI#{sink}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}"
+            text = rf"\\?\SWD#MMDEVAPI#{sink}#{{e6327cad-dcec-4949-ae8a-991e976a79d2}}" if sink else ""
             combase.WindowsCreateString(c_wchar_p(text), c_uint(len(text)), byref(name))
             for role in (0, 1):
-                call(self.policy(), 25, c_uint(self.player.pid), c_int(0), c_int(role), name)
+                call(self.policy(), 25, c_uint(pid or self.player.pid), c_int(0), c_int(role), name)
             combase.WindowsDeleteString(name)
+
+        def call_process(self, sink):
+            """The one of Chrome's processes that plays the call, which is on `sink` from here on."""
+            listed = subprocess.run(["tasklist", "/FI", "IMAGENAME eq chrome.exe", "/FO", "CSV", "/NH"],
+                                    capture_output=True, text=True, timeout=60).stdout
+            for pid in (int(line.split('","')[1]) for line in listed.splitlines() if '","' in line):
+                with contextlib.suppress(OSError):
+                    self.set_app_output(sink, pid)
+                    return pid
+            raise RuntimeError("none of Chrome's processes takes an output of its own")
 
         def app_output(self):
             """What the player is set to, per role: an output's label, or "default"."""
@@ -2837,6 +2849,39 @@ class Proof:
     def sound_after_a_call_with_a_speaker_on(self):
         self.sound_after_a_call(earlier=6)
 
+    def outputs_of_its_own_after_a_new_default(self):
+        """How soon after the default moves from A to C a Chrome kept on A heeds a change of its own output, without
+        AudioSync: set to C or to none of its own once, or set to C every 250 ms."""
+        host, a, c = self.host, self.host.ids["A"], self.host.ids["C"]
+        self.round += 1
+        self.set_up(0.7)
+        host.open_call_app()
+        host.tell_call("tone on")
+        time.sleep(3)
+        pid = host.call_process(a)
+        once = [(what, sink, wait, 1) for wait in range(50, 900, 100) for what, sink in (("C", c), ("none", ""))]
+        for what, sink, wait, times in (once + [("C-again", c, 50, 5)]) * 3:
+            host.set_app_output(a, pid)
+            host.set_default(a)
+            time.sleep(2)
+            moved, puts = now(), []
+            host.set_default(c)
+            for n in range(times):
+                time.sleep(max(0, moved + (wait + 250 * n) / 1000 - now()))
+                host.set_app_output(sink, pid)
+                puts.append(f"{1000 * (now() - moved):.0f}")
+            time.sleep(moved + 3 - now())
+            heard = {name: [at for at, _, voice in list(host.recordings[name].tones) if moved <= at < moved + 3 and voice > CALL_HEARD]
+                     for name in "AC"}
+            # The last run on C, past a lone block as the stream opens and goes back.
+            on_c = next((at for before, at in reversed(list(zip([0, *heard["C"]], heard["C"]))) if at - before > 0.05), math.nan)
+            self.line(f"OWN row=12-own-after-default-{self.round} set={what} put_ms={'+'.join(puts)} "
+                      f"on_c_from_ms={1000 * (on_c - moved):.0f} on_a_until_ms={1000 * (max(heard['A'], default=math.nan) - moved):.0f} "
+                      f"c_ms={10 * len(heard['C'])} a_ms={10 * len(heard['A'])}")
+        host.set_app_output("", pid)
+        host.set_default(a)
+        host.tell_call("tone off")
+
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
         runner's one microphone is the cable's, and AudioSync keeps the default off a cable an app records, so the
@@ -3641,6 +3686,7 @@ class Proof:
                  "12j1": [[self.apps_after_a_stall]],
                  **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
                  "12-sound-after-call-earlier": [[self.sound_after_a_call_with_a_speaker_on]] * 12,
+                 "12-own-after-default": [[self.outputs_of_its_own_after_a_new_default]],
                  "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
