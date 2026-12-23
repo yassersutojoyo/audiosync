@@ -2225,11 +2225,7 @@ impl CastSpeakers {
                     return;
                 }
                 // A group with no address yet waits for its records (C81).
-                // Nor does a failure of our own network (C80).
-                if (group && matches!(error, ConnectError::NoAddress))
-                    || error.own_network()
-                    || self.asleep
-                {
+                if (group && matches!(error, ConnectError::NoAddress)) || self.asleep {
                     return;
                 }
                 attempt.connect_failures += 1;
