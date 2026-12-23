@@ -319,7 +319,8 @@ impl<K: Ord + Clone> OnDemand<K> {
         let lasting = self.lasting();
         if lasting {
             self.playing = true;
-            self.woke = false;
+            // Right after a wake the span still holds sound from before the sleep.
+            self.woke &= !audible;
         } else if self.playing
             && self
                 .last_audible
