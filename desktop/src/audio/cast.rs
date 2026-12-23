@@ -2869,6 +2869,88 @@ pub mod tests {
         assert_eq!(fake.state().started.len(), 2);
     }
 
+    // A pick counts for one start, and only while the device has no session.
+    // covers: C151
+    #[test]
+    fn only_a_pick_makes_the_next_start_one_the_user_asked_for() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        assert_eq!(fake.state().clicked, [true], "picked while streaming");
+
+        // Quiet let it go, and lasting sound takes it back.
+        cast.set_let_go(true);
+        cast.set_let_go(false);
+        assert_eq!(fake.state().clicked, [true, false], "fresh sound");
+
+        // A pick of a device that plays asks for nothing new.
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_streaming(false);
+        cast.set_streaming(true);
+        assert_eq!(fake.state().clicked[2..], [false], "the stream again");
+
+        cast.set_enabled(KITCHEN, false).unwrap();
+        cast.set_streaming(false);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        cast.set_streaming(true);
+        assert_eq!(
+            fake.state().clicked[3..],
+            [true],
+            "picked before the stream runs"
+        );
+    }
+
+    // covers: C112, C151
+    #[test]
+    fn a_device_that_joins_the_list_later_was_not_picked_for_that() {
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.turn_on_when_listed(KITCHEN);
+        cast.set_streaming(true);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(fake.state().clicked, [false], "on at the last quit");
+
+        let fake = FakeCast::default();
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert_eq!(fake.state().clicked, [false], "picked while it was away");
+    }
+
+    // covers: C152
+    #[test]
+    fn a_device_found_in_use_or_in_standby_stays_on_and_waits() {
+        let said = || "active input false, standby absent, no app".to_owned();
+        for error in [LaunchError::InUse(said()), LaunchError::Standby(said())] {
+            let (fake, mut cast) = listed();
+            cast.set_streaming(true);
+            cast.set_enabled(KITCHEN, true).unwrap();
+            let end = SessionEnd::Failed(SessionError::Launch(error));
+            let found = format!("{end:?}");
+            fake.report(HostEvent::Ended {
+                attempt: AttemptId(1),
+                device: id(KITCHEN),
+                end,
+            });
+            let events = cast.poll();
+            assert!(
+                !events
+                    .iter()
+                    .any(|event| matches!(event, BackendEvent::CastFailed { .. })),
+                "{found}: a notice"
+            );
+            assert!(cast.speakers()[1].enabled, "{found}: switched off");
+            cast.poll();
+            assert_eq!(fake.state().started.len(), 1, "{found}: asked again");
+
+            cast.set_let_go(false);
+            assert_eq!(fake.state().clicked, [true, false], "{found}: fresh sound");
+        }
+    }
+
     // A switch off and on before the policy took the waiting mark starts a
     // session that is not waiting (C141, S482).
     #[test]

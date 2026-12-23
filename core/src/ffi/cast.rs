@@ -3165,6 +3165,25 @@ mod tests {
         assert_eq!(ended_event(quiet).reason, CAST_END_QUIET);
     }
 
+    // The Mac host keeps these two on and waiting as well, and writes what
+    // the device said to its debug log.
+    // CAST_SPEC: C37, C150, C152
+    #[test]
+    fn a_device_found_in_use_or_in_standby_ends_with_its_own_reason() {
+        let said = "active input false, standby true, no app";
+        for (error, reason) in [
+            (LaunchError::InUse(said.to_owned()), CAST_END_IN_USE),
+            (LaunchError::Standby(said.to_owned()), CAST_END_STANDBY),
+        ] {
+            let event = ended_event(SessionEnd::Failed(SessionError::Launch(error)));
+            assert_eq!(event.reason, reason);
+            assert!(event.detail.contains(said), "{}", event.detail);
+        }
+        let event = session_event(SessionEvent::DeviceState(said.to_owned()), |_| {});
+        assert_eq!(event.kind, CAST_EVENT_LOG);
+        assert_eq!(event.detail, format!("cast device: {said}"));
+    }
+
     #[test]
     fn null_handles_and_bad_arguments_are_harmless() {
         let mut device = blank_device();

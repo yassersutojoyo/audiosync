@@ -15015,6 +15015,22 @@ do {
             && quietCast.apply(.ended(attempt: 8, .quiet)) == .waiting(den)
             && quietCast.enabled == den && quietCast.letGo && quietCast.plan(streaming: true) == .none,
           "cast: an outage while nothing plays keeps the speaker on and let go, waiting for sound, with no notice")
+    for (reason, found) in [(ASC_CAST_END_IN_USE, "in use"), (ASC_CAST_END_STANDBY, "in standby")] {
+        var watchedTV = CastModel()
+        watchedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+        _ = watchedTV.turnOn(den)
+        watchedTV.startSent(den)
+        _ = watchedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+        var foundEnd = AscCastEvent()
+        foundEnd.kind = ASC_CAST_EVENT_ENDED
+        foundEnd.attempt = 8
+        foundEnd.reason = reason
+        let foundOutcome = CastEvent(foundEnd).flatMap { watchedTV.apply($0) }
+        // covers: C152
+        check(foundOutcome == .waiting(den) && watchedTV.enabled == den && watchedTV.letGo
+                && watchedTV.plan(streaming: true) == .none,
+              "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
+    }
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")

@@ -18440,6 +18440,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    // covers: C151
+    #[test]
+    fn every_way_to_switch_a_cast_speaker_on_is_a_start_the_user_asked_for() {
+        type Way = (&'static str, fn(&mut AudioAdapter<MockBackend>));
+        let ways: [Way; 7] = [
+            ("its switch", |adapter| {
+                adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            }),
+            ("its switch on the phone", |adapter| {
+                adapter.set_speaker_enabled_from_phone(&cc(CAST_KITCHEN), true);
+            }),
+            ("its zone", |adapter| adapter.toggle_zone("zone:1")),
+            ("its zone on the phone", |adapter| {
+                adapter.toggle_zone_from_phone("zone:1", &[]);
+            }),
+            ("a preset", |adapter| {
+                adapter.recall_preset("preset:1");
+            }),
+            ("a preset on the phone", |adapter| {
+                adapter.recall_preset_from_phone("preset:1", &[]);
+            }),
+            ("Only This Speaker", |adapter| {
+                adapter.only_this_speaker(&cc(CAST_KITCHEN));
+            }),
+        ];
+        for (way, switch_on) in ways {
+            for streaming in [false, true] {
+                let (mut adapter, fake) = cast_adapter();
+                adapter.restore(Settings {
+                    speaker_zones: vec![zone(vec![key(SPEAKERS), cc(CAST_KITCHEN)])],
+                    speaker_presets: vec![saved_preset(&[(cc(CAST_KITCHEN), None)])],
+                    ..Settings::default()
+                });
+                adapter.poll();
+                if streaming {
+                    turn_on(&mut adapter, HEADPHONES);
+                }
+                switch_on(&mut adapter);
+                adapter.poll();
+                assert_eq!(
+                    fake.state().clicked,
+                    [true],
+                    "{way}, streaming before it: {streaming}"
+                );
+            }
+        }
+    }
+
+    // covers: C112, C151
+    #[test]
+    fn a_cast_start_the_user_didnt_ask_for_says_so() {
+        let dir = test_dir("adapter-cast-not-clicked");
+        let path = dir.join(settings::FILE_NAME);
+        let kitchen = [(CAST_KITCHEN, "Kitchen")];
+        let (mut adapter, _fake) = cast_launch(&path, &kitchen, false);
+        adapter.set_auto_connect(&key(SPEAKERS), true);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        assert!(adapter.save_settings());
+        let (mut adapter, fake) = cast_launch(&path, &kitchen, false);
+        adapter.poll();
+        assert!(adapter.running(), "auto-connect started the stream");
+        assert_eq!(fake.state().clicked, [false], "on at the last quit");
+        let _ = std::fs::remove_dir_all(dir);
+
+        let (mut adapter, fake) = cast_adapter();
+        adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+        adapter.set_running(false);
+        turn_on(&mut adapter, SPEAKERS);
+        adapter.poll();
+        assert_eq!(
+            fake.state().clicked,
+            [true, false],
+            "another speaker's switch started the stream"
+        );
+        adapter.set_running(false);
+        adapter.set_running(true);
+        adapter.poll();
+        assert_eq!(
+            fake.state().clicked,
+            [true, false, true],
+            "the user started the stream"
+        );
+    }
+
     // covers: C112
     #[test]
     fn a_cast_speaker_saved_as_on_stays_off_when_hidden_and_stays_saved_without_a_cast_sender() {
