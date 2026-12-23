@@ -19350,6 +19350,16 @@ do {
     check(noMac.speakerOnAtInstall(listed: [usb], firstInstall: true) == nil
             && noMac.speakerOnAtInstall(listed: [usb, mac], firstInstall: true) == nil,
           "first install: without a built-in output nothing is switched on, and the chance passes")
+    let third = Saved()
+    let twoOutputs = SettingsStore(read: { third.values[$0] }, write: { value, key in third.values[key] = value })
+    let headphoneJack = AudioDevices.Device(id: 0, name: "jack", uid: "jack", transport: kAudioDeviceTransportTypeBuiltIn,
+                                            outputTerminal: UInt32(kAudioStreamTerminalTypeHeadphones))
+    let ownSpeaker = AudioDevices.Device(id: 0, name: "speaker", uid: "speaker",
+                                         transport: kAudioDeviceTransportTypeBuiltIn,
+                                         outputTerminal: UInt32(kAudioStreamTerminalTypeSpeaker))
+    // covers: S173, S363
+    check(twoOutputs.speakerOnAtInstall(listed: [usb, headphoneJack, ownSpeaker], firstInstall: true) == "speaker",
+          "first install: the Mac's speakers start on, not the headphone jack listed before them")
 }
 
 // MARK: Local Network advice only after it was asked and refused
