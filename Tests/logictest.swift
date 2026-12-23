@@ -25260,6 +25260,8 @@ do {
             func heard(_ at: Int) -> Double {
                 real(at)?.muted == false ? own(at) + 60 * log10(app.loudness(of: outputs[at].uid) / 100) : -.infinity
             }
+            /// Under its lowest level an output is silent.
+            func audible(_ db: Double) -> Double { max(db, -64.5) }
             var others: Double { 60 * log10(app.others / 100) }
             var other: Int? { real(1 - current) == nil ? nil : 1 - current }
             func fail(_ what: String) { if problem == nil { problem = what } }
@@ -25283,6 +25285,11 @@ do {
             func stop() {
                 streams = false
                 app.master.stop()
+                keepsTheMute()
+            }
+            /// A stop leaves the default output as it plays, muted too (S526).
+            func keepsTheMute() {
+                if mac.waiting == 0, real(current)?.muted == true { muted[current] = true }
             }
             /// True under a silent master for one that had no level of its own, or that its user raised by hand meanwhile:
             /// only the others stay silent then (S506).
@@ -25313,8 +25320,8 @@ do {
                 case 0...3:
                     let to = (5 + 95 * random.next()).rounded()
                     steps.append("the master to \(to)")
-                    raised = raised || to > app.master.shown || app.master.silence != nil
                     if mac.waiting > 0 { settle() }
+                    raised = raised || to > app.master.shown || app.master.silence != nil
                     _ = app.master.set(to, by: .slider)
                     chosen[current] = -64.5 * (1 - to / 100)
                     muted[current] = false
@@ -25365,6 +25372,7 @@ do {
                 case 13:
                     steps.append("AudioSync is killed")
                     settle()
+                    keepsTheMute()
                     streams = false
                     app = app.relaunched()
                     app.master.follow(outputs[current])
@@ -25393,7 +25401,7 @@ do {
                     if let before, !raised, at != came, now > before[at] + 0.25 {
                         fail("\(outputs[at].uid) went from \(before[at]) to \(now) dB")
                     }
-                    if shown, now > chosen[at] + 0.25 { fail("\(outputs[at].uid) at \(now) dB, set to \(chosen[at])") }
+                    if shown, audible(now) > audible(chosen[at]) + 0.25 { fail("\(outputs[at].uid) at \(now) dB, set to \(chosen[at])") }
                     if shown, muted[at], now.isFinite { fail("\(outputs[at].uid) is muted, at \(now) dB") }
                 }
                 if shown { raised = false }
@@ -25404,8 +25412,10 @@ do {
                 settle()
                 examine(nil, nil)
                 if streams, let other, let gain = left[other], gain.isFinite, others.isFinite, chosen[other].isFinite, !muted[other] {
-                    let law: Double = chosen[other] + min(0, others - gain)
-                    if abs(heard(other) - law) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }
+                    // Its row took what a volume at its lowest couldn't (S527).
+                    let row: Double = 60 * log10((app.rows[outputs[other].uid] ?? 100) / 100)
+                    let law: Double = chosen[other] + min(0, others - gain) + row
+                    if abs(audible(heard(other)) - audible(law)) > 0.25 { fail("\(outputs[other].uid) at \(heard(other)) dB, not \(law)") }
                 }
                 steps.append("the end")
                 if streams { stop() }

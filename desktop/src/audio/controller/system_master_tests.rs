@@ -848,6 +848,25 @@ fn a_volume_the_user_sets_on_that_speaker_is_its_level_from_there() {
 
 // covers: S525
 #[test]
+fn a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        for id in [SPEAKERS, HEADSET] {
+            make_default(&mut backend, &fake, id);
+            all_show(&mut backend);
+        }
+        backend.set_master_volume(90.0);
+        all_show(&mut backend);
+        let now = volume(&mut backend, SPEAKERS);
+        assert_eq!(now, (0.5, false), "{source:?}, untagged {untagged}");
+    }
+}
+
+// covers: S525
+#[test]
 fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back() {
     for (source, untagged) in ways() {
         for own_mute in [false, true] {
@@ -5953,6 +5972,14 @@ impl Rounds {
         }
     }
 
+    /// A stop leaves the default output as it plays, muted too (S526).
+    fn keeps_the_mute(&mut self) {
+        let shown = self.backend.oldest_late_write().is_none();
+        if shown && volume(&mut self.backend, self.default).1 {
+            self.muted.insert(self.default);
+        }
+    }
+
     fn others_are_silent(&self) -> bool {
         gain_of(&self.backend, DESK) == Some(0.0)
     }
@@ -5980,11 +6007,17 @@ impl Rounds {
             0..=3 => {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
-                if f64::from(to) * 100.0 > self.backend.master_volume() || self.others_are_silent()
+                // While its fold doesn't show, any move may be one up from there.
+                if f64::from(to) * 100.0 > self.backend.master_volume()
+                    || self.others_are_silent()
+                    || self.folds == Some(self.default)
                 {
                     self.raises();
                 }
                 self.backend.set_master_volume(f64::from(to) * 100.0);
+                if !self.streams {
+                    self.woken = Some(self.default);
+                }
                 self.takes_the_level(self.default, f64::from(to));
                 self.muted.remove(self.default);
             }
@@ -6057,6 +6090,7 @@ impl Rounds {
                 self.unplugged = !self.unplugged;
                 if self.unplugged {
                     self.steps.push("the headphones out".to_owned());
+                    self.folds = self.folds.filter(|id| *id != HEADSET);
                     self.backend.disconnect_output(HEADSET);
                     if self.default == HEADSET {
                         self.moves_the_default(SPEAKERS);
@@ -6072,6 +6106,7 @@ impl Rounds {
                 self.steps.push(format!("streams {}", !self.streams));
                 if self.streams {
                     self.backend.stop();
+                    self.keeps_the_mute();
                 } else {
                     self.raises();
                     self.masters.insert(self.default);
@@ -6152,6 +6187,7 @@ impl Rounds {
         }
         self.steps.push("AudioSync is killed".to_owned());
         lets_time_pass(&mut self.backend);
+        self.keeps_the_mute();
         self.backend = relaunched(&mut self.backend, self.default, None);
         self.backend.add_app(4242, "player.exe");
         self.backend.read_decibels(self.untagged);
