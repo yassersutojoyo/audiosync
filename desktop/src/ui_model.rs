@@ -520,6 +520,12 @@ pub struct PasswordPrompt {
 }
 
 impl Speaker {
+    /// Whether it is on and left to another device or in standby, so that a
+    /// pick starts it (S482).
+    pub fn yielded(&self) -> bool {
+        matches!(self.waiting, Some(Waiting::Taken | Waiting::Standby))
+    }
+
     /// The reference output: the one local output with no offset of its own.
     pub fn is_reference(&self) -> bool {
         self.delay_ms.is_none()
@@ -1653,7 +1659,7 @@ impl AppState {
     }
 
     /// The switches Only This Speaker makes for zone member `id`, in order:
-    /// it comes on unless it is, and every other present member of its zone
+    /// it comes on unless it plays, and every other present member of its zone
     /// that is on goes off. Another Cast member goes off before it comes on,
     /// since one Cast speaker plays at a time; the rest after, so streaming
     /// never stops in between. A hidden member is left alone, and nobody
@@ -1673,14 +1679,15 @@ impl AppState {
             .filter(|s| s.id != id && s.enabled && !hidden(&s.id))
             .partition(|s| s.kind == SpeakerKind::Cast);
         let off = |s: &&Speaker| (s.id.clone(), false);
+        let comes_on = !this.enabled || self.running && this.yielded();
         let mut steps = Vec::new();
-        if !this.enabled {
+        if comes_on {
             if this.kind == SpeakerKind::Cast {
                 steps.extend(cast.iter().map(off));
             }
             steps.push((this.id.clone(), true));
         }
-        if this.enabled || this.kind != SpeakerKind::Cast {
+        if !comes_on || this.kind != SpeakerKind::Cast {
             steps.extend(cast.iter().map(off));
         }
         steps.extend(rest.iter().map(off));

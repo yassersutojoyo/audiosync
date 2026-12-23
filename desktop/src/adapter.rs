@@ -2781,7 +2781,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
             }
             let switch_on = match step {
                 // While streaming is off every member starts a new attempt.
-                Step::On | Step::Waiting if !running || !on => true,
+                Step::On | Step::Waiting if !running || !on || yielded(&state, key) => true,
                 Step::Off | Step::CastLeftOff(_) if *on => false,
                 Step::CastLeftOff(reason) => {
                     self.log
@@ -3112,7 +3112,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
         });
         let running = self.running();
         for ((key, _, _, facts), step) in members.iter().zip(&plan.steps) {
-            if matches!(step, RecallStep::On | RecallStep::Waiting) && (!running || !facts.on) {
+            if matches!(step, RecallStep::On | RecallStep::Waiting)
+                && (!running || !facts.on || yielded(&state, key))
+            {
                 self.switch_zone_member(key, true);
             }
         }
@@ -6944,6 +6946,11 @@ fn airplay_key(id: &str) -> String {
 /// The UI's ID of a Google Cast speaker.
 fn cast_key(id: &str) -> String {
     SpeakerKey::Cast(id.to_owned()).to_string()
+}
+
+/// Whether a click that switches `key` on starts it though it is on (S482).
+fn yielded(state: &AppState, key: &SpeakerKey) -> bool {
+    (state.speaker(&key.to_string())).is_some_and(Speaker::yielded)
 }
 
 /// The device ID in a Cast speaker's UI ID; `None` for any other speaker.

@@ -9147,6 +9147,12 @@ do {
     // covers: S246
     check(onlyThis("cc:attic", [atticBusy, memberDen]) == ["ap:native:den off"],
           "zones: Only This Speaker on a Cast member already playing still turns the others off")
+    let atticYields = ZoneLayout.Member(key: "cc:attic", listed: true, on: true, cast: true, yielded: true)
+    let denYields = ZoneLayout.Member(key: "ap:native:den", listed: true, on: true, cast: false, yielded: true)
+    // covers: S246, S482
+    check(onlyThis("cc:attic", [atticYields, memberDen]) == ["cc:attic on", "ap:native:den off"]
+            && onlyThis("ap:native:den", [memberAttic, denYields]) == ["ap:native:den on", "cc:attic off"],
+          "zones: Only This Speaker on a speaker left to another device starts it and turns the others off")
 
     let living = SpeakerZone(id: "z1", name: "Living Room", members: ["lc:usb", "ap:native:den"], volume: 80)
     let kitchen = SpeakerZone(id: "z2", name: "Kitchen", members: ["cc:kitchen"], volume: 100)
