@@ -546,6 +546,13 @@ impl<D: Driver> Controller<D> {
             self.write_owed();
             return;
         }
+        let before = self.system_master.live.as_ref().map(|live| &live.heard);
+        if before
+            .is_some_and(|before| (&before.output, before.listed) != (&heard.output, heard.listed))
+        {
+            // Another output has an offset of its own, at the same number too.
+            self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
+        }
         self.leave_written_output(&heard.output);
         if streaming && !renews {
             self.system_master.starts_on(&heard);
