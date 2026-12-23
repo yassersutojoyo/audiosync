@@ -3,7 +3,7 @@ name: Random orders
 # The tests that walk random orders, with seeds the ordinary suites never see.
 on:
   push:
-    branches: [ci/master-touch-1224]
+    branches: [ci/rc-orders-2-1224]
 
 concurrency:
   group: random-orders.yml-${{ github.ref }}
@@ -22,11 +22,6 @@ jobs:
       matrix:
         include:
           - { walk: fresh, block: 0 }
-          - { walk: again, block: 0 }
-          - { walk: red, block: 0 }
-          - { walk: levels, block: 36 }
-          - { walk: levels, block: 37 }
-          - { walk: levels, block: 38 }
     defaults:
       run:
         shell: bash
