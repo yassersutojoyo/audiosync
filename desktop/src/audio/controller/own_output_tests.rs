@@ -972,6 +972,43 @@ fn a_call_on_its_way_to_a_picked_output_keeps_the_one_the_user_gave_its_app() {
     assert!(world.backend.app_redirect.record().is_none());
 }
 
+/// The user's move in the volume mixer holds for the whole call, also when
+/// the speaker that dropped out plays again.
+// covers: S486, S509
+#[test]
+fn a_call_the_user_moved_on_its_way_to_a_picked_output_stays_there_once_a_speaker_plays() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    let own = render_interface(DESK);
+    for role in [Role::Console, Role::Multimedia] {
+        apps.0.borrow_mut().put("call.exe", role, &own);
+    }
+    world.backend.move_session(CALL_PID, SPEAKERS, DESK);
+    world.looks_again();
+    world.den_is(SpeakerState::Connecting);
+    world.den_is(SpeakerState::Playing);
+    world.passes(L);
+    assert_eq!(world.console().as_deref(), Some(CABLE));
+    world.call_is_left_out(&apps, &own);
+}
+
+/// A look that can't read the default says nothing of where the call belongs.
+// covers: S486
+#[test]
+fn a_call_on_its_way_to_a_picked_output_keeps_its_pin_while_the_default_cant_be_read() {
+    let (mut world, apps) = in_a_pinned_call_with_the_default_back();
+    world.picks_the_headset();
+    world.default.0.borrow_mut().broken = true;
+    for _ in 0..2 {
+        world.looks_again();
+        world.call_is_left_out(&apps, &render_interface(HEADSET));
+    }
+    world.default.0.borrow_mut().broken = false;
+    world.backend.move_session(CALL_PID, SPEAKERS, HEADSET);
+    world.looks_again();
+    world.call_is_left_out(&apps, "");
+}
+
 /// Without AudioSync the app plays on the output the user gave it, whatever
 /// the default is.
 // covers: S471, S486

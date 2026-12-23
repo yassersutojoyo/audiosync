@@ -2256,6 +2256,10 @@ impl<D: Driver> Controller<D> {
                 };
                 let (endpoints, store) = (endpoints.as_mut(), store.as_mut());
                 let in_call = self.call_listeners.left_out().any(|out| out == exe);
+                if in_call && default.is_none() {
+                    // It couldn't be read, so where the call belongs is unknown.
+                    continue;
+                }
                 let picked = default
                     .as_ref()
                     .filter(|_| in_call && self.app_redirect.followed_default(&exe));
@@ -2277,6 +2281,7 @@ impl<D: Driver> Controller<D> {
                         if let Some(said) = self.app_redirect.release(endpoints, store, process, "")
                         {
                             lines.extend(said);
+                            self.calls_released.push(exe);
                             continue;
                         }
                         // Clearing a pin moves no playing sound, a new pin does.
