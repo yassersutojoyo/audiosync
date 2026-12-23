@@ -101,16 +101,19 @@ final class MasterFollowers {
     // MARK: Which outputs
 
     /// Output `uid` was the master's at `own` and another is the default now. `showing`: what it still
-    /// shows of the time before AudioSync wrote that.
-    func leaves(_ uid: String, _ device: AudioDeviceID, _ own: KeptFollower.Level, showing: [Double]?, gainDb: Double?) {
-        kept[uid] = KeptFollower(own: own, gainDb: gainDb)
+    /// shows of the time before AudioSync wrote that; `ownMute`: AudioSync muted it, not its user.
+    func leaves(_ uid: String, _ device: AudioDeviceID, _ own: KeptFollower.Level, showing: [Double]?, ownMute: Bool, gainDb: Double?) {
+        let reads = KeptFollower.Level(levels: own.levels, muted: own.muted || ownMute)
+        var last = KeptFollower(own: own, gainDb: gainDb)
+        last.leaves(reads)
+        kept[uid] = last
         let controls = DeviceVolumeControls.find(on: device, access)
         let ownDb = access.db(at: own.position, device, controls) ?? 0
         let readsDb = showing.flatMap { access.db(at: KeptFollower.Level(levels: $0, muted: false).position, device, controls) } ?? ownDb
         // Until it shows, AudioSync's gain takes the difference.
         var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: readsDb,
                             asked: Asked(db: ownDb, silent: false), gainDb: asc_master_follower_gain(ownDb, readsDb, false, 0))
-        if let showing { sends(&now, uid, own, over: showing) }
+        if let showing { sends(&now, uid, reads, over: showing) }
         following[uid] = now
         listen(uid)
     }

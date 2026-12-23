@@ -225,7 +225,7 @@ final class SystemMaster {
     private var host: Host
     private let followers: MasterFollowers
     /// The output whose volume was the master, from the change of the default output until the others' gain moves over.
-    private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?)?
+    private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?, ownMute: Bool)?
     private let schedule: (@escaping () -> Void) -> Void
     private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
@@ -423,10 +423,10 @@ final class SystemMaster {
         leaving = nil
         guard let last = memory.last, last.systemVolume, let uid = last.output, uid != output?.uid, !keepsLevel(of: uid) else { return }
         if let left, left.uid == uid {
-            followers.leaves(uid, left.device, left.own, showing: left.showing, gainDb: last.gainDb)
+            followers.leaves(uid, left.device, left.own, showing: left.showing, ownMute: left.ownMute, gainDb: last.gainDb)
         } else if let device = host.device(uid), let now = access.reading(device, DeviceVolumeControls.find(on: device, access)) {
             let own = KeptFollower.Level(levels: now.levels, muted: now.muted)
-            followers.leaves(uid, device, own, showing: nil, gainDb: last.gainDb)
+            followers.leaves(uid, device, own, showing: nil, ownMute: false, gainDb: last.gainDb)
         }
     }
 
@@ -578,9 +578,9 @@ final class SystemMaster {
         closeFold()
         guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
         let levels = wasFolding ? reading.levels : unseen ?? shows?.levels ?? reading.levels
-        let isMuted = askedMute ?? (!ownMute && (mutes != nil || shows?.muted ?? reading.muted))
-        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: isMuted),
-                   shows.flatMap { $0.levels == levels ? nil : $0.levels })
+        let isMuted = askedMute ?? (mutes != nil || shows?.muted ?? reading.muted)
+        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: isMuted && !ownMute),
+                   shows.flatMap { $0.levels == levels ? nil : $0.levels }, isMuted && ownMute)
     }
 
     /// AudioSync itself has moved the slider from `number`; nil for another output's, whose jack may have moved it already.

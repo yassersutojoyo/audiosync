@@ -203,7 +203,7 @@ impl<D: Driver> Controller<D> {
             sent,
         } = leaving;
         let state = &mut self.system_master;
-        let ours = state.own_mute.take().as_ref() == Some(&last);
+        let ours = state.own_mute.take().as_ref() == Some(&last) && muted;
         let following = Following {
             echo,
             asked: sent.map(|_| (level.db, false)),
@@ -215,6 +215,7 @@ impl<D: Driver> Controller<D> {
         };
         let mut kept = StoredFollower {
             muted: muted && !ours,
+            lowered: ours.then_some((level.position, true)),
             gain_db: stored.gain_db,
             ..StoredFollower::default()
         };
