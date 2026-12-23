@@ -706,7 +706,13 @@ struct CastModel {
             let from = zone(of: old), to = zoneLevels[new] ?? from
             if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
         }
-        if enabled == old { enabled = new }
+        if enabled == old {
+            // The same speaker: one let go stays so until sound or the user takes it back (S482).
+            let (wasLetGo, wasTaken) = (letGo, taken)
+            enabled = new
+            letGo = wasLetGo
+            taken = wasTaken
+        }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
         // A level the ID already has stays only when the speaker is off (S341).
@@ -988,7 +994,9 @@ struct CastModel {
     /// `asc_cast_start`'s answer for `id`: its attempt number, 0 when it
     /// refused with `refusal`. A refused device goes off.
     mutating func started(_ id: String, attempt number: UInt64, refusal: Int32) -> CastOutcome {
-        if starting == id { starting = nil }
+        // A browse may have found it under its own ID since the start went out (S341).
+        let id = starting ?? id
+        starting = nil
         guard number != 0 else {
             if enabled == id { enabled = nil }
             return .turnedOff(id, problem: CastRefusal.problem(refusal))

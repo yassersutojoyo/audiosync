@@ -7458,6 +7458,11 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.feed_on_demand(Instant::now());
         if let Some(cast) = self.cast.as_mut() {
             let events = cast.poll();
+            for event in &events {
+                if let BackendEvent::CastIdentified { from, to } = event {
+                    self.on_demand.identified(from, to.clone());
+                }
+            }
             self.pending.extend(events);
             self.sync_cast_rule();
         }

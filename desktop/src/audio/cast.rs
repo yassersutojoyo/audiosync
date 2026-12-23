@@ -783,7 +783,12 @@ impl CastSpeakers {
             .find(|manual| manual.address == *address)
         {
             manual.found = DeviceId::parse(id);
+            let (typed, found) = (manual.resolved, manual.found);
             self.keep_manual_listed();
+            if let (Some(typed), Some(id)) = (typed, found) {
+                let reached = self.memory().address(&id);
+                self.list.reached_before(typed, reached);
+            }
             self.pending.push(BackendEvent::CastChanged);
         }
     }
@@ -5429,6 +5434,27 @@ pub mod tests {
             [vec![SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT))]]
         );
         assert_eq!(cast.speakers().len(), 1);
+    }
+
+    // The router gave Kitchen another address since it was typed, and no browse sees it.
+    // covers: C18
+    #[test]
+    fn a_speaker_added_by_address_starts_where_it_last_played_after_a_relaunch() {
+        let fake = FakeCast::default();
+        fake.state().memory = DeviceMemory::from_json(&format!(
+            r#"{{"{KITCHEN}":{{"address":"192.0.2.41:8009"}}}}"#
+        ));
+        let mut cast = CastSpeakers::new(fake.link(), DebugLog::default());
+        cast.set_probe(|at| at == SocketAddr::from(([192, 0, 2, 41], DEVICE_PORT)));
+        cast.add_address(address("192.0.2.20"));
+        cast.set_found(&address("192.0.2.20"), KITCHEN);
+        cast.set_streaming(true);
+        assert_eq!(cast.set_enabled(KITCHEN, true), Ok(()));
+        poll_until_started(&fake, &mut cast);
+        assert_eq!(
+            fake.state().targets,
+            [[41, 20].map(|last| SocketAddr::from(([192, 0, 2, last], DEVICE_PORT)))]
+        );
     }
 
     // covers: C18

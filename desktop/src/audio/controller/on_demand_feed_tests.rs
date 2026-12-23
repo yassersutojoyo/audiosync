@@ -225,3 +225,64 @@ fn a_waiting_cast_speaker_picked_again_by_a_zone_click_is_active_as_on_the_mac()
         "and the row no longer reads as in use by another device"
     );
 }
+
+/// Feeds 3 s of silence, then 7 s of sound, as polls from `base` would.
+fn silence_then_music(backend: &mut MockBackend, base: Instant) {
+    backend.feed_on_demand(base);
+    for k in 1..=20u32 {
+        if k > 6 {
+            backend.feed_capture_level(480, 0.1);
+        }
+        backend.feed_on_demand(base + Duration::from_millis(500) * k);
+    }
+    assert!(backend.on_demand.playing());
+}
+
+// A browse finds the speaker added by address while it waits for sound: it is
+// the same speaker, so the next music still brings it back.
+// covers: S482
+#[test]
+fn a_waiting_cast_speaker_added_by_address_plays_again_once_a_browse_found_it() {
+    use crate::audio::cast::tests::{FakeCast, KITCHEN, id};
+    use audiosync_cast::error::LaunchError;
+    use audiosync_cast::host::{AttemptId, HostEvent};
+    use audiosync_cast::session::{SessionEnd, SessionError};
+    let address = CastAddress::parse("192.0.2.30").expect("an address");
+    let mut backend = MockBackend::empty();
+    let cast = FakeCast::default();
+    backend.set_cast(cast.link());
+    backend.cast.as_mut().expect("a sender").set_probe(|_| true);
+    backend.add_cast_address(address.clone());
+    let typed = address.device_id();
+    backend.set_cast_enabled(&typed.to_string(), true).unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while cast.state().started.is_empty() && Instant::now() < deadline {
+        backend.poll();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(cast.state().started, [typed]);
+    let attempt = cast.state().next;
+    cast.report(HostEvent::Ended {
+        attempt: AttemptId(attempt),
+        device: typed,
+        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+    });
+    backend.poll();
+    backend.poll();
+    cast.announce_at(
+        KITCHEN,
+        "Kitchen",
+        audiosync_cast::discovery::DEVICE_PORT,
+        std::net::Ipv4Addr::new(192, 0, 2, 30),
+    );
+    backend.poll();
+    backend.poll();
+    assert_eq!(backend.cast_enabled().as_deref(), Some(KITCHEN));
+    assert_eq!(cast.state().started, [typed], "nothing plays yet");
+
+    silence_then_music(&mut backend, Instant::now());
+    backend.poll();
+
+    assert_eq!(cast.state().started, [typed, id(KITCHEN)]);
+}

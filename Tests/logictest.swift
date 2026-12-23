@@ -18271,6 +18271,52 @@ do {
           "cast model: a speaker playing under its id keeps its own level when its new address is typed by hand",
           "\(String(describing: typedAgainDue)) \(typedAgain.volume(of: realID))")
 
+    // The browse finds the speaker after its start went out and before the attempt number is back.
+    var foundConnecting = CastModel()
+    foundConnecting.addedManually(manualID, address: lounge)
+    foundConnecting.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundConnecting.turnOn(manualID)
+    foundConnecting.startSent(manualID)
+    foundConnecting.apply(.gone(id: manualID))
+    if let browsed { foundConnecting.apply(browsed) }
+    _ = foundConnecting.started(manualID, attempt: 7, refusal: 0)
+    _ = foundConnecting.apply(.playing(attempt: 7))
+    let foundConnectingPlan = foundConnecting.plan(streaming: true)
+    // covers: S341
+    check(foundConnectingPlan == .none && foundConnecting.status(of: realID) == .playing,
+          "cast model: a speaker added by address that a browse finds while its start waits for its number plays "
+            + "under its id",
+          "\(foundConnectingPlan) \(foundConnecting.status(of: realID))")
+    var foundRefused = CastModel()
+    foundRefused.addedManually(manualID, address: lounge)
+    foundRefused.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundRefused.turnOn(manualID)
+    foundRefused.startSent(manualID)
+    foundRefused.apply(.gone(id: manualID))
+    if let browsed { foundRefused.apply(browsed) }
+    let foundRefusal = foundRefused.started(manualID, attempt: 0, refusal: ASC_CAST_REFUSED_BUSY)
+    // covers: S341
+    check(foundRefusal == .turnedOff(realID, problem: .busy) && foundRefused.enabled == nil
+            && foundRefused.status(of: realID) == .idle,
+          "cast model: a speaker added by address that a browse finds goes off when the start sent before is refused",
+          "\(foundRefusal) \(foundRefused.status(of: realID))")
+
+    // It waits for sound when the browse finds it.
+    var foundWaiting = CastModel()
+    foundWaiting.addedManually(manualID, address: lounge)
+    foundWaiting.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = foundWaiting.turnOn(manualID)
+    foundWaiting.startSent(manualID)
+    _ = foundWaiting.started(manualID, attempt: 7, refusal: 0)
+    _ = foundWaiting.apply(.ended(attempt: 7, .quiet))
+    foundWaiting.apply(.gone(id: manualID))
+    if let browsed { foundWaiting.apply(browsed) }
+    let foundWaitingPlan = foundWaiting.plan(streaming: true)
+    // covers: S482
+    check(foundWaiting.enabled == realID && foundWaiting.letGo && foundWaiting.taken && foundWaitingPlan == .none,
+          "cast model: a speaker added by address that waits for sound still waits when a browse finds it",
+          "\(foundWaitingPlan) \(foundWaiting.letGo) \(foundWaiting.taken)")
+
     // On with no session when the browse finds it, let go or while streaming is stopped, with 80 kept for the
     // device ID from earlier in the run: its zone, the device ID's own zone and the level its row shows.
     func foundSilent(letGo: Bool) -> [String] {
