@@ -1076,6 +1076,22 @@ fn a_level_set_during_a_relaunch_goes_out_once_and_before_its_load() {
     assert!(host.shutdown());
 }
 
+// covers: C70, C81
+#[test]
+fn a_mute_set_during_a_relaunch_goes_out_once_and_before_its_load() {
+    let (device, mut host, _feed) = during_a_relaunch(|host| host.set_muted(true));
+    let types = device.types();
+    let sent: Vec<&str> = types
+        .iter()
+        .map(String::as_str)
+        .filter(|kind| ["LAUNCH", "LOAD", "SET_VOLUME"].contains(kind))
+        .collect();
+    assert_eq!(sent, ["LAUNCH", "LOAD", "LAUNCH", "SET_VOLUME", "LOAD"]);
+    host.stop();
+    wait_for(&host, Duration::from_secs(3), ended(A));
+    assert!(host.shutdown());
+}
+
 // Partly C141: a channel that dies while the host is Quiet and finds our
 // app gone from an idle device ends the session as Quiet, with no LAUNCH.
 #[test]
