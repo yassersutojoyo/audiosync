@@ -21,7 +21,11 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          - { walk: red, block: 0 }
           - { walk: fresh, block: 0 }
+          - { walk: levels, block: 15 }
+          - { walk: levels, block: 16 }
+          - { walk: levels, block: 17 }
     defaults:
       run:
         shell: bash
@@ -37,10 +41,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-
-      - name: The code without the repairs
-        if: matrix.walk == 'before' || matrix.walk == 'fresh'
-        run: git checkout -q a4a54e6dbc6d0d3047346478b42dd666f464298f -- desktop/src/audio/controller/system_master.rs
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -64,8 +64,7 @@ jobs:
           walk() { AUDIOSYNC_SEEDS=$1 tests in_any_order_no_other_speaker_is_louder; }
           # Every seed that was red before the repairs.
           red() { walk "$(paste -sd, .github/red-seeds.txt)"; }
-          before() { red; }
-          # Red among the fresh orders with the repairs: were they before them too?
+          # Red among the first fresh orders on the repaired code.
           fresh() { walk "$(paste -sd, .github/fresh-red-seeds.txt)"; }
           levels() { walk "$seed..$((seed + size))"; }
           case "$WALK" in levels) size=2000 most=17 ;; *) size=315 most=1 ;; esac
@@ -95,10 +94,24 @@ jobs:
           echo "SUMMARY $WALK $BLOCK: seeds $first to $((seed - 1)), $runs runs of $size, $reds red"
           [ "$runs" -gt 0 ] && [ "$reds" -eq 0 ]
 
+      - name: The reds again without the repairs
+        if: always()
+        run: |
+          set +e
+          seeds() { grep -aoE '^red seed [0-9]+' "$1" | cut -d ' ' -f 3 | sort -u; }
+          [ -s reds.log ] || exit 0
+          git checkout -q a4a54e6dbc6d0d3047346478b42dd666f464298f -- desktop/src/audio/controller/system_master.rs
+          AUDIOSYNC_SEEDS=$(seeds reds.log | paste -sd,) env -C desktop cargo test --locked --bin audiosync -- in_any_order_no_other_speaker_is_louder > before.log 2>&1
+          grep -a 'test result' before.log
+          only=$(comm -23 <(seeds reds.log) <(seeds before.log) | paste -sd ' ')
+          echo "SUMMARY $WALK $BLOCK: $(seeds reds.log | wc -l) red orders, only with the repairs: ${only:-none}"
+
       - name: The reds in full
         if: always()
         uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         with:
           name: reds-${{ matrix.walk }}-${{ matrix.block }}
-          path: reds.log
+          path: |
+            reds.log
+            before.log
           if-no-files-found: ignore
