@@ -23573,6 +23573,9 @@ do {
             check(heard.allSatisfy { $0 < chosen + 0.01 },
                   "system master: an output pulled before it shows the lower volume, \(name), is never louder than it was",
                   "write \(isLost ? "lost" : "through"), \(restarts ? "restarted" : "running on"): \(heard), chosen \(chosen)")
+            guard isDefault, !restarts else { continue }
+            check(near(heard[2], chosen), "system master: and \(name) it is as loud as it was, whether macOS lost the write or not",
+                  "write \(isLost ? "lost" : "through"): \(heard), chosen \(chosen)")
         }
     }
     // covers: S502 (the master moved right before the first start)
