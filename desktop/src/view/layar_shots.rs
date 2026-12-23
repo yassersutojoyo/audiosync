@@ -2219,7 +2219,7 @@ fn by_hand_photos() {
             }
         }
         for (first, state) in [(false, "check"), (true, "first")] {
-            for scale_factor in [1.0, 1.25, 1.5, 2.0] {
+            for scale_factor in [1.25_f32, 1.5, 1.75, 2.0] {
                 if first {
                     s.app.show_setup_at_first_install();
                 } else {
@@ -2233,6 +2233,10 @@ fn by_hand_photos() {
                 }
                 let window = leaked(s.app.setup());
                 window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+                // A 1080p screen, less a 48 px taskbar.
+                let scale = f64::from(scale_factor);
+                let room = super::settings_window::room_in(1080.0 - 48.0 * scale, scale);
+                s.app.setup().set_room(room);
                 // Too low a window lays out at its least height.
                 window.set_size(LogicalSize::new(480.0, 10.0));
                 settle(window);
@@ -2242,6 +2246,20 @@ fn by_hand_photos() {
                 window.set_size(LogicalSize::new(480.0, height));
                 settle(window);
                 save(&format!("setup-{state}-{theme}-{scale_factor}x"), window);
+                let position = slint::LogicalPosition::new(200.0, 150.0);
+                window.dispatch_event(WindowEvent::PointerMoved { position });
+                for _ in 0..3 {
+                    window.dispatch_event(WindowEvent::PointerScrolled {
+                        position,
+                        delta_x: 0.0,
+                        delta_y: -600.0,
+                    });
+                    settle(window);
+                }
+                save(
+                    &format!("setup-{state}-{theme}-{scale_factor}x-end"),
+                    window,
+                );
                 if scale_factor == 2.0 && !first {
                     for n in 1..=3 {
                         press_tab(window);
