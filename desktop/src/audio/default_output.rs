@@ -12,7 +12,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::backend::OutputKind;
-use super::outputs::form_factor;
+use super::outputs::{form_factor, names_headphones};
 use super::silent_output::GUARD;
 use std::time::{Duration, Instant};
 
@@ -675,9 +675,10 @@ impl DefaultSwitch {
                 }
             }
             let previous = record.previous(role);
-            let active = listed
-                .as_ref()
-                .is_none_or(|listed| listed.iter().any(|candidate| candidate.id == previous));
+            let active = !previous.is_empty()
+                && listed
+                    .as_ref()
+                    .is_none_or(|listed| listed.iter().any(|candidate| candidate.id == previous));
             let target = if active {
                 previous.to_owned()
             } else if let Some(reference) = &reference {
@@ -713,14 +714,15 @@ impl DefaultSwitch {
 }
 
 /// The output a restore takes for a recorded default no longer active: the
-/// smallest built-in one, else the smallest real one.
+/// smallest built-in one, else the smallest real one, a headphone sink last.
 fn reference(listed: &[Candidate]) -> Option<String> {
     let smallest = |kept: &dyn Fn(OutputKind) -> bool| {
         listed
             .iter()
             .filter(|candidate| kept(candidate.kind))
-            .map(|candidate| candidate.id.clone())
-            .min()
+            .map(|candidate| candidate.id.as_str())
+            .min_by_key(|id| (names_headphones(id), *id))
+            .map(str::to_owned)
     };
     smallest(&|kind| kind == OutputKind::BuiltIn)
         .or_else(|| smallest(&|kind| kind != OutputKind::Virtual))
