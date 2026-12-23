@@ -1123,7 +1123,8 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
 #[ignore = "needs the CI job's PipeWire daemon and sinks as-a and as-b"]
 fn a_level_set_on_an_output_keeps_its_balance() {
     let registry = Registry::start().unwrap();
-    let id = node_id("as-b").to_string();
+    let sink = node_id("as-b");
+    let id = sink.to_string();
     let props = "{ channelVolumes: [ 0.5, 0.125 ] }";
     run("pw-cli", &["set-param", &id, "Props", props]);
     wait();
@@ -1133,8 +1134,8 @@ fn a_level_set_on_an_output_keeps_its_balance() {
         wait();
     }
     let objects = dumped(&[&id]);
-    let sink = objects.iter().find(|object| object["id"].to_string() == id);
-    let volumes = &sink.unwrap()["info"]["params"]["Props"][0]["channelVolumes"];
+    let dumped = objects.iter().find(|object| object["id"] == sink);
+    let volumes = &dumped.unwrap()["info"]["params"]["Props"][0]["channelVolumes"];
     let [left, right] = [0, 1].map(|channel| volumes[channel].as_f64().unwrap());
     assert!(
         (left - 1.0).abs() < 0.01 && (right - 0.25).abs() < 0.01,

@@ -514,6 +514,7 @@ impl DefaultEndpoints for SinkDefaults {
             .map(|endpoint| Candidate {
                 listened: endpoint.kind == OutputKind::Virtual,
                 relayed: false,
+                recorders: Vec::new(),
                 communications: false,
                 kind: endpoint.kind,
                 id: endpoint.id,
@@ -529,6 +530,7 @@ impl DefaultEndpoints for SinkDefaults {
                 kind: OutputKind::Virtual,
                 listened: false,
                 relayed: false,
+                recorders: Vec::new(),
                 communications: false,
                 vb_cable: false,
                 channels: None,
