@@ -64,6 +64,7 @@ jobs:
             a_move_before_a_late_settings_file_ends_the_silence_it_tells_of
             what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start
             what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in
+            others_that_play_at_the_very_first_start_play_again_after_a_kill
           )
           repairs=(desktop/src/audio/controller/system_master.rs core/src/policy/system_volume.rs)
           tests() { env -C desktop cargo test --locked --bin audiosync -- "${names[@]}" > new.log 2>&1; }
@@ -129,6 +130,7 @@ jobs:
           case "$WALK" in
             red) list=$(paste -sd, .github/red-seeds.txt) ;;
             fresh) list=$(paste -sd, .github/fresh-red-seeds.txt) ;;
+            again) list=$(paste -sd, .github/again-seeds.txt) ;;
             *) list=$(seeds reds.log | paste -sd,) ;;
           esac
           [ -n "$list" ] || exit 0
