@@ -1291,6 +1291,20 @@ mod tests {
         assert_eq!(sink_kind(&node(&[])), OutputKind::Virtual);
     }
 
+    // Without an ID of its own a USB device is named by the port it is in,
+    // which starts with the PCI address of the USB controller.
+    // covers: S174, S381
+    #[test]
+    fn a_usb_device_named_by_its_port_is_not_the_computers_own() {
+        let name = "alsa_output.pci-0000_00_14.0-usb-0_3_1.0.analog-stereo";
+        let node = Node {
+            props: props(&[("node.name", name), ("device.id", "7")]),
+            described: true,
+            ..Node::default()
+        };
+        assert_eq!(sink_kind(&node), OutputKind::Other);
+    }
+
     const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
     const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
 
