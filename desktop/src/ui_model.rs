@@ -523,7 +523,7 @@ impl Speaker {
     /// Whether it is on and left to another device or in standby, so that a
     /// pick starts it (S482).
     pub fn yielded(&self) -> bool {
-        matches!(self.waiting, Some(Waiting::Taken | Waiting::Standby))
+        false
     }
 
     /// The reference output: the one local output with no offset of its own.

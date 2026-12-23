@@ -3792,7 +3792,7 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
     unsafe {
         live(airplay, (), |airplay| {
             let now = airplay.demand_now(Instant::now());
-            airplay.on_demand.taken(&id.to_owned(), now);
+            airplay.on_demand.quiet_end(&id.to_owned(), now);
         })
     }
 }
