@@ -961,16 +961,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// speakers do once the first listing finds them.
     fn restore(&mut self, saved: Settings) {
         let saved = saved.with_zones_migrated().with_presets_migrated();
-        if saved.has_old_presets()
-            && let Err(error) = self.settings_file.keep_old_presets()
-        {
-            self.log.log(|| {
-                format!(
-                    "presets: the ones from before the update couldn't be kept in a copy \
-                     ({error}); they are folded all the same"
-                )
-            });
-        }
+        self.settings_file.keep_old_presets(&saved, &self.log);
         let saved = saved.with_left_zones_read().with_presets_folded();
         // A fold before a late read changed the rows this file replaces.
         self.audio.take_row_folds();

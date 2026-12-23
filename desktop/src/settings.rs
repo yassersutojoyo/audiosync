@@ -72,6 +72,7 @@ use crate::audio::system_master::StoredMaster;
 #[cfg(test)]
 use crate::audio::system_master::UnmuteLevels;
 use crate::data_folder;
+use crate::debug_log::DebugLog;
 use crate::remote::RemoteSettings;
 use crate::ui_model::{UpdateRecord, WindowFrame, WindowPlace};
 
@@ -2067,18 +2068,26 @@ impl SettingsFile {
         self.keep_ignored_aside()
     }
 
-    /// Copies the file next to it once, before its old presets are folded
-    /// (S516). Nothing reads the copy yet: it is there to bring back a level
-    /// the fold ran out of.
-    pub fn keep_old_presets(&self) -> io::Result<()> {
-        let Some(path) = &self.path else {
-            return Ok(());
+    /// Copies the file `settings` was read from next to it once, before its
+    /// old presets are folded (S516), if it has any. Nothing reads the copy
+    /// yet: it is there to bring back a level the fold ran out of.
+    pub fn keep_old_presets(&self, settings: &Settings, log: &DebugLog) {
+        let Some(path) = self.path.as_ref().filter(|_| settings.has_old_presets()) else {
+            return;
         };
         let copy = path.with_file_name(OLD_PRESETS_FILE_NAME);
         if copy.is_file() {
-            return Ok(());
+            return;
         }
-        data_folder::write_atomically(&copy, &fs::read(path)?)
+        let kept = fs::read(path).and_then(|bytes| data_folder::write_atomically(&copy, &bytes));
+        if let Err(error) = kept {
+            log.log(|| {
+                format!(
+                    "presets: the ones from before the update couldn't be kept in a copy \
+                     ({error}); they are folded all the same"
+                )
+            });
+        }
     }
 
     /// Replaces the file with `settings`. Without a file it does nothing.
@@ -2170,7 +2179,7 @@ fn record_in_newer<T: serde::de::DeserializeOwned>(path: &Path, key: &str) -> Op
 /// Writes a fold's master and rows into the settings file at `path` (S502,
 /// S516), as [`DefaultRecordFile`] does its record.
 #[cfg(any(windows, target_os = "linux", test))]
-pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
+pub fn fold_saver(path: Option<PathBuf>, log: DebugLog) -> FoldSaver {
     Box::new(move |master, row, fold| {
         let Some(path) = &path else {
             return Err("there is no settings file".to_owned());
@@ -2180,11 +2189,9 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
             (_, Loaded::Ignored(reason)) => return Err(reason),
         };
-        settings = settings
-            .with_zones_migrated()
-            .with_presets_migrated()
-            .with_left_zones_read()
-            .with_presets_folded();
+        settings = settings.with_zones_migrated().with_presets_migrated();
+        file.keep_old_presets(&settings, &log);
+        settings = settings.with_left_zones_read().with_presets_folded();
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
         }
@@ -4556,7 +4563,8 @@ mod tests {
         let read = file.load().0;
         let launched = read.with_left_zones_read().with_presets_folded();
         let master = StoredMaster::default();
-        fold_saver(Some(path))(&master, 100.0, &speakers_fold()).expect("written");
+        fold_saver(Some(path), DebugLog::default())(&master, 100.0, &speakers_fold())
+            .expect("written");
         for settings in [launched, file.load().0] {
             let row = settings.speaker_presets[0].members[0].volume;
             let row = row.expect("it has one");
@@ -4592,7 +4600,8 @@ mod tests {
             ..StoredMaster::default()
         };
         let fold = speakers_fold();
-        fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
+        fold_saver(Some(path.clone()), DebugLog::default())(&master, 100.0, &fold)
+            .expect("written");
         let (read, _) = file.load();
         assert_eq!(read.system_master.as_ref(), Some(&master));
         assert_eq!(read.outputs["speakers"].volume, 100.0);
@@ -4614,12 +4623,15 @@ mod tests {
             }),
             ..fold.clone()
         };
-        fold_saver(Some(path))(&StoredMaster::default(), 100.0, &silent).expect("written");
+        fold_saver(Some(path), DebugLog::default())(&StoredMaster::default(), 100.0, &silent)
+            .expect("written");
         let (read, _) = file.load();
         let members = read.speaker_presets[0].members.iter();
         let rows: Vec<_> = members.map(|member| member.volume).collect();
         assert_eq!(rows, [Some(40.0), Some(40.0)]);
-        assert!(fold_saver(None)(&StoredMaster::default(), 100.0, &fold).is_err());
+        assert!(
+            fold_saver(None, DebugLog::default())(&StoredMaster::default(), 100.0, &fold).is_err()
+        );
     }
 
     // covers: S516
@@ -4637,7 +4649,7 @@ mod tests {
             fs::read(&path).expect("written")
         };
         let fold = || {
-            let mut saver = fold_saver(Some(path.clone()));
+            let mut saver = fold_saver(Some(path.clone()), DebugLog::default());
             saver(&StoredMaster::default(), 100.0, &speakers_fold()).expect("written");
             assert!(file.load().0.speaker_presets[0].preset().is_folded());
         };
