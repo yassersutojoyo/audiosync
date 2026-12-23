@@ -4501,7 +4501,7 @@ struct Walk {
     turned: bool,
     /// A session began in this launch.
     ran: bool,
-    /// The user moved the volume at rest on the output of the settings file
+    /// The user moved or unmuted the volume on the output of the settings file
     /// still to be read, which ends the silence it tells of (S506).
     ended: bool,
     /// A jack's volume came right before the jack, which nothing tells
@@ -4716,6 +4716,9 @@ impl Walk {
                 self.mutes(at, muted);
                 self.backend.mute_output(id, muted);
                 self.silent &= muted || !was;
+                if was && !muted {
+                    self.sounds(at);
+                }
             }
             6 => {
                 let muted = self.random.coin();
@@ -4731,6 +4734,9 @@ impl Walk {
                     self.turned = true;
                 }
                 self.silent &= now == at && (muted || !was);
+                if was && !muted {
+                    self.sounds((now / 100.0) as f32);
+                }
             }
             7 if self.default == SPEAKERS => {
                 let (mut to, mut muted) = (self.random.position(), self.random.coin());
@@ -5022,9 +5028,16 @@ impl Walk {
         self.wanted = to;
         self.silent = false;
         self.turned = true;
+        if !to.1 {
+            self.sounds(to.0);
+        }
+    }
+
+    /// The user's move or unmute left the volume unmuted at `at`.
+    fn sounds(&mut self, at: f32) {
         let of_file =
             |(file, _): &(StoredMaster, f64)| file.output.as_deref() == Some(self.default);
-        self.ended |= to.0 > 0.0 && !to.1 && self.file.as_ref().is_some_and(of_file);
+        self.ended |= at > 0.0 && self.file.as_ref().is_some_and(of_file);
     }
 
     /// The user mutes or unmutes at level `at`, which the slider doesn't show
