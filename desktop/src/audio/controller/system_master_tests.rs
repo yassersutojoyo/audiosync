@@ -4012,6 +4012,40 @@ fn a_move_before_a_late_settings_file_ends_the_silence_it_tells_of() {
 
 // covers: S212, S506
 #[test]
+fn an_unmute_before_a_late_settings_file_ends_the_silence_it_tells_of() {
+    for in_the_system in [true, false] {
+        let mut backend = backend(false);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        silence(&mut backend, SPEAKERS, true);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0));
+        if in_the_system {
+            backend.mute_output(SPEAKERS, false);
+            backend.follow_volumes();
+        } else {
+            backend.mute_master(false);
+        }
+        near(gain_db(&backend, DESK), heard);
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(SPEAKERS.to_owned()),
+            system_volume: true,
+            k_db: 60.0,
+            anchor_db: -60.0,
+            gain_db: Some(-5.0),
+            position: 0.7,
+            silent: true,
+            folded: [SPEAKERS.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+    }
+}
+
+// covers: S212, S506
+#[test]
 fn a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives() {
     let here = position_db(29.0);
     // The file has the others lower here than they last played, or as loud.

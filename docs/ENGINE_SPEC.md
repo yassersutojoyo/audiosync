@@ -5441,6 +5441,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_that_ended_the_silence_before_the_fold_shows_lasts_over_a_stop_and_a_start (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_move_before_a_late_settings_file_ends_the_silence_it_tells_of (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
+| an_unmute_before_a_late_settings_file_ends_the_silence_it_tells_of (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_move_before_the_start_counts_too_when_a_settings_file_is_read_late (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | setting_master_to_the_number_it_shows_brings_the_silent_speakers_back (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
