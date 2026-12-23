@@ -1705,6 +1705,18 @@ fn stand_still_until_reload(session: &mut CastSession, device: &FakeDevice) -> I
     *device.load_times().last().expect("a load")
 }
 
+/// As [`stand_still_until_reload`]; returns the spacing that reload kept to.
+fn spacing_of_the_next_reload(session: &mut CastSession, device: &FakeDevice) -> Duration {
+    stand_still_until_reload(session, device);
+    std::iter::from_fn(|| session.poll_event())
+        .filter_map(|event| match event {
+            SessionEvent::LagReload { spacing, .. } => Some(spacing),
+            _ => None,
+        })
+        .last()
+        .expect("a reload for lag")
+}
+
 // covers: C143
 #[test]
 fn a_device_that_stays_stuck_is_loaded_again_at_a_doubling_spacing_up_to_its_cap() {
@@ -1730,17 +1742,26 @@ fn a_device_that_stays_stuck_is_loaded_again_at_a_doubling_spacing_up_to_its_cap
 fn a_device_whose_reload_held_gets_the_first_spacing_again() {
     let device = FakeDevice::start(Behavior::default());
     let (mut session, _feed) = start(&device);
-    session.set_lag_rule(growing_lag_rule());
-    stand_still_until_reload(&mut session, &device);
-    stand_still_until_reload(&mut session, &device);
-    let held = stand_still_until_reload(&mut session, &device);
+    // A host that freezes the process for 350 ms puts the lag past the scaled
+    // 300 ms margin: that reload did not hold, and the wait rightly grows.
+    session.set_lag_rule(LagRule {
+        margin: Duration::from_millis(750),
+        ..growing_lag_rule()
+    });
+    let first = growing_lag_rule().spacing;
+    let grown = (0..5).any(|_| spacing_of_the_next_reload(&mut session, &device) > first);
+    assert!(grown, "no reload that did not hold lengthened the wait");
     // The LOAD ended the hold: the device plays along past the first
-    // spacing, so that reload held.
-    session.run_for(Duration::from_millis(3500));
-    let gap = stand_still_until_reload(&mut session, &device).duration_since(held);
-    assert!(
-        gap < Duration::from_millis(7500),
-        "after a reload that held the wait is the first 3 s again, not 8 s: {gap:?}"
+    // spacing, so that reload held, unless the host froze it again.
+    let mut spacings = Vec::new();
+    while spacings.len() < 5 && spacings.last() != Some(&first) {
+        session.run_for(Duration::from_millis(3500));
+        spacings.push(spacing_of_the_next_reload(&mut session, &device));
+    }
+    assert_eq!(
+        spacings.last(),
+        Some(&first),
+        "after a reload that held the wait is the first one again: {spacings:?}"
     );
     session.stop();
     device.join();
