@@ -598,7 +598,12 @@ mod tests {
                 // As a reading that comes in while the window shows.
                 setup.set_network(network);
                 setup.set_microphone(microphone);
-                slint::platform::update_timers_and_animations();
+                // A frame builds the state's lines; the loop's next turn fits
+                // the window to them.
+                for _ in 0..2 {
+                    setup.window().take_snapshot().expect("Setup draws");
+                    slint::platform::update_timers_and_animations();
+                }
                 for overlap in setup_overlaps(&setup) {
                     overlaps.push(format!(
                         "{scale_factor}x, {network:?}, {microphone:?}: {overlap}"
