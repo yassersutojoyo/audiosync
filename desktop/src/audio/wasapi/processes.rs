@@ -1,13 +1,20 @@
 //! The running processes, the audio sessions they own, and watching a process
 //! for its exit.
 
+use std::path::Path;
+use std::time::Instant;
+
 use windows::Win32::Foundation::{
-    ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
+    ERROR_INVALID_PARAMETER, FILETIME, HANDLE, HWND, LPARAM, S_OK, WAIT_OBJECT_0,
 };
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
 use windows::Win32::Media::Audio::{
     AudioSessionStateExpired, DEVICE_STATE_ACTIVE, IAudioSessionControl2, IAudioSessionManager2,
     eRender,
+};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, SE_DEBUG_NAME, SE_PRIVILEGE_ENABLED,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
 };
 use windows::Win32::Storage::FileSystem::{
     GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW,
@@ -18,8 +25,9 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-    PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW, WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
+    QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
 };
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN_NORMALDISPLAY};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -173,8 +181,78 @@ pub fn parent_executable() -> Option<String> {
     Some(table.get(parent)?.executable.clone())
 }
 
+/// Another running copy of AudioSync.
+pub struct RunningCopy {
+    pub pid: u32,
+    created: Option<u64>,
+    process: Handle,
+}
+
+impl RunningCopy {
+    pub fn end(&self) {
+        // SAFETY: a handle with the right to end the process; the call fails
+        // on one that has ended already.
+        let _ = unsafe { TerminateProcess(self.process.raw(), 1) };
+    }
+
+    /// Waits for it to end, until `deadline` at most.
+    pub fn wait(&self, deadline: Instant) {
+        let left = deadline.saturating_duration_since(Instant::now());
+        // SAFETY: a handle with the right to wait for the process.
+        unsafe { WaitForSingleObject(self.process.raw(), left.as_millis() as u32) };
+    }
+}
+
+/// The copies of AudioSync that run from `folder`, as [`app_path`] names it,
+/// oldest first and without this process. Not by the whole path: an update
+/// renames the executable of a copy that still runs.
+pub fn running_copies(folder: &Path) -> Vec<RunningCopy> {
+    let table = snapshot().unwrap_or_default();
+    let access = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+    let mut copies: Vec<RunningCopy> = table
+        .running("audiosync.exe")
+        .filter(|&pid| pid != std::process::id())
+        .filter_map(|pid| {
+            // SAFETY: opens the process; the handle is owned at once.
+            let process = Handle::new(unsafe { OpenProcess(access, false, pid) }.ok()?);
+            let path = image_path(&process)?;
+            let parent = Path::new(&path).parent()?.as_os_str();
+            parent.eq_ignore_ascii_case(folder).then(|| RunningCopy {
+                pid,
+                created: table.get(pid).and_then(|entry| entry.created),
+                process,
+            })
+        })
+        .collect();
+    copies.sort_by_key(|copy| copy.created);
+    copies
+}
+
+/// Lets an elevated process open those of the other signed-in accounts;
+/// without admin rights it changes nothing.
+pub fn reach_other_accounts() {
+    let mut token = HANDLE::default();
+    let mut debug = TOKEN_PRIVILEGES {
+        PrivilegeCount: 1,
+        ..Default::default()
+    };
+    debug.Privileges[0].Attributes = SE_PRIVILEGE_ENABLED;
+    // SAFETY: this process's own token, owned once opened, and a list of the
+    // one privilege it counts.
+    unsafe {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES, &mut token).is_err() {
+            return;
+        }
+        let token = Handle::new(token);
+        let luid = &mut debug.Privileges[0].Luid;
+        if LookupPrivilegeValueW(PCWSTR::null(), SE_DEBUG_NAME, luid).is_ok() {
+            let _ = AdjustTokenPrivileges(token.raw(), false, Some(&debug), 0, None, None);
+        }
+    }
+}
+
 /// The full path of process `pid`'s executable.
-pub(super) fn app_path(pid: u32) -> Option<String> {
+pub fn app_path(pid: u32) -> Option<String> {
     // SAFETY: opens the process for limited queries; the handle is owned
     // below.
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;

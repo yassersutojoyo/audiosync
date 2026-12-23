@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::Child;
 use std::sync::OnceLock;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
 use windows::Win32::System::Registry::{
@@ -18,6 +18,7 @@ use windows::core::{PCWSTR, w};
 
 use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::default_output::{Record, RecordStore};
+use crate::audio::wasapi::{RunningCopy, running_copies};
 use crate::debug_log::DebugLog;
 use crate::launch_at_login;
 use crate::settings::{AppRecordFile, DefaultRecordFile, SettingsFile};
@@ -30,8 +31,14 @@ const GUARD_ARG: &str = "--restore-guard";
 const RESTORE_ARG: &str = "--restore-outputs";
 /// What the sign-in entry passes.
 const SIGN_IN_ARG: &str = "--restore-at-sign-in";
-/// Followed by the process IDs of the copies the uninstaller stops (S517).
-const ASK_ARG: &str = "--ask-to-quit";
+/// What the uninstaller passes behind [`RESTORE_ARG`] to end the other copies
+/// (S517). An older version, which would open its window for an argument it
+/// doesn't know, puts the outputs back and ends.
+const STOP_ARG: &str = "--stop-copies";
+/// How long the copies asked to quit have.
+const QUIT_WAIT: Duration = Duration::from_secs(10);
+/// How long a guard has to restore once its AudioSync was ended.
+const RESTORE_WAIT: Duration = Duration::from_secs(5);
 /// How often the guard looks for the record while its parent runs.
 const LOOK_EVERY_MS: u32 = 1000;
 /// How often a waiting guard looks for the closed app when Windows tells of
@@ -43,7 +50,6 @@ pub enum Command {
     Guard(u32),
     Restore,
     SignIn,
-    AskToQuit(Vec<u32>),
 }
 
 /// What the command line asks of this copy, `None` for a normal launch.
@@ -56,9 +62,6 @@ pub fn command(args: impl IntoIterator<Item = OsString>) -> Option<Command> {
         Some(Command::SignIn)
     } else if first == GUARD_ARG {
         args.next()?.to_str()?.parse().ok().map(Command::Guard)
-    } else if first == ASK_ARG {
-        let ids = args.filter_map(|id| id.to_str()?.parse().ok());
-        Some(Command::AskToQuit(ids.collect()))
     } else {
         None
     }
@@ -80,7 +83,7 @@ fn started_by(command: Command, parent: Option<&str>) -> Command {
 /// the uninstaller, elevated for an all-users install, since the user's own
 /// %TEMP% may redirect an elevated write.
 fn logs(command: &Command) -> bool {
-    !matches!(command, Command::Restore | Command::AskToQuit(_))
+    *command != Command::Restore
 }
 
 /// Runs `command` with the settings file's records.
@@ -107,9 +110,48 @@ pub fn run(command: Command) {
             launch_at_login::remove_own(&mut *store, launch_at_login::own_exe().as_deref());
         }),
         Command::SignIn => sign_in(&mut records, &mut RunEntry, &mut ThisSession::new()),
-        Command::AskToQuit(ids) => crate::platform::ask_to_quit(&ids),
     }
     log.flush(crate::LOG_FLUSH_AT_EXIT);
+}
+
+/// Whether the uninstaller started this copy to end the others (S517).
+pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
+    args.into_iter().skip(1).eq([RESTORE_ARG, STOP_ARG])
+}
+
+/// Ends the other copies that run from this one's folder. It reads no
+/// variable, no settings and no other file, and writes no log (S517).
+pub fn stop_others() {
+    crate::audio::wasapi::reach_other_accounts();
+    stop_copies(std::process::id(), crate::platform::ask_to_quit);
+}
+
+/// Ends the other copies that run from process `own`'s folder. One that `ask`
+/// doesn't make quit is ended by force, the oldest first: AudioSync ends before
+/// its guard, which then restores in the account that streamed (S517).
+fn stop_copies(own: u32, ask: impl Fn(&[u32])) {
+    let path = crate::audio::wasapi::app_path(own).map(PathBuf::from);
+    let Some(folder) = path.as_deref().and_then(Path::parent) else {
+        return;
+    };
+    let wait = |copies: &[RunningCopy], time| {
+        let deadline = Instant::now() + time;
+        copies.iter().for_each(|copy| copy.wait(deadline));
+    };
+    let copies = running_copies(folder);
+    if copies.is_empty() {
+        return;
+    }
+    ask(&copies.iter().map(|copy| copy.pid).collect::<Vec<_>>());
+    wait(&copies, QUIT_WAIT);
+    for _ in 0..5 {
+        let copies = running_copies(folder);
+        let Some(oldest) = copies.first() else {
+            return;
+        };
+        oldest.end();
+        wait(&copies, RESTORE_WAIT);
+    }
 }
 
 /// For [`crate::audio::controller::Controller::set_restore_guard`]: starts
@@ -758,13 +800,6 @@ mod tests {
 
     // covers: S517
     #[test]
-    fn the_uninstaller_names_the_copies_it_asks_to_quit() {
-        let asked = ["audiosync", "--ask-to-quit", "7", "41"].map(OsString::from);
-        assert_eq!(command(asked), Some(Command::AskToQuit(vec![7, 41])));
-    }
-
-    // covers: S517
-    #[test]
     fn the_uninstaller_starts_only_the_app_to_end_its_copies() {
         let script = include_str!("../installer/audiosync.iss");
         let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
@@ -777,69 +812,33 @@ mod tests {
         }
     }
 
-    // covers: S474, S517
+    // covers: S517
     #[test]
-    fn neither_run_of_the_uninstaller_writes_the_debug_log() {
-        let written = [
-            Command::Restore,
-            Command::AskToQuit(vec![7]),
-            Command::Guard(7),
-            Command::SignIn,
-        ]
-        .map(|command| logs(&command));
-        assert_eq!(written, [false, false, true, true]);
-    }
-
-    /// The value of a Pascal string expression up to its comma: literals,
-    /// `#$` characters and the variable `Exe`.
-    fn pascal(text: &str, exe: &str) -> String {
-        let (mut value, mut rest) = (String::new(), text);
-        loop {
-            if let Some(after) = rest.strip_prefix('\'') {
-                let (literal, tail) = after.split_once('\'').expect("the literal ends");
-                value.push_str(literal);
-                if tail.starts_with('\'') {
-                    value.push('\'');
-                }
-                rest = tail;
-            } else if let Some(after) = rest.strip_prefix("#$") {
-                let code = u32::from_str_radix(&after[..4], 16).expect("a character");
-                value.push(char::from_u32(code).expect("a character"));
-                rest = &after[4..];
-            } else if let Some(tail) = rest.strip_prefix("Exe") {
-                value.push_str(exe);
-                rest = tail;
-            } else if rest.starts_with(',') {
-                return value;
-            } else {
-                rest = &rest[1..];
-            }
-        }
-    }
-
-    /// What the uninstaller passes to PowerShell for a copy at `exe`.
-    fn stop_command(exe: &str) -> String {
+    fn the_uninstallers_stop_is_told_from_its_restore() {
         let script = include_str!("../installer/audiosync.iss");
         let step = &script[script.find("procedure CurUninstallStepChanged").unwrap()..];
-        let mut quoted = exe.to_owned();
-        for call in step.split("StringChangeEx(Exe, ").skip(1) {
-            let (from, to) = call.split_once(", ").unwrap();
-            quoted = quoted.replace(&pascal(&format!("{from},"), ""), &pascal(to, ""));
-        }
-        let call = step.split_once(r"\powershell.exe'),").unwrap().1;
-        pascal(call, &quoted)
+        let args = step.split_once("audiosync.exe'), '").unwrap().1;
+        let args = args.split_once('\'').unwrap().0.split(' ');
+        let args = std::iter::once("audiosync").chain(args).map(OsString::from);
+        assert!(asks_to_stop(args.clone()));
+        assert!(!asks_to_stop(args.take(2)));
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_no_debug_log() {
+        let written =
+            [Command::Restore, Command::Guard(7), Command::SignIn].map(|command| logs(&command));
+        assert_eq!(written, [false, true, true]);
     }
 
     const STAND_IN: &str = r#"
 using System;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows.Forms;
 class StandIn : Form {
-    [DllImport("user32.dll")]
-    static extern bool PostMessage(IntPtr window, int message, IntPtr w, IntPtr l);
     static string role;
     static void Say(string what) {
         File.WriteAllText(Path.ChangeExtension(Application.ExecutablePath, what), what);
@@ -851,11 +850,6 @@ class StandIn : Form {
     static void Main(string[] args) {
         role = args[0];
         string ready = Path.ChangeExtension(Application.ExecutablePath, "ready");
-        if (role == "--ask-to-quit") {
-            string[] app = File.ReadAllText(ready).Split(' ');
-            if (Array.IndexOf(args, app[0]) > 0) PostMessage(new IntPtr(long.Parse(app[1])), 0x10, IntPtr.Zero, IntPtr.Zero);
-            return;
-        }
         int parent;
         if (int.TryParse(role, out parent)) {
             try { Process.GetProcessById(parent).WaitForExit(); } catch (ArgumentException) { }
@@ -934,11 +928,19 @@ class StandIn : Form {
         }
 
         fn uninstall(&mut self) {
-            use std::os::windows::process::CommandExt;
-            std::process::Command::new("powershell.exe")
-                .raw_arg(stop_command(&self.exe.to_string_lossy()))
-                .output()
-                .expect("PowerShell starts");
+            use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+            use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+
+            let ready = std::fs::read_to_string(self.exe.with_extension("ready")).unwrap();
+            let (id, window) = ready.split_once(' ').unwrap();
+            let id: u32 = id.parse().unwrap();
+            let window = HWND(window.parse::<isize>().unwrap() as *mut core::ffi::c_void);
+            stop_copies(id, |ids| {
+                assert!(ids.contains(&id), "{ids:?}");
+                // SAFETY: a message without pointers; the call fails for a
+                // window that is gone.
+                unsafe { PostMessageW(Some(window), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+            });
             for copy in &mut self.running {
                 assert!(copy.try_wait().unwrap().is_some(), "a copy still runs");
             }
@@ -966,10 +968,14 @@ class StandIn : Form {
 
     // covers: S517
     #[test]
-    fn the_uninstaller_stops_a_copy_in_a_folder_with_curly_apostrophes() {
-        let mut copies = Copies::new("uninstall-O\u{2019}Brien\u{2018}\u{201a}\u{201b}'s");
+    fn the_uninstaller_stops_a_copy_whose_file_an_update_renamed() {
+        let mut copies = Copies::new("uninstall-updated");
         copies.start_app("quits");
+        let old = copies.exe.with_extension("exe.bak");
+        std::fs::rename(&copies.exe, &old).unwrap();
+        std::fs::copy(&old, &copies.exe).unwrap();
         copies.uninstall();
+        assert!(copies.said("quit"), "it was ended without being asked");
     }
 
     // covers: S517
