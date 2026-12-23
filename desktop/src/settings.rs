@@ -40,6 +40,9 @@ use std::fmt;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver};
+use std::sync::{Condvar, Mutex, PoisonError};
+use std::thread;
 
 use crate::speaker_names::SpeakerNames;
 use audiosync_core::eq::{BAND_COUNT, EqSettings, UserCurve, sanitized_curves};
@@ -2135,6 +2138,58 @@ impl SettingsFile {
         data_folder::write_atomically(path, settings.to_json().as_bytes())?;
         Ok(kept)
     }
+
+    /// [`SettingsFile::save`] on a thread of its own, which goes on however
+    /// long the disk takes; the answer comes through the channel. A file
+    /// ignored at launch is saved over at once instead: its settings may
+    /// come back from it and replace those changed since (S212).
+    pub fn save_beside(&self, settings: &Settings) -> Receiver<io::Result<Option<Retried>>> {
+        let (done, answer) = mpsc::channel();
+        let Some(path) = self.path.as_ref().filter(|_| !self.keep_aside.get()) else {
+            let _ = done.send(self.save(settings));
+            return answer;
+        };
+        let turn = WriteTurn::take(path);
+        let (file, settings) = (self.clone(), settings.clone());
+        // A thread that can't start drops `done`, which reads as a failed save.
+        let _ = thread::Builder::new()
+            .name("settings-save".to_owned())
+            .spawn(move || {
+                let saved = file.save(&settings);
+                drop(turn);
+                let _ = done.send(saved);
+            });
+        answer
+    }
+}
+
+/// The settings files being written now, by path.
+static WRITING: (Mutex<BTreeSet<PathBuf>>, Condvar) = (Mutex::new(BTreeSet::new()), Condvar::new());
+
+/// One writer's turn at a settings file, until it drops. A record's write
+/// reads the file and saves it back, so without it a save under way would
+/// put the older record over the new one.
+struct WriteTurn(PathBuf);
+
+impl WriteTurn {
+    fn take(path: &Path) -> WriteTurn {
+        let mut writing = WRITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        while !writing.insert(path.to_path_buf()) {
+            writing = WRITING
+                .1
+                .wait(writing)
+                .unwrap_or_else(PoisonError::into_inner);
+        }
+        WriteTurn(path.to_path_buf())
+    }
+}
+
+impl Drop for WriteTurn {
+    fn drop(&mut self) {
+        let mut writing = WRITING.0.lock().unwrap_or_else(PoisonError::into_inner);
+        writing.remove(&self.0);
+        WRITING.1.notify_all();
+    }
 }
 
 /// The settings file as the store of S469's restore record: each write
@@ -2161,6 +2216,7 @@ impl RecordStore for DefaultRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
+        let _turn = WriteTurn::take(path);
         let file = SettingsFile::at(path.clone());
         let mut settings = match file.load() {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
@@ -2198,6 +2254,7 @@ pub fn fold_saver(path: Option<PathBuf>, log: DebugLog) -> FoldSaver {
         let Some(path) = &path else {
             return Err("there is no settings file".to_owned());
         };
+        let _turn = WriteTurn::take(path);
         let file = SettingsFile::at(path.clone());
         let mut settings = match file.load() {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
@@ -2255,6 +2312,7 @@ impl AppRecordStore for AppRecordFile {
         let Some(path) = &self.0 else {
             return Err("there is no settings file".to_owned());
         };
+        let _turn = WriteTurn::take(path);
         let file = SettingsFile::at(path.clone());
         let mut settings = match file.load() {
             (settings, Loaded::Read { .. } | Loaded::NoFile) => settings,
@@ -4492,6 +4550,29 @@ mod tests {
             let text = format!(r#"{{"version": 2, "system_master": {damaged}}}"#);
             assert_eq!(master(&text), fresh, "{damaged}");
         }
+    }
+
+    /// A record is written while a save of the settings from before it is
+    /// still under way: both are in the file.
+    // covers: S385, S469
+    #[test]
+    fn a_record_written_during_a_slow_save_is_not_lost() {
+        let path = test_dir("settings-record-during-save").join(FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        file.slow_writes(std::time::Duration::from_millis(500));
+        let record = Settings::every_field().default_output;
+        assert!(record.is_some());
+        let settings = Settings {
+            master_volume: 33.0,
+            ..Settings::default()
+        };
+        let answer = file.save_beside(&settings);
+        DefaultRecordFile(Some(path.clone()))
+            .save(record.as_ref())
+            .expect("written");
+        answer.recv().expect("an answer").expect("saved");
+        let (saved, _) = SettingsFile::at(path).load();
+        assert_eq!((saved.default_output, saved.master_volume), (record, 33.0));
     }
 
     // covers: S469
