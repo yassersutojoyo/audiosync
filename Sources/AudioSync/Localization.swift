@@ -1910,7 +1910,7 @@ struct UIStrings {
 
     /// The notice when the Cast sender stopped working with `speaker` on.
     func castSenderStopped(speaker: String) -> String {
-        "Google Cast stopped working, so \(speaker) is off. Restart AudioSync."
+        "Google Cast stopped working, so \(speaker) is off.\nQuit AudioSync and open it again."
     }
 
     /// The notice when the AirPlay speakers can't wait as long as the Cast
