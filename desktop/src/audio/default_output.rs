@@ -718,8 +718,9 @@ impl DefaultSwitch {
             let target = if active {
                 previous.to_owned()
             } else if let Some(reference) = &reference {
-                if record.configured == Some(true) {
-                    // The user's own choice: named first, `set_default` keeps it for its return.
+                // Named before the stand-in, it is used again once it is back. Only Linux
+                // tells a default the user picked from one the system took.
+                if record.configured.unwrap_or(endpoints.own().is_none()) {
                     let _ = endpoints.set_default(previous, role);
                 }
                 reference.clone()
