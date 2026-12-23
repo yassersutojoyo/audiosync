@@ -3,7 +3,9 @@ name: Cast pump late
 # Temporary, never merged: the pause and start-up tests on a starved host,
 # before and after the Cast stream's two threads run at audio priority. On
 # Windows the shipped registration itself; on Linux, where the app raises
-# nothing, a lower nice value stands for it.
+# nothing, a lower nice value stands for it. This push, on Windows only: whether
+# the runs still red with the raise were the test's own late stop, and the
+# starved cell with only the two raised threads slowed at their start.
 on:
   push:
     branches: [ci/cast-pump-late-red-1224]
@@ -23,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [windows-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     defaults:
@@ -41,11 +43,6 @@ jobs:
       - name: OpenSSL headers
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
-      - name: The crate's own tests and clippy
-        run: |
-          env -C cast CARGO_TARGET_DIR="$PWD/target-own" cargo test --locked > own.txt 2>&1 || { grep -a "FAILED\|panicked at\|^error" -A6 own.txt | head -80; exit 1; }
-          grep -a "Compiling audiosync-cast\|^test .*\(held\|hold\|pro_audio\)\|^test result" own.txt
-          env -C cast CARGO_TARGET_DIR="$PWD/target-own" cargo clippy --locked --all-targets -- -D warnings 2>&1 | tail -3
       - name: 40 runs per cell
         run: |
           cat > hook.py <<'PY'
@@ -56,7 +53,7 @@ jobs:
           text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
           line = "    thread::Builder::new().name(name.to_owned()).spawn(move || {\n"
           assert text.count(line) == 1
-          text = text.replace(line, line + '        priority("CAST_START");\n')
+          text = text.replace(line, line + '        if matches!(thread::current().name(), Some("cast-pump" | "cast-http-conn")) {\n            priority("CAST_START");\n        }\n')
           end = "    let _task = mmcss::ProAudioTask::join();\n    body()\n"
           if system == "Linux" and end in text:
               text = text.replace(end, end.replace("    body()", '    priority("CAST_RAISE");\n    body()'))
@@ -90,6 +87,25 @@ jobs:
           open(path, "w", encoding="utf-8", newline="").write(text)
           PY
 
+          cat > tail.py <<'PY'
+          # The pause test's tail excused by the time from the last write to the
+          # end of the stop, not to the end of the feeder.
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+          def one(old, new):
+              global text
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          one("        gaps.push(last.elapsed());\n        gaps.retain(|gap| *gap > LATE);\n        gaps\n", "        (gaps, last, last.elapsed())\n")
+          one('    let gaps = feeder.join().expect("feeder");\n    session.stop();\n',
+              '    let (mut gaps, last, feeder_end) = feeder.join().expect("feeder");\n    session.stop();\n'
+              '    let stopped = last.elapsed();\n    gaps.push(stopped);\n    gaps.retain(|gap| *gap > LATE);\n'
+              '    eprintln!("STOP {} {}", feeder_end.as_millis(), stopped.as_millis());\n')
+          one("    let stray = short.iter()", '    eprintln!("TAIL {}", tail / 48);\n    let stray = short.iter()')
+          open(path, "w", encoding="utf-8", newline="").write(text)
+          PY
+
           cat > cells.py <<'PY'
           import os, re, subprocess, sys, time
           from concurrent.futures import ThreadPoolExecutor
@@ -107,7 +123,7 @@ jobs:
               time.sleep(2)
 
               def run(number):
-                  command = [exe, name] if WINDOWS else ["nice", "-n", str(nice), exe, name]
+                  command = [exe, name, "--nocapture"] if WINDOWS else ["nice", "-n", str(nice), exe, name]
                   flags = {"creationflags": HIGH} if WINDOWS and nice else {}
                   try:
                       done = subprocess.run(command, cwd=f"{tree}/cast", env={**os.environ, **env}, timeout=500,
@@ -115,6 +131,9 @@ jobs:
                   except subprocess.TimeoutExpired:
                       return number, "no end in 500 s"
                   text = done.stdout.decode("utf-8", "replace")
+                  timing = re.search(r"STOP (\d+) (\d+)\s+TAIL (\d+)", text)
+                  if timing and int(timing[3]) > 400:
+                      print(f"TAIL {label} run {number}: {timing[3]} ms of silence at the end; the feeder ended {timing[1]} ms after its last write, the stop {timing[2]} ms after it", flush=True)
                   assert "running 1 test" in text, text
                   if done.returncode == 0:
                       return number, None
@@ -132,17 +151,9 @@ jobs:
               open("results", "a").write(line + "\n")
 
           for tree in ["before", "after"]:
-              if WINDOWS:
-                  cell(f"idle-host-{tree}", tree, "pause_resume", PAUSE, 0)
-                  cell(f"busy-host-{tree}", tree, "pause_resume", PAUSE, 32)
-                  cell(f"busy-host-start-{tree}", tree, "playback", START, 32)
-                  # Capture and device on time; the stream's threads start below every loop.
-                  cell(f"stream-starved-{tree}", tree, "pause_resume", PAUSE, 32, nice=1, CAST_START="-15")
-              else:
-                  raised = {"CAST_RAISE": "-11"} if tree == "after" else {}
-                  cell(f"all-starved-{tree}", tree, "pause_resume", PAUSE, 32, nice=19, **raised)
-                  cell(f"all-starved-start-{tree}", tree, "playback", START, 32, nice=19, **raised)
-                  cell(f"stream-starved-{tree}", tree, "pause_resume", PAUSE, 32, nice=-11, CAST_START="19", **raised)
+              cell(f"busy-host-{tree}", tree, "pause_resume", PAUSE, 32)
+              cell(f"stream-starved-{tree}", tree, "pause_resume", PAUSE, 32, nice=1, CAST_START="-15")
+          cell("busy-host-after-again", "after", "pause_resume", PAUSE, 32)
           print(open("results").read())
           PY
 
@@ -152,7 +163,8 @@ jobs:
               git show "$TESTS:cast/tests/$file.rs" > "$1/cast/tests/$file.rs"
             done
             python3 hook.py "$1/cast/src/worker.rs" "$RUNNER_OS"
-            for test in pause_resume playback; do
+            python3 tail.py "$1/cast/tests/pause_resume.rs"
+            for test in pause_resume; do
               env -C "$1/cast" CARGO_TARGET_DIR="$PWD/target-$1" \
                 cargo test --locked --test "$test" --no-run --message-format=json 2> "$1.log" |
                 jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' |
