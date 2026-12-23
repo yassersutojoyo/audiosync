@@ -3071,7 +3071,7 @@ mod tests {
             address: "192.0.2.1:8009".parse().unwrap(),
             error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
         };
-        assert_eq!(code(own_network), CAST_ERROR_OWN_NETWORK);
+        assert_eq!(code(own_network), CAST_ERROR_CONNECT);
     }
 
     // CAST_SPEC: C124

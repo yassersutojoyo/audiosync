@@ -2992,6 +2992,14 @@ pub mod tests {
         }
     }
 
+    /// A connect that failed on the computer's own network.
+    pub fn network_down() -> ConnectError {
+        ConnectError::Tcp {
+            address: "192.0.2.1:8009".parse().unwrap(),
+            error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
+        }
+    }
+
     // covers: C80
     #[test]
     fn a_new_attempt_counts_its_connect_failures_afresh() {
@@ -3037,25 +3045,21 @@ pub mod tests {
 
     // covers: C80
     #[test]
-    fn a_start_while_our_own_network_is_down_keeps_retrying_while_on() {
+    fn a_start_while_our_own_network_is_down_goes_off_at_its_third_failure() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(KITCHEN, true).unwrap();
-        for _ in 0..5 {
-            let error = ConnectError::Tcp {
-                address: "192.0.2.1:8009".parse().unwrap(),
-                error: std::io::Error::from(std::io::ErrorKind::NetworkDown),
-            };
-            fake.report(connect_failed(1, KITCHEN, error));
+        let not_responding = BackendEvent::CastFailed {
+            id: KITCHEN.to_owned(),
+            problem: CastProblem::NotResponding,
+        };
+        let mut notices = Vec::new();
+        for _ in 0..3 {
+            fake.report(connect_failed(1, KITCHEN, network_down()));
+            notices.push(cast.poll().contains(&not_responding));
         }
-        let events = cast.poll();
-        assert!(
-            !events
-                .iter()
-                .any(|event| matches!(event, BackendEvent::CastFailed { .. }))
-        );
-        assert!(cast.speakers()[1].enabled);
-        assert_eq!(status(&cast, KITCHEN), CastStatus::Connecting);
+        assert_eq!(notices, [false, false, true]);
+        assert!(!cast.speakers()[1].enabled);
     }
 
     // covers: C80
