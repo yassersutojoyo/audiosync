@@ -2305,7 +2305,7 @@ void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
 
 /*
  * The same for one that ended on an outage while Quiet (ASC_CAST_END_QUIET),
- * which waits for lasting sound after a wake too (C141, S482).
+ * which any lasting sound starts again (C141, S482).
  */
 void asc_airplay_demand_quiet_end(AscAirPlay *airplay, const char *id);
 
@@ -2323,7 +2323,11 @@ void asc_airplay_demand_identified(AscAirPlay *airplay, const char *from, const 
  */
 void asc_airplay_switched_off(AscAirPlay *airplay, const char *id);
 
-/* Whether the lasting-sound policy is Playing (S481); false for NULL. */
+/*
+ * Whether the lasting-sound policy is Playing by sound that has lasted since
+ * the last wake (S481), for the Cast sender's outages (C141); false while
+ * asleep and for NULL.
+ */
 bool asc_airplay_demand_playing(const AscAirPlay *airplay);
 
 /*

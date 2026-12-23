@@ -3798,7 +3798,7 @@ pub unsafe extern "C" fn asc_airplay_demand_taken(airplay: *mut AscAirPlay, id: 
 }
 
 /// [`asc_airplay_demand_taken`] for a speaker that ended on an outage while
-/// Quiet (C141), which waits for lasting sound after a wake too (S482).
+/// Quiet (C141), which any lasting sound starts again (S482).
 ///
 /// # Safety
 ///
@@ -3813,8 +3813,7 @@ pub unsafe extern "C" fn asc_airplay_demand_quiet_end(airplay: *mut AscAirPlay, 
     // call uses now.
     unsafe {
         live(airplay, (), |airplay| {
-            let now = airplay.demand_now(Instant::now());
-            airplay.on_demand.quiet_end(&id.to_owned(), now);
+            airplay.on_demand.quiet_end(&id.to_owned());
         })
     }
 }
@@ -3883,7 +3882,9 @@ pub unsafe extern "C" fn asc_airplay_switched_off(airplay: *mut AscAirPlay, id: 
     }
 }
 
-/// Whether the lasting-sound policy is Playing (S481); false for NULL.
+/// Whether the lasting-sound policy is Playing by sound that has lasted
+/// since the last wake (S481), for the Cast sender's outages (C141); false
+/// while asleep and for NULL.
 ///
 /// # Safety
 ///
@@ -3895,7 +3896,7 @@ pub unsafe extern "C" fn asc_airplay_demand_playing(airplay: *const AscAirPlay) 
     // call uses now; the call only reads it.
     unsafe {
         live(airplay.cast_mut(), false, |airplay| {
-            airplay.on_demand.playing()
+            airplay.on_demand.playing_since_wake()
         })
     }
 }
@@ -12893,6 +12894,50 @@ mod tests {
         assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
         // SAFETY: destroyed once, by this thread.
         unsafe { asc_airplay_destroy(&mut handle) };
+    }
+
+    // The music of before a sleep tells the Mac's Cast sender nothing: from
+    // the sleep notice until sound has lasted after the wake an outage ends
+    // its session, and that sound starts it again. AirPlay stays Playing.
+    // covers: S481, S482
+    #[test]
+    fn a_host_run_speaker_is_quiet_from_the_sleep_until_sound_lasts_after_the_wake() {
+        let id = "cast:0123456789abcdef0123456789abcdef";
+        for music_goes_on in [false, true] {
+            let peak = if music_goes_on { 0.1 } else { 0.0 };
+            let mut handle = create_with(quiet);
+            let c_id = c_string(id);
+            let mut at = inside(handle).created_at;
+            // SAFETY: a live handle, used by this thread only; a C string.
+            unsafe { asc_airplay_demand_switched_on(handle, c_id.as_ptr()) };
+            feed_for(handle, &mut at, 8.0, 0.1);
+            // SAFETY: as above.
+            unsafe {
+                assert!(asc_airplay_demand_playing(handle));
+                asc_airplay_set_asleep(handle, true);
+                assert!(!asc_airplay_demand_playing(handle), "asleep");
+                asc_airplay_set_asleep(handle, false);
+                assert!(!asc_airplay_demand_playing(handle), "just woken");
+            }
+            at += Duration::from_millis(250);
+            inside(handle).feed_demand(0.1, at);
+            assert!(inside(handle).on_demand.playing(), "AirPlay's Playing");
+            // SAFETY: as above.
+            unsafe {
+                assert!(!asc_airplay_demand_playing(handle), "the old peak");
+                asc_airplay_demand_quiet_end(handle, c_id.as_ptr());
+            }
+            feed_for(handle, &mut at, 4.0, peak);
+            assert_eq!(demand_events(handle), []);
+            feed_for(handle, &mut at, 2.0, peak);
+            // SAFETY: as above.
+            let playing = unsafe { asc_airplay_demand_playing(handle) };
+            assert_eq!(playing, music_goes_on);
+            let back = [(id.to_owned(), false)];
+            assert_eq!(demand_events(handle), back[..usize::from(music_goes_on)]);
+            // SAFETY: destroyed once, by this thread.
+            unsafe { asc_airplay_destroy(&mut handle) };
+        }
     }
 
     // Sound starts after a wake and the Cast sender finds the device in use

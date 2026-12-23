@@ -6645,6 +6645,7 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
   - *Lasting sound* holds once audible windows cover at least 5.0 s of the last 6.0 s.
   - A host that measures less often than once a window hands over one peak for several windows. After a window that was not audible, only the newest window of such a span takes that peak, since the sound may have begun at its end; after an audible window, every window of the span takes it.
   - The policy is *Playing* from the first moment of lasting sound until 10 s pass with no audible window. Otherwise it is *Quiet*.
+  - A wake of the host, noticed or found by the clock (S332), starts the count of audible windows over: sound from before the sleep, and a peak read after the wake that still holds it, never makes lasting sound. A Playing policy stays Playing, and the time the host slept is no part of its 10 s, on a clock that counts the sleep (Windows) or not. A Cast session goes by a stricter reading (C141).
   - Only the chosen source counts. With one app as the source, other apps' sound never reaches the capture, so it never counts. Local outputs never read this state; they play whatever the capture gives, as today.
 
   *Why 5 s of 6 s:*
@@ -6675,7 +6676,7 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
     - Each end of a window with no evidence is acted on once. A pair or group reports one per member (P177), each acted on for that member; a report with no close before it, or for a speaker that is Waiting or Released, changes nothing.
   - **Leaving Waiting for sound.** Only two things bring the speaker back, and a new session then starts:
     - the user switches the speaker off and on again, or picks it again, however quickly. While nothing streams, a click that turns its zone on, on a phone's web remote too, switches every member on again, one already on included, and so picks a waiting AirPlay or Cast member again, as the recall of a preset it is in and Only This Speaker (S246) then do. While streaming, a click that turns its zone on, a preset and Only This Speaker (S246) pick a member that waits because another device has it or it is in standby, and leave every other member that is already on as it is (decision 2026-12-23, replacing that of 2026-12-22). Only the user's act counts: auto-connect, a zone or speaker restored at launch, a preset applied at start and a wake never pick a yielded speaker again;
-    - fresh lasting sound arrives: lasting sound (S481) whose first audible window follows at least 2 s with no audible window, and that silence must begin after the speaker entered Waiting for sound (a Cast speaker after a wake: C141).
+    - fresh lasting sound arrives: lasting sound (S481) whose first audible window follows at least 2 s with no audible window, and that silence must begin after the speaker entered Waiting for sound. The time the host slept is no such silence, on any of the three systems. A Cast speaker whose session ended while Quiet needs no silence (C141).
 
     While no AirPlay sender runs on the Mac, whose core holds the policy, the Cast speaker that waits gets one of its own (`asc_sound_wait_heard`), counted from the start that let it go.
 
