@@ -1,0 +1,46 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  mac:
+    name: Mac app (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/build_core.sh
+      - run: |
+          python3 - <<'E'
+          s = open('Tests/run-tests.sh').read()
+          s = s[:s.index('only=${AUDIOSYNC_TESTS_ONLY:-}')].replace('cd "$(dirname "$0")/.."', 'cd "$(dirname "$0")"')
+          s += """
+          SWIFT_OPT=-Onone build logic Tests/logictest.swift "${APP_PARTS[@]}" "${ENGINE_PARTS[@]}" -- "${CORE[@]}"
+          "$OUT/logic/run" > logic.log || true
+          grep 'the steps' logic.log
+          grep -c PASS logic.log
+          finished=1
+          """
+          open('only.sh', 'w').write(s)
+          E
+          bash only.sh
