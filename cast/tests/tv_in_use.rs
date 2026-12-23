@@ -233,7 +233,12 @@ fn another_senders_default_media_receiver_keeps_the_tv_while_it_plays() {
             Found::InUse,
         ),
         (
-            "it doesn't say what it plays",
+            "it plays and names no content",
+            casting(media("PLAYING", None, None)),
+            Found::InUse,
+        ),
+        (
+            "it doesn't answer what it plays",
             Behavior {
                 on_media_status: OnMediaStatus::Ignore,
                 ..runs(vec![app(DEFAULT_MEDIA_RECEIVER, "theirs", "their-app")])
@@ -250,6 +255,22 @@ fn another_senders_default_media_receiver_keeps_the_tv_while_it_plays() {
             "its video ended",
             casting(media("IDLE", Some("FINISHED"), FILM)),
             Found::Plays(0),
+        ),
+        (
+            "its video ended and the TV shows another input",
+            Behavior {
+                active_input: Some(json!(false)),
+                ..casting(media("IDLE", Some("FINISHED"), FILM))
+            },
+            Found::InUse,
+        ),
+        (
+            "it has no media and the TV is in standby",
+            Behavior {
+                standby: Some(json!(true)),
+                ..casting(json!([]))
+            },
+            Found::Standby,
         ),
     ]);
 }
