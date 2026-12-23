@@ -5,6 +5,8 @@
 
 use std::rc::Rc;
 
+#[cfg(windows)]
+use crate::account_rights::Rights;
 use crate::audio::controller::{Controller, Driver};
 use crate::audio::now_playing::{ReceiverLabels, SharedLabels, TrackReader};
 use crate::debug_log::{self, DebugLog};
@@ -31,12 +33,12 @@ pub fn backend<D: Driver + 'static>(
     }
     // Before the settings are read, so a record restored now isn't read.
     #[cfg(windows)]
-    restore_records(&mut audio, log, settings_file.path());
+    restore_records(&mut audio, log, settings_file.path(), Rights::OWN);
     // Waits on a setup that may still run, off the launch (VC42).
     #[cfg(windows)]
     std::thread::spawn({
         let log = log.clone();
-        move || audio::wasapi::restore_kept(true, &log)
+        move || audio::wasapi::restore_kept(true, Rights::OWN, &log)
     });
     #[cfg(windows)]
     audio.set_restore_guard(crate::restore_guard::keeper());
@@ -83,23 +85,27 @@ pub fn backend<D: Driver + 'static>(
         ),
         data_folder: data_folder::folder(),
         kept: audio::wasapi::kept_file(),
+        rights: Rights::OWN,
     }));
     Box::new(adapter)
 }
 
 /// Restores what S469's and S471's records in the settings file at `path`
-/// say and keeps their seams in `audio`: at launch, and in S474's guard.
+/// say and keeps their seams in `audio`: at launch, and in S474's guard. The
+/// file is read and written with `rights`.
 #[cfg(windows)]
 pub fn restore_records<D: Driver>(
     audio: &mut Controller<D>,
     log: &DebugLog,
     path: Option<&std::path::Path>,
+    rights: Rights,
 ) {
     audio.set_default_switch(
         Box::new(audio::wasapi::WasapiDefaults),
         Box::new(crate::restore_guard::WithSignIn::in_settings(
             settings::DefaultRecordFile(path.map(std::path::Path::to_path_buf)),
             path,
+            rights,
         )),
     );
     // S471; after S469's restore, so its record's silent endpoint is read.
@@ -114,6 +120,7 @@ pub fn restore_records<D: Driver>(
                     Box::new(crate::restore_guard::WithSignIn::in_settings(
                         settings::AppRecordFile(path.map(std::path::Path::to_path_buf)),
                         path,
+                        rights,
                     )),
                 ),
                 Err(error) => {
@@ -129,6 +136,7 @@ pub fn restore_records<D: Driver>(
                         let store = crate::restore_guard::WithSignIn::in_settings(
                             settings::AppRecordFile(path.clone()),
                             path.as_deref(),
+                            rights,
                         );
                         Some((Box::new(outputs), Box::new(store)))
                     }));

@@ -16,6 +16,7 @@ use windows::Win32::System::Registry::{
 use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
 use windows::core::{PCWSTR, w};
 
+use crate::account_rights::Rights;
 use crate::audio::app_output::{AppRecord, AppRecordStore};
 use crate::audio::default_output::{Record, RecordStore};
 use crate::audio::wasapi::{RunningCopy, running_copies};
@@ -270,6 +271,7 @@ pub struct WithSignIn<S> {
     store: S,
     entry: Box<dyn SignInEntry>,
     on_disk: Box<dyn FnMut() -> bool + Send>,
+    rights: Rights,
 }
 
 impl<S> WithSignIn<S> {
@@ -282,18 +284,19 @@ impl<S> WithSignIn<S> {
             store,
             entry,
             on_disk,
+            rights: Rights::OWN,
         }
     }
 
     /// `store` with the Run entry, for the records in the settings file at
-    /// `path`.
-    pub fn in_settings(store: S, path: Option<&Path>) -> Self {
+    /// `path`, read and written with `rights`.
+    pub fn in_settings(store: S, path: Option<&Path>, rights: Rights) -> Self {
         let path = path.map(Path::to_path_buf);
-        Self::new(
-            store,
-            Box::new(RunEntry),
-            Box::new(move || records_on_disk(&path)),
-        )
+        let on_disk = Box::new(move || rights.read(|| records_on_disk(&path)));
+        WithSignIn {
+            rights,
+            ..Self::new(store, Box::new(RunEntry), on_disk)
+        }
     }
 
     // An entry an earlier version wrote runs a restore that doesn't wait.
@@ -312,7 +315,7 @@ impl<S> WithSignIn<S> {
         if writes {
             self.entry.write();
         }
-        let saved = save(&mut self.store);
+        let saved = self.rights.write(|| save(&mut self.store));
         if !(self.on_disk)() {
             self.entry.remove();
         }
@@ -322,7 +325,7 @@ impl<S> WithSignIn<S> {
 
 impl<S: RecordStore> RecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<Record>, String> {
-        let record = self.store.load();
+        let record = self.rights.read(|| self.store.load());
         self.loaded(record)
     }
 
@@ -333,7 +336,7 @@ impl<S: RecordStore> RecordStore for WithSignIn<S> {
 
 impl<S: AppRecordStore> AppRecordStore for WithSignIn<S> {
     fn load(&mut self) -> Result<Option<AppRecord>, String> {
-        let record = self.store.load();
+        let record = self.rights.read(|| self.store.load());
         self.loaded(record)
     }
 
@@ -426,8 +429,11 @@ impl Records for SettingsRecords {
         match crate::audio::wasapi::open() {
             Ok(mut audio) => {
                 audio.set_debug_log(self.log.clone());
-                crate::os::restore_records(&mut audio, &self.log, self.path.as_deref());
-                crate::audio::wasapi::restore_kept(waits, &self.log);
+                // Only the uninstaller's restore doesn't wait, and only it may
+                // run as administrator.
+                let rights = if waits { Rights::OWN } else { Rights::ORDINARY };
+                crate::os::restore_records(&mut audio, &self.log, self.path.as_deref(), rights);
+                crate::audio::wasapi::restore_kept(waits, rights, &self.log);
                 self.audio = Some(audio);
             }
             Err(error) => self
@@ -620,6 +626,106 @@ mod tests {
             stand_in: None,
             configured: None,
         }
+    }
+
+    /// A data folder with a restore record and VC42's file, which only the
+    /// accounts in `grants` may use.
+    fn data_folder(name: &str, grants: &[&str]) -> PathBuf {
+        let dir = crate::debug_log::test_dir(name);
+        DefaultRecordFile(Some(dir.join("settings.json")))
+            .save(Some(&a_record()))
+            .expect("the record is saved");
+        std::fs::write(dir.join("kept.json"), "{}").expect("the file is written");
+        let granted = std::process::Command::new("icacls")
+            .arg(&dir)
+            .args(["/inheritance:r", "/grant:r"])
+            .args(grants)
+            .output()
+            .expect("icacls starts");
+        assert!(granted.status.success(), "{granted:?}");
+        dir
+    }
+
+    /// The name and the content of each file in `dir`.
+    fn files(dir: &Path) -> Vec<(OsString, Vec<u8>)> {
+        let mut files: Vec<_> = std::fs::read_dir(dir)
+            .expect("the folder can be listed")
+            .map(|entry| entry.expect("an entry"))
+            .map(|entry| {
+                (
+                    entry.file_name(),
+                    std::fs::read(entry.path()).expect("read"),
+                )
+            })
+            .collect();
+        files.sort();
+        files
+    }
+
+    /// Reads and drops both records in `dir` with `rights`, as the
+    /// uninstaller's restore does, and says whether each was dropped.
+    fn dropped(dir: &Path, rights: Rights) -> [bool; 2] {
+        use crate::audio::silent_output::Platform;
+
+        let mut store = WithSignIn {
+            rights,
+            ..WithSignIn::new(
+                DefaultRecordFile(Some(dir.join("settings.json"))),
+                Box::new(Entry(Log::default())),
+                Box::new(|| true),
+            )
+        };
+        assert_eq!(store.load(), Ok(Some(a_record())), "read with any rights");
+        let kept = crate::audio::wasapi::VbCablePlatform {
+            user_agent: String::new(),
+            data_folder: None,
+            kept: Some(dir.join("kept.json")),
+            rights,
+        };
+        [store.save(None).is_ok(), kept.keep_before(None).is_ok()]
+    }
+
+    fn the_account() -> String {
+        format!(
+            "{}:(OI)(CI)F",
+            std::env::var("USERNAME").expect("an account")
+        )
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_nothing_where_the_account_may_not() {
+        let everyone_reads = ["*S-1-5-32-544:(OI)(CI)F", "*S-1-1-0:(OI)(CI)RX"];
+        let dir = data_folder("administrators-folder", &everyone_reads);
+        let before = files(&dir);
+        let dropped = dropped(&dir, Rights::ORDINARY);
+        let after = files(&dir);
+        // Or this account couldn't delete the folder.
+        let reset = std::process::Command::new("icacls")
+            .args([dir.as_os_str(), "/reset".as_ref()])
+            .output();
+        assert!(reset.is_ok_and(|reset| reset.status.success()));
+        assert_eq!(dropped, [false, false]);
+        assert_eq!(after, before);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_writes_nothing_without_the_accounts_rights() {
+        let dir = data_folder("rights-refused", &[&the_account()]);
+        let before = files(&dir);
+        assert_eq!(dropped(&dir, Rights::REFUSED), [false, false]);
+        assert_eq!(files(&dir), before);
+    }
+
+    // covers: S474
+    #[test]
+    fn the_uninstallers_restore_drops_its_records_in_the_accounts_folder() {
+        let dir = data_folder("accounts-folder", &[&the_account()]);
+        assert_eq!(dropped(&dir, Rights::ORDINARY), [true, true]);
+        let settings = dir.join("settings.json");
+        assert_eq!(DefaultRecordFile(Some(settings)).load(), Ok(None));
+        assert_eq!(files(&dir).len(), 1, "only the settings file is left");
     }
 
     // A short-lived process stands in for AudioSync; its handle stays open
