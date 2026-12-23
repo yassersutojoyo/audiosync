@@ -4436,6 +4436,8 @@ struct Walk {
     wanted: (f32, bool),
     /// The user moved the volume in a session of this launch.
     turned: bool,
+    /// The user moved it at rest, which ended the others' silence (S506).
+    ended: bool,
     /// A jack's volume came right before the jack in one, which nothing tells
     /// from such a move (S506).
     swapped: bool,
@@ -4514,6 +4516,7 @@ impl Walk {
             folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             turned: false,
+            ended: false,
             swapped: false,
             folding: None,
             folded_at: (0.0, 0, Duration::ZERO),
@@ -4601,6 +4604,8 @@ impl Walk {
                     let reads = volume(&mut self.backend, self.default);
                     let apart = (asked - reads.0).abs() > 0.005 || mutes && !reads.1;
                     self.put_back = apart.then_some((asked, mutes));
+                    // It shows in the session then, and the others follow it.
+                    self.turned |= (asked - reads.0).abs() > 0.005;
                 }
                 found = level(&mut self.backend, self.default) as f32;
                 self.taken = level(&mut self.backend, CABLE) as f32;
@@ -4625,8 +4630,14 @@ impl Walk {
                 let to = self.random.position();
                 self.steps.push(format!("the master to {to}"));
                 self.moves_on(to);
+                let stands = (self.backend.master_volume() - f64::from(to) * 100.0).abs() < 0.01;
+                let muted = self.backend.master_view().silence == MasterSilence::Muted;
                 self.backend.set_master_volume(f64::from(to) * 100.0);
-                self.moves((to, false));
+                if stands && !muted {
+                    self.wanted = (to, false);
+                } else {
+                    self.moves((to, false));
+                }
             }
             3 | 4 => {
                 let (id, to) = (self.shown(), self.random.position());
@@ -4754,7 +4765,7 @@ impl Walk {
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
                     // Over the stand-in the output's own level is no move (S496).
-                    let first = order > 1 || order == 1 && channel.is_some();
+                    let first = (2..4).contains(&order) || order == 1 && channel.is_some();
                     self.swapped |= first && self.shown() != CABLE;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
@@ -4901,6 +4912,7 @@ impl Walk {
         }
         self.streams = false;
         self.turned = false;
+        self.ended = false;
         self.swapped = false;
         self.folding = None;
         self.since_fold = None;
@@ -4950,6 +4962,7 @@ impl Walk {
         self.wanted = to;
         self.silent = false;
         self.turned |= self.streams;
+        self.ended |= !self.streams && to.0 > 0.0 && !to.1;
     }
 
     /// The user mutes or unmutes at level `at`, which the slider doesn't show
@@ -4971,7 +4984,9 @@ impl Walk {
         let (file, in_app) = self.file.take().unwrap();
         let port = self.backend.stored_master().and_then(|stored| stored.port);
         let another_port = file.port.is_some() && port.is_some() && file.port != port;
-        let another = file.output.as_deref() != Some(self.default) || another_port;
+        // One kept while a gain was the master arrives as another's (S505, S506).
+        let another =
+            file.output.as_deref() != Some(self.default) || another_port || !file.system_volume;
         let folded = |id: &&str| file.folded.contains(*id);
         self.folded = [SPEAKERS, HEADSET].into_iter().filter(folded).collect();
         let saved = file.saved();
@@ -4983,7 +4998,7 @@ impl Walk {
         let turned = moved || std::mem::take(&mut self.swapped);
         // The user's own move on its output ended the silence it tells of.
         let waits = another || (saved.position - position).abs() <= 1e-4;
-        let waits = saved.silent && waits && !moved;
+        let waits = saved.silent && waits && !moved && !std::mem::take(&mut self.ended);
         self.silent |= waits;
         if turned {
             // It raises nobody over the user's moves since the launch (S212).
@@ -5012,9 +5027,6 @@ impl Walk {
                 self.kept = self.law(false);
             }
         }
-        // A stream on an output that kept its row folds it now (S470, S502).
-        let keeps = self.fake.is_some() && self.shown() != CABLE;
-        let another = another || !keeps && !self.folded.contains(self.default);
         self.heard = vec![self.kept];
         self.wanted = volume(&mut self.backend, self.default);
         self.backend.restore_in_app_master(in_app);
@@ -5027,6 +5039,7 @@ impl Walk {
         let (position, muted) = volume(&mut self.backend, self.default);
         if (muted || position == 0.0) && (self.streams || self.last.is_some()) {
             self.silent = true;
+            self.ended = false;
         }
     }
 
