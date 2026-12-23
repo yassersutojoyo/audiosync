@@ -1255,8 +1255,10 @@ impl<D: Driver> Controller<D> {
             notice,
         } = arrival.settle(lowered)?;
         let level = lowered.unwrap_or(arrival.found);
+        let asked = self.system_master.asked.filter(|asked| !asked.shown);
         if let Some(since) = &mut self.system_master.since_fold {
-            since.top = level.position;
+            // A move that has yet to show is newer than the fold too.
+            since.top = asked.map_or(level.position, |asked| asked.position.max(level.position));
         }
         let own = self.policy.settings(output).volume;
         let row = match last {
