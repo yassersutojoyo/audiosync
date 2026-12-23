@@ -1,0 +1,224 @@
+name: Linux audio priority
+
+# Temporary, never merged: the Cast pause test on a starved Linux host with the
+# stream's threads left alone, raised by RealtimeKit through the app's own
+# request, and made real-time by the same service, with the load in the app's
+# own scheduling group and in groups of its own.
+on:
+  push:
+    branches: [wip/linux-audio-priority-1224]
+
+permissions:
+  contents: read
+
+env:
+  # The reviewed pause and start-up tests.
+  TESTS: 9f80e4c3b
+
+jobs:
+  starved:
+    name: starved Linux host
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: OpenSSL headers and RealtimeKit
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends libssl-dev pkg-config rtkit polkitd
+      - name: RealtimeKit as a desktop session finds it, without its limits on 40 apps at once
+        run: |
+          pkaction --verbose --action-id org.freedesktop.RealtimeKit1.acquire-high-priority || true
+          daemon=$(systemctl cat rtkit-daemon | sed -n 's/^ExecStart=\([^ ]*\).*/\1/p' | head -1)
+          "$daemon" --help || true
+          sudo mkdir -p /etc/systemd/system/rtkit-daemon.service.d /etc/polkit-1/rules.d
+          printf '[Service]\nExecStart=\nExecStart=%s --actions-per-burst-max=100000 --threads-per-user-max=10000 --processes-per-user-max=1000\n' "$daemon" |
+            sudo tee /etc/systemd/system/rtkit-daemon.service.d/limits.conf
+          # The runner has no active session on a screen, as the user of a desktop has.
+          echo 'polkit.addRule(function(action) { if (action.id.indexOf("org.freedesktop.RealtimeKit1.") == 0) return polkit.Result.YES; });' |
+            sudo tee /etc/polkit-1/rules.d/10-rtkit.rules
+          sudo systemctl daemon-reload
+          sudo systemctl restart polkit rtkit-daemon
+          for name in MinNiceLevel MaxRealtimePriority RTTimeUSecMax; do
+            busctl --system get-property org.freedesktop.RealtimeKit1 /org/freedesktop/RealtimeKit1 org.freedesktop.RealtimeKit1 "$name"
+          done
+          cat /proc/sys/kernel/sched_autogroup_enabled /proc/self/cgroup /proc/self/autogroup
+          nproc; uname -r
+      - name: 40 runs per cell
+        run: |
+          cat > hook.py <<'PY'
+          # Puts the app's own request into the pause test, and a real-time one
+          # beside it.
+          import sys
+          tree = sys.argv[1]
+          def edit(path, pairs, end=""):
+              text = open(path, encoding="utf-8").read().replace("\r\n", "\n")
+              for old, new in pairs:
+                  assert text.count(old) == 1, old
+                  text = text.replace(old, new)
+              open(path, "w", encoding="utf-8").write(text + end)
+          edit(f"{tree}/cast/Cargo.toml", [("[dev-dependencies]\n",
+               '[dev-dependencies]\nzbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }\nlibc = "0.2.191"\n')])
+          edit(f"{tree}/cast/tests/pause_resume.rs", [
+              ("fn a_pause_that_captures_nothing_then_a_resume", "fn PLACE"),
+          ])
+          text = open(f"{tree}/cast/tests/pause_resume.rs").read()
+          at = text.index("{\n", text.index("fn PLACE")) + 2
+          text = text[:at] + '''    match std::env::var("CAST_KIT").as_deref() {
+                  Ok("nice") => audiosync_cast::raise_threads_with(priority::raise_this_thread),
+                  Ok("rt") => audiosync_cast::raise_threads_with(real_time),
+                  _ => {}
+              }
+          ''' + text[at:]
+          text = text.replace("fn PLACE", "fn a_pause_that_captures_nothing_then_a_resume") + '''
+          #[path = "../../desktop/src/audio/pipewire/priority.rs"]
+          mod priority;
+
+          mod debug_log {
+              pub struct DebugLog;
+              impl DebugLog {
+                  pub fn appending_from_env() -> DebugLog {
+                      DebugLog
+                  }
+                  pub fn log(&self, line: impl FnOnce() -> String) {
+                      eprintln!("NOTE {}", line());
+                  }
+                  pub fn flush(&self, _: std::time::Duration) {}
+              }
+          }
+
+          fn real_time() {
+              const RESET_ON_FORK: i32 = 0x4000_0000;
+              let limit = libc::rlimit { rlim_cur: 200_000, rlim_max: 200_000 };
+              let none = libc::sched_param { sched_priority: 0 };
+              let thread = unsafe {
+                  assert_eq!(libc::setrlimit(libc::RLIMIT_RTTIME, &limit), 0);
+                  assert_eq!(libc::sched_setscheduler(0, libc::SCHED_OTHER | RESET_ON_FORK, &none), 0);
+                  libc::gettid() as u64
+              };
+              std::thread::spawn(move || {
+                  let kit = "org.freedesktop.RealtimeKit1";
+                  let bus = zbus::blocking::Connection::system().expect("the system bus");
+                  let asked = bus.call_method(Some(kit), "/org/freedesktop/RealtimeKit1", Some(kit), "MakeThreadRealtime", &(thread, 5u32));
+                  if let Err(error) = asked {
+                      eprintln!("NOTE {error}");
+                  }
+              });
+          }
+          '''
+          open(f"{tree}/cast/tests/pause_resume.rs", "w").write(text)
+          PY
+
+          cat > tail.py <<'PY'
+          # The pause test's tail excused by the time from the last write to the
+          # end of the stop, not to the end of the feeder.
+          import sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8", newline="").read().replace("\r\n", "\n")
+          def one(old, new):
+              global text
+              assert text.count(old) == 1, old
+              text = text.replace(old, new)
+          one("        gaps.push(last.elapsed());\n        gaps.retain(|gap| *gap > LATE);\n        gaps\n", "        (gaps, last)\n")
+          one('    let gaps = feeder.join().expect("feeder");\n    session.stop();\n',
+              '    let (mut gaps, last) = feeder.join().expect("feeder");\n    session.stop();\n'
+              '    gaps.push(last.elapsed());\n    gaps.retain(|gap| *gap > LATE);\n')
+          open(path, "w", encoding="utf-8", newline="").write(text)
+          PY
+
+          cat > cells.py <<'PY'
+          import os, re, subprocess, sys, threading, time
+          from concurrent.futures import ThreadPoolExecutor
+
+          PAUSE = "a_pause_that_captures_nothing_then_a_resume"
+          EXE = open("m.exe").read().strip()
+          LOOP = [sys.executable, "-c", "while True: pass"]
+
+          def group(name):
+              # A scope of its own, with its own share of the CPU, as a desktop
+              # that weighs its apps gives each one.
+              return ["sudo", "systemd-run", "--quiet", "--scope", f"--unit={name}", "-p", "CPUWeight=100",
+                      f"--uid={os.getuid()}", f"--gid={os.getgid()}"]
+
+          def cell(label, kit, nice, loop_nice, groups):
+              stamp = f"{label}-{time.time_ns()}"
+              if groups:
+                  # 32 loops in 8 scopes; the tests in one of their own.
+                  four = "for i in 1 2 3 4; do nice -n %d %s -c 'while True: pass' & done; wait" % (loop_nice, sys.executable)
+                  busy = [subprocess.Popen([*group(f"load-{index}-{stamp}"), "bash", "-c", four]) for index in range(8)]
+              else:
+                  busy = [subprocess.Popen(["nice", "-n", str(loop_nice), *LOOP]) for _ in range(32)]
+              time.sleep(3)
+              seen = set()
+              done_with = threading.Event()
+
+              def sample():
+                  while not done_with.wait(0.5):
+                      threads = subprocess.run(["ps", "-eLo", "comm,cls,ni,rtprio"], stdout=subprocess.PIPE, text=True).stdout
+                      seen.update(" ".join(line.split()) for line in threads.splitlines() if line.startswith("cast-"))
+
+              sampler = threading.Thread(target=sample)
+              sampler.start()
+
+              def run(number):
+                  command = ["nice", "-n", str(nice), EXE, PAUSE, "--nocapture"]
+                  if groups:
+                      command = [*group(f"app-{number}-{stamp}"), f"--setenv=CAST_KIT={kit}", *command]
+                  try:
+                      done = subprocess.run(command, cwd="m/cast", env={**os.environ, "CAST_KIT": kit}, timeout=500,
+                                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+                  except subprocess.TimeoutExpired:
+                      return number, "no end in 500 s", 0
+                  text = done.stdout.decode("utf-8", "replace")
+                  notes = re.findall(r"NOTE (.*)", text)
+                  if notes and number == 1:
+                      print(f"NOTE {label}: {notes[0]}", flush=True)
+                  if done.returncode == 0:
+                      assert "running 1 test" in text, text
+                      return number, None, len(notes)
+                  said = re.search(r"panicked at [^\n]*\n([^\n]*)", text)
+                  return number, said.group(1)[:200] if said else f"exit {done.returncode}: {text[-200:]}", len(notes)
+
+              with ThreadPoolExecutor(8) as pool:
+                  runs = list(pool.map(run, range(1, 41)))
+              done_with.set()
+              sampler.join()
+              for process in busy:
+                  process.kill()
+              if groups:
+                  subprocess.run(["sudo", "systemctl", "stop", *[f"load-{index}-{stamp}.scope" for index in range(8)]])
+              failed = [(number, said) for number, said, _ in runs if said is not None]
+              line = f"RESULT {label} failed {len(failed)}/40, refused in {sum(1 for run in runs if run[2])}, threads (class nice rtprio): {sorted(seen)}"
+              print(line, flush=True)
+              for number, said in failed[:3]:
+                  print(f"MSG {label} run {number}: {said}", flush=True)
+              open("results", "a").write(line + "\n")
+
+          for kit in ["off", "nice", "rt"]:
+              cell(f"one-group-nice19-{kit}", kit, 19, 5, False)
+              cell(f"one-group-{kit}", kit, 0, 0, False)
+              cell(f"own-groups-{kit}", kit, 0, 0, True)
+              cell(f"own-groups-nice19-{kit}", kit, 19, 0, True)
+          print(open("results").read())
+          PY
+
+          git worktree add -q m HEAD
+          git show "$TESTS:cast/tests/pause_resume.rs" > m/cast/tests/pause_resume.rs
+          python3 tail.py m/cast/tests/pause_resume.rs
+          python3 hook.py m
+          env -C m/cast CARGO_TARGET_DIR="$PWD/target-m" \
+            cargo test --test pause_resume --no-run --message-format=json 2> m.log |
+            jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' |
+            tail -1 > m.exe || true
+          [ -s m.exe ] || { grep -A12 '^error' m.log | head -80; exit 1; }
+          python3 cells.py
