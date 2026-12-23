@@ -10,8 +10,7 @@ use audiosync_core::policy::system_volume::{
 use audiosync_core::volume::MAX_POSITION;
 
 use super::{Asked, MasterReading, POSITION_SLACK, ROUNDED, SystemMaster, reading_at};
-use crate::audio::backend::BackendError;
-use crate::audio::controller::device_volume::{device_volume, outcome};
+use crate::audio::controller::device_volume::outcome;
 use crate::audio::controller::{Controller, Driver, label};
 use crate::audio::system_master::StoredFollower;
 use std::collections::BTreeMap;
