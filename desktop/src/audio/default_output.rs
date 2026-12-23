@@ -65,10 +65,9 @@ pub trait MirrorStart {
     /// Runs right after both roles have moved, so a refused move leaves every
     /// volume alone (S469).
     fn after_move(&mut self, record: &Record);
-    /// Runs before the default goes back to `speaker` while the stream runs
-    /// on. False while AudioSync's copy there still sounds: the move waits
-    /// (S522).
-    fn quiet(&mut self, speaker: &str) -> bool;
+    /// Runs right before the default goes back to `speaker` while the stream
+    /// runs on (S522).
+    fn before_return(&mut self, speaker: &str);
 }
 
 impl Record {
@@ -601,11 +600,8 @@ impl DefaultSwitch {
             || endpoints
                 .default_id(Role::Console)
                 .is_ok_and(|id| id.as_ref() == Some(&record.silent));
-        if goes_back
-            && let Some(speaker) = goes_back_to(&record, Role::Console, Some(&listed))
-            && !mirror.quiet(&speaker)
-        {
-            return Vec::new();
+        if goes_back && let Some(speaker) = goes_back_to(&record, Role::Console, Some(&listed)) {
+            mirror.before_return(&speaker);
         }
         self.state = next;
         let mut lines = vec![format!("default output: {why}")];
@@ -939,9 +935,7 @@ pub(crate) mod tests {
 
         fn after_move(&mut self, _record: &Record) {}
 
-        fn quiet(&mut self, _speaker: &str) -> bool {
-            true
-        }
+        fn before_return(&mut self, _speaker: &str) {}
     }
 
     /// A fake shared with the test once the controller holds it.

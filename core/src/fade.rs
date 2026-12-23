@@ -28,6 +28,9 @@ use std::f64::consts::PI;
 /// A fade's length in milliseconds (S182).
 pub const FADE_MS: u32 = 20;
 
+/// A quick fade-out's length in milliseconds (S522).
+pub const QUICK_FADE_MS: u32 = 5;
+
 /// F at `rate`: `round(0.020 × rate)` frames, at least 1 (S182). 960 at
 /// 48 kHz, 882 at 44.1 kHz. Computed in integers, so ties round up exactly.
 pub fn fade_frames(rate: u32) -> usize {
@@ -144,7 +147,16 @@ impl Fade {
     /// Sets the rate for the next fade (F follows it); a fade under way keeps
     /// its level and runs out at the new length.
     pub fn set_rate(&mut self, rate: u32) {
-        let len = fade_frames(rate);
+        self.set_len(fade_frames(rate));
+    }
+
+    /// Makes the next fade [`QUICK_FADE_MS`] long at `rate`; a fade under way
+    /// keeps its level and runs out in that length.
+    pub fn quicken(&mut self, rate: u32) {
+        self.set_len(((QUICK_FADE_MS * rate) / 1000).max(1) as usize);
+    }
+
+    fn set_len(&mut self, len: usize) {
         if len == self.len {
             return;
         }

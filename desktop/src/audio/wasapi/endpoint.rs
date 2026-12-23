@@ -27,7 +27,7 @@ use windows::Win32::Media::Audio::{
     AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY, AudioSessionDisconnectReason, AudioSessionState,
     DisconnectReasonDeviceRemoval, DisconnectReasonFormatChanged, IAudioClient, IAudioClock,
     IAudioRenderClient, IAudioSessionControl, IAudioSessionEvents, IAudioSessionEvents_Impl,
-    WAVEFORMATEX,
+    IAudioStreamVolume, WAVEFORMATEX,
 };
 use windows::Win32::System::Com::CLSCTX_ALL;
 use windows::Win32::System::Threading::{WaitForMultipleObjects, WaitForSingleObject};
@@ -98,6 +98,11 @@ impl RendererHandle for EndpointRenderer {
 
     fn request_stop(&mut self) {
         self.control.request_fade_out();
+        self.stop.set();
+    }
+
+    fn request_quick_stop(&mut self) {
+        self.control.request_quick_fade_out();
         self.stop.set();
     }
 
@@ -437,6 +442,7 @@ fn run(
             Some(render_loop(
                 &stream,
                 &mut pipeline,
+                control,
                 sampler.as_mut(),
                 signals,
             ))
@@ -471,6 +477,8 @@ struct RenderStream {
     latency_frames: u32,
     /// The stream's clock and its frequency, unless Windows gave none.
     clock: Option<(IAudioClock, u64)>,
+    /// The stream's own volume, with a 0 for each of its channels.
+    volume: Option<(IAudioStreamVolume, Vec<f32>)>,
     /// The device's default period, in device frames: what each wake
     /// refills when it is on time.
     period_frames: usize,
@@ -533,6 +541,8 @@ fn open_stream(id: &str) -> Result<RenderStream, BackendError> {
                 .filter(|&frequency| frequency > 0)?;
             Some((clock, frequency))
         });
+        let volume = client.GetService::<IAudioStreamVolume>().ok();
+        let volume = volume.map(|volume| (volume, vec![0.0; usize::from(format.channels)]));
         // In 100 ns units; a stream that can't tell counts as having none.
         let latency = client.GetStreamLatency().unwrap_or(0).max(0) as u64;
         let latency_frames =
@@ -545,6 +555,7 @@ fn open_stream(id: &str) -> Result<RenderStream, BackendError> {
             buffer_frames,
             latency_frames,
             clock,
+            volume,
             period_frames: period_frames(default_period, format.rate),
         })
     }
@@ -588,6 +599,7 @@ fn prefill_silence(stream: &RenderStream) -> Result<(), BackendError> {
 fn render_loop(
     stream: &RenderStream,
     pipeline: &mut RenderPipeline,
+    control: &RendererControl,
     mut sampler: Option<&mut ProbeSampler>,
     signals: &Signals,
 ) -> bool {
@@ -618,7 +630,14 @@ fn render_loop(
                 if unsafe { stream.client.GetCurrentPadding() }.is_err() {
                     return true;
                 }
-                // The pipeline takes the request at its next callback.
+                // The pipeline takes the request at its next callback, behind
+                // a full buffer; the stream's volume silences that too (S522).
+                if control.quick_fade_out_requested()
+                    && let Some((volume, silent)) = &stream.volume
+                {
+                    // SAFETY: a call on the stream this thread owns.
+                    let _ = unsafe { volume.SetAllVolumes(silent) };
+                }
                 stopping = Some(0);
                 continue;
             }

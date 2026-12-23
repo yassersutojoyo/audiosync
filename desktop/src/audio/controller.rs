@@ -1150,9 +1150,6 @@ pub struct Controller<D: Driver> {
     /// The output whose copy stopped since it became the default, until a
     /// listing names another or the stream ends.
     new_default: Option<String>,
-    /// The output AudioSync gives the default back to once its copy there has
-    /// faded (S522).
-    giving_back: Option<String>,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
     heard_at: Option<Duration>,
@@ -1474,7 +1471,6 @@ impl<D: Driver> Controller<D> {
             unplayable: BTreeSet::new(),
             own_output_plays: false,
             new_default: None,
-            giving_back: None,
             heard_at: None,
             stalled: BTreeMap::new(),
             hung: BTreeSet::new(),
@@ -2584,7 +2580,6 @@ impl<D: Driver> Controller<D> {
         if !whole_system {
             // The next stream moves the default off that output itself (S469).
             self.new_default = None;
-            self.giving_back = None;
         }
         let chosen: Vec<String> = self
             .policy
@@ -2615,8 +2610,6 @@ impl<D: Driver> Controller<D> {
             )
         } else if due {
             self.default_checked = Some(Instant::now());
-            // Said again by the check while it still holds.
-            self.giving_back = None;
             let silent = switch.pair().map(|(_, silent)| silent.to_owned());
             let lines = switch.check(
                 endpoints.as_mut(),
@@ -2673,11 +2666,14 @@ impl<D: Driver> Controller<D> {
             .filter(|endpoint| holds && endpoint.is_default)
             .map(|endpoint| &endpoint.id)
             .chain(&self.new_default)
-            .chain(&self.giving_back)
             .cloned()
             .collect()
     }
 
+    /// The original's player opens its stream on `speaker` tens of
+    /// milliseconds after the default moved there and plays through the same
+    /// device, so a copy stopped just before it is never heard beside it for
+    /// long (S522).
     fn stop_copy_on(&mut self, speaker: &str) {
         let stopped = [speaker.to_owned()];
         self.detach_outputs(&stopped, &stopped);
@@ -3356,10 +3352,15 @@ impl<D: Driver> Controller<D> {
             let Some(mut playing) = session.outputs.remove(id) else {
                 continue;
             };
-            playing.handle.request_stop();
+            let original_plays = held_out.contains(id);
+            if original_plays {
+                playing.handle.request_quick_stop();
+            } else {
+                playing.handle.request_stop();
+            }
             switched_off.push(playing);
             self.log.log(|| {
-                let why = if held_out.contains(id) {
+                let why = if original_plays {
                     "the source plays there itself"
                 } else {
                     "switched off"
@@ -6583,10 +6584,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let pair = self.default_switch.pair();
         let pair = pair.map(|(speaker, silent)| (speaker.to_owned(), silent.to_owned()));
         if let Some((speaker, _)) = &pair {
-            // Windows may end the process once this returns, so the fade is
-            // waited for (S522).
             self.stop_copy_on(speaker);
-            self.reap(true);
         }
         let lines = self
             .default_switch
@@ -7417,10 +7415,6 @@ impl<D: Driver> AudioBackend for Controller<D> {
         }
     }
 
-    fn gives_default_back(&self) -> bool {
-        self.giving_back.is_some()
-    }
-
     fn follow_outputs(&mut self) -> bool {
         if !matches!(self.running_source(), Some(SourceId::WholeSystem)) {
             return false;
@@ -7434,21 +7428,13 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if self.default_switch.left(default.as_deref()) {
             self.default_checked = None;
         }
-        let gave_back = self.gives_default_back();
         self.sync_default_output(true);
-        if gave_back && !self.gives_default_back() {
-            // The capture follows the default at once, as for a call's notice.
-            self.check_routing(Instant::now());
-        }
         // A call whose output left plays into the stream until it is moved (S487).
         self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
         self.retime();
-        if self.gives_default_back() {
-            return true;
-        }
         // An app that opens its sound again for the new default misses its first
         // pin, and the second isn't left to the next regular look (S486).
         let now = self.calls_clock.elapsed().as_secs_f64();

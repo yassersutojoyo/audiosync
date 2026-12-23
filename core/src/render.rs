@@ -418,6 +418,8 @@ impl std::error::Error for RenderError {}
 struct Shared {
     /// A stop's fade-out was asked for.
     fade_out: AtomicBool,
+    /// That fade-out is a quick one, stored before `fade_out` (S522).
+    quick_fade_out: AtomicBool,
     /// The newest delay asked for, stored before `delay_flag`.
     delay: AtomicI64,
     delay_flag: AtomicBool,
@@ -540,6 +542,7 @@ impl RendererControl {
         RendererControl {
             shared: Arc::new(Shared {
                 fade_out: AtomicBool::new(false),
+                quick_fade_out: AtomicBool::new(false),
                 delay: AtomicI64::new(reader.delay_frames()),
                 delay_flag: AtomicBool::new(false),
                 fade_end: AtomicU64::new(NO_TIME),
@@ -625,9 +628,16 @@ impl RendererControl {
     }
 
     /// [`RendererControl::request_fade_out`] for an output on which the
-    /// original is about to play or plays already (S522).
+    /// original is about to play or plays already: the fade lasts
+    /// [`crate::fade::QUICK_FADE_MS`] (S522).
     pub fn request_quick_fade_out(&self) {
+        self.shared.quick_fade_out.store(true, Ordering::Relaxed);
         self.request_fade_out();
+    }
+
+    /// Whether a quick fade-out was asked for.
+    pub fn quick_fade_out_requested(&self) -> bool {
+        self.shared.quick_fade_out.load(Ordering::Relaxed)
     }
 
     /// Whether a fade-out was asked for.
@@ -2265,6 +2275,9 @@ impl Renderer {
             self.step_due = None;
             self.pull_step_due = false;
             self.pull_step_waited = false;
+            if self.shared.quick_fade_out.load(Ordering::Relaxed) {
+                self.fade.quicken(self.device_rate);
+            }
             self.begin_fade_out(None);
         }
         if take(&self.shared.delay_flag) {

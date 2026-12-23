@@ -1015,9 +1015,6 @@ fn deliver_new_session() {
                 // Busy only inside a nested loop; the next poll takes it then.
                 if let Some(mut backend) = app.backend.try_borrow_mut() {
                     backend.follow_new_sessions();
-                    if backend.gives_default_back() {
-                        follow_outputs_in(LEAVING_RETRY);
-                    }
                 }
             });
         });
@@ -2178,10 +2175,6 @@ impl App {
         // where the main window was.
         self.remember_view();
         let changed = self.backend.borrow_mut().poll();
-        #[cfg(all(any(windows, target_os = "linux"), not(test)))]
-        if self.backend.borrow_mut().gives_default_back() {
-            follow_outputs_in(LEAVING_RETRY);
-        }
         if self.backend.borrow_mut().take_view_restored() {
             let remote = self.ui.borrow().remote;
             // The window keeps its frame.
