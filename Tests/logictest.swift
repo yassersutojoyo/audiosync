@@ -22840,9 +22840,10 @@ do {
             let asks = elsewhere.master.losesOldMaster
             if !streaming { elsewhere.master.start(headphones) }
             // The headphones' own row went into their volume, so the preset's goes up by as much.
-            check(lowersFirst && atZero == [80, 40, 80] && asks == !streaming && presetRows(elsewhere) == [40, 50, 20],
-                  "old presets: another default output above 0 does, before the start or during it",
-                  "\(atZero) \(presetRows(elsewhere))")
+            let wanted: [[Double]] = [[80, 40, 80], [40, 50, 20]]
+            let played = [atZero, presetRows(elsewhere)]
+            check(lowersFirst && asks != streaming && played == wanted,
+                  "old presets: another default output above 0 does, before the start or during it", "\(played)")
         }
 
         let twoJacks = macWith(0.7)
