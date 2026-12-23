@@ -1226,6 +1226,9 @@ pub(crate) mod tests {
         }
 
         fn endpoints(&mut self) -> Result<Vec<Candidate>, String> {
+            if self.refuses {
+                return Err("PipeWire doesn't answer".to_owned());
+            }
             let kind = |name: &str| match name {
                 OWN_SINK => OutputKind::Virtual,
                 _ => OutputKind::BuiltIn,
@@ -1389,6 +1392,35 @@ pub(crate) mod tests {
             metadata.sinks.push((DESK, 900));
             assert_eq!(metadata.in_use(), Some(DESK), "plugged in again");
         }
+    }
+
+    // covers: S469
+    #[test]
+    fn a_stop_the_system_answers_late_is_made_good_at_the_next_poll() {
+        let mut metadata = Metadata::new(Some(DESK));
+        let mut store = Store::new(&Calls::default());
+        let mut switch = streaming(&mut metadata, &mut store);
+        metadata.unplug(DESK);
+        metadata.refuses = true;
+        switch.restore(&mut metadata, &mut store, false);
+        assert_eq!(metadata.in_use(), Some(OWN_SINK));
+        metadata.refuses = false;
+        switch.restore(&mut metadata, &mut store, false);
+        assert_eq!(metadata.in_use(), Some(LAPTOP));
+        assert_eq!(store.record, None);
+
+        // On Windows, with the default unreadable too.
+        let (_, mut fake, mut store) = world();
+        fake.console = Some(HEADSET.to_owned());
+        fake.multimedia = Some(HEADSET.to_owned());
+        let mut switch = switched(&mut fake, &mut store);
+        fake.endpoints.retain(|candidate| candidate.id != HEADSET);
+        fake.broken = true;
+        switch.restore(&mut fake, &mut store, false);
+        fake.broken = false;
+        switch.restore(&mut fake, &mut store, false);
+        assert_eq!(defaults(&fake), (Some(SPEAKERS), Some(SPEAKERS)));
+        assert_eq!(store.record, None);
     }
 
     // covers: S469, S477
