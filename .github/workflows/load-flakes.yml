@@ -2,7 +2,8 @@ name: Load flakes
 
 # Temporary, never merged: the first-packet marker test with two timeline
 # restarts back to back, before and after its repair, and against an app that
-# breaks the marker.
+# breaks the marker. This push repeats the last case with every fifth packet
+# marked: every 64th fell outside what the test reads.
 on:
   push:
     branches: [ci/load-flakes-red-1224]
@@ -16,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     defaults:
@@ -34,7 +35,7 @@ jobs:
       - name: OpenSSL headers
         if: runner.os == 'Linux'
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
-      - name: Four versions
+      - name: An app that marks a packet nobody named
         run: |
           cat > swap.py <<'PY'
           import sys
@@ -62,20 +63,7 @@ jobs:
             done
             echo "RESULT $name failed $failed/$runs" | tee -a results
           }
-          python3 swap.py airplay/tests/transport.rs '        named.dedup();' ''
-          version two-restarts-old-count
-          version two-restarts-repaired
-          python3 swap.py airplay/src/stream.rs 'let marker = speaker.first_pending;' 'let marker = speaker.first_pending && !speaker.started;'
-          version app-drops-the-marker-after-a-flush
-          python3 swap.py airplay/src/stream.rs 'let marker = speaker.first_pending;' 'let marker = speaker.first_pending || speaker.next_seq % 64 == 0;'
+          python3 swap.py airplay/src/stream.rs 'let marker = speaker.first_pending;' 'let marker = speaker.first_pending || speaker.next_seq % 5 == 0;'
           version app-marks-a-packet-nobody-named
-          runs two-restarts-old-count 20
-          runs two-restarts-repaired 40
-          if [ "$RUNNER_OS" = Linux ]; then
-            mv two-restarts-repaired.exe two-restarts-repaired-frozen350of500.exe
-            runs two-restarts-repaired-frozen350of500 40 sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" \
-              -p CPUQuota=30% -p CPUQuotaPeriodSec=500ms
-          fi
-          runs app-drops-the-marker-after-a-flush 5
-          runs app-marks-a-packet-nobody-named 5
+          runs app-marks-a-packet-nobody-named 10
           echo; cat results
