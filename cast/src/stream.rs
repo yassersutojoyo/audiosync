@@ -1721,6 +1721,8 @@ mod tests {
 
     /// A server a device connected to, once each of its threads ran.
     fn server_with_a_connection() -> (StreamServer, TcpStream) {
+        #[cfg(not(any(windows, target_os = "macos")))]
+        worker::raise_threads_with(|| worker::ASKED.set(true));
         let server = loopback_server();
         let client = TcpStream::connect(server.address()).expect("connect");
         let until = Instant::now() + Duration::from_secs(5);
