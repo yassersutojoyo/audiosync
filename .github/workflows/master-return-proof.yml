@@ -1,0 +1,47 @@
+name: Default returns proof
+
+on:
+  push:
+    branches: ['wip/master-return-2-**']
+
+concurrency:
+  group: master-return-proof.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
+  AUDIOSYNC_LAN_TESTS: '1'
+
+jobs:
+  mac:
+    name: Mac app (Intel)
+    runs-on: macos-15-intel
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: scripts/build_core.sh
+      - run: swift build -c release
+      - if: ${{ !cancelled() }}
+        run: |
+          scripts/shellcheck.sh --install "$RUNNER_TEMP/shellcheck"
+          echo "$RUNNER_TEMP/shellcheck" >> "$GITHUB_PATH"
+      - if: ${{ !cancelled() }}
+        run: Tests/run-tests.sh
+      - name: Without the silence until the mute shows, its test must be red
+        if: ${{ !cancelled() }}
+        run: |
+          sed -i '' 's/if isDefault, mutes != nil { return 0 }/if isDefault, mutes == -1 { return 0 }/' Sources/AudioSync/SystemMaster.swift
+          git diff --stat --exit-code && exit 1
+          Tests/run-tests.sh > ../red.log 2>&1 || true
+          grep 'before its mute shows makes no sound' ../red.log | tee ../line.log
+          grep -q FAIL ../line.log
