@@ -8603,7 +8603,7 @@ pub(crate) mod tests {
 
     /// Draws every headless window at `width` × `height` (logical pixels
     /// at 1x), which builds what a resize rebuilt, as a shown window does.
-    fn draw_frames_at(width: u32, height: u32) {
+    pub(super) fn draw_frames_at(width: u32, height: u32) {
         slint::platform::update_timers_and_animations();
         let windows: Vec<_> = HEADLESS_WINDOWS
             .with(|windows| windows.borrow().iter().filter_map(Weak::upgrade).collect());

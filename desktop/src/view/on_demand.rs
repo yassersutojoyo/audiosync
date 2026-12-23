@@ -219,7 +219,9 @@ mod tests {
     use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize};
 
     use super::super::settings_window::room_in;
-    use super::super::tests::{app_over, draw_frames, press};
+    use super::super::tests::{
+        advance_clock, app_over, draw_frames, draw_frames_at, hold_clock, press,
+    };
     use crate::ui_model::MockBackend;
     use crate::window_rules::FocusInput;
     use crate::{KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
@@ -439,6 +441,100 @@ mod tests {
         each_window!(shows);
         // Built with the app.
         check("flyout", app.flyout.window());
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
+
+    /// The top and the bottom, in pixels, of what an active `window`, 480 px
+    /// wide and `height` px high, draws for the focus after each of 12 Tabs
+    /// and 12 Shift+Tabs.
+    fn focus_drawn(window: &slint::Window, height: u32) -> Vec<(usize, usize)> {
+        use slint::platform::{Key, WindowEvent};
+        let picture = |active: bool| {
+            window.dispatch_event(WindowEvent::WindowActiveChanged(active));
+            draw_frames_at(480, height);
+            window.take_snapshot().expect("the window draws")
+        };
+        draw_frames_at(480, height);
+        picture(true);
+        [Key::Tab, Key::Backtab]
+            .into_iter()
+            .flat_map(|key| std::iter::repeat_n(key, 12))
+            .map(|key| {
+                let text: slint::SharedString = key.into();
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                draw_frames_at(480, height);
+                // The scroll bar shows for a second after the rows move.
+                advance_clock(std::time::Duration::from_secs(2));
+                draw_frames_at(480, height);
+                let on = window.take_snapshot().expect("the window draws");
+                let off = picture(false);
+                picture(true);
+                let rows: Vec<_> = on
+                    .as_slice()
+                    .chunks(480)
+                    .zip(off.as_slice().chunks(480))
+                    .enumerate()
+                    .filter_map(|(y, (on, off))| (on != off).then_some(y))
+                    .collect();
+                rows.first()
+                    .zip(rows.last())
+                    .map_or((0, 0), |(top, last)| (*top, last + 1))
+            })
+            .collect()
+    }
+
+    /// In a window too low for its content, the focus is drawn as tall as in
+    /// one that shows everything, and the view stays where it is when the
+    /// control already shows.
+    // covers: S435, S452
+    #[test]
+    fn tab_shows_the_whole_control_it_reaches_where_a_window_scrolls() {
+        const WHOLE: u32 = 1200;
+        const LOW: u32 = 300;
+        // The lowest line under the rows is Setup's, with Done.
+        const VIEW: usize = LOW as usize - 80;
+        hold_clock();
+        let app = app_over(MockBackend::new());
+        app.note_focus_input(FocusInput::Tab);
+        app.setup().set_network(SetupNetwork::Public);
+        app.setup().set_microphone(SetupMicrophone::Blocked);
+        app.remote_window().set_remote_on(true);
+        app.remote_window().set_listening(true);
+        let mut wrong = Vec::new();
+        let mut check = |name: &str, window: &slint::Window| {
+            window.show().expect("the window shows");
+            let [whole, low] = [WHOLE, LOW].map(|height| {
+                app.setup().set_room(height as f32);
+                app.settings().set_room(height as f32);
+                focus_drawn(window, height)
+            });
+            let mut scrolled = 0;
+            let mut scrolls = false;
+            for (step, (whole, low)) in whole.iter().zip(&low).enumerate() {
+                let stop = format!("{name}, key {}", step + 1);
+                if low.1 - low.0 + 1 < whole.1 - whole.0 {
+                    wrong.push(format!("{stop}: {low:?} shows of {whole:?}"));
+                    continue;
+                }
+                let now = whole.0 - low.0;
+                // The buttons under the rows, which stay at the window's end.
+                if now == (WHOLE - LOW) as usize {
+                    continue;
+                }
+                let stays = whole.0 >= scrolled && whole.1 <= scrolled + VIEW;
+                if stays && now.abs_diff(scrolled) > 1 {
+                    wrong.push(format!("{stop}: the view moves from {scrolled} to {now}"));
+                }
+                scrolls |= now > 0;
+                scrolled = now;
+            }
+            assert!(scrolls, "{name} never scrolls: {whole:?}, {low:?}");
+            window.hide().expect("the window hides");
+        };
+        check("Setup", app.setup().window());
+        check("Settings", app.settings().window());
+        check("Web Remote", app.remote_window().window());
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
