@@ -1657,6 +1657,10 @@ impl<D: Driver> Controller<D> {
         };
         self.system_master
             .renumbers(live.master.level.position, level.position);
+        // Any level still asked is from before the fold.
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.position = level.position;
+        }
         live.master = Master {
             muted: self.system_master.asked.map_or(muted, |asked| asked.muted),
             held: live.master.held,
