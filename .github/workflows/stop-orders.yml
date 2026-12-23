@@ -1,0 +1,131 @@
+name: Stop orders
+
+# A volume set right before a stop: how soon the stop has to come, and random orders with and without the repair.
+on:
+  push:
+    branches: [ci/stop-keeps-orders-1224]
+
+concurrency:
+  group: stop-orders.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  SLINT_COMPILER_DENY_WARNINGS: '1'
+  REPAIR: desktop/src/audio/controller/system_master.rs
+  BASE: 18c6ce106c5c70740283a24f7d5087c6b42570dd
+
+jobs:
+  size:
+    name: Size
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Build
+        run: env -C desktop cargo test --locked --no-run --bin audiosync
+
+      - name: With and without the repair
+        run: |
+          set +e
+          tests() {
+            echo "=== $1: the tests of the master"
+            env -C desktop cargo test --locked --bin audiosync -- system_master_tests > new.log 2>&1
+            grep -aE '^test .* FAILED|^error|panicked at|test result|^red seed' new.log | cut -c 1-300 | head -60
+            grep -aE -A 1 'panicked at' new.log | grep -av 'panicked at' | sort | uniq -c | head -20
+            echo "=== $1: the size"
+            env -C desktop cargo test --locked --bin audiosync -- --ignored --nocapture \
+              how_soon_a_stop_has_to_come > size.log 2>&1
+            grep -aE '^SIZE|^AFTER|^error|panicked|test result' size.log
+          }
+          tests repaired
+          git checkout -q "$BASE" -- "$REPAIR"
+          touch "$REPAIR"
+          tests base
+          grep -qa 'test result' size.log
+
+  orders:
+    name: ${{ matrix.code }} ${{ matrix.block }}
+    needs: size
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        code: [repaired, base]
+        block: [39, 40, 41]
+    defaults:
+      run:
+        shell: bash
+    env:
+      CODE: ${{ matrix.code }}
+      BLOCK: ${{ matrix.block }}
+    steps:
+      - name: No new run starts after 60 minutes
+        run: echo "DEADLINE=$(($(date +%s) + 3600))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: The code without the repair
+        if: matrix.code == 'base'
+        run: git checkout -q "$BASE" -- "$REPAIR"
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Walk
+        run: |
+          set +e
+          first=$((BLOCK * 100000000)) seed=$first runs=0
+          touch reds.log
+          while [ "$runs" -lt 17 ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
+            AUDIOSYNC_SEEDS="$seed..$((seed + 2000))" env -C desktop cargo test --locked \
+              --bin audiosync -- in_any_order_no_other_speaker_is_louder > run.log 2>&1
+            grep -aE '^error|test result: .* 0 passed; 0 failed' run.log && exit 1
+            grep -aE '^red seed|^after seed' run.log >> reds.log
+            runs=$((runs + 1)) seed=$((seed + 2000))
+          done
+          grep -a '^red seed' reds.log | cut -c 1-260 | head -40
+          echo "SUMMARY $CODE $BLOCK: seeds $first to $((seed - 1)), $(grep -ac '^red seed' reds.log) red"
+
+      - name: The reds in full
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: reds-${{ matrix.code }}-${{ matrix.block }}
+          path: reds.log
+          if-no-files-found: ignore

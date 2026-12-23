@@ -4597,6 +4597,35 @@ impl Walk {
         assert!((position - 0.4).abs() < 0.01, "the output is at {position}");
     }
 
+    /// The default output, the others in dB, the stand-in and the slider.
+    fn heard(&mut self) -> String {
+        let mut at = |id| {
+            let (position, muted) = volume(&mut self.backend, id);
+            format!("{position:.3}{}", if muted { "M" } else { "" })
+        };
+        let (own, stand_in) = (at(self.default), at(CABLE));
+        let others = gain_of(&self.backend, DESK)
+            .map(|gain| 20.0 * f64::from(gain).log10() - row_db(60.0, 0.0));
+        let number = self.backend.master_volume() / 100.0;
+        format!("{own} {others:.1?} {stand_in} {number:.3}")
+    }
+
+    /// What is heard from a failure on: at each write that still shows, and
+    /// a second later, twice.
+    fn after(&mut self) -> String {
+        let mut trail = vec![self.heard()];
+        for _ in 0..2 {
+            while self.backend.apply_late_write() {
+                self.backend.follow_volumes();
+                trail.push(self.heard());
+            }
+            self.backend.hold_ui_loop(LATE_WRITE * 2);
+            self.backend.follow_volumes();
+            trail.push(format!("1s {}", self.heard()));
+        }
+        trail.join(" | ")
+    }
+
     /// What the last step left, for the log of a failure.
     fn note(&mut self) {
         let (position, muted) = volume(&mut self.backend, self.default);
@@ -4703,12 +4732,29 @@ impl Walk {
     }
 }
 
+/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end` blocks and single seeds
+/// with commas between, else the first 1000.
+fn walk_seeds() -> Vec<u64> {
+    let Ok(text) = std::env::var("AUDIOSYNC_SEEDS") else {
+        return (0..1000).collect();
+    };
+    let block = |part: &str| match part.split_once("..") {
+        Some((first, end)) => first.parse().unwrap()..end.parse().unwrap(),
+        None => {
+            let seed = part.parse::<u64>().unwrap();
+            seed..seed + 1
+        }
+    };
+    text.split(',').flat_map(block).collect()
+}
+
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
     let failed = std::sync::Mutex::new(Vec::new());
-    let seeds = |first: u64| {
-        for seed in (first..1000).step_by(4) {
+    let range = walk_seeds();
+    let seeds = |first: usize| {
+        for seed in range.iter().copied().skip(first).step_by(4) {
             let mut walk = Walk::new(seed);
             let steps = std::panic::AssertUnwindSafe(|| {
                 for _ in 0..40 {
@@ -4719,6 +4765,9 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
             if let Err(panic) = std::panic::catch_unwind(steps) {
                 let words = panic.downcast_ref::<&str>().map(|why| (*why).to_owned());
                 let why = panic.downcast_ref::<String>().cloned().or(words);
+                let after = std::panic::AssertUnwindSafe(|| walk.after());
+                let after = std::panic::catch_unwind(after).unwrap_or_default();
+                eprintln!("after seed {seed}: {after}");
                 failed.lock().unwrap().push((walk.steps, seed, why));
             }
         }
@@ -4742,9 +4791,13 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         if *kind <= 3 {
             eprintln!("seed {seed}: {why:?} after {steps:#?}");
         }
+        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
+        let order = order.collect::<Vec<_>>().join(" > ");
+        eprintln!("red seed {seed}: {words} after {order}");
     }
     eprintln!("{kinds:#?}");
-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+    let all = range.len();
+    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
 // covers: S502, S384
@@ -4769,4 +4822,103 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     backend.poll();
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
+}
+
+/// How far too loud the others play after he sets the volume to 11 %, stops
+/// `gap` later, takes another output and starts, on a PC that shows a write
+/// `shows` after it. Then what the time and his next moves make of it.
+fn too_loud(untagged: bool, keys: bool, changes: bool, shows: Duration, gap: Duration) -> Vec<f64> {
+    let mut backend = backend(untagged);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.5);
+    backend.list_outputs().unwrap();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    let mut clock = Duration::ZERO;
+    let mut shown = false;
+    let mut until = |backend: &mut MockBackend, to: Duration| {
+        if !shown && shows <= to {
+            backend.hold_ui_loop(shows.saturating_sub(clock));
+            clock = clock.max(shows);
+            shown = true;
+            backend.hold_volume_notifications(false);
+            while backend.apply_late_write() {
+                backend.follow_volumes();
+            }
+        }
+        backend.hold_ui_loop(to - clock);
+        backend.follow_volumes();
+        backend.poll();
+        clock = to;
+    };
+    if keys {
+        // The slider shows it at once, and AudioSync is told only then.
+        backend.hold_volume_notifications(true);
+        backend.set_output_level(SPEAKERS, 0.11);
+    } else {
+        backend.delay_volume_writes();
+        backend.set_master_volume(11.0);
+    }
+    until(&mut backend, gap);
+    backend.stop();
+    until(&mut backend, gap.max(shows) + Duration::from_secs(2));
+    near(level(&mut backend, SPEAKERS), 0.11);
+    let mut at = 11.0;
+    if changes {
+        at = 50.0;
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+    }
+    backend.start(&SourceId::WholeSystem).unwrap();
+    all_show(&mut backend);
+    // Where the law has the others with the slider at `now`.
+    let over = |backend: &MockBackend, now: f64| {
+        let law = position_db(11.0) + position_db(now) - position_db(at);
+        gain_db(backend, DESK) - row_db(60.0, law)
+    };
+    let mut heard = vec![over(&backend, at)];
+    for _ in 0..600 {
+        backend.hold_ui_loop(Duration::from_secs(1));
+        backend.follow_volumes();
+        backend.poll();
+    }
+    heard.push(over(&backend, at));
+    backend.set_master_volume(at - 5.0);
+    all_show(&mut backend);
+    heard.push(over(&backend, at - 5.0));
+    if changes {
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        all_show(&mut backend);
+        // The others keep the gain they had on the headset.
+        heard.push(over(&backend, at - 5.0));
+    }
+    heard
+}
+
+/// Run by name with `--ignored --nocapture`.
+#[test]
+#[ignore = "prints a table"]
+fn how_soon_a_stop_has_to_come_to_lose_the_volume_set_before_it() {
+    let ms = Duration::from_millis;
+    for untagged in [true, false] {
+        for keys in [false, true] {
+            for changes in [true, false] {
+                let pc = if untagged { "Linux" } else { "Windows" };
+                let how = if keys { "volume keys" } else { "Master" };
+                for shows in [0, 5, 30, 60, 150, 400, 1500] {
+                    let row = [0, 5, 20, 50, 100, 300, 1000].map(|gap| {
+                        let heard = too_loud(untagged, keys, changes, ms(shows), ms(gap));
+                        format!("{gap} ms {:+.1}", heard[0])
+                    });
+                    eprintln!(
+                        "SIZE {pc}, {how}, output changes {changes}, shows after {shows} ms: {}",
+                        row.join(" | ")
+                    );
+                }
+                let heard = too_loud(untagged, keys, changes, ms(400), ms(0));
+                eprintln!("AFTER {pc}, {how}, output changes {changes}: {heard:.1?}");
+            }
+        }
+    }
 }
