@@ -11,8 +11,10 @@ env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
   AUDIOSYNC_LAN_TESTS: '1'
-  RED: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
-  FIX: 4895c08caaabd34b32e4bfb9d8d7b35125bdfbf8
+  RED: 83608517cafd322608e30894848c4746250d5d41
+  # Before the switch's focus was as large as its ring.
+  RING: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
+  FIX: 7d2c7790a6fa740c498a32dae0907629f9a84c8c
 
 jobs:
   linux:
@@ -89,14 +91,17 @@ jobs:
           key: ${{ steps.skia.outputs.key }}
           fail-on-cache-miss: true
 
-      - name: Red (a focused control cut off where a window scrolls)
+      - name: Red (a control Tab passes over where a window scrolls, and a ring cut off)
         run: |
           git checkout -q "$RED"
+          git checkout -q "$RING" -- ui/widgets.slint
           status=0
           cargo test --locked view::on_demand:: 2>&1 | tee ../red.log || status=$?
           [ "$status" -ne 0 ]
           grep -q "tab_shows_the_whole_control_it_reaches_where_a_window_scrolls ... FAILED" ../red.log
-          grep -q " shows of " ../red.log
+          for window in Setup Settings "Web Remote"; do
+            grep -q "\"$window, key [0-9]*: .* shows for " ../red.log
+          done
           grep -q "; 1 failed;" ../red.log
 
       - name: Green (the same tests on the repairs)
@@ -125,6 +130,7 @@ jobs:
           $scope = [System.Windows.Automation.TreeScope]
           try { Set-DisplayResolution -Width 800 -Height 600 -Force } catch { "the screen stays: $($_.Exception.Message)" }
           Start-Sleep 5
+          "the work area ends at $([System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Bottom)"
           $app = Start-Process target/debug/audiosync.exe -PassThru
           Start-Sleep 20
           $photos = Resolve-Path ../photos
