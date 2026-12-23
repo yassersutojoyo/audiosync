@@ -378,7 +378,11 @@ pub fn connect_retrying_with(
             // A refusal is not a connect failure (C130).
             Err(error @ ConnectError::Refused(_)) => return Err(error),
             Err(error) => {
-                let wait = backoff.next_wait();
+                let wait = if error.own_network() {
+                    backoff.own_network_wait()
+                } else {
+                    backoff.next_wait()
+                };
                 on_failure(error, wait);
                 let until = Instant::now() + wait;
                 while Instant::now() < until {
@@ -558,21 +562,25 @@ impl CastSession {
     ) -> Result<CastSession, SessionError> {
         let quitting = Arc::new(AtomicBool::new(false));
         let asked = AskedVolume::default();
-        CastSession::start_with(config, reader, selected, quitting, asked, true, on_failure)
+        let clicked = (true, Arc::default());
+        CastSession::start_with(
+            config, reader, selected, quitting, asked, clicked, on_failure,
+        )
     }
 
     /// [`CastSession::start`] with the host's quit flag, once set teardowns
     /// keep to [`QUIT_BUDGET`], and with where it leaves each level it asks
     /// for: the device's first sound is at the newest one (C105). One nobody
-    /// `clicked` looks at the device first (C150).
+    /// `clicked` looks at the device first (C150). While the host's `quiet`
+    /// flag is set nothing plays: an outage then launches nothing (C80, C141).
     pub fn start_with(
         mut config: SessionConfig,
         reader: AudioReader,
         selected: Arc<AtomicBool>,
         quitting: Arc<AtomicBool>,
         asked: AskedVolume,
-        clicked: bool,
-        on_failure: impl FnMut(ConnectError, Duration),
+        (clicked, quiet): (bool, Arc<AtomicBool>),
+        mut on_failure: impl FnMut(ConnectError, Duration),
     ) -> Result<CastSession, SessionError> {
         // The wall clock goes on through a sleep, `Instant` doesn't everywhere.
         let asked_at = SystemTime::now();
@@ -582,6 +590,11 @@ impl CastSession {
             auth.records.clone_from(&records);
         }
         let auth = config.auth.as_ref();
+        let mut own_network = false;
+        let on_failure = |error: ConnectError, wait| {
+            own_network |= error.own_network();
+            on_failure(error, wait);
+        };
         let mut client = match &records {
             Some(records) => {
                 connect_retrying_with(|| records.look_up(&selected), &selected, auth, on_failure)?
@@ -608,7 +621,12 @@ impl CastSession {
             .filter(|status| status.volume.has_level)
             .map(|status| (status.volume.level, false));
         let clicked = clicked && asked_at.elapsed().is_ok_and(|ago| ago < CLICK_HOLDS);
-        let app = match launch(&mut client, clicked) {
+        let launched = if own_network && !clicked && quiet.load(Ordering::SeqCst) {
+            Err(LaunchError::Quiet)
+        } else {
+            launch(&mut client, clicked)
+        };
+        let app = match launched {
             Ok(app) => app,
             Err(error) => {
                 client.stop(teardown_budget(&quitting));
@@ -715,7 +733,7 @@ impl CastSession {
             taken_ask: 0,
             taken_mute: 0,
             announced: Arc::new(AtomicBool::new(false)),
-            quiet: Arc::new(AtomicBool::new(false)),
+            quiet,
         };
         if let Err(error) = session.load_with_fallback() {
             let error = if session.server.failed() {
@@ -1099,12 +1117,6 @@ impl CastSession {
     /// [`CastSession::ask_volume`], which waits while a recovery runs.
     pub fn set_asked_volume(&mut self, asked: AskedVolume) {
         self.asked = asked;
-    }
-
-    /// The flag the host sets while its policy is Quiet: an outage that
-    /// finds our session gone ends it instead of a relaunch (C141).
-    pub fn set_quiet(&mut self, quiet: Arc<AtomicBool>) {
-        self.quiet = quiet;
     }
 
     /// Drives the session for `duration`: the channel, recovery and the

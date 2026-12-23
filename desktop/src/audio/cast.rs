@@ -2270,8 +2270,12 @@ impl CastSpeakers {
                     self.set_status(CastStatus::Reconnecting);
                     return;
                 }
-                // A group with no address yet waits for its records (C81).
-                if (group && matches!(error, ConnectError::NoAddress)) || self.asleep {
+                // A group with no address yet waits for its records (C81), and
+                // our own network says nothing about the device (C80).
+                if (group && matches!(error, ConnectError::NoAddress))
+                    || error.own_network()
+                    || self.asleep
+                {
                     return;
                 }
                 attempt.connect_failures += 1;

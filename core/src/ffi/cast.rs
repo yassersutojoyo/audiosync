@@ -712,6 +712,7 @@ fn connect_code(error: &ConnectError) -> i32 {
         ConnectError::NoAddress => CAST_ERROR_NO_ADDRESS,
         ConnectError::Refused(_) | ConnectError::AnotherDevice(_) => CAST_ERROR_REFUSED,
         ConnectError::Clock(_) => CAST_ERROR_CLOCK,
+        error if error.own_network() => CAST_ERROR_OWN_NETWORK,
         _ => CAST_ERROR_CONNECT,
     }
 }

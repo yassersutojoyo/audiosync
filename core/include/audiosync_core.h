@@ -2305,8 +2305,8 @@ void asc_airplay_demand_switched_on(AscAirPlay *airplay, const char *id);
 void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
 
 /*
- * The same for one that ended on an outage while Quiet (ASC_CAST_END_QUIET),
- * which waits for lasting sound after a wake too (C141, S482).
+ * The same for one that ended on an outage while Quiet (ASC_CAST_END_QUIET):
+ * any lasting sound starts it (C80, C141, S482).
  */
 void asc_airplay_demand_quiet_end(AscAirPlay *airplay, const char *id);
 

@@ -133,6 +133,8 @@ enum CastError: Equatable {
     case notGenuine
     /// The device's TLS certificate is outside its dates by this Mac's clock (C124).
     case clock
+    /// This Mac's own network is down, unrouted or without its address (C80).
+    case ownNetwork
     case other(Int32)
 
     init?(_ code: Int32) {
@@ -151,6 +153,7 @@ enum CastError: Equatable {
         case ASC_CAST_ERROR_NO_ADDRESS: self = .noAddress
         case ASC_CAST_ERROR_REFUSED: self = .notGenuine
         case ASC_CAST_ERROR_CLOCK: self = .clock
+        case ASC_CAST_ERROR_OWN_NETWORK: self = .ownNetwork
         default: self = .other(code)
         }
     }
@@ -1095,8 +1098,10 @@ struct CastModel {
             return setStatus(.paused)
         case .connectFailed(_, let error, _, _):
             guard current.status == .connecting else { return setStatus(.reconnecting) }
-            // A group with no address yet waits for its records (C81).
-            guard !(error == .noAddress && devices[id]?.group == true), !asleep else { return nil }
+            // A group with no address yet waits for its records (C81), and
+            // this Mac's own network says nothing about the device (C80).
+            guard !(error == .noAddress && devices[id]?.group == true), error != .ownNetwork, !asleep
+            else { return nil }
             attempt?.connectFailures += 1
             guard attempt?.connectFailures == Self.failuresBeforeOff else { return nil }
             enabled = nil
