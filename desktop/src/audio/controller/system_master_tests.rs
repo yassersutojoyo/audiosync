@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use crate::audio::backend::{AudioBackend, BackendError, OutputKind, SourceId};
+use crate::audio::backend::{AudioBackend, BackendError, BackendEvent, OutputKind, SourceId};
 use crate::audio::default_output::tests::{CABLE, Calls, Fake, SPEAKERS, Shared, Store};
 use crate::audio::local_volume::LocalVolumes;
 use crate::audio::mock::{MockBackend, VolumeWrite};
@@ -1934,6 +1934,48 @@ fn another_jack_between_sessions_keeps_the_others_at_their_last_gain() {
     backend.poll();
     backend.start(&SourceId::WholeSystem).unwrap();
     near(gain_db(&backend, DESK), heard);
+}
+
+// covers: S502
+#[test]
+fn another_jack_between_sessions_lets_go_of_a_slider_the_user_holds() {
+    for (stand_in, untagged) in [(false, false), (false, true), (true, false), (true, true)] {
+        for volume_first in [false, true] {
+            let case = format!("stand-in {stand_in}, untagged {untagged}, {volume_first}");
+            let mut backend = backend(untagged);
+            plug(&mut backend, form_factor::HEADPHONES);
+            let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            backend.poll();
+            backend.stop();
+            backend.poll();
+            let held = backend.master_view().epoch;
+            backend.set_master_volume(40.0);
+            backend.follow_volumes();
+            backend.hold_ui_loop(Duration::from_secs(1));
+            backend.poll();
+            assert_eq!(backend.master_view().epoch, held, "{case}: the user's move");
+            if volume_first {
+                backend.set_output_level(SPEAKERS, 0.04);
+                backend.follow_volumes();
+                backend.poll();
+                plug(&mut backend, form_factor::SPEAKERS);
+            } else {
+                plug(&mut backend, form_factor::SPEAKERS);
+                backend.follow_volumes();
+                backend.poll();
+                backend.set_output_level(SPEAKERS, 0.04);
+            }
+            backend.follow_volumes();
+            near(backend.master_volume(), 4.0);
+            assert_ne!(backend.master_view().epoch, held, "{case}: the jack");
+            let told = backend.poll();
+            assert!(
+                told.contains(&BackendEvent::MasterChanged),
+                "{case}: {told:?}"
+            );
+        }
+    }
 }
 
 /// What the last fold left on disk: the master and the speakers' row.

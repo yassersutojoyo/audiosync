@@ -5422,6 +5422,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | an_output_that_keeps_a_level_from_before_the_first_start_takes_the_slider_there_after_5_s (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_volume_key_right_after_a_fold_that_shows_late_moves_every_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S502 |
 | only_audiosync_itself_makes_a_slider_the_user_holds_count_for_nothing (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
+| another_jack_between_sessions_lets_go_of_a_slider_the_user_holds (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_master_slider_held_while_audiosync_puts_it_on_another_number_moves_nothing_until_let_go (`desktop/src/view.rs`) | S502 |
 | a_master_move_made_before_audiosync_put_it_on_another_number_moves_nothing (`desktop/src/view.rs`) | S502 |
 | a_master_the_phone_took_before_the_app_put_it_on_another_number_moves_nothing (`desktop/src/view/remote_window.rs`) | S502 |

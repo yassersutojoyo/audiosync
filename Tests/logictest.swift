@@ -23662,6 +23662,28 @@ do {
         app.master.follow(headphones)
         check(app.master.epoch != again, "system master: another default output's volume does", "\(app.master.epoch)")
     }
+    // covers: S502 (a slider taken at rest between another headphone jack and its volume)
+    for late in [false, true] {
+        let mac = macWith(0.6)
+        mac.outputs[41]?.source = 1
+        mac.late = late
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        app.master.stop()
+        mac.change(41) { $0.source = 2 }
+        let taken = app.master.epoch
+        mac.change(41) { $0.position = 0.1 }
+        app.slide(to: 58, since: taken)
+        mac.deliver()
+        check(near(app.master.shown, 10), "system master: a slider taken before the jack's volume moves nothing after it, \(late ? "late" : "at once")",
+              "\(app.master.shown)")
+        let again = app.master.epoch
+        app.slide(to: 20, since: again)
+        mac.deliver()
+        app.slide(to: 25, since: again)
+        mac.deliver()
+        check(near(app.master.shown, 25), "system master: taken again it moves the Mac's volume", "\(app.master.shown)")
+    }
     do {
         var drag = MasterDrag()
         let (here, there) = (CGPoint(x: 70, y: 9), CGPoint(x: 21, y: 9))
