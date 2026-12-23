@@ -59,7 +59,7 @@ struct Live {
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
     ignored: Option<(DeviceVolume, Duration)>,
-    /// The user moved the volume while it streamed.
+    /// The user moved the volume, at rest too.
     turned: bool,
 }
 
@@ -172,7 +172,7 @@ pub(super) struct SystemMaster {
     /// The next check takes what a late settings file had, as at a launch or
     /// a start.
     renews: bool,
-    /// The others' gain in dB since the user moved the volume in a session,
+    /// The others' gain in dB in a session since the user moved the volume,
     /// which a settings file read only then never raises (S212).
     turned: Option<f64>,
     notice: Option<MasterNotice>,
@@ -605,6 +605,7 @@ impl<D: Driver> Controller<D> {
         let last = self.system_master.live.as_ref();
         // The file knows nothing of a wait that began before it was read.
         let held = renews && last.is_some_and(|live| live.master.held);
+        let turned = last.is_some_and(|live| live.turned && !live.heard.streaming);
         let gain_only = renews
             && last.is_some_and(|live| {
                 live.heard == heard && live.master.model != MasterModel::SystemVolume
@@ -648,6 +649,7 @@ impl<D: Driver> Controller<D> {
             }
         };
         live.master.held |= held;
+        live.turned = turned;
         self.system_master.live = Some(live);
         self.renumbers(shown);
         self.start_mirror();
@@ -802,7 +804,9 @@ impl<D: Driver> Controller<D> {
             },
             _ => in_app_master(state.in_app),
         };
-        let mirror = state.live.take().map(|live| live.mirror);
+        let (mirror, turned) = (state.live.take())
+            .map(|live| (live.mirror, live.turned))
+            .unwrap_or_default();
         let master = state.asked_for(Master {
             held: !moved && state.stored.as_ref().is_some_and(|stored| stored.silent),
             ..shown
@@ -810,12 +814,12 @@ impl<D: Driver> Controller<D> {
         state.live = Some(Live {
             heard,
             master,
-            mirror: mirror.unwrap_or_default(),
+            mirror,
             still_muted: master.muted,
             late: false,
             owed: false,
             ignored: None,
-            turned: false,
+            turned,
         });
         state.note_rest();
         self.renumbers(number);
@@ -2372,7 +2376,7 @@ impl Live {
         if position != master.level.position || (master.muted && !muted) {
             master.held = false;
         }
-        self.turned |= self.heard.streaming && position != master.level.position;
+        self.turned |= position != master.level.position;
         master.level.position = position;
         master.muted = muted;
         if master.model != MasterModel::SystemVolume {

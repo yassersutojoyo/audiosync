@@ -4051,6 +4051,34 @@ fn a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives() {
     }
 }
 
+// covers: S212, S506
+#[test]
+fn a_move_before_the_start_counts_too_when_a_settings_file_is_read_late() {
+    for silent in [false, true] {
+        let mut backend = backend(false);
+        follow_default(&mut backend);
+        backend.set_master_volume(20.0);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let heard = gain_db(&backend, DESK);
+        near(heard, row_db(60.0, position_db(20.0)));
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(SPEAKERS.to_owned()),
+            system_volume: true,
+            k_db: 15.0,
+            anchor_db: -40.0,
+            gain_db: Some(-5.0),
+            position: 0.2,
+            silent,
+            folded: [SPEAKERS.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+    }
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
@@ -4434,11 +4462,14 @@ struct Walk {
     folded: std::collections::BTreeSet<&'static str>,
     /// The user's last position and mute, from any control.
     wanted: (f32, bool),
-    /// The user moved the volume in a session of this launch.
+    /// The user moved the volume in this launch, at rest too.
     turned: bool,
-    /// The user moved it at rest, which ended the others' silence (S506).
+    /// A session began in this launch.
+    ran: bool,
+    /// The user moved the volume at rest on the output of the settings file
+    /// still to be read, which ends the silence it tells of (S506).
     ended: bool,
-    /// A jack's volume came right before the jack in one, which nothing tells
+    /// A jack's volume came right before the jack, which nothing tells
     /// from such a move (S506).
     swapped: bool,
     /// The level of a fold's write that hasn't shown.
@@ -4516,6 +4547,7 @@ impl Walk {
             folded: std::collections::BTreeSet::new(),
             wanted: (0.7, false),
             turned: false,
+            ran: false,
             ended: false,
             swapped: false,
             folding: None,
@@ -4604,14 +4636,12 @@ impl Walk {
                     let reads = volume(&mut self.backend, self.default);
                     let apart = (asked - reads.0).abs() > 0.005 || mutes && !reads.1;
                     self.put_back = apart.then_some((asked, mutes));
-                    // It shows in the session then, and the others follow it.
-                    self.turned |= (asked - reads.0).abs() > 0.005;
                 }
                 found = level(&mut self.backend, self.default) as f32;
                 self.taken = level(&mut self.backend, CABLE) as f32;
                 let saved = self.backend.stored_master().map(|stored| stored.position);
                 self.backend.start(&SourceId::WholeSystem).unwrap();
-                self.streams = true;
+                (self.streams, self.ran) = (true, true);
                 arrived = self.last != Some(self.place());
                 // A move at rest on the last session's output ends the wait
                 // there, muted or not (S506).
@@ -4669,7 +4699,7 @@ impl Walk {
                 if now != at {
                     // Unmuting at 0 gives the last level back (S493).
                     self.wanted.0 = (now / 100.0) as f32;
-                    self.turned |= self.streams;
+                    self.turned = true;
                 }
                 self.silent &= now == at && (muted || !was);
             }
@@ -4764,14 +4794,14 @@ impl Walk {
                     // Which came first may not show, and then the quieter counts.
                     self.kept = gain;
                     self.silent |= unsure && stored.silent;
-                    // Over the stand-in the output's own level is no move (S496).
-                    let first = (2..4).contains(&order) || order == 1 && channel.is_some();
-                    self.swapped |= first && self.shown() != CABLE;
                 } else {
                     // A channel at 0 may leave them silent (S506's last limit).
                     let stored = self.backend.stored_master();
                     self.silent |= stored.is_some_and(|stored| stored.silent);
                 }
+                // Over the stand-in the output's own level is no move (S496).
+                let first = (2..4).contains(&order) || order == 1 && channel.is_some();
+                self.swapped |= first && self.shown() != CABLE;
                 // A write sent to the old jack that lands on this one is a
                 // move of the master, after the arrival.
                 let came = volume(&mut self.backend, SPEAKERS);
@@ -4912,6 +4942,7 @@ impl Walk {
         }
         self.streams = false;
         self.turned = false;
+        self.ran = false;
         self.ended = false;
         self.swapped = false;
         self.folding = None;
@@ -4961,8 +4992,10 @@ impl Walk {
     fn moves(&mut self, to: (f32, bool)) {
         self.wanted = to;
         self.silent = false;
-        self.turned |= self.streams;
-        self.ended |= !self.streams && to.0 > 0.0 && !to.1;
+        self.turned = true;
+        let of_file =
+            |(file, _): &(StoredMaster, f64)| file.output.as_deref() == Some(self.default);
+        self.ended |= to.0 > 0.0 && !to.1 && self.file.as_ref().is_some_and(of_file);
     }
 
     /// The user mutes or unmutes at level `at`, which the slider doesn't show
@@ -4994,8 +5027,8 @@ impl Walk {
         self.kept = saved.gain_db.min(0.0);
         let position = level(&mut self.backend, self.default);
         self.backend.set_stored_master(Some(file));
-        let moved = std::mem::take(&mut self.turned);
-        let turned = moved || std::mem::take(&mut self.swapped);
+        let moved = std::mem::take(&mut self.turned) && self.ran;
+        let turned = moved || std::mem::take(&mut self.swapped) && self.ran;
         // The user's own move on its output ended the silence it tells of.
         let waits = another || (saved.position - position).abs() <= 1e-4;
         let waits = saved.silent && waits && !moved && !std::mem::take(&mut self.ended);
