@@ -660,6 +660,17 @@ fn serve(
                 let bytes = data
                     .data()
                     .and_then(|mapped| mapped.get(offset..offset + length));
+                if let Some(bytes) = bytes {
+                    let silent = bytes
+                        .chunks_exact(feed.block_align)
+                        .filter(|frame| frame.iter().all(|&byte| byte == 0))
+                        .count();
+                    eprintln!(
+                        "{:.1} period from {:.1}: {frames} frames, {silent} silent",
+                        timing::monotonic_hns() as f64 / 1e4,
+                        cycle as f64 / 1e4
+                    );
+                }
                 feed.buffer(cycle, bytes, frames);
                 placed = true;
             }
@@ -850,6 +861,13 @@ impl MadeLink {
                 let failed = Rc::clone(&failed);
                 let status = Arc::clone(status);
                 move |info| {
+                    eprintln!(
+                        "{:.1} link {}:{} state {:?}",
+                        timing::monotonic_hns() as f64 / 1e4,
+                        info.output_node_id(),
+                        info.output_port_id(),
+                        info.state()
+                    );
                     if matches!(info.state(), pw::link::LinkState::Error(_)) {
                         failed.set(true);
                         status.missing_links.store(true, Ordering::Release);
@@ -1137,6 +1155,21 @@ impl Linker {
             &self.left_out,
             &awaited,
             processes,
+        );
+        eprintln!(
+            "{:.1} relink: left out {:?}, new {:?}, gone {:?}",
+            timing::monotonic_hns() as f64 / 1e4,
+            self.left_out,
+            wanted
+                .iter()
+                .filter(|link| !self.links.contains_key(link))
+                .map(|link| (link.output_node, link.output_port))
+                .collect::<Vec<_>>(),
+            self.links
+                .keys()
+                .filter(|link| !wanted.contains(link))
+                .map(|link| (link.output_node, link.output_port))
+                .collect::<Vec<_>>(),
         );
         let mut missing = false;
         // The new links go out before the old ones go, so a change of route
