@@ -23359,6 +23359,39 @@ do {
         check(near(next.others, 27), "system master: and so does the one that takes its place", "\(next.others)")
     }
 
+    // covers: S506 (the user's last move right before a stop)
+    do {
+        /// The others on the headphones, after the volume went to `to` and a stop came before the app knew of it.
+        func othersAfterStop(_ to: Double, inTheApp: Bool) -> Double {
+            let mac = macWith(0.9)
+            let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+            app.master.start(speakers)
+            if inTheApp {
+                mac.late = true
+                _ = app.master.set(to * 100, by: .slider)
+            } else {
+                mac.outputs[41]?.position = to   // Core Audio tells of it later
+            }
+            app.master.stop()
+            mac.deliver()
+            mac.late = false
+            mac.change(41) { $0.position = to }
+            app.timeOut()
+            app.master.follow(headphones)
+            app.master.start(headphones)
+            return app.others
+        }
+        for to in [0.2, 1] {
+            let law = position(-64.5 * (1 - to))
+            let told = othersAfterStop(to, inTheApp: false), shown = othersAfterStop(to, inTheApp: true)
+            check(near(told, law),
+                  "system master: a volume key right before a stop holds on the next output", "\(to): \(told), not \(law)")
+            check(near(shown, law),
+                  "system master: a volume set right before a stop holds on the next output, before the Mac shows it",
+                  "\(to): \(shown), not \(law)")
+        }
+    }
+
     // covers: S499, S506 (a muted default output that goes)
     for (name, next) in [("to another output", headphones), ("to one without a volume", hdmi), ("to none", nil)] {
         let mac = macWith(0.5)

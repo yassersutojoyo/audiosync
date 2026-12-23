@@ -3375,6 +3375,52 @@ fn a_volume_set_right_before_a_stop_holds_on_the_next_output() {
     }
 }
 
+/// The user moves the system's slider or presses the keys and stops before
+/// AudioSync is told, then starts on the headset.
+fn moves_in_the_system_right_before_a_stop(untagged: bool) {
+    for shown in [SPEAKERS, CABLE] {
+        for to in [0.11, 0.9] {
+            let mut backend = backend(untagged);
+            backend.connect_output(HEADSET, "Headset");
+            backend.set_output_level(HEADSET, 0.5);
+            backend.list_outputs().unwrap();
+            let switch = (shown == CABLE).then(|| with_stand_in(&mut backend));
+            backend.start(&SourceId::WholeSystem).unwrap();
+            all_show(&mut backend);
+            backend.hold_volume_notifications(true);
+            backend.set_output_level(shown, to);
+            backend.stop();
+            backend.hold_volume_notifications(false);
+            all_show(&mut backend);
+            near(level(&mut backend, SPEAKERS), f64::from(to));
+            near(level(&mut backend, CABLE), 0.33);
+            backend.set_default_output(HEADSET);
+            if let Some((fake, _)) = &switch {
+                let mut fake = fake.0.borrow_mut();
+                fake.console = Some(HEADSET.to_owned());
+                fake.multimedia = Some(HEADSET.to_owned());
+            }
+            follow_default(&mut backend);
+            backend.start(&SourceId::WholeSystem).unwrap();
+            all_show(&mut backend);
+            let others = position_db(f64::from(to) * 100.0);
+            near(gain_db(&backend, DESK), row_db(60.0, others));
+        }
+    }
+}
+
+// covers: S506
+#[test]
+fn on_windows_a_volume_key_right_before_a_stop_holds_on_the_next_output() {
+    moves_in_the_system_right_before_a_stop(false);
+}
+
+// covers: S506
+#[test]
+fn on_linux_a_volume_key_right_before_a_stop_holds_on_the_next_output() {
+    moves_in_the_system_right_before_a_stop(true);
+}
+
 // covers: S506
 #[test]
 fn a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep() {

@@ -5069,6 +5069,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: the user's own moves, a mute, a stop and a start let no slider go | S502 |
 | system master: another default output's volume does, at the same number too | S502 |
 | system master: a move after a stop, before the lower volume shows, moves every speaker by as much | S502, S500 |
+| system master: a volume key right before a stop holds on the next output | S506 |
+| system master: a volume set right before a stop holds on the next output, before the Mac shows it | S506 |
 | master slider: a drag keeps the number it was taken at until it is let go | S502 |
 | system master: a row at 0 stays there when the lower volume shows | S502 |
 | system master: a lower row stays when the default output changes before that | S502 |
@@ -5362,6 +5364,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_mute_before_the_fold_shows_leaves_the_fold_alone (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S500, S502, S506 |
 | a_volume_set_right_before_a_stop_holds_on_the_next_output (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| on_windows_a_volume_key_right_before_a_stop_holds_on_the_next_output (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
+| on_linux_a_volume_key_right_before_a_stop_holds_on_the_next_output (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_level_only_passed_on_the_way_to_the_users_is_no_gain_to_keep (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | a_stand_in_the_listing_leaves_out_is_followed_too (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_speaker_above_100_percent_keeps_its_channel_volumes_through_a_stream (`desktop/src/audio/controller/system_master_tests.rs`) | S498 |
