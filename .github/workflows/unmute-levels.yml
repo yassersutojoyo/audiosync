@@ -1,0 +1,86 @@
+name: What the sound card gets at an unmute
+
+# What Windows hands a sound card as the user unmutes the computer, without
+# AudioSync, under the released 0.9.4 and under the package of a Stranger run
+# (kept one day): scripts/stranger/unmute_levels.py on a clean Windows runner.
+#
+# Scream is MS-PL: the job downloads it, checked by hash, and installs it on
+# the runner only. It is not bundled, vendored or a dependency of AudioSync.
+on:
+  push:
+    branches: [wip/unmute-burst-1224]
+  workflow_dispatch:
+    inputs:
+      package_run:
+        description: Stranger run whose package 0.9.4 is updated to
+        required: true
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  PACKAGE_RUN: ${{ inputs.package_run || '51278097568' }}
+  PROOF: unmute_levels.py
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-2025
+    timeout-minutes: 65
+    permissions:
+      actions: read
+      contents: read
+      checks: write
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: stranger-windows-setup
+          path: pkg
+          run-id: ${{ env.PACKAGE_RUN }}
+          github-token: ${{ github.token }}
+
+      - name: The released 0.9.4
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download v0.9.4 -R "$GITHUB_REPOSITORY" -p AudioSync-Setup.exe -D released
+          echo 'fca36ea8b7202eb33209de84734ba167299148bc3fae90fe401b389e2530c207  released/AudioSync-Setup.exe' | sha256sum -c -
+
+      - name: The fake AirPlay receiver and the fake Cast TV
+        shell: bash
+        # Static CRT: both run in a Nano Server container with no Visual C++ runtime, and no dbghelp for the TV's crash dump.
+        env:
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          mkdir -p bin
+          cargo +1.100.1 build --locked --release --manifest-path airplay/Cargo.toml --example stranger_rx --target x86_64-pc-windows-msvc
+          cp airplay/target/x86_64-pc-windows-msvc/release/examples/stranger_rx.exe bin/
+          cargo +1.100.1 build --locked --release --manifest-path cast/Cargo.toml --example heard_cast --target x86_64-pc-windows-msvc
+          cp cast/target/x86_64-pc-windows-msvc/release/examples/heard_cast.exe bin/
+          cp /c/Windows/System32/dbghelp.dll /c/Windows/System32/dbgcore.dll bin/
+
+      - name: Measure
+        timeout-minutes: 50
+        shell: pwsh
+        env:
+          CAST_RX: heard_cast.exe
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_LINES: 200
+          HEARTBEAT_NAME: Unmute levels heartbeat (run ${{ github.run_id }}.${{ github.run_attempt }})
+        run: |
+          ./scripts/stranger/with_deadline.ps1 -Minutes 47 -Work system-volume -Script scripts/stranger/windows_system_volume.ps1 `
+            -Setup released/AudioSync-Setup.exe -Update pkg/AudioSync-Setup.exe -Rows muted -Cards 1 -Rx bin/stranger_rx.exe
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: always()
+        with:
+          name: unmute-levels
+          path: system-volume
+          retention-days: 14

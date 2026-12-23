@@ -1196,8 +1196,12 @@ def make_windows():
 
         threading.Thread(target=obey, daemon=True).start()
         if kind == "record":
+            raw = open(os.environ["LOOPBACK_RAW"], "ab", buffering=0) if os.environ.get("LOOPBACK_RAW") else None
+
             class Printed(Recording):
                 def add(self, at, samples, left):
+                    if raw:
+                        raw.write(struct.pack("<d", at) + left.tobytes())
                     print(f"{at:.4f} {block_db(samples):.2f} " + " ".join(f"{db:.2f}" for db in tone_dbs(left)), flush=True)
 
             record(Printed(sink), sink)
