@@ -23,7 +23,7 @@ enum LocalDelay {
     /// the first that doesn't say it is the headphone jack, else the first
     /// built-in device, else none. Whether a device is switched on doesn't
     /// matter.
-    static func reference(in devices: [AudioDevices.Device]) -> String? {
+    static func reference(in devices: [AudioDevices.Device], offsetsAtStart: [String: Double] = [:]) -> String? {
         let candidates = devices.filter { $0.transport == kAudioDeviceTransportTypeBuiltIn && !$0.uid.isEmpty }
         let speaker = UInt32(kAudioStreamTerminalTypeSpeaker)
         return (candidates.first { $0.outputTerminal == speaker }

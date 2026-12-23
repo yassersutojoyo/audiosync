@@ -1273,6 +1273,7 @@ mod tests {
     }
 
     const CARD_SPEAKER: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
+    const CARD_JACK: &str = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
 
     /// The reference on a computer whose sound card has a sink for its speaker
     /// and one for its headphone jack, beside a display.
@@ -1280,7 +1281,7 @@ mod tests {
         let mut graph = Graph::default();
         let names = [
             CARD_SPEAKER,
-            "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink",
+            CARD_JACK,
             "alsa_output.pci-0000_01_00.1.hdmi-stereo",
         ];
         for (id, name) in (1..).zip(names) {
@@ -1304,6 +1305,17 @@ mod tests {
     #[test]
     fn sinks_without_a_form_factor_leave_no_reference() {
         assert_eq!(card_reference(None), None, "every output has a delay");
+    }
+
+    // covers: S381
+    #[test]
+    fn calibration_leaves_out_a_cards_headphone_sink() {
+        let kind = |name| {
+            let form = ("device.form-factor", "internal");
+            sink_traits(&node(&[("node.name", name), ("device.id", "7"), form])).mic_kind()
+        };
+        assert_eq!(kind(CARD_JACK), MicKind::Headphones);
+        assert_eq!(kind(CARD_SPEAKER), MicKind::Speaker);
     }
 
     // covers: S381

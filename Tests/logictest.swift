@@ -10453,13 +10453,38 @@ do {
           "local delay: a Mac Studio's own speaker is the reference when neither built-in output says what it is",
           "\(studioUnread)")
     // The jack was the reference here until 0.9.5, so the speaker's row took a delay.
-    let studioSaved: [String: Double] = [r: 30, usb: 150]
-    let studioNow = LocalDelay.reference(in: [device(headphones.uid, builtIn), device(r, builtIn), usbDevice])
-    let studioHolds = holds([r, headphones.uid, usb], reference: studioNow, offsets: studioSaved)
-    let studioShown = [r, headphones.uid, usb].map { LocalDelay.shownOffset($0, reference: studioNow, offsets: studioSaved) }
-    check(studioHolds == [r: 0, headphones.uid: 0, usb: 150] && studioShown == [nil, 0, 150],
-          "local delay: a speaker that becomes the reference stops using its saved delay, and the others keep theirs",
-          "\(studioHolds), \(studioShown)")
+    let studioOutputs = [device(headphones.uid, builtIn), device(r, builtIn), btDevice, device(tv, kAudioDeviceTransportTypeHDMI)]
+    func studioReference(_ saved: [String: Double], listed: [AudioDevices.Device]? = nil) -> String? {
+        LocalDelay.reference(in: listed ?? studioOutputs, offsetsAtStart: saved)
+    }
+    /// The hold-backs with `reference` at 0: the outputs alone, with an AirPlay speaker, and with a Cast speaker 3 s late.
+    func studioHolds(_ offsets: [String: Double], reference: String?) -> [[String: Double]] {
+        let uids = studioOutputs.map(\.uid), airPlayL = AirPlayDelay(adjustmentMs: 50).latencyMs(senderMs: 1750)
+        return [holds(uids, reference: reference, offsets: offsets),
+                holds(uids, airPlay: true, l: airPlayL, reference: reference, offsets: offsets),
+                holds(uids, airPlay: true, l: 3000, reference: reference, offsets: offsets)]
+    }
+    let studioTuned = [200.0, -200].map { [r: $0, bt: -150, tv: 40] }
+    check(studioTuned.allSatisfy {
+        studioReference($0) == headphones.uid
+            && studioHolds($0, reference: studioReference($0)) == studioHolds($0, reference: headphones.uid)
+    }, "local delay: a delay saved on the speaker before 0.9.5 leaves every output where it played",
+       "\(studioTuned.map { studioReference($0) })")
+    let studioAway = [r, headphones.uid].map { away in studioOutputs.filter { $0.uid != away } }
+    check(studioAway.map { studioReference(studioTuned[0], listed: $0) } == [headphones.uid, r]
+            && studioReference(studioTuned[0]) == headphones.uid,
+          "local delay: an output unplugged at the start comes back to the same reference")
+    let studioDragged = [150.0, 0, -50, 0].map { studioTuned[0].merging([r: $0]) { $1 } }
+    let studioDragHolds = studioDragged.map { offsets in
+        holds(studioOutputs.map(\.uid), reference: studioReference(studioTuned[0]), offsets: offsets).filter { $0.key != r }
+    }
+    check(studioDragged.map { LocalDelay.shownOffset(r, reference: studioReference(studioTuned[0]), offsets: $0) }
+            == [150, 0, -50, 0] && Set(studioDragHolds).count == 1,
+          "local delay: the speaker's delay field stays while its user moves it through 0, and no other output moves",
+          "\(studioDragHolds)")
+    check(studioReference(studioDragged[3]) == r
+            && studioHolds(studioDragged[3], reference: r) == studioHolds(studioDragged[3], reference: headphones.uid),
+          "local delay: a speaker saved at 0 is the reference from the next start on, and no output moves")
     // Switched off, R isn't among those taking part; the choice ignores the switches.
     check(LocalDelay.reference(in: [speakers, usbDevice, btDevice]) == r
             && holds([usb, bt]) == [usb: 400, bt: 0]

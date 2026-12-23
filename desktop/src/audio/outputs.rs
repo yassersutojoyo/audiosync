@@ -1310,25 +1310,51 @@ mod tests {
 
     // covers: S174, S175
     #[test]
-    fn a_speaker_that_becomes_the_reference_keeps_its_saved_delay_unused() {
+    fn a_delay_saved_on_the_speaker_before_0_9_5_leaves_every_output_where_it_played() {
+        use audiosync_core::policy::delay::{Participant, hold_backs};
         let speaker = "alsa_output.pci-0000_00_1f.3.HiFi__Speaker__sink";
         let jack = "alsa_output.pci-0000_00_1f.3.HiFi__Headphones__sink";
-        let mut policy = OutputPolicy::new(AirPlay::Unavailable);
-        policy.set_listed(&[
-            endpoint_of(jack, OutputKind::BuiltIn),
-            endpoint_of(speaker, OutputKind::BuiltIn),
-            endpoint_of("usb", OutputKind::Usb),
-        ]);
-        // The jack was the reference until 0.9.5, so the speaker's row took a delay.
-        for (id, delay_ms) in [(speaker, 30.0), (jack, 0.0), ("usb", 150.0)] {
-            policy.set_delay_ms(id, delay_ms);
-            policy.set_enabled(id, true);
+        for tuned in [200.0, -200.0] {
+            // As 0.9.4 saved them: the jack at 0 was the reference.
+            let saved = [
+                (jack, 0.0),
+                (speaker, tuned),
+                ("bluetooth", -150.0),
+                ("tv", 40.0),
+            ];
+            let kitchen = Some(L * 2);
+            for (airplay, cast) in [
+                (false, None),
+                (true, None),
+                (false, kitchen),
+                (true, kitchen),
+            ] {
+                let mut policy = OutputPolicy::new(sender(airplay, L));
+                policy.set_cast_offset(cast);
+                for (id, delay_ms) in saved {
+                    policy.set_delay_ms(id, delay_ms);
+                    policy.set_enabled(id, true);
+                }
+                policy.set_listed(&[
+                    endpoint_of(jack, OutputKind::BuiltIn),
+                    endpoint_of(speaker, OutputKind::BuiltIn),
+                    endpoint_of("bluetooth", OutputKind::Bluetooth),
+                    endpoint_of("tv", OutputKind::Hdmi),
+                ]);
+                let before = saved.map(|(id, offset_ms)| Participant {
+                    id,
+                    offset_ms,
+                    is_reference: id == jack,
+                });
+                let before: Vec<i64> = hold_backs(&before, policy.network_latency_ms())
+                    .into_iter()
+                    .map(|(_, held)| held as i64)
+                    .collect();
+                let now = saved.map(|(id, _)| held_ms(&policy, id));
+                assert_eq!(now.to_vec(), before, "{tuned} ms, {airplay}, {cast:?}");
+                assert_eq!(policy.reference(), Some(jack));
+            }
         }
-        assert_eq!(policy.reference(), Some(speaker));
-        let held = [speaker, jack, "usb"].map(|id| held_ms(&policy, id));
-        assert_eq!(held, [0, 0, 150]);
-        let saved = [speaker, jack, "usb"].map(|id| policy.settings(id).delay_ms);
-        assert_eq!(saved, [30.0, 0.0, 150.0]);
     }
 
     // covers: S174, S176

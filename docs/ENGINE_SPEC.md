@@ -1749,7 +1749,10 @@ The Mac's `sessionHeard` flag itself (S17, S133: false at a session's start and 
 | local delay: a Mac Studio's own speaker is the reference, and its headphone jack and display have a delay | S173, S181 |
 | local delay: a Mac Studio's headphone jack that says so isn't the reference, whatever its speaker says | S173 |
 | local delay: a Mac Studio's own speaker is the reference when neither built-in output says what it is | S173 |
-| local delay: a speaker that becomes the reference stops using its saved delay, and the others keep theirs | S173, S175 |
+| local delay: a delay saved on the speaker before 0.9.5 leaves every output where it played | S173, S175 |
+| local delay: an output unplugged at the start comes back to the same reference | S173 |
+| local delay: the speaker's delay field stays while its user moves it through 0, and no other output moves | S173, S181 |
+| local delay: a speaker saved at 0 is the reference from the next start on, and no output moves | S173 |
 | local delay: no built-in output, no reference | S173 |
 | local delay: a switched-off reference is still the reference | S173 |
 | local delay: AirPlay chosen adds the AirPlay delay on top | S176, S178 |
@@ -3413,7 +3416,10 @@ The checks for S172 to S179 in the Rust core, test functions with `// covers:` m
 | headphones_on_the_pc_jack_are_not_the_reference | S174 |
 | a_desktops_jack_and_display_dont_take_the_reference_from_its_speaker | S174 |
 | no_built_in_output_means_no_reference | S174 |
-| a_speaker_that_becomes_the_reference_keeps_its_saved_delay_unused | S174, S175 |
+| a_delay_saved_on_the_speaker_before_0_9_5_leaves_every_output_where_it_played | S174, S175 |
+| a_delay_saved_on_the_speaker_in_0_9_4_stays_and_so_does_the_file (`desktop/src/adapter.rs`) | S174 |
+| the_speakers_delay_field_stays_while_its_user_moves_it_through_0 (`desktop/src/adapter.rs`) | S174, S181 |
+| an_output_unplugged_at_the_launch_comes_back_to_the_same_reference (`desktop/src/adapter.rs`) | S174 |
 | hold_backs_follow_the_offsets_of_the_outputs_taking_part | S174, S176 |
 | the_bus_tells_bluetooth_usb_and_software_devices (`desktop/src/audio/outputs.rs`) | S174 |
 | the_reference_is_always_an_output_the_microphone_hears (`desktop/src/audio/outputs.rs`) | S174, S235 |
@@ -6119,6 +6125,7 @@ S231 has no Windows test: Windows reads no device latency.
 | kinds_come_from_bus_form_factor_and_name (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | a_cards_headphone_sink_doesnt_take_the_reference_from_its_speaker_sink (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
 | sinks_without_a_form_factor_leave_no_reference (`desktop/src/audio/pipewire/graph.rs`) | S174, S381 |
+| calibration_leaves_out_a_cards_headphone_sink (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | calibration_leaves_out_worn_and_virtual_sinks (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | removing_a_sink_says_the_listing_changed (`desktop/src/audio/pipewire/graph.rs`) | S381 |
 | built_in_outputs_are_listed_under_this_pc (`desktop/src/adapter.rs`) | S381 |
