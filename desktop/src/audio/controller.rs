@@ -7867,9 +7867,17 @@ mod tests {
     /// A whole-system stream with the default switched to the listed cable
     /// and the per-app seam set, knowing the player and a call app.
     fn with_a_call_app(backend: &mut MockBackend) -> AppFakes {
+        let (_, fakes) = with_a_call_app_and_no_stream(backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        fakes
+    }
+
+    fn with_a_call_app_and_no_stream(
+        backend: &mut MockBackend,
+    ) -> (switch_fakes::Shared<switch_fakes::Fake>, AppFakes) {
         backend.connect_output(switch_fakes::CABLE, "Cable");
         backend.add_app(CALL_PID, "call.exe");
-        with_switch(backend);
+        let (_, default, _) = with_switch(backend);
         let calls = app_fakes::Calls::default();
         let known = [
             app_fakes::process(PLAYER_PID, "player.exe"),
@@ -7884,8 +7892,7 @@ mod tests {
             failing: false,
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        (fake, store)
+        (default, (fake, store))
     }
 
     fn call_output(fake: &app_fakes::Shared<app_fakes::Fake>) -> String {
@@ -8023,6 +8030,33 @@ mod tests {
         assert_ne!(call_output(&apps), "");
         backend.stop();
         assert_eq!(call_output(&apps), "");
+    }
+
+    /// Nothing plays the cable's own sound: the call is in the stream or sent
+    /// to an output that sounds.
+    // covers: S469, S485, S486
+    #[test]
+    fn a_call_on_a_cable_that_was_the_default_before_the_stream_is_heard() {
+        let mut backend = backend();
+        let (mut default, (apps, _)) = with_a_call_app_and_no_stream(&mut backend);
+        for role in [Role::Console, Role::Multimedia] {
+            default.set_default(switch_fakes::CABLE, role).unwrap();
+        }
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert!(!backend.default_switch.switched());
+        backend.play_on(CALL_PID, switch_fakes::CABLE);
+        backend.listen(CALL_PID, true);
+        let mut unheard = 0;
+        for _ in 0..60 {
+            backend.poll();
+            let left_out = backend.call_listeners.left_out().next().is_some();
+            let in_stream = !left_out || !backend.calls_stayed.is_empty();
+            unheard += u32::from(!in_stream && call_output(&apps).is_empty());
+            backend.calls_clock -= Duration::from_secs(1);
+        }
+        assert_eq!(unheard, 0, "s of a call of 60 s are heard on no output");
     }
 
     // covers: S475
