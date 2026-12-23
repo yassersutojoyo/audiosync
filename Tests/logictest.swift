@@ -22375,9 +22375,12 @@ do {
     func summedTapRun(_ eq: CoreEqualizer, level: Float) -> [Float] {
         var out: [Float] = []
         for start in stride(from: 0, to: 4096, by: 512) {
-            var block = (start..<start + 512).flatMap { i -> [Float] in
-                let x = level * Float(sin(2 * Double.pi * 1000 * Double(i) / 48_000))
-                return [x, x]
+            var block = [Float](repeating: 0, count: 1024)
+            for i in 0..<512 {
+                let phase: Double = 2.0 * Double.pi * 1000.0 * Double(start + i) / 48_000.0
+                let x: Float = level * Float(sin(phase))
+                block[2 * i] = x
+                block[2 * i + 1] = x
             }
             block.withUnsafeMutableBufferPointer { eq.process($0.baseAddress!, frames: 512) }
             out += block
