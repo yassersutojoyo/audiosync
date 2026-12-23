@@ -865,26 +865,37 @@ fn a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users
     }
 }
 
-// covers: S525
+// covers: S525, S526
 #[test]
 fn a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users() {
     for (source, untagged) in ways() {
-        let (mut backend, fake) = speakers_at_50(&source, untagged);
-        headphones_in(&mut backend, &fake);
-        make_default(&mut backend, &fake, SPEAKERS);
-        backend.mute_master(true);
-        all_show(&mut backend);
-        make_default(&mut backend, &fake, HEADSET);
-        backend.disconnect_output(HEADSET);
-        make_default(&mut backend, &fake, SPEAKERS);
-        backend.connect_output(HEADSET, "Headset");
-        for id in [HEADSET, SPEAKERS] {
-            make_default(&mut backend, &fake, id);
+        for stopped in [false, true] {
+            let (mut backend, fake) = speakers_at_50(&source, untagged);
+            headphones_in(&mut backend, &fake);
+            make_default(&mut backend, &fake, SPEAKERS);
+            backend.mute_master(true);
+            all_show(&mut backend);
+            make_default(&mut backend, &fake, HEADSET);
+            backend.disconnect_output(HEADSET);
+            make_default(&mut backend, &fake, SPEAKERS);
+            if stopped {
+                backend.stop();
+                lets_time_pass(&mut backend);
+            }
+            backend.connect_output(HEADSET, "Headset");
+            if stopped {
+                follow_default(&mut backend);
+                lets_time_pass(&mut backend);
+            } else {
+                for id in [HEADSET, SPEAKERS] {
+                    make_default(&mut backend, &fake, id);
+                }
+                backend.set_master_volume(90.0);
+            }
+            all_show(&mut backend);
+            let (_, muted) = volume(&mut backend, HEADSET);
+            assert!(!muted, "{source:?}, untagged {untagged}, stopped {stopped}");
         }
-        backend.set_master_volume(90.0);
-        all_show(&mut backend);
-        let (_, muted) = volume(&mut backend, HEADSET);
-        assert!(!muted, "{source:?}, untagged {untagged}");
     }
 }
 

@@ -5559,7 +5559,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level (`desktop/src/audio/controller/system_master_tests.rs`) | S524 |
 | a_volume_the_user_sets_on_that_speaker_is_its_level_from_there (`desktop/src/audio/controller/system_master_tests.rs`) | S528, S524 |
 | a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
-| a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
+| a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users (`desktop/src/audio/controller/system_master_tests.rs`) | S525, S526 |
 | while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | a_speaker_its_user_left_at_0_is_not_muted_with_the_master_so_a_raise_brings_it_back (`desktop/src/audio/controller/system_master_tests.rs`) | S525 |
 | a_speaker_back_as_the_default_before_its_mute_shows_makes_no_sound (`desktop/src/audio/controller/system_master_tests.rs`) | S524, S525 |
