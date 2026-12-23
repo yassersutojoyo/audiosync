@@ -50,7 +50,7 @@ jobs:
         if: ${{ !cancelled() }}
         shell: pwsh
         timeout-minutes: 8
-        run: ./scripts/stranger/windows_run.ps1 -Setup pkg/AudioSync-Setup.exe -Work levels/run -For ${{ matrix.for }}
+        run: ./scripts/stranger/windows_run.ps1 -Setup pkg/AudioSync-Setup.exe -Work levels/run -For ${{ matrix.for }} *>&1 | Tee-Object levels/install-run.txt
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}
