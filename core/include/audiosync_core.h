@@ -2787,7 +2787,8 @@ bool asc_cast_next_event(AscCast *cast, AscCastEvent *event);
  * its attempt number (1 or more). The stream plays what the input writes
  * from then on, with the metadata and artwork set last; the format that
  * worked last on the device is tried first. Returns 0, starting nothing,
- * for a NULL or dead handle, an id that isn't listed, or while
+ * for a NULL or dead handle, an id that isn't listed (the ID of an address
+ * a browse has just found counts as the device's), or while
  * another Cast device plays or starts; *refused (when refused isn't NULL)
  * gets the ASC_CAST_REFUSED_* code, ASC_CAST_REFUSED_NONE on success.
  */

@@ -505,6 +505,14 @@ impl DeviceList {
         }
     }
 
+    /// `key`, or the `id` a browse has listed that device under since (C18).
+    pub fn key_now(&self, key: DeviceKey) -> DeviceKey {
+        match self.id_of(key) {
+            Some(id) if self.get(key).is_none() => DeviceKey::Id(id),
+            _ => key,
+        }
+    }
+
     /// Adds a device by address, keyed by that address (C18), offline until
     /// [`DeviceList::set_reachable`] says a check reached it: no record
     /// vouches for it. An address and port a listed device already has, or
