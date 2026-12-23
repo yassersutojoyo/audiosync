@@ -1505,6 +1505,195 @@ mod tests {
         StreamServer::start(config, reader).expect("server")
     }
 
+    /// What becomes of the capture's audio while the pump is held.
+    #[derive(Clone, Copy, PartialEq)]
+    enum Capture {
+        OnTime,
+        /// Held as well: it all comes in one write, 4 ms after the pump woke.
+        Late,
+        Lost,
+    }
+
+    struct Played {
+        captured: u32,
+        /// The numbers of the frames the ring took, and of those sent.
+        taken: Vec<u32>,
+        heard: Vec<u32>,
+        silent: u64,
+        dropped: u64,
+        /// The most blocks owed, and frames left in the ring, after a round
+        /// from 300 ms past the hold on.
+        owed: u64,
+        waiting: usize,
+    }
+
+    /// Frame `n` of the test audio carries its number, and is never silent.
+    fn samples(frames: &[u32]) -> Vec<i16> {
+        let numbered = |n: &u32| [(n % 30_000) as i16 + 2, (n / 30_000) as i16 + 2];
+        frames.iter().flat_map(numbered).collect()
+    }
+
+    fn numbers(block: &[u8]) -> impl Iterator<Item = u32> {
+        let sample = |bytes: [u8; 2]| u32::from(u16::from_le_bytes(bytes));
+        block
+            .as_chunks::<FRAME_BYTES>()
+            .0
+            .iter()
+            .map(move |&[a, b, c, d]| (sample([a, b]), sample([c, d])))
+            .filter(|frame| *frame != (0, 0))
+            .map(|(low, high)| (high - 2) * 30_000 + low - 2)
+    }
+
+    /// Six seconds on a test clock: every 10 ms the capture hands a ring of
+    /// `ring` frames the last 10 ms, 6 ms late, and the pump is held for the
+    /// `held` ms before 3 s.
+    fn play_with_the_pump_held(ring: usize, held: u64, capture: Capture) -> Played {
+        let format = StreamFormat::wav(48_000).expect("rate");
+        let (writer, mut reader) = crate::audio::audio_ring(ring);
+        let mut pacer = Pacer::default();
+        let hold = 3_000 - held..3_000;
+        let (mut wake, mut pending) = (0, Vec::new());
+        let mut played = Played {
+            captured: 0,
+            taken: Vec::new(),
+            heard: Vec::new(),
+            silent: 0,
+            dropped: 0,
+            owed: 0,
+            waiting: 0,
+        };
+        for t in 0..6_000 {
+            if t % 10 == 6 && t > 6 {
+                if capture != Capture::Lost || !hold.contains(&t) {
+                    pending.extend(played.captured..played.captured + 480);
+                }
+                played.captured += 480;
+            }
+            if capture != Capture::Late || !(hold.start..3_004).contains(&t) {
+                let count = writer.write_i16(&samples(&pending));
+                played.taken.extend(&pending[..count]);
+                pending.clear();
+            }
+            if t < wake || hold.contains(&t) {
+                continue;
+            }
+            let round = round(&mut pacer, &mut reader, format, || Duration::from_millis(t));
+            for block in &round.blocks {
+                played.heard.extend(numbers(block));
+            }
+            played.silent += round.silent;
+            played.dropped += round.dropped;
+            if t >= 3_300 {
+                played.owed = played.owed.max(t / 20 - pacer.emitted());
+                played.waiting = played.waiting.max(reader.available());
+            }
+            // As the pump sleeps.
+            wake = (20 * (pacer.emitted() + 1)).min(t + 20).max(t + 2);
+        }
+        played
+    }
+
+    /// Every frame the ring took was sent, in order, and the stream is back
+    /// on the clock; `waiting` frames may be left in the ring.
+    fn assert_all_heard(played: &Played, waiting: usize, what: &str) {
+        let count = played.heard.len();
+        assert_eq!(played.dropped, 0, "{what}: frames dropped");
+        assert!(
+            played.heard == played.taken[..count.min(played.taken.len())],
+            "{what}: heard other frames than the ring took"
+        );
+        let left = played.taken.len() - count;
+        assert!(left <= waiting, "{what}: {left} frames never sent");
+        assert!(played.owed <= 1, "{what}: {} blocks behind", played.owed);
+        assert!(
+            played.waiting <= waiting,
+            "{what}: {} frames wait in the ring",
+            played.waiting
+        );
+    }
+
+    const HELD: [u64; 3] = [150, 400, 1_200];
+    /// The ring on Windows and Linux; the Mac's holds half of it.
+    const RING: usize = 96_000;
+
+    // covers: C52, C64
+    #[test]
+    fn a_pump_held_while_the_capture_ran_on_sends_what_the_ring_holds_without_silence() {
+        for held in HELD {
+            let played = play_with_the_pump_held(RING, held, Capture::OnTime);
+            let what = format!("held {held} ms");
+            assert_all_heard(&played, 960, &what);
+            assert_eq!(played.silent, 0, "{what}: silence for audio in the ring");
+        }
+    }
+
+    // covers: C52, C64
+    #[test]
+    fn a_pump_and_a_capture_held_together_play_on_with_every_frame() {
+        for held in HELD {
+            let played = play_with_the_pump_held(RING, held, Capture::Late);
+            let what = format!("held {held} ms");
+            assert_all_heard(&played, 960, &what);
+            assert_eq!(played.silent, 0, "{what}: silence for audio 4 ms late");
+        }
+    }
+
+    // covers: C52, C64
+    #[test]
+    fn a_hold_longer_than_the_ring_pays_only_the_audio_it_refused() {
+        for capture in [Capture::OnTime, Capture::Late] {
+            let played = play_with_the_pump_held(RING / 2, 1_200, capture);
+            assert_all_heard(&played, 1_920, "a ring of 1 s");
+            let refused = u64::from(played.captured) - played.taken.len() as u64;
+            assert!(refused >= 9_000, "{refused}");
+            assert!(
+                played.silent.abs_diff(refused) <= 960,
+                "{} frames of silence for {refused} refused",
+                played.silent
+            );
+        }
+    }
+
+    // covers: C52, C64
+    #[test]
+    fn audio_lost_while_the_pump_was_held_is_paid_with_silence() {
+        for held in HELD {
+            let played = play_with_the_pump_held(RING, held, Capture::Lost);
+            let what = format!("held {held} ms");
+            assert_all_heard(&played, 1_920, &what);
+            assert!(
+                played.silent.abs_diff(48 * held) <= 960,
+                "{what}: {} frames of silence",
+                played.silent
+            );
+        }
+    }
+
+    // covers: C52, C64
+    #[test]
+    fn a_pump_held_after_it_read_its_clock_takes_the_late_audio_for_no_backlog() {
+        let format = StreamFormat::wav(48_000).expect("rate");
+        let (writer, mut reader) = crate::audio::audio_ring(RING);
+        let mut pacer = Pacer::default();
+        let frames: Vec<u32> = (0..420 * 48).collect();
+        let mut time = Duration::from_millis(20);
+        let first = round(&mut pacer, &mut reader, format, || {
+            let now = time;
+            if now < Duration::from_millis(420) {
+                writer.write_i16(&samples(&frames));
+                time = Duration::from_millis(420);
+            }
+            now
+        });
+        let second = round(&mut pacer, &mut reader, format, || {
+            Duration::from_millis(420)
+        });
+        assert_eq!(first.dropped + second.dropped, 0, "late audio dropped");
+        let blocks = first.blocks.iter().chain(&second.blocks);
+        let heard: Vec<u32> = blocks.flat_map(|block| numbers(block)).collect();
+        assert!(heard == frames, "{} of {} frames", heard.len(), 420 * 48);
+    }
+
     // A panic in the accept thread (a bug) is reported as the listener
     // failing, so the session hears of it.
     // covers: C107
