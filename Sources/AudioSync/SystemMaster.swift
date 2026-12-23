@@ -384,7 +384,7 @@ final class SystemMaster {
         return db.isFinite ? Int((-db).rounded()) : nil
     }
 
-    // MARK: The outputs that were the master's (S528 to S527)
+    // MARK: The outputs that were the master's (S524 to S528)
 
     /// Each that goes down with the others now, at its own volume.
     var followersOwn: [String: DeviceVolumeReading] { followers.own }

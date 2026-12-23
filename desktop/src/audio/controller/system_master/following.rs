@@ -1,5 +1,5 @@
 //! An output that was the master's and plays on beside another default output
-//! (S528 to S527): it goes down with the others in its own volume, and gets
+//! (S524 to S528): it goes down with the others in its own volume, and gets
 //! its level back when it stops. The core decides how far.
 
 use audiosync_core::policy::device_volume::DeviceVolume;

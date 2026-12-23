@@ -29,7 +29,7 @@ struct KeptFollower: Codable, Equatable {
 }
 
 /// The outputs that were the master's and play on beside another default
-/// output (S528 to S527): each goes down with the others in its own macOS
+/// output (S524 to S528): each goes down with the others in its own macOS
 /// volume and gets its level back when it stops. The core decides how far.
 /// Main thread.
 final class MasterFollowers {
