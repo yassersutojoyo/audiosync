@@ -518,7 +518,7 @@ fn headphones_show_no_device_volume_hint_and_speakers_still_do() {
     );
 }
 
-/// Headphones took the default over, and the master went down on them.
+/// Headphones took the default over from the playing speakers, and the master went down on them.
 // covers: S196, S523
 #[test]
 fn a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume() {
@@ -532,14 +532,19 @@ fn a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume() {
         adapter.set_running(true);
         adapter.set_master_volume(own);
         adapter.poll();
-        adapter.set_running(false);
-        adapter.poll();
         adapter.audio_mut().set_default_output(HEADPHONES);
-        adapter.poll();
-        adapter.set_running(true);
         adapter.poll();
         adapter.set_master_volume(10.0);
         adapter.poll();
+        let state = adapter.snapshot();
+        let read = state
+            .speaker(&key(SPEAKERS))
+            .and_then(|row| row.system_volume);
+        let read = read.and_then(|now| now.volume).expect("it reads") * 100.0;
+        assert!(
+            read < own - 5.0,
+            "it went down from {own} %, not to {read} %"
+        );
         assert_eq!(hint(&adapter, SPEAKERS), expected, "at {own} %");
     }
 }

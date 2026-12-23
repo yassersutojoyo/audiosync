@@ -5549,6 +5549,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_move_up_from_0_that_shows_only_after_a_stop_and_a_start_keeps_the_others_level (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_speaker_that_was_the_default_goes_down_with_the_others_and_never_above_its_level (`desktop/src/audio/controller/system_master_tests.rs`) | S522 |
 | an_output_picked_by_hand_moves_neither_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S522 |
+| a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there (`desktop/src/audio/controller/system_master_tests.rs`) | S470, S502 |
 | the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level (`desktop/src/audio/controller/system_master_tests.rs`) | S523 |
 | a_volume_the_user_sets_on_that_speaker_is_its_level_from_there (`desktop/src/audio/controller/system_master_tests.rs`) | S522, S523 |
 | while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back (`desktop/src/audio/controller/system_master_tests.rs`) | S524 |

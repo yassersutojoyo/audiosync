@@ -760,6 +760,32 @@ fn an_output_picked_by_hand_moves_neither_speaker() {
     }
 }
 
+// covers: S470, S502
+#[test]
+fn a_speaker_picked_by_hand_is_no_louder_where_one_apps_own_sound_moves_there() {
+    // No silent output to move the app to, so it plays on the default output itself.
+    let mut backend = backend(false);
+    backend.add_app(4242, "player.exe");
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.9);
+    backend.set_output_enabled(HEADSET, true).unwrap();
+    backend.set_output_volume(HEADSET, 80.0);
+    backend.play_on(4242, SPEAKERS);
+    backend.start(&SourceId::App { root_pid: 4242 }).unwrap();
+    backend.set_master_volume(40.0);
+    lets_time_pass(&mut backend);
+    let before = heard_db(&mut backend, HEADSET);
+    backend.move_session(4242, SPEAKERS, HEADSET);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    backend.check_routing_now();
+    lets_time_pass(&mut backend);
+    let mut outputs = backend.outputs().into_iter();
+    assert!(outputs.any(|output| output.id == HEADSET && output.plays_original));
+    let now = heard_db(&mut backend, HEADSET);
+    assert!((now - before).abs() < STEP_DB, "{before} and then {now} dB");
+}
+
 // covers: S523
 #[test]
 fn the_way_down_is_in_the_speakers_own_volume_and_goes_back_to_the_very_level() {
@@ -5670,6 +5696,10 @@ struct Rounds {
     /// The desk's gain as each output that was the default was left, or was
     /// given a level of its own since.
     desk: BTreeMap<&'static str, f64>,
+    /// The outputs that were the default in this stream.
+    masters: std::collections::BTreeSet<&'static str>,
+    /// The output the whole system plays to itself from this step on, never the default before.
+    newcomer: Option<&'static str>,
     /// Something was turned up and may not show yet.
     raised: bool,
     steps: Vec<String>,
@@ -5709,6 +5739,8 @@ impl Rounds {
             ]),
             muted: std::collections::BTreeSet::new(),
             desk: BTreeMap::new(),
+            masters: [SPEAKERS].into(),
+            newcomer: None,
             raised: false,
         };
         rounds.readies();
@@ -5742,6 +5774,9 @@ impl Rounds {
     fn moves_the_default(&mut self, to: &'static str) {
         let left = self.default;
         self.default = to;
+        if self.streams && self.masters.insert(to) && self.source == SourceId::WholeSystem {
+            self.newcomer = Some(to);
+        }
         self.backend.set_default_output(to);
         if let Some((fake, _)) = &self.stand_in {
             let mut fake = fake.0.borrow_mut();
@@ -5862,6 +5897,7 @@ impl Rounds {
                     self.backend.stop();
                 } else {
                     self.raised = true;
+                    self.masters = [self.default].into();
                     self.backend.start(&self.source).unwrap();
                 }
                 self.streams = !self.streams;
@@ -5882,7 +5918,11 @@ impl Rounds {
         self.check(was.then_some(before));
     }
 
-    fn check(&mut self, before: Option<BTreeMap<&'static str, f64>>) {
+    fn check(&mut self, mut before: Option<BTreeMap<&'static str, f64>>) {
+        // Past its row and Master, as in every version so far: a repair of its own.
+        if let (Some(newcomer), Some(before)) = (self.newcomer.take(), &mut before) {
+            before.remove(newcomer);
+        }
         let heard = self.heard();
         let shown = self.backend.oldest_late_write().is_none();
         if self.streams {
@@ -5972,13 +6012,23 @@ fn in_any_order_of_default_changes_no_output_is_louder_than_its_user_set_it() {
             rounds.ends();
         });
         if let Err(panic) = std::panic::catch_unwind(steps) {
-            failed.push((rounds.steps, seed, panic.downcast_ref::<String>().cloned()));
+            let why = panic.downcast_ref::<String>().cloned().unwrap_or_default();
+            failed.push((rounds.steps, seed, why));
         }
     }
     failed.sort_by_key(|(steps, seed, _)| (steps.len(), *seed));
-    for (steps, seed, why) in failed.iter().take(6) {
-        eprintln!("seed {seed}: {why:?} after {steps:#?}");
+    // The shortest of each kind of failure, told apart by the words.
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    for (steps, seed, why) in &failed {
+        let kind = kinds
+            .entry(why.replace(|c: char| c.is_numeric() || ".-".contains(c), ""))
+            .or_default();
+        *kind += 1;
+        if *kind <= 2 {
+            eprintln!("seed {seed}: {why} after {steps:#?}");
+        }
     }
+    eprintln!("{kinds:#?}");
     assert!(failed.is_empty(), "{} of 600 seeds failed", failed.len());
 }
 
