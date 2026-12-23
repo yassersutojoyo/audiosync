@@ -2108,6 +2108,59 @@ fn the_notice_names_the_master_the_user_had_on_an_output_without_a_volume() {
     }
 }
 
+// covers: S502, S507
+#[test]
+fn a_computer_that_goes_down_to_the_masters_own_number_says_what_it_went_from_and_to() {
+    for (stand_in, late) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut backend = updated(40.0);
+        let _fakes = stand_in.then(|| with_stand_in(&mut backend));
+        backend.set_output_level(SPEAKERS, 1.0);
+        backend.set_output_volume(SPEAKERS, 100.0);
+        if late {
+            backend.delay_volume_writes();
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        if late {
+            assert_eq!(backend.master_view().notice, None, "not lower yet");
+            all_show(&mut backend);
+        }
+        let notice = backend.master_view().notice;
+        let Some(MasterNotice::LowerComputer { before, now }) = notice else {
+            panic!("stand-in {stand_in}, late {late}: {notice:?}");
+        };
+        assert_eq!((before.round(), now.round()), (100.0, 40.0));
+        near(level(&mut backend, SPEAKERS), 0.4);
+        backend.dismiss_master_notice();
+        backend.stop();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert_eq!(backend.master_view().notice, None, "once");
+    }
+}
+
+// covers: S507
+#[test]
+fn an_output_left_before_its_lower_volume_shows_never_says_from_40_to_40() {
+    let mut backend = updated(40.0);
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.set_output_volume(SPEAKERS, 100.0);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.5);
+    backend.list_outputs().unwrap();
+    backend.delay_volume_writes();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    let notice = backend.master_view().notice;
+    let same = matches!(
+        notice,
+        Some(MasterNotice::LowerComputer { before, now }) if before.round() == now.round()
+    );
+    assert!(!same, "{notice:?}");
+}
+
 // covers: S502, S500
 #[test]
 fn a_master_moved_before_the_fold_shows_moves_every_speaker_by_as_much() {

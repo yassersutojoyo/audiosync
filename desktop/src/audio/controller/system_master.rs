@@ -1308,9 +1308,13 @@ impl<D: Driver> Controller<D> {
         if !stored.notice_shown {
             let before = self.system_master.old_number;
             let now = level.position * 100.0;
+            let from = arrival.found.position * 100.0;
             let shown = match notice {
                 Notice::LowerNumber if now.round() != before.round() => {
                     Some(MasterNotice::LowerNumber { before, now })
+                }
+                Notice::LowerNumber if now.round() != from.round() => {
+                    Some(MasterNotice::LowerComputer { before: from, now })
                 }
                 Notice::None | Notice::LowerNumber => None,
                 Notice::Silent if arrival.muted => Some(MasterNotice::Muted),

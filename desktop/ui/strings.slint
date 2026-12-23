@@ -834,6 +834,10 @@ export global Strings {
     public pure function notice-master-lower-number(before: int, now: int) -> string {
         return @tr("Master is your computer's volume now, so it reads {} instead of {}. It sounds the same.", now, before);
     }
+    // The same where Master reads what it did and the computer's own volume went down.
+    public pure function notice-master-lower-computer(before: int, now: int) -> string {
+        return @tr("Master is your computer's volume now, so your computer went from {} to {}. It sounds the same.", before, now);
+    }
     out property <string> notice-master-starts-muted: @tr("Master is your computer's volume now. Your computer is muted, so every speaker is silent until you unmute it.");
     out property <string> notice-master-starts-at-zero: @tr("Master is your computer's volume now. It is at 0, so every speaker is silent until you raise it.");
 

@@ -5091,6 +5091,12 @@ impl<A: AudioBackend> AudioAdapter<A> {
                 before: number(before),
                 now: number(now),
             },
+            Some(MasterNotice::LowerComputer { before, now }) => {
+                NoticeMessage::MasterLowerComputer {
+                    before: number(before),
+                    now: number(now),
+                }
+            }
             Some(MasterNotice::Muted) => NoticeMessage::MasterStartsMuted,
             Some(MasterNotice::Zero) => NoticeMessage::MasterStartsAtZero,
         };
@@ -22220,7 +22226,7 @@ mod tests {
 
     // covers: S507
     #[test]
-    fn a_lower_volume_that_reads_the_same_number_brings_no_notice_up() {
+    fn a_lower_volume_that_reads_the_same_number_says_what_the_computer_went_from() {
         let mut adapter = adapter();
         adapter.audio.read_decibels(false);
         adapter.audio.set_default_output(SPEAKERS);
@@ -22243,6 +22249,11 @@ mod tests {
             now: 40,
         };
         assert!(!shown.contains(&twice), "{shown:?}");
+        let computer = NoticeMessage::MasterLowerComputer {
+            before: 100,
+            now: 40,
+        };
+        assert_eq!(shown.iter().filter(|m| **m == computer).count(), 1);
     }
 
     // covers: S515
