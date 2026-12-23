@@ -216,7 +216,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use i_slint_backend_testing::{ElementHandle, ElementQuery};
-    use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize};
+    use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
 
     use super::super::settings_window::room_in;
     use super::super::tests::{
@@ -224,7 +224,7 @@ mod tests {
     };
     use crate::ui_model::MockBackend;
     use crate::window_rules::FocusInput;
-    use crate::{KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
+    use crate::{HiddenItem, KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
 
     macro_rules! each_window {
         ($check:ident) => {
@@ -444,10 +444,10 @@ mod tests {
         assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
-    /// The top and the bottom, in pixels, of what an active `window`, 480 px
-    /// wide and `height` px high, draws for the focus after each of 12 Tabs
-    /// and 12 Shift+Tabs.
-    fn focus_drawn(window: &slint::Window, height: u32) -> Vec<(usize, usize)> {
+    /// The left, top, right and bottom, in pixels, of what an active `window`,
+    /// 480 px wide and `height` px high, draws for the focus after each of 12
+    /// Tabs and 12 Shift+Tabs; zeros where nothing shows it.
+    fn focus_drawn(window: &slint::Window, height: u32) -> Vec<[i32; 4]> {
         use slint::platform::{Key, WindowEvent};
         let picture = |active: bool| {
             window.dispatch_event(WindowEvent::WindowActiveChanged(active));
@@ -470,35 +470,43 @@ mod tests {
                 let on = window.take_snapshot().expect("the window draws");
                 let off = picture(false);
                 picture(true);
-                let rows: Vec<_> = on
-                    .as_slice()
-                    .chunks(480)
-                    .zip(off.as_slice().chunks(480))
+                on.as_slice()
+                    .iter()
+                    .zip(off.as_slice())
                     .enumerate()
-                    .filter_map(|(y, (on, off))| (on != off).then_some(y))
-                    .collect();
-                rows.first()
-                    .zip(rows.last())
-                    .map_or((0, 0), |(top, last)| (*top, last + 1))
+                    .filter(|(_, (on, off))| on != off)
+                    .map(|(at, _)| (at as i32 % 480, at as i32 / 480))
+                    .fold(None, |drawn, (x, y)| {
+                        let [left, top, right, _] = drawn.unwrap_or([x, y, x, y]);
+                        Some([left.min(x), top, right.max(x + 1), y + 1])
+                    })
+                    .unwrap_or_default()
             })
             .collect()
     }
 
-    /// In a window too low for its content, the focus is drawn as tall as in
-    /// one that shows everything, and the view stays where it is when the
-    /// control already shows.
+    /// In a window too low for its content each Tab reaches the control it
+    /// reaches in one that shows everything and draws its focus as large, and
+    /// the view stays where it is when the control already shows.
     // covers: S435, S452
     #[test]
     fn tab_shows_the_whole_control_it_reaches_where_a_window_scrolls() {
         const WHOLE: u32 = 1200;
         const LOW: u32 = 300;
         // The lowest line under the rows is Setup's, with Done.
-        const VIEW: usize = LOW as usize - 80;
+        const VIEW: i32 = LOW as i32 - 80;
         hold_clock();
         let app = app_over(MockBackend::new());
         app.note_focus_input(FocusInput::Tab);
         app.setup().set_network(SetupNetwork::Public);
         app.setup().set_microphone(SetupMicrophone::Blocked);
+        let hidden = ["Desk", "Shelf"].map(|name| HiddenItem {
+            id: name.into(),
+            name: name.into(),
+            ..Default::default()
+        });
+        app.settings()
+            .set_hidden_speakers(ModelRc::new(VecModel::from(hidden.to_vec())));
         app.remote_window().set_remote_on(true);
         app.remote_window().set_listening(true);
         let mut wrong = Vec::new();
@@ -513,17 +521,18 @@ mod tests {
             let mut scrolls = false;
             for (step, (whole, low)) in whole.iter().zip(&low).enumerate() {
                 let stop = format!("{name}, key {}", step + 1);
-                if low.1 - low.0 + 1 < whole.1 - whole.0 {
-                    wrong.push(format!("{stop}: {low:?} shows of {whole:?}"));
+                let now = whole[1] - low[1];
+                let same = [0, 2, 3].map(|side| whole[side] - low[side]);
+                if now < 0 || same[0] != 0 || same[1] != 0 || (same[2] - now).abs() > 1 {
+                    wrong.push(format!("{stop}: {low:?} shows for {whole:?}"));
                     continue;
                 }
-                let now = whole.0 - low.0;
                 // The buttons under the rows, which stay at the window's end.
-                if now == (WHOLE - LOW) as usize {
+                if now == (WHOLE - LOW) as i32 {
                     continue;
                 }
-                let stays = whole.0 >= scrolled && whole.1 <= scrolled + VIEW;
-                if stays && now.abs_diff(scrolled) > 1 {
+                let stays = whole[1] >= scrolled && whole[3] <= scrolled + VIEW;
+                if stays && (now - scrolled).abs() > 1 {
                     wrong.push(format!("{stop}: the view moves from {scrolled} to {now}"));
                 }
                 scrolls |= now > 0;
