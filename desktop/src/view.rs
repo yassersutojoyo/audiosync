@@ -26770,6 +26770,38 @@ pub(crate) mod tests {
         assert!(hinted(), "the renamed preset's field gives the hint");
     }
 
+    /// Space on Presets, then Tab and Return, open a new preset's name field
+    /// however soon Tab follows: in the same turn of a busy app, before the
+    /// unfolding list's edge reaches Save as Preset…, or after it.
+    // covers: S519
+    #[test]
+    fn tab_reaches_save_as_preset_while_the_list_unfolds() {
+        let missed: Vec<u64> = [0, 40, 120]
+            .into_iter()
+            .filter(|&ms| {
+                let app = main_window_over(MockBackend::new());
+                hold_clock();
+                let window = app.main.window();
+                app.main.set_focus_presets(true);
+                draw_frames();
+                let text = SharedString::from(" ");
+                window.dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+                window.dispatch_event(WindowEvent::KeyReleased { text });
+                if ms > 0 {
+                    advance_clock(Duration::from_millis(ms));
+                    draw_frames();
+                }
+                tab(window, 1);
+                press(window, Key::Return);
+                !app.main.get_preset_saving()
+            })
+            .collect();
+        assert!(
+            missed.is_empty(),
+            "no name field with Tab {missed:?} ms after Space"
+        );
+    }
+
     /// Naming a curve, or dropping the name, leaves the equalizer's keys
     /// working: Escape then closes the window, as on the Mac.
     // covers: S519
