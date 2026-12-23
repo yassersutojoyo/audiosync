@@ -4,11 +4,14 @@
 # runs, and the default output checked against the one found (the restore of
 # S469 when it moved). Sound is measured only when the audio service runs
 # and an active output endpoint exists; otherwise the run says "not measured".
+# The uninstall must end the app by asking it to quit, and start no program
+# that loads code the environment names (S517).
 #
-#   pwsh scripts/stranger/windows_run.ps1 -Setup <AudioSync-Setup.exe> -Work <folder>
+#   pwsh scripts/stranger/windows_run.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-For CURRENTUSER]
 param(
   [Parameter(Mandatory)] [string] $Setup,
-  [Parameter(Mandatory)] [string] $Work
+  [Parameter(Mandatory)] [string] $Work,
+  [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS'
 )
 $ErrorActionPreference = 'Stop'
 New-Item -ItemType Directory -Force -Path $Work | Out-Null
@@ -99,8 +102,8 @@ $before = Get-Defaults
 $status = 0
 $installLog = Join-Path $Work 'install.log'
 $install = Start-Process -FilePath $Setup -Wait -PassThru `
-  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=`"$installLog`""
-$dir = Join-Path $env:ProgramFiles 'AudioSync'
+  -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', "/$For", "/LOG=`"$installLog`""
+$dir = if ($For -eq 'ALLUSERS') { Join-Path $env:ProgramFiles 'AudioSync' } else { Join-Path $env:LOCALAPPDATA 'Programs\AudioSync' }
 $exe = Join-Path $dir 'audiosync.exe'
 if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) {
   throw "install failed (exit $($install.ExitCode)); see $installLog"
@@ -109,6 +112,8 @@ if ($install.ExitCode -ne 0 -or -not (Test-Path $exe)) {
 
 $env:AUDIOSYNC_DEBUG = '1'
 $app = Start-Process -FilePath $exe -WorkingDirectory $dir -PassThru
+# The exit code is readable later only through a handle opened while it runs.
+[void] $app.Handle
 Start-Sleep -Seconds 20
 Remove-Item Env:AUDIOSYNC_DEBUG
 
@@ -154,7 +159,14 @@ if ($endpoints -gt 0 -and $service -eq 'Running') {
 
 # The uninstaller closes the running app itself, as for a stranger who never quits it.
 $uninstaller = Join-Path $dir 'unins000.exe'
+# A .NET Framework program loads the profiler its environment names. This one
+# doesn't exist, so Windows logs each program that looked for it.
+$profiler = "{$([guid]::NewGuid())}"
+$env:COR_ENABLE_PROFILING = '1'
+$env:COR_PROFILER = $profiler
+$uninstallAt = Get-Date
 Start-Process -FilePath $uninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
+Remove-Item Env:COR_ENABLE_PROFILING, Env:COR_PROFILER
 for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
 if (Test-Path $exe) {
   "FAIL: $exe is still there after the uninstall"
@@ -166,6 +178,19 @@ if (-not $app.HasExited) {
   'FAIL: the app still runs after the uninstall'
   Stop-Process -Id $app.Id -Force
   $status = 1
+} elseif ($app.ExitCode -ne 0) {
+  "FAIL: the uninstall ended the app by force (exit $($app.ExitCode))"
+  $status = 1
+}
+$loaders = @(Get-WinEvent -ErrorAction SilentlyContinue `
+    -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = $uninstallAt } |
+    Where-Object { $_.Message -like "*$profiler*" })
+if ($loaders) {
+  'FAIL: the uninstall started a program that loads code the environment names'
+  $loaders.Message
+  $status = 1
+} else {
+  'uninstall: no program looked for the code the environment names'
 }
 
 $after = Get-Defaults
