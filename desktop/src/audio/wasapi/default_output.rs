@@ -75,17 +75,12 @@ impl DefaultEndpoints for WasapiDefaults {
         let renders = active_devices(&enumerator, eRender)?;
         let on_cable =
             |device: &&IMMDevice| properties(device).is_ok_and(|properties| properties.vb_cable);
-        let recorders: Vec<Option<u32>> = captures
-            .iter()
-            .filter(on_cable)
-            .flat_map(session_pids)
-            .collect();
-        let cable: Vec<(String, Vec<Option<u32>>)> = captures
-            .iter()
-            .chain(&renders)
-            .filter(on_cable)
-            .filter_map(|device| Some((device_id(device).ok()?, session_pids(device))))
-            .collect();
+        let read = |device: &IMMDevice| Some((device_id(device).ok()?, session_pids(device)));
+        let mut cable: Vec<(String, Vec<Option<u32>>)> =
+            captures.iter().filter(on_cable).filter_map(read).collect();
+        let recorders: Vec<Option<u32>> =
+            cable.iter().flat_map(|(_, pids)| pids).copied().collect();
+        cable.extend(renders.iter().filter(on_cable).filter_map(read));
         // SAFETY: a call on the live enumerator; no endpoint with the role is
         // an error, which leaves it empty.
         let communications =
