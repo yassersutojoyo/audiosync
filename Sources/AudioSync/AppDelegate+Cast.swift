@@ -158,7 +158,6 @@ extension AppDelegate {
             sendCastVolume(level)
         case .playing(let id):
             clearNotices([Notice.cast(id)])
-            nativeAirPlay?.demandAnswered(CastID.app(id))
         case .turnedOff(let id, let problem):
             DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) is off")
             nativeAirPlay?.switchedOff(CastID.app(id))
@@ -182,11 +181,8 @@ extension AppDelegate {
                 postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
             }
         case .waiting(let id):
-            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
-                           + "started again after a sleep, else waiting for sound")
+            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) stays on, waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id))
-        case .answered(let id):
-            nativeAirPlay?.demandAnswered(CastID.app(id))
         }
     }
 
@@ -234,7 +230,8 @@ extension AppDelegate {
             castModel.startSent(id)
             nativeAirPlay?.demandSwitchedOn(CastID.app(id))
             let level = castModel.levelSet(of: id)
-            sender.startSession(castModel.senderID(of: id), level: level) { [weak self, weak sender] attempt, refused in
+            let muted = castModel.volumes[id]?.muted ?? false
+            sender.startSession(castModel.senderID(of: id), level: level, muted: muted) { [weak self, weak sender] attempt, refused in
                 guard let self, let sender, self.castSender === sender else { return }
                 DebugTrace.log("[AudioSync] Cast: \(self.castLabel(id)) "
                     + (attempt == 0 ? "was refused (\(refused))" : "connects (attempt \(attempt))"))

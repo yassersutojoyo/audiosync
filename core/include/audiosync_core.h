@@ -316,7 +316,6 @@ extern "C" {
 #define ASC_CAST_ERROR_NO_ADDRESS 12  /* no address to try: a group waits for its records (C81), a single device counts toward the give-up (C80) */
 #define ASC_CAST_ERROR_REFUSED 13     /* the device failed device authentication: turn it off (C130), on a connect failure at the third (C80) */
 #define ASC_CAST_ERROR_CLOCK 14       /* the device's TLS certificate is outside its dates by this computer's clock: retried (C124) */
-#define ASC_CAST_ERROR_OWN_NETWORK 15 /* this computer's own network is down, unrouted or without its address: retried, never counted toward the give-up (C80) */
 
 /* A Cast stream's format (AscCastEvent.format). */
 #define ASC_CAST_FORMAT_WAV 1
@@ -1450,11 +1449,9 @@ AscMasterSettled asc_master_settle(AscMasterArrival from, bool wrote, AscMasterL
 double asc_master_moved_row(AscMasterArrival from, double row, AscMasterLevel last, AscMasterLevel now);
 
 /* The row a preset keeps for the arriving output, `row` before (S516): above it by what the fold took out of the
-   output's volume as read back, and `row` itself at volume 0. */
-double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row);
-
-/* Whether the output at 0 leaves no offset to carry the old master in, so the presets give up the whole of their own (S516). */
-bool asc_master_loses_old(AscMasterArrival from, bool wrote, AscMasterLevel read_back);
+   output's volume as read back, and `row` itself at volume 0. `saved_at`: the preset's own master, 100 without one,
+   which the row gives up where the output plays on after an old master of 0. */
+double asc_master_preset_row(AscMasterArrival from, bool wrote, AscMasterLevel read_back, double row, double saved_at);
 
 /* The in-app master position this version left the other speakers at, 0 to 100 (S516): `left`, asc_master_for_older's
    as stored, or `last`'s where that is 0 or NaN; 100 while they are silent. */
@@ -2298,16 +2295,9 @@ void asc_airplay_demand_switched_on(AscAirPlay *airplay, const char *id);
 /*
  * The host's own speaker `id` ended on an outage while Quiet
  * (ASC_CAST_END_QUIET): it waits for fresh lasting sound or the user's switch
- * (S482), or comes back as a TAKE_BACK event when the sleep cut it. NULL or
- * a NULL `id` does nothing.
+ * (S482). NULL or a NULL `id` does nothing.
  */
 void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
-
-/*
- * The host's own speaker `id` plays, recovered or loaded again: its device
- * answered since the wake (S482). NULL or a NULL `id` does nothing.
- */
-void asc_airplay_demand_answered(AscAirPlay *airplay, const char *id);
 
 /*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
