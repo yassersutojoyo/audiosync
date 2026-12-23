@@ -4010,6 +4010,47 @@ fn a_move_before_a_late_settings_file_ends_the_silence_it_tells_of() {
     }
 }
 
+// covers: S212, S506
+#[test]
+fn a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives() {
+    let here = position_db(29.0);
+    // The file has the others lower here than they last played, or as loud.
+    for (k_db, gain_db_then, lower) in [(22.6, 21.1, 22.6), (35.0, -6.6, -here)] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.29);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_master_volume(100.0);
+        near(gain_db(&backend, DESK), row_db(60.0, 0.0));
+        silence(&mut backend, SPEAKERS, true);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(HEADSET.to_owned()),
+            system_volume: true,
+            k_db,
+            anchor_db: -40.0,
+            gain_db: Some(gain_db_then),
+            position: 0.29,
+            folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        backend.set_output_level(SPEAKERS, 0.29);
+        backend.mute_output(SPEAKERS, false);
+        backend.set_default_output(SPEAKERS);
+        follow_default(&mut backend);
+        assert_eq!(backend.master_view().silence, MasterSilence::Held);
+        backend.set_master_volume(24.0);
+        near(
+            gain_db(&backend, DESK),
+            row_db(60.0, lower + position_db(24.0)),
+        );
+    }
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {

@@ -187,8 +187,9 @@ impl SavedMaster {
         if !self.gain_db.is_finite() || heard.gain_db < self.gain_db {
             self.gain_db = heard.gain_db;
         }
-        // That move ended a silence from before it.
-        self.silent = heard.silent;
+        // That move ended a silence from before it. One since then is the
+        // session's to keep, and the file's offset counts as at a start (S506).
+        self.silent &= heard.silent;
         self
     }
 }
