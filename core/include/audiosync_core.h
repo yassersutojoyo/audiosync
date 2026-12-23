@@ -2727,8 +2727,10 @@ bool asc_cast_add_device(AscCast *cast, const char *address);
 /*
  * Says the device about to be added at `address`, in the form
  * asc_cast_add_device takes, is the one a browse found to be `id` before a
- * relaunch: another device that is at `address` by now is not taken for it.
- * Returns false for a NULL or dead handle or a text that doesn't read.
+ * relaunch: another device that is at `address` by now is not taken for it,
+ * and the address its last session connected to, from the stored memory, is
+ * tried first. Returns false for a NULL or dead handle or a text that
+ * doesn't read.
  */
 bool asc_cast_expect_device(AscCast *cast, const char *address, const char *id);
 

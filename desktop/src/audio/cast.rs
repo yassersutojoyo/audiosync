@@ -787,7 +787,12 @@ impl CastSpeakers {
             .find(|manual| manual.address == *address)
         {
             manual.found = DeviceId::parse(id);
+            let (typed, found) = (manual.resolved, manual.found);
             self.keep_manual_listed();
+            if let (Some(typed), Some(id)) = (typed, found) {
+                let reached = self.memory().address(&id);
+                self.list.reached_before(typed, reached);
+            }
             self.pending.push(BackendEvent::CastChanged);
         }
     }
