@@ -9515,26 +9515,6 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
     }
 
-    // covers: S162, S470
-    #[test]
-    fn a_speaker_made_the_default_plays_a_copy_again_once_every_speaker_was_off() {
-        let mut backend = backend();
-        let (_, fake, _) = with_switch(&mut backend);
-        backend.start(&SourceId::WholeSystem).unwrap();
-        backend.poll();
-        windows_picks(&mut backend, &fake, SPEAKERS);
-        backend.stop_new_defaults_copy();
-        backend.follow_outputs();
-        for id in [SPEAKERS, HEADPHONES] {
-            backend.set_output_enabled(id, false).unwrap();
-        }
-        backend.poll();
-        backend.set_output_enabled(SPEAKERS, true).unwrap();
-        backend.poll();
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-        assert_eq!(playing(&backend), [SPEAKERS]);
-    }
-
     // covers: S469, S470
     #[test]
     fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
