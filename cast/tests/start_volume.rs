@@ -10,8 +10,8 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioWriter, audio_ring};
 use audiosync_cast::discovery::DeviceId;
-use audiosync_cast::host::{CastHost, CastTarget, DeviceMemory, HostEvent};
-use audiosync_cast::media::Metadata;
+use audiosync_cast::host::{CastHost, CastTarget, CommandError, DeviceMemory, HostEvent};
+use audiosync_cast::media::{Metadata, VolumeError};
 use audiosync_cast::message::NS_RECEIVER;
 use audiosync_cast::session::SessionEvent;
 use audiosync_cast::status::{ControlType, DeviceVolume};
@@ -57,6 +57,8 @@ struct Start {
     host: CastHost,
     /// Every volume the app was told, in order.
     told: Vec<DeviceVolume>,
+    /// What the device can't do, as the app was told.
+    refused: Vec<CommandError>,
     _feed: Feed,
 }
 
@@ -81,6 +83,7 @@ impl Start {
             tv,
             host,
             told: Vec::new(),
+            refused: Vec::new(),
             _feed: feed(writer),
         }
     }
@@ -109,6 +112,7 @@ impl Start {
                     event: SessionEvent::Volume(volume, _),
                     ..
                 } => self.told.push(volume),
+                HostEvent::CommandFailed { error, .. } => self.refused.push(error),
                 HostEvent::Ended { .. } => panic!("{event:?}"),
                 _ => {}
             }
@@ -304,6 +308,28 @@ fn a_mute_the_user_sets_while_the_tv_starts_silences_its_first_sound() {
         start.stop();
     }
     assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
+// covers: C68, C70, C105
+#[test]
+fn a_mute_clicked_while_a_tv_with_a_fixed_volume_starts_is_refused_and_never_sent() {
+    let mut start = Start::new(Some(0.4), 0.4, "fixed");
+    start.tv.asked("LAUNCH");
+    start.host.set_muted(true);
+    start.tv.wakes_at(0.4);
+    start.tv.answers_load();
+    start.first_sound();
+    assert!(start.mutes().is_empty(), "{:?}", start.mutes());
+    assert!(
+        matches!(
+            start.refused[..],
+            [CommandError::Volume(VolumeError::Fixed)]
+        ),
+        "{:?}",
+        start.refused
+    );
+    assert!(start.told.iter().all(|volume| !volume.muted));
+    start.stop();
 }
 
 // covers: C70, C105
