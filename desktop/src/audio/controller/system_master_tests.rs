@@ -5176,3 +5176,32 @@ fn a_start_right_after_the_replug_never_raises_a_speaker_over_a_move_before_it()
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
+
+#[test]
+#[ignore]
+fn the_seed_still_red_comes_right_after_the_half_second() {
+    let mut walk = Walk::new(300_011_916);
+    let steps = std::panic::AssertUnwindSafe(|| {
+        for _ in 0..40 {
+            walk.step();
+        }
+        walk.ends();
+    });
+    let stopped = std::panic::catch_unwind(steps).is_err();
+    eprintln!(
+        "stopped {stopped} after {} steps, the last: {:?}",
+        walk.steps.len(),
+        walk.steps.last()
+    );
+    assert!(stopped, "the seed passes");
+    eprintln!("at the start the others have {:?}", gain_of(&walk.backend, DESK));
+    walk.backend.hold_ui_loop(LATE_WRITE * 2);
+    walk.backend.follow_volumes();
+    eprintln!(
+        "after the half second the others have {:?}, the stand-in {:?}",
+        gain_of(&walk.backend, DESK),
+        volume(&mut walk.backend, CABLE)
+    );
+    assert!(gain_of(&walk.backend, DESK).is_some_and(|gain| gain > 0.0));
+    walk.check();
+}

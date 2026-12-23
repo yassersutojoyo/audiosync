@@ -1,0 +1,30 @@
+diff --git a/desktop/src/audio/controller/system_master.rs b/desktop/src/audio/controller/system_master.rs
+index 34bab9da1..930de0665 100644
+--- a/desktop/src/audio/controller/system_master.rs
++++ b/desktop/src/audio/controller/system_master.rs
+@@ -723,6 +723,10 @@ impl<D: Driver> Controller<D> {
+         first: bool,
+     ) {
+         let number = self.shown_master();
++        // From a stop on the user sees this output's own slider again.
++        if let Some(asked) = &mut self.system_master.asked {
++            asked.at_rest = true;
++        }
+         if let Some(fold) = self.system_master.fold
+             && (!fold.closed || fold.gone.is_some())
+             && heard.stand_in.is_none()
+@@ -1931,10 +1935,11 @@ impl<D: Driver> Controller<D> {
+                     if live.heard.stand_in.is_none() {
+                         live.master.level.position = reading.level.position;
+                         live.master.muted = reading.muted;
+-                    } else if at_rest && off.abs() > ROUNDED {
++                    } else if at_rest
++                        && (off.abs() > ROUNDED || (live.master.muted && !reading.muted))
++                    {
+                         // Set back by the user before the start.
+-                        live.master.level.position = reading.level.position;
+-                        live.master.muted = reading.muted;
++                        live.move_to(reading.level.position, reading.muted);
+                         live.ignored = None;
+                         self.show_on_stand_in(&mut live);
+                     } else if reading.muted && !live.master.muted {
