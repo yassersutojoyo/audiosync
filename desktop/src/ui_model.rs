@@ -475,6 +475,9 @@ pub enum Waiting {
     /// An AirPlay or Cast speaker another sender took: it stays on and
     /// comes back on fresh lasting sound or the user's switch (S482).
     Taken,
+    /// A Cast device its last start found in standby; it waits as a taken
+    /// one does (CAST_SPEC C152).
+    Standby,
 }
 
 /// Where a pairing's PIN prompt is.

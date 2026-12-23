@@ -7071,6 +7071,12 @@ impl<D: Driver> AudioBackend for Controller<D> {
         self.cast.as_ref().and_then(CastSpeakers::enabled_id)
     }
 
+    fn pick_cast(&mut self) {
+        if let Some(cast) = self.cast.as_mut() {
+            cast.pick();
+        }
+    }
+
     fn set_cast_enabled(&mut self, id: &str, enabled: bool) -> Result<(), CastProblem> {
         let Some(cast) = self.cast.as_mut() else {
             return if enabled {

@@ -3315,7 +3315,9 @@ impl<A: AudioBackend> AudioAdapter<A> {
             own_volume: speaker.volume_known.then_some(speaker.volume),
             device_volume: None,
             system_volume: None,
-            waiting: if speaker.enabled && self.taken.contains(&speaker.id) {
+            waiting: if speaker.standby {
+                Some(Waiting::Standby)
+            } else if speaker.enabled && self.taken.contains(&speaker.id) {
                 Some(Waiting::Taken)
             } else {
                 (speaker.enabled && speaker.status == CastStatus::Reconnecting)
@@ -5646,6 +5648,7 @@ impl<A: AudioBackend> Backend for AudioAdapter<A> {
         match action {
             // With no speaker on too: the first one switched on joins.
             StreamingAction::Start => {
+                self.audio.pick_cast();
                 self.start_session(StartOrigin::User);
             }
             StreamingAction::Stop => self.audio.stop(),
@@ -7086,7 +7089,7 @@ mod tests {
     use audiosync_airplay::pairing::PairingEvent;
     use audiosync_airplay::sender::{SenderEvent, SpeakerState as AirPlayState};
     use audiosync_cast::discovery::DEVICE_PORT;
-    use audiosync_cast::error::ConnectError;
+    use audiosync_cast::error::{ConnectError, LaunchError};
     use audiosync_cast::group::GroupMember;
     use audiosync_cast::host::{AttemptId, DeviceMemory, HostEvent};
     use audiosync_cast::session::{SessionEnd, SessionError as CastSessionError, SessionEvent};
@@ -18816,6 +18819,41 @@ mod tests {
             Some("Study")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    // covers: C152
+    #[test]
+    fn a_cast_device_found_in_use_or_in_standby_says_which_on_its_row() {
+        let said = || "active input false, standby true, no app".to_owned();
+        for (found, row) in [
+            (LaunchError::InUse(said()), ui_model::Waiting::Taken),
+            (LaunchError::Standby(said()), ui_model::Waiting::Standby),
+        ] {
+            let (mut adapter, fake) = cast_adapter();
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter.poll();
+            fake.report(HostEvent::Ended {
+                attempt: AttemptId(1),
+                device: cast_device(CAST_KITCHEN),
+                end: SessionEnd::Failed(CastSessionError::Launch(found)),
+            });
+            adapter.poll();
+            adapter.poll();
+            let waiting = |adapter: &AudioAdapter<MockBackend>| {
+                let state = adapter.snapshot();
+                state.speaker(&cc(CAST_KITCHEN)).unwrap().waiting
+            };
+            assert_eq!(waiting(&adapter), Some(row));
+            assert_eq!(messages(&adapter), []);
+
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), false);
+            assert_eq!(waiting(&adapter), None, "off");
+            adapter.set_speaker_enabled(&cc(CAST_KITCHEN), true);
+            adapter.poll();
+            adapter.poll();
+            assert_eq!(waiting(&adapter), None, "on again");
+            assert_eq!(fake.state().clicked, [true, true]);
+        }
     }
 
     /// As on the Mac: the speakers leave the list, the one that was on goes

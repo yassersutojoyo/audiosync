@@ -496,6 +496,9 @@ pub struct CastInfo {
     pub offline: bool,
     /// Whether the user turned it on.
     pub enabled: bool,
+    /// It is on and waits because its last start found it in standby (spec
+    /// C152).
+    pub standby: bool,
     /// Its own level, at least 0 and possibly above 100, which its zone
     /// scales (spec S415).
     pub volume: f64,
@@ -1294,6 +1297,10 @@ pub trait AudioBackend {
     fn set_cast_enabled(&mut self, _id: &str, _enabled: bool) -> Result<(), CastProblem> {
         Err(CastProblem::NotResponding)
     }
+
+    /// The user starts the stream, which picks the Cast speaker that is on
+    /// (spec C151).
+    fn pick_cast(&mut self) {}
 
     /// Turns the Cast speaker saved as on at the last quit on once it is
     /// listed, unless one is switched on first (spec C112); false without a

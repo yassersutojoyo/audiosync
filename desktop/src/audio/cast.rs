@@ -694,9 +694,14 @@ pub struct CastSpeakers {
     /// The device that is on is released: it stays on but runs no
     /// session (C142).
     let_go: bool,
-    /// Its session ended on an outage while Quiet, not yet handed to the
-    /// policy as waiting for sound (C141).
+    /// Its session ended on an outage while Quiet, or found the device in
+    /// use or in standby, not yet handed to the policy as waiting for sound
+    /// (C141, C152).
     waiting: bool,
+    /// The last start found it in standby (C152).
+    standby: bool,
+    /// The user picked it and no start has used that up yet (C151).
+    picked: bool,
     /// Its device played, recovered or loaded again, not yet handed to the
     /// policy (S482).
     answered: bool,
@@ -729,6 +734,8 @@ impl CastSpeakers {
             asleep: false,
             let_go: false,
             waiting: false,
+            standby: false,
+            picked: false,
             answered: false,
             track: Some(CastTrack::default()),
             sent: None,
@@ -1179,6 +1186,7 @@ impl CastSpeakers {
             address,
             offline: !self.entry(id).is_some_and(|entry| entry.online),
             enabled: self.enabled == Some(id),
+            standby: self.standby && self.let_go && self.enabled == Some(id),
             volume: (level.unwrap_or(1.0) * 100.0).max(0.0),
             device_level: fixed
                 .or_else(|| self.level_of(id))
@@ -1392,6 +1400,7 @@ impl CastSpeakers {
                 self.enabled = None;
                 self.let_go = false;
                 self.waiting = false;
+                self.picked = false;
                 self.sync();
             }
             return Ok(());
@@ -1410,10 +1419,18 @@ impl CastSpeakers {
         self.enabled = Some(device);
         self.let_go = false;
         self.waiting = false;
+        self.standby = false;
+        self.picked = self.attempt.is_none();
         self.log
             .log(|| format!("Cast: {} switched on", self.name(device)));
         self.sync();
         Ok(())
+    }
+
+    /// The user starts the stream: that picks a device that is on and not
+    /// waiting (C151).
+    pub fn pick(&mut self) {
+        self.picked |= self.enabled.is_some() && self.attempt.is_none() && !self.let_go;
     }
 
     /// Lets the device that is on go, or takes it back: let go, it stays
@@ -1435,8 +1452,8 @@ impl CastSpeakers {
     }
 
     /// The device that is on, once after its session ended on an outage
-    /// while Quiet: it stays on and let go until the policy starts it
-    /// (C141, S482).
+    /// while Quiet or found it in use or in standby: it stays on and let go
+    /// until the policy starts it (C141, C152, S482).
     pub fn take_waiting(&mut self) -> Option<String> {
         std::mem::take(&mut self.waiting)
             .then(|| self.enabled_id())
@@ -1474,15 +1491,17 @@ impl CastSpeakers {
         if self.attempt.is_some() || !self.streaming || self.let_go || self.track.is_none() {
             return;
         }
+        // A pick is for now: a device listed later is looked at first (C151).
+        let clicked = std::mem::take(&mut self.picked);
         let listed = self
             .enabled
             .filter(|&id| self.entry(id).is_some_and(|entry| entry.online));
         if let Some(id) = listed {
-            self.start_session(id);
+            self.start_session(id, clicked);
         }
     }
 
-    fn start_session(&mut self, id: DeviceId) {
+    fn start_session(&mut self, id: DeviceId, clicked: bool) {
         let Some(entry) = self.entry(id) else {
             return;
         };
@@ -1505,11 +1524,12 @@ impl CastSpeakers {
         let (writer, reader) = audio_ring(RING_FRAMES);
         let track = self.track.clone().unwrap_or_default();
         let reader = reader.with_master(self.master.clone());
-        match link.start(target, SESSION_RATE, track.clone(), level, reader, true) {
+        match link.start(target, SESSION_RATE, track.clone(), level, reader, clicked) {
             Ok(attempt) => {
                 if muted {
                     link.set_muted(true);
                 }
+                self.standby = false;
                 self.sent = Some(track);
                 if !self.feed.hand(Some(writer)) {
                     self.log
@@ -2173,16 +2193,17 @@ impl CastSpeakers {
                 self.list.set_in_session(key, false);
                 self.log
                     .log(|| format!("Cast: {} ended: {}", self.name(device), describe_end(&end)));
-                if matches!(
-                    end,
-                    SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet))
-                ) {
+                if let SessionEnd::Failed(SessionError::Launch(
+                    found @ (LaunchError::Quiet | LaunchError::InUse(_) | LaunchError::Standby(_)),
+                )) = &end
+                {
                     if listed && self.list.get(key).is_none() {
                         self.off_when_gone(device);
                     }
                     if self.enabled.is_none() {
                         return;
                     }
+                    self.standby = matches!(found, LaunchError::Standby(_));
                     self.let_go = true;
                     self.waiting = true;
                     self.pending.push(BackendEvent::CastChanged);
