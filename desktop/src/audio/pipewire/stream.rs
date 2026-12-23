@@ -1382,6 +1382,7 @@ mod tests {
 
     use super::*;
     use crate::audio::SESSION_RATE;
+    use crate::audio::pipewire::live_tests::node_id;
 
     #[test]
     fn each_new_default_moves_the_stream() {
@@ -1560,19 +1561,6 @@ mod tests {
             }
         }
         text
-    }
-
-    /// The ID of the node named `name`, from `pw-dump`.
-    fn node_id(name: &str) -> u64 {
-        let dump = std::process::Command::new("pw-dump").output().unwrap();
-        let objects: serde_json::Value = serde_json::from_slice(&dump.stdout).unwrap();
-        objects
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|object| object["info"]["props"]["node.name"] == name)
-            .and_then(|object| object["id"].as_u64())
-            .unwrap_or_else(|| panic!("no node {name}"))
     }
 
     fn set_default(name: &str) {
