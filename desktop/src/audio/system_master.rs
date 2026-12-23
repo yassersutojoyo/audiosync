@@ -78,17 +78,6 @@ impl StoredMaster {
         self.fold_unread = false;
     }
 
-    /// Counts `fold` as through before the output shows it (S502). Whether
-    /// the others are silent stays as it is now, unless it goes to 0.
-    pub fn keep_through(&mut self, fold: &RowFold) {
-        let silent = self.silent || fold.read_back.is_some_and(|level| level.position <= 0.0);
-        if let Some(settled) = fold.arrival.settle(fold.read_back) {
-            self.keep(settled.saved);
-            self.silent = silent;
-            self.fold_unread = true;
-        }
-    }
-
     /// Without the values no session can have written.
     #[must_use]
     pub fn clamped(mut self) -> StoredMaster {
@@ -116,25 +105,11 @@ pub struct RowFold {
     pub output: String,
     pub arrival: Arrival,
     pub read_back: Option<Level>,
-    /// The output's own row before and after it.
-    pub own: (f64, f64),
 }
 
 impl RowFold {
     pub fn row(&self, row: f64) -> f64 {
         self.arrival.preset_row(row, self.read_back)
-    }
-
-    /// What a preset's `row` is with this level after `last`, the same fold at
-    /// another one. `before`: its row from before the fold, if it was there.
-    pub fn row_after(&self, last: &RowFold, before: Option<f64>, row: f64) -> f64 {
-        let level = |fold: &RowFold| fold.read_back.unwrap_or(fold.arrival.found);
-        match before {
-            // It goes on matching what the user gave the output since (S253).
-            _ if row == self.own.0 && row != last.own.1 => self.own.1,
-            Some(before) if last.row(before) == row => self.row(before),
-            _ => self.arrival.moved_row(row, level(last), level(self)),
-        }
     }
 
     /// Whether this is `last` again, with the level a device showed later.

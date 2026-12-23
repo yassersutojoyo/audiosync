@@ -238,9 +238,6 @@ function Get-Defaults {
   $roles = foreach ($flow in 0, 1) { foreach ($role in 0, 1, 2) { "$flow/$role=$([Endpoints]::Default($flow, $role))" } }
   $roles -join ' '
 }
-function Get-RoleDefaults {
-  foreach ($flow in 0, 1) { foreach ($role in 0, 1, 2) { [Endpoints]::Default($flow, $role) -replace '^none.*', 'none' } }
-}
 function Save-Devices([string] $When) {
   "--- $When" | Out-File -Append "$Work/env.txt"
   Get-PnpDevice -PresentOnly -Class MEDIA, AudioEndpoint -ErrorAction SilentlyContinue |
@@ -432,11 +429,8 @@ $leg = 'unattended (pnputil and devcon)'
 $why = ''
 if ($Setup) {
   $leg = 'installer (unattended, for everyone)'
-  $appBefore = @(Get-RoleDefaults)
   $installer = Start-Process -FilePath (Resolve-Path $Setup).Path -PassThru -Wait `
     -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/ALLUSERS', "/LOG=$Work\setup.log"
-  # The step has ended with VC40's 30 s guard, and the app takes the cable only after 35 s (VC41).
-  $appAfter = @(Get-RoleDefaults)
   Note "installer exit code: $($installer.ExitCode)"
 } elseif (Wait-For { ($script:button = Find-In $app.Id '^Fix It$') } 60) {
   Use $script:button
@@ -452,14 +446,10 @@ if ($leg -notlike 'unattended*') {
   $vendor = @(Get-Process -Name 'VBCABLE_Setup*' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowTitle })
   Note "vendor windows during the install: $($vendor.Count)"
   Check 'VC52 install' ($added -and $vendor.Count -eq 0) 'VB-CABLE active within the 10-minute wait, no vendor window, no dialog in the way'
-  if ($leg -like 'installer*') {
-    Check 'VC25' (-not (Get-AppDefaults 'before')) "the installer's elevated step wrote nothing to the debug log"
-  } else {
-    # The app writes its after-line once VC40's 30 s guard has passed.
-    Wait-For { Get-AppDefaults 'after' } 90 | Out-Null
-    $appBefore = @(Get-AppDefaults 'before')
-    $appAfter = @(Get-AppDefaults 'after')
-  }
+  # The step writes its after-line once VC40's 30 s guard has passed.
+  Wait-For { Get-AppDefaults 'after' } 90 | Out-Null
+  $appBefore = @(Get-AppDefaults 'before')
+  $appAfter = @(Get-AppDefaults 'after')
   $slots = 'output console', 'output multimedia', 'output communications', 'input console', 'input multimedia', 'input communications'
   $vc40 = for ($i = 0; $i -lt 6; $i++) { "$($slots[$i]): $($appBefore[$i]) -> $($appAfter[$i])" }
   # A role with no default before has nothing to be set back to (VC40).

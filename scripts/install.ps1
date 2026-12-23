@@ -8,25 +8,6 @@
 param([string]$Version = '', [switch]$DryRun)
 
 function Install-AudioSync([string]$Version, [bool]$DryRun) {
-  function Close-Running($Copies) {
-    Add-Type -Namespace AudioSync -Name Windows -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string type, string title);
-[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, out uint id);
-[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
-'@
-    # A close request to this hidden window is a normal quit for AudioSync; its main window would only hide.
-    $window = [IntPtr]::Zero
-    while (($window = [AudioSync.Windows]::FindWindowEx([IntPtr]::Zero, $window, 'AudioSyncSessionEnd', 'AudioSync')) -ne [IntPtr]::Zero) {
-      $id = [uint32]0
-      [void][AudioSync.Windows]::GetWindowThreadProcessId($window, [ref]$id)
-      if ($Copies.Id -contains $id) { [void][AudioSync.Windows]::PostMessage($window, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) }
-    }
-    $Copies | Wait-Process -Timeout 10 -ErrorAction SilentlyContinue
-    if (@($Copies | Where-Object { -not $_.HasExited }).Count -gt 0) {
-      throw 'AudioSync install: AudioSync is still running after 10 s. Quit it from its tray icon and run this again. Nothing was installed.'
-    }
-  }
-
   # Function scope, so a run through iex leaves the caller's preferences alone.
   $ErrorActionPreference = 'Stop'
   # Windows PowerShell's progress bar slows Invoke-WebRequest down many times over.
@@ -143,9 +124,7 @@ function Install-AudioSync([string]$Version, [bool]$DryRun) {
     }
     if ($running.Count -gt 0) {
       Write-Host 'Closing the running AudioSync'
-      $copies = @($running | Where-Object { $waiting -notcontains $_.Id })
-      if ($copies.Count -gt 0) { Close-Running $copies }
-      $running | Where-Object { -not $_.HasExited } | Stop-Process -Force -ErrorAction SilentlyContinue
+      $running | Stop-Process -Force
       $running | Wait-Process -Timeout 10
     }
 

@@ -139,9 +139,7 @@ pub fn cable_present() -> bool {
 /// this exe; 0 when VB-CABLE was added. The folder stays only while a cable
 /// device exists, so the uninstaller removes no cable it didn't add (VC53).
 pub fn add_for_installer() -> i32 {
-    // Elevated, so it writes no debug log: the user's own %TEMP% may redirect the write.
-    // SAFETY: this process has no other thread yet.
-    unsafe { std::env::remove_var(crate::debug_log::ENV_VAR) };
+    let log = crate::debug_log::DebugLog::appending_from_env();
     let beside = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
@@ -154,13 +152,16 @@ pub fn add_for_installer() -> i32 {
         data_folder: beside.clone(),
         kept: kept_file(),
     };
-    let result = crate::audio::silent_output::install(&platform, &mut |_| {});
+    let result = crate::audio::silent_output::install(&platform, &mut |line| log.log(|| line));
+    log.log(|| format!("silent output: the installer's step: {result:?}"));
     if let Some(folder) = beside.map(|beside| beside.join(FOLDER_NAME))
         && folder.exists()
         && !cable_present()
     {
-        let _ = std::fs::remove_dir_all(&folder);
+        let removed = std::fs::remove_dir_all(&folder);
+        log.log(|| format!("silent output: {} removed: {removed:?}", folder.display()));
     }
+    log.flush(crate::LOG_FLUSH_AT_EXIT);
     i32::from(result.is_err())
 }
 
@@ -212,14 +213,14 @@ pub fn kept_file() -> Option<PathBuf> {
     crate::data_folder::folder().map(|folder| folder.join(KEPT_FILE_NAME))
 }
 
-/// At launch, in S474's guard and, without `waits`, at an uninstall (VC42).
-pub fn restore_kept(waits: bool, log: &crate::debug_log::DebugLog) {
+/// At launch and in S474's guard (VC42).
+pub fn restore_kept(log: &crate::debug_log::DebugLog) {
     let platform = WindowsPlatform {
         user_agent: String::new(),
         data_folder: None,
         kept: kept_file(),
     };
-    crate::audio::silent_output::restore_kept(&platform, waits, &mut |line| log.log(|| line));
+    crate::audio::silent_output::restore_kept(&platform, &mut |line| log.log(|| line));
 }
 
 /// Whether VC30's defaults are kept on disk.
