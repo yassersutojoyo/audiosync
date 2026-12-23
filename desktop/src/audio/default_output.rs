@@ -1369,6 +1369,7 @@ pub(crate) mod tests {
     fn a_launch_with_the_configured_sink_gone_leaves_the_computer_heard() {
         let mut metadata = Metadata::new(Some(HEADPHONES));
         let mut store = Store::new(&Calls::default());
+        metadata.unplug(DESK);
         // From the run before; the own sink is back with this launch.
         metadata.remembered = Some(OWN_SINK);
         let mut switch = DefaultSwitch::default();
