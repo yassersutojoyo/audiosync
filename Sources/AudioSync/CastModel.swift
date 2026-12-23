@@ -994,7 +994,9 @@ struct CastModel {
     /// `asc_cast_start`'s answer for `id`: its attempt number, 0 when it
     /// refused with `refusal`. A refused device goes off.
     mutating func started(_ id: String, attempt number: UInt64, refusal: Int32) -> CastOutcome {
-        if starting == id { starting = nil }
+        // A browse may have found it under its own ID since the start went out (S341).
+        let id = starting ?? id
+        starting = nil
         guard number != 0 else {
             if enabled == id { enabled = nil }
             return .turnedOff(id, problem: CastRefusal.problem(refusal))

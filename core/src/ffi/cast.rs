@@ -1054,6 +1054,7 @@ impl AscCast {
     fn start(&mut self, id: &str) -> Result<AttemptId, i32> {
         self.pump_discovery();
         let key = device_key(id).ok_or(CAST_REFUSED_UNKNOWN)?;
+        let key = self.list.key_now(key);
         let entry = self.list.get(key).ok_or(CAST_REFUSED_UNKNOWN)?;
         let all = GroupRecords::new(entry.addresses.clone());
         let (group, records) = if entry.is_group() {
