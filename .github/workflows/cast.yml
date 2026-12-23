@@ -87,7 +87,7 @@ jobs:
         run: cargo clippy --all-targets --locked -- -D warnings
 
       - name: Tests (including the spec coverage check against docs/CAST_SPEC.md)
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   licenses:
     name: Licenses
