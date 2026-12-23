@@ -6650,7 +6650,7 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn stored_master(&self) -> Option<StoredMaster> {
         let mut stored = self.system_master.stored()?;
-        if let Some(fold) = self.late_fold() {
+        if let Some(fold) = self.late_master() {
             stored.keep_through(&fold);
         }
         Some(StoredMaster {
