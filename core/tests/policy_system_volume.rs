@@ -564,6 +564,14 @@ fn settings_read_after_a_move_of_the_users_play_the_others_at_the_lower_of_both(
     ] {
         assert_eq!(file.no_louder_than(heard), lower);
     }
+    for silent in [false, true] {
+        let file = SavedMaster {
+            silent: !silent,
+            ..heard
+        };
+        let heard = SavedMaster { silent, ..heard };
+        assert_eq!(file.no_louder_than(heard).silent, silent);
+    }
 }
 
 // covers: S500, S494
