@@ -4019,12 +4019,21 @@ impl Walk {
     }
 }
 
+/// The walk's seeds: `AUDIOSYNC_SEEDS` as `first..end`, else the first 1000.
+fn walk_seeds() -> std::ops::Range<u64> {
+    std::env::var("AUDIOSYNC_SEEDS").map_or(0..1000, |text| {
+        let (first, end) = text.split_once("..").expect("first..end");
+        first.parse().unwrap()..end.parse().unwrap()
+    })
+}
+
 // covers: S496, S500, S502, S506
 #[test]
 fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves_are_written() {
     let failed = std::sync::Mutex::new(Vec::new());
-    let seeds = |first: u64| {
-        for seed in (first..1000).step_by(4) {
+    let range = walk_seeds();
+    let seeds = |first: usize| {
+        for seed in range.clone().skip(first).step_by(4) {
             let mut walk = Walk::new(seed);
             let steps = std::panic::AssertUnwindSafe(|| {
                 for _ in 0..40 {
@@ -4058,9 +4067,13 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
         if *kind <= 3 {
             eprintln!("seed {seed}: {why:?} after {steps:#?}");
         }
+        let order = steps.iter().map(|step| step.split("; ").next().unwrap());
+        let order = order.collect::<Vec<_>>().join(" > ");
+        eprintln!("red seed {seed}: {words} after {order}");
     }
     eprintln!("{kinds:#?}");
-    assert!(failed.is_empty(), "{} of 1000 seeds failed", failed.len());
+    let all = range.end - range.start;
+    assert!(failed.is_empty(), "{} of {all} seeds failed", failed.len());
 }
 
 // covers: S502, S384

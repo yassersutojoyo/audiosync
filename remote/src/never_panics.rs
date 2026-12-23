@@ -16,11 +16,17 @@ use crate::net;
 use crate::server::percent_decode;
 use crate::state;
 
+/// Moves every fixed seed by the run number in `AUDIOSYNC_SEED`, 0 when unset.
+fn seed_shift() -> u64 {
+    let run = std::env::var("AUDIOSYNC_SEED").map_or(0, |text| text.parse::<u64>().unwrap());
+    run.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
 struct Rng(u64);
 
 impl Rng {
     fn new(seed: u64) -> Rng {
-        Rng(seed | 1)
+        Rng((seed ^ seed_shift()) | 1)
     }
 
     fn next(&mut self) -> u64 {

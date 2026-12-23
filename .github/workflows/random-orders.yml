@@ -1,0 +1,144 @@
+name: Random orders
+
+# The tests that walk random orders, with seeds the ordinary suites never see.
+on:
+  push:
+    branches: [ci/random-orders-1224]
+
+concurrency:
+  group: random-orders.yml-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  orders:
+    name: ${{ matrix.walk }} ${{ matrix.block }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { walk: levels, block: 1 }
+          - { walk: levels, block: 2 }
+          - { walk: levels, block: 3 }
+          - { walk: levels, block: 4 }
+          - { walk: levels, block: 5 }
+          - { walk: levels, block: 6 }
+          - { walk: timing, block: 7 }
+          - { walk: timing, block: 8 }
+          - { walk: core, block: 9 }
+          - { walk: peers, block: 10 }
+    defaults:
+      run:
+        shell: bash
+    env:
+      WALK: ${{ matrix.walk }}
+      BLOCK: ${{ matrix.block }}
+      SLINT_COMPILER_DENY_WARNINGS: '1'
+    steps:
+      - name: No new run starts after 50 minutes
+        run: echo "DEADLINE=$(($(date +%s) + 3000))" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config)
+          if [ "$WALK" = levels ]; then
+            packages+=(libfontconfig1-dev libxkbcommon-dev libwayland-dev libx11-dev
+              libpipewire-0.3-dev clang libclang-dev)
+          fi
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Build
+        run: |
+          case "$WALK" in
+            levels) env -C desktop cargo test --locked --no-run --bin audiosync ;;
+            timing) env -C core cargo test --locked --no-run --test timing_matrix ;;
+            core) env -C core cargo test --locked --no-run --lib --tests ;;
+            peers)
+              env -C cast cargo test --locked --no-run --lib
+              env -C remote cargo test --locked --no-run --lib
+              env -C airplay cargo test --locked --no-run --test no_panic
+              ;;
+          esac
+
+      - name: Walk
+        run: |
+          set +e
+          levels() {
+            AUDIOSYNC_SEEDS="$seed..$((seed + size))" env -C desktop cargo test --locked --bin audiosync -- \
+              in_any_order_no_other_speaker_is_louder
+          }
+          # 512 random mixes a seed.
+          timing() {
+            TIMING_MATRIX_SEED=$seed timeout $((left + 420)) env -C core cargo test --locked --test timing_matrix -- \
+              --ignored --exact every_output_of_every_mix_holds_every_invariant
+          }
+          # 64 or 256 cases a seed where the test sets its own count, else 4096.
+          core() {
+            PROPTEST_RNG_SEED=$seed PROPTEST_CASES=4096 PROPTEST_DISABLE_FAILURE_PERSISTENCE=1 \
+              env -C core cargo test --locked --no-fail-fast --lib --test reader_props --test eq --test volume \
+              --test policy_delay --test policy_local_delay --test policy_session --test policy_speakers -- \
+              delay_changes_never_repeat a_fixed_delay_never_repeats readers_do_not_disturb \
+              readable_frames_always_hold output_sync_is_idempotent hold_backs_are_in_range \
+              without_airplay_adding_the_same sanitized_ speaker_keys_round_trip name_order_is_a_total \
+              the_curve_is_monotonic the_gain_stage_output output_is_always_finite
+          }
+          peers() {
+            local bad=0
+            export AUDIOSYNC_SEED=$seed
+            env -C cast cargo test --locked --lib never_panics || bad=1
+            env -C remote cargo test --locked --lib never_panics || bad=1
+            env -C airplay cargo test --locked --test no_panic || bad=1
+            return $bad
+          }
+          case "$WALK" in levels) size=2000 ;; *) size=1 ;; esac
+          first=$((BLOCK * 100000000)) seed=$first runs=0 reds=0
+          while left=$((DEADLINE - $(date +%s))) && [ "$left" -gt 0 ]; do
+            began=$(date +%s)
+            "$WALK" > run.log 2>&1
+            status=$?
+            took=$(($(date +%s) - began))
+            if [ "$status" -eq 124 ]; then
+              echo "seed $seed was cut short after $took s and counts for nothing"
+              break
+            fi
+            passed=$(grep -oE '[0-9]+ passed' run.log | awk '{ n += $1 } END { print n + 0 }')
+            if [ "$status" -ne 0 ]; then
+              reds=$((reds + 1))
+              echo "=== red from seed $seed, $took s"
+              grep '^red seed' run.log
+              grep -v '^red seed' run.log | head -c 60000
+              cat run.log >> reds.log
+            elif [ "$passed" -eq 0 ]; then
+              echo "no test ran"
+              cat run.log
+              exit 1
+            elif [ "$runs" -lt 3 ]; then
+              echo "seed $seed: $passed passed in $took s"
+            fi
+            runs=$((runs + 1))
+            seed=$((seed + size))
+          done
+          echo "SUMMARY $WALK $BLOCK: seeds $first to $((seed - 1)), $runs runs of $size, $reds red"
+          [ "$runs" -gt 0 ] && [ "$reds" -eq 0 ]
+
+      - name: The reds in full
+        if: always()
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: reds-${{ matrix.walk }}-${{ matrix.block }}
+          path: reds.log
+          if-no-files-found: ignore

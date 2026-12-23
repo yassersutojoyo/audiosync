@@ -19,13 +19,19 @@ use audiosync_airplay::stream::{
     PacketKind, SpeakerConfig, SpeakerId, Stream, StreamConfig, StreamEvent, Transmit,
 };
 
+/// Moves every fixed seed by the run number in `AUDIOSYNC_SEED`, 0 when unset.
+fn seed_shift() -> u64 {
+    let run = std::env::var("AUDIOSYNC_SEED").map_or(0, |text| text.parse::<u64>().unwrap());
+    run.wrapping_mul(0x9E37_79B9_7F4A_7C15)
+}
+
 /// A small deterministic generator (xorshift64*), so the jitter of a test
 /// is the same on every run.
 pub struct Rng(u64);
 
 impl Rng {
     pub fn new(seed: u64) -> Rng {
-        Rng(seed.max(1))
+        Rng((seed ^ seed_shift()).max(1))
     }
 
     pub fn next_u64(&mut self) -> u64 {
