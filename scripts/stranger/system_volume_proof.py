@@ -1500,7 +1500,7 @@ def make_windows():
             """An endpoint gone or back, which every stream on it notices as an unplugged one: the way that did it, and when it
             was asked. First as the Sound window's Disable has it; pnputil answered 0 for the endpoint's own device and Windows
             still listed it (run 51312605297), so last comes the device of its driver, with all that one's outputs."""
-            sink = self.ids[name]
+            sink = self.ids.get(name, name)
 
             def state():
                 device, found = c_void_p(), c_ulong()
@@ -3163,6 +3163,10 @@ class Proof:
         if silent:
             # Its recorder is an app on the cable, whose other output AudioSync then leaves alone.
             host.stop_recorders("C")
+        else:
+            # v0.9.4 took that other output beside the recorder all the same (run 51356106169).
+            for sink in host.others():
+                host.be_there(sink, False)
         host.launch()
 
         def called(sink):
