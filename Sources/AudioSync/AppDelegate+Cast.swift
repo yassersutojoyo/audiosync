@@ -93,6 +93,7 @@ extension AppDelegate {
                 addStoredCastAddress(address, to: sender, relisting: change.id)
             }
             if case .appeared(let device, _, let former?, _) = change {
+                nativeAirPlay?.demandIdentified(CastID.app(former), as: CastID.app(device.id))
                 moveCastNotices(from: former, to: device.id)
                 moveCastSettings(from: former, to: device.id)
             }

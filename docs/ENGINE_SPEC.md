@@ -6556,6 +6556,8 @@ The Windows app updates itself from the same Sparkle appcast the Mac app reads, 
     - fresh lasting sound arrives: lasting sound (S481) whose first audible window follows at least 2 s with no audible window, and that silence must begin after the speaker entered Waiting for sound.
 
     Sound that runs straight through the takeover never brings it back, however long it lasts. A receiver that advertises itself as free again (TXT or `/info`) brings nothing back. A notification blip is not lasting sound, so it brings nothing back either.
+
+    A Cast speaker added by address that a browse finds (C18) is the same speaker: it keeps its state, and what was due for it, under its `id` (*changed 2026-12-23:* on Windows and Linux it was forgotten and stayed silent for good, on the Mac it started at once while nothing played).
   - **Display.** A speaker in Waiting for sound stays switched on and keeps its saved state (C112 and its AirPlay twin). It is listed with its own status, not as an error, and posts no reconnecting notice (S222). The host shows the core's state; it adds no rule of its own.
   - *Proposal to the maintainer:* the status text "In use by another device". UIStrings key, Mac and Windows/Linux wording, and the mockup go through UI review and his OK first.
   - *Systems:* same on Mac, Windows and Linux. The rule lives once in `core/src/policy`. The hosts feed it the sender's reports and the captured frames, and display its state.

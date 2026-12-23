@@ -2310,6 +2310,13 @@ void asc_airplay_demand_taken(AscAirPlay *airplay, const char *id);
 void asc_airplay_demand_answered(AscAirPlay *airplay, const char *id);
 
 /*
+ * A browse found the host's own speaker `from` under its own ID `to` (C18):
+ * the policy keeps its state there, and an event waiting for `from` names
+ * `to` (S482). NULL or a NULL ID does nothing.
+ */
+void asc_airplay_demand_identified(AscAirPlay *airplay, const char *from, const char *to);
+
+/*
  * The host switched speaker `id` off, or passed over its TAKE_BACK event: the
  * policy lets it go and a take-back whose add never came ends, so its next
  * add is the user's own (S482, P249). NULL or a NULL `id` does nothing.

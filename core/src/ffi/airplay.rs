@@ -3823,6 +3823,42 @@ pub unsafe extern "C" fn asc_airplay_demand_answered(airplay: *mut AscAirPlay, i
     }
 }
 
+/// A browse found the host's own speaker `from` under its own ID `to`
+/// (C18): the policy keeps its state there (S482). NULL or a null ID does
+/// nothing.
+///
+/// # Safety
+///
+/// `airplay` is null or a live handle, called under the threading
+/// contract; `from` and `to` are null or NUL-terminated strings.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn asc_airplay_demand_identified(
+    airplay: *mut AscAirPlay,
+    from: *const c_char,
+    to: *const c_char,
+) {
+    // SAFETY: by the caller's contract null or NUL-terminated strings.
+    let (Some(from), Some(to)) = (unsafe { host_text(from) }, unsafe { host_text(to) }) else {
+        return;
+    };
+    // SAFETY: by the caller's contract null or a live handle that no other
+    // call uses now.
+    unsafe {
+        live(airplay, (), |airplay| {
+            airplay
+                .on_demand
+                .identified(&from.to_owned(), to.to_owned());
+            for (_, event) in &mut airplay.events {
+                if let Pending::Demand(at, _) = event
+                    && at == from
+                {
+                    *at = to.to_owned();
+                }
+            }
+        })
+    }
+}
+
 /// The host switched speaker `id` off, or passed over its take-back: the
 /// policy lets it go and a take-back whose add never came ends, so its next
 /// add is the user's own (S482, P249). NULL or a null `id` does nothing.
@@ -12787,6 +12823,48 @@ mod tests {
             asc_airplay_demand_taken(handle, ptr::null());
             assert!(!asc_airplay_demand_playing(ptr::null()));
             asc_airplay_destroy(&mut handle);
+        }
+    }
+
+    // A browse finds the Mac's Cast speaker while it waits for sound: the
+    // sound takes it back under its own ID, one already due included.
+    // covers: S482
+    #[test]
+    fn a_host_run_speaker_a_browse_finds_is_taken_back_under_its_id() {
+        let (typed, id) = (
+            "cast:manual:192.0.2.9:8009",
+            "cast:0123456789abcdef0123456789abcdef",
+        );
+        for found_first in [true, false] {
+            let mut handle = create_with(quiet);
+            let (c_typed, c_id) = (c_string(typed), c_string(id));
+            let mut at = inside(handle).created_at;
+            let found = || {
+                // SAFETY: a live handle, used by this thread only; C strings.
+                unsafe {
+                    asc_airplay_demand_identified(handle, c_typed.as_ptr(), c_id.as_ptr());
+                }
+            };
+            // SAFETY: as above.
+            unsafe {
+                asc_airplay_demand_switched_on(handle, c_typed.as_ptr());
+                asc_airplay_demand_taken(handle, c_typed.as_ptr());
+            }
+            if found_first {
+                found();
+            }
+            feed_for(handle, &mut at, 3.0, 0.0);
+            feed_for(handle, &mut at, 6.0, 0.1);
+            if !found_first {
+                found();
+            }
+            assert_eq!(demand_events(handle), [(id.to_owned(), false)]);
+            // SAFETY: as above, and destroyed once.
+            unsafe {
+                asc_airplay_demand_identified(ptr::null_mut(), c_typed.as_ptr(), c_id.as_ptr());
+                asc_airplay_demand_identified(handle, ptr::null(), c_id.as_ptr());
+                asc_airplay_destroy(&mut handle);
+            }
         }
     }
 
