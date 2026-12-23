@@ -2036,6 +2036,82 @@ fn a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The first start after the update, with the fold still on its way.
+fn folding(source: &SourceId, stand_in: bool) -> MockBackend {
+    let mut backend = updated(50.0);
+    backend.read_decibels(true);
+    backend.connect_output(HEADSET, "Headset");
+    backend.add_app(4242, "player.exe");
+    backend.list_outputs().unwrap();
+    if stand_in {
+        with_stand_in(&mut backend);
+    }
+    backend.delay_volume_writes();
+    backend.start(source).unwrap();
+    stand_in_shows(&mut backend);
+    backend
+}
+
+/// The speakers are unplugged for `away`, and what was on its way to them is
+/// lost.
+fn unplugs(backend: &mut MockBackend, away: Duration) {
+    backend.disconnect_output(SPEAKERS);
+    backend.delay_volume_writes();
+    follow_default(backend);
+    stand_in_shows(backend);
+    passes(backend, away);
+    stand_in_shows(backend);
+}
+
+/// They are back at `at`, as the default output again.
+fn comes_back(backend: &mut MockBackend, at: f64, stand_in: bool) {
+    plugs_in(backend, at);
+    if !stand_in {
+        backend.set_default_output(SPEAKERS);
+    }
+    backend.poll();
+    stand_in_shows(backend);
+}
+
+// covers: S502, S506
+#[test]
+fn a_slider_moved_right_before_the_plug_is_pulled_makes_no_speaker_louder() {
+    let (chosen, desk) = chosen_db();
+    let mut wrong = Vec::new();
+    for (source, stand_in) in [
+        (SourceId::WholeSystem, false),
+        (SourceId::App { root_pid: 4242 }, false),
+        (SourceId::WholeSystem, true),
+    ] {
+        for away in [1, 6] {
+            for slider in [10.0, 60.0] {
+                for quits in [false, true] {
+                    let mut backend = folding(&source, stand_in);
+                    backend.set_master_volume(slider);
+                    stand_in_shows(&mut backend);
+                    unplugs(&mut backend, Duration::from_secs(away));
+                    if quits {
+                        backend = next_launch(&mut backend);
+                    } else {
+                        comes_back(&mut backend, 0.7, stand_in);
+                        passes(&mut backend, Duration::from_secs(1));
+                    }
+                    let now = output_db(&mut backend, SPEAKERS);
+                    let others = gain_db(&backend, DESK);
+                    if (now - chosen).abs() > 0.8 || (others - desk).abs() > 0.8 {
+                        wrong.push(format!(
+                            "{source:?}, stand-in {stand_in}, the slider at {slider}, {away} s \
+                             away, quits {quits}: {now:.2} dB, not {chosen:.2}, and the desk \
+                             {others:.2}, not {desk:.2}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 // covers: S502
 #[test]
 fn with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud() {
