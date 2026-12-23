@@ -88,6 +88,9 @@ pub struct Candidate {
     /// another endpoint of its VB-CABLE, as an equalizer that records the
     /// cable does: such an endpoint is never the silent one (S469).
     pub relayed: bool,
+    /// The processes recording its VB-CABLE, `None` for one that can't be
+    /// read; empty for any other device.
+    pub recorders: Vec<Option<u32>>,
     /// Whether it holds Windows' communications role, where a call plays:
     /// such an endpoint is never the silent one (S486).
     pub communications: bool,
@@ -950,6 +953,7 @@ pub(crate) mod tests {
             kind,
             listened: false,
             relayed: false,
+            recorders: Vec::new(),
             communications: false,
             vb_cable: false,
             channels: None,

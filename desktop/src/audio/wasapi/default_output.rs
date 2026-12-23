@@ -73,10 +73,17 @@ impl DefaultEndpoints for WasapiDefaults {
             .filter_map(container)
             .collect();
         let renders = active_devices(&enumerator, eRender)?;
+        let on_cable =
+            |device: &&IMMDevice| properties(device).is_ok_and(|properties| properties.vb_cable);
+        let recorders: Vec<Option<u32>> = captures
+            .iter()
+            .filter(on_cable)
+            .flat_map(session_pids)
+            .collect();
         let cable: Vec<(String, Vec<Option<u32>>)> = captures
             .iter()
             .chain(&renders)
-            .filter(|device| properties(device).is_ok_and(|properties| properties.vb_cable))
+            .filter(on_cable)
             .filter_map(|device| Some((device_id(device).ok()?, session_pids(device))))
             .collect();
         // SAFETY: a call on the live enumerator; no endpoint with the role is
@@ -104,6 +111,11 @@ impl DefaultEndpoints for WasapiDefaults {
                     kind,
                     listened,
                     relayed,
+                    recorders: if properties.vb_cable {
+                        recorders.clone()
+                    } else {
+                        Vec::new()
+                    },
                     vb_cable: properties.vb_cable,
                     channels: properties.channels,
                     oem_channels: oem_channels(device),
