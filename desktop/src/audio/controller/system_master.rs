@@ -59,7 +59,7 @@ struct Live {
     /// The stand-in's last reading taken for AudioSync's own write: the
     /// user's after all when it still stands once the write had its time.
     ignored: Option<(DeviceVolume, Duration)>,
-    /// The user moved the volume, at rest too.
+    /// The user moved or unmuted the volume, at rest too.
     turned: bool,
 }
 
@@ -2376,10 +2376,9 @@ impl Live {
     /// A move or an unmute ends the wait of the other speakers (S506).
     fn move_to(&mut self, position: f64, muted: bool) {
         let master = &mut self.master;
-        if position != master.level.position || (master.muted && !muted) {
-            master.held = false;
-        }
-        self.turned |= position != master.level.position;
+        let moved = position != master.level.position || (master.muted && !muted);
+        master.held &= !moved;
+        self.turned |= moved;
         master.level.position = position;
         master.muted = muted;
         if master.model != MasterModel::SystemVolume {
