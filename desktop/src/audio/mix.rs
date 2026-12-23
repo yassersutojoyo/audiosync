@@ -2212,7 +2212,7 @@ mod tests {
         // Each cut leaves the lane where the next late packet is cut again.
         for late_every in [10, 20, 25, 50] {
             let mut mixer = StreamMixer::new(2);
-            run(&mut mixer, &[(0, 0.25, 1_920)]);
+            run(&mut mixer, &[(0, 0.25, 2_400)]);
             let mut mixed = Vec::new();
             let mut held = 0;
             for round in 1..=600 {

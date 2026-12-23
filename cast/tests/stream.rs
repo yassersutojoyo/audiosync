@@ -6,7 +6,7 @@ mod common;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, TcpStream};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI16, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -362,6 +362,80 @@ fn a_device_that_stops_reading_fills_a_2_s_queue_and_drops_the_oldest() {
         "stop waits for no stalled reader"
     );
     drop(stream);
+}
+
+// covers: C64
+#[test]
+fn a_device_that_stops_reading_leaves_about_200_ms_in_the_socket_and_then_gets_fresh_audio() {
+    use std::io::Write;
+
+    const RECEIVE: usize = 8 * 1024;
+    const BLOCK: usize = 960 * 4;
+    // Linux gives a socket twice the send buffer it asks for, and Windows holds
+    // about twice the device's receive buffer (53,760 bytes in all, 84,480
+    // with the send buffer left alone).
+    let doubled = if cfg!(target_os = "linux") { 2 } else { 1 };
+    let most = doubled * (48_000 * 4 / 5) + 2 * RECEIVE + 2 * BLOCK;
+    let (server, writer) = server(vec![LOCAL]);
+    // Each 10 ms of audio is its own number, so a block tells its age.
+    let stop = Arc::new(AtomicBool::new(false));
+    let newest = Arc::new(AtomicI16::new(0));
+    let (stopped, number) = (Arc::clone(&stop), Arc::clone(&newest));
+    let feeder = thread::spawn(move || {
+        let start = Instant::now();
+        while !stopped.load(Ordering::SeqCst) {
+            let next = number.fetch_add(1, Ordering::SeqCst) + 1;
+            writer.write_i16(&[next; 960]);
+            let due = start + Duration::from_millis(10) * u32::from(next.unsigned_abs());
+            thread::sleep(due.saturating_duration_since(Instant::now()));
+        }
+    });
+
+    let (address, path) = http::split_url(&server.url()).expect("url");
+    let socket = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None);
+    let socket = socket.expect("socket");
+    socket.set_recv_buffer_size(RECEIVE).expect("buffer");
+    socket.connect(&address.into()).expect("connects");
+    let mut stream = TcpStream::from(socket);
+    let request = format!("GET {path} HTTP/1.1\r\nHost: x\r\n\r\n");
+    stream.write_all(request.as_bytes()).expect("asks");
+    let (head, mut body) = http::read_response(&mut stream, Duration::ZERO);
+    assert_eq!(http::status(&head), 200);
+
+    let read = body.len();
+    let until = Instant::now() + Duration::from_secs(30);
+    loop {
+        let stats = server.stats();
+        let swallowed = (stats.frames_sent as usize * 4).saturating_sub(read);
+        assert!(swallowed <= most, "{swallowed} bytes, {most} at most");
+        // The 2 s queue is full and a second of audio has gone.
+        if stats.queue_frames_dropped >= 48_000 {
+            break;
+        }
+        assert!(Instant::now() < until, "{stats:?}");
+        thread::sleep(Duration::from_millis(20));
+    }
+
+    let resumed = newest.load(Ordering::SeqCst);
+    let mut buffer = [0; 8192];
+    while body.len() < read + most + 10 * BLOCK {
+        assert!(Instant::now() < until, "{} bytes read", body.len());
+        if let Ok(count) = http::read_timed(&mut stream, &mut buffer) {
+            body.extend_from_slice(&buffer[..count]);
+        }
+    }
+    let audio = http::chunks(&body)[1..].concat();
+    let samples = audio[read + most..].as_chunks::<2>().0.iter();
+    let oldest = samples
+        .map(|pair| i16::from_le_bytes(*pair))
+        .filter(|&number| number != 0)
+        .min()
+        .expect("audio");
+    let age = i32::from(resumed - oldest) * 10;
+    assert!(age <= 2_300, "{age} ms old behind what the socket held");
+    stop.store(true, Ordering::SeqCst);
+    feeder.join().expect("feeder");
+    server.stop();
 }
 
 /// Whether the server closed `stream` within `limit`.
