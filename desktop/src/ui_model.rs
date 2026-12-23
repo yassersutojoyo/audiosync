@@ -788,6 +788,9 @@ pub enum NoticeMessage {
     /// The master became the system volume and reads `now` instead of
     /// `before` at the same loudness (S507).
     MasterLowerNumber { before: i32, now: i32 },
+    /// The master reads what it did before the update, and the computer's
+    /// volume went down from `before` to `now` at the same loudness (S507).
+    MasterLowerComputer { before: i32, now: i32 },
     /// The first start with the system volume as the master found the
     /// computer muted.
     MasterStartsMuted,
@@ -863,6 +866,7 @@ impl NoticeMessage {
                 | Self::WaitingForAudio { .. }
                 | Self::GroupsBecameZones
                 | Self::MasterLowerNumber { .. }
+                | Self::MasterLowerComputer { .. }
                 | Self::MasterStartsMuted
                 | Self::MasterStartsAtZero
                 | Self::Update(
@@ -3883,6 +3887,10 @@ mod tests {
             NoticeMessage::MasterLowerNumber {
                 before: 64,
                 now: 38,
+            },
+            NoticeMessage::MasterLowerComputer {
+                before: 100,
+                now: 40,
             },
             NoticeMessage::MasterStartsMuted,
             NoticeMessage::MasterStartsAtZero,

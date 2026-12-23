@@ -1449,6 +1449,8 @@ struct UIStrings {
         switch notice {
         case .lower(let now, let before):
             return "Master is your computer's volume now, so it reads \(Int(now.rounded())) instead of \(Int(before.rounded())). It sounds the same."
+        case .computerLower(let now, let before):
+            return "Master is your computer's volume now, so your computer went from \(Int(before.rounded())) to \(Int(now.rounded())). It sounds the same."
         case .muted:
             return "Master is your computer's volume now. Your computer is muted, so every speaker is silent until you unmute it."
         case .atZero:

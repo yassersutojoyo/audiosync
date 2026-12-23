@@ -220,7 +220,7 @@ extension AppDelegate {
     private func postMasterNotice(_ notice: MasterNotice) {
         let subject: String
         switch notice {
-        case .lower: subject = Notice.masterLower
+        case .lower, .computerLower: subject = Notice.masterLower
         case .muted: subject = Notice.masterMuted
         case .atZero: subject = Notice.masterAtZero
         }

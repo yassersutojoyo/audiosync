@@ -169,6 +169,12 @@ pub enum MasterNotice {
         before: f64,
         now: f64,
     },
+    /// The master reads what it did; the computer's volume went down from
+    /// `before` to `now`, 0 to 100.
+    LowerComputer {
+        before: f64,
+        now: f64,
+    },
     Muted,
     Zero,
 }

@@ -94,6 +94,8 @@ struct MetSpeakers: Equatable {
 enum MasterNotice: Equatable {
     /// The Mac's volume went down to what the master reads `now`; it read `before`.
     case lower(now: Double, before: Double)
+    /// The master reads what it did; the Mac's volume went down from `before` to `now`.
+    case computerLower(now: Double, before: Double)
     case muted, atZero
 }
 
@@ -1102,8 +1104,9 @@ final class SystemMaster {
         switch kind {
         case UInt32(ASC_MASTER_NOTICE_LOWER_NUMBER):
             let before = last?.systemVolume == true ? found.position * 100 : host.inAppMaster()
-            let number = now.position * 100
-            return number.rounded() == before.rounded() ? nil : .lower(now: number, before: before)
+            let number = now.position * 100, from = found.position * 100
+            if number.rounded() != before.rounded() { return .lower(now: number, before: before) }
+            return number.rounded() == from.rounded() ? nil : .computerLower(now: number, before: from)
         case UInt32(ASC_MASTER_NOTICE_SILENT): return now.muted ? .muted : .atZero
         default: return nil
         }

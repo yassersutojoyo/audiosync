@@ -22784,17 +22784,43 @@ do {
     }
 
     // covers: S507 (a lower volume that reads the same number, on the Mac)
-    do {
+    for late in [false, true] {
         let mac = macWith(1)
+        mac.late = late
         // The Mac's volume shows 11 at the dB an old master of 11 has.
         let app = FakeApp(mac, rows: ["built-in": 100], inApp: 11)
         app.master.start(speakers)
+        if late {
+            check(app.notices.isEmpty, "system master: no notice before the Mac shows the lower volume", "\(app.notices)")
+            mac.deliver()
+        }
         check(mac.volumeWrites == 1 && app.master.shown.rounded() == 11,
               "system master: a Mac at 100 goes down to an old master of 11", "\(app.master.shown)")
+        check(app.notices == [.computerLower(now: app.master.shown, before: 100)],
+              "system master: a Mac that goes down to the master's own number says what it went from and to", "\(app.notices)")
+        app.master.stop()
+        let next = app.relaunched()
+        next.master.start(speakers)
+        check(next.notices.isEmpty, "system master: and says so once", "\(next.notices)")
         check(!app.notices.contains {
                   if case .lower(let now, let before) = $0 { return now.rounded() == before.rounded() }
                   return false
               }, "system master: no notice says a number instead of the same number", "\(app.notices)")
+    }
+    // covers: S507
+    do {
+        let mac = macWith(0.994)
+        let app = FakeApp(mac, rows: ["built-in": 100], inApp: 99)
+        app.master.start(speakers)
+        check(mac.volumeWrites == 1 && app.master.shown.rounded() == 99 && app.notices.isEmpty,
+              "system master: a Mac that goes down by less than its number shows says nothing",
+              "\(app.master.shown) \(app.notices)")
+        let text = UIStrings()
+        check(text.masterIsSystemVolume(.computerLower(now: 40.4, before: 99.6))
+                == "Master is your computer's volume now, so your computer went from 100 to 40. It sounds the same."
+                && text.masterIsSystemVolume(.lower(now: 40.4, before: 99.6))
+                == "Master is your computer's volume now, so it reads 40 instead of 100. It sounds the same.",
+              "system master: the notice says what the computer's volume went from and to, or what the master reads now and read before")
     }
 
     // covers: S516 (the presets from before the update, on the Mac)

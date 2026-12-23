@@ -8093,6 +8093,9 @@ fn notice_text(strings: &Strings<'_>, message: &NoticeMessage) -> SharedString {
         NoticeMessage::MasterLowerNumber { before, now } => {
             strings.invoke_notice_master_lower_number(*before, *now)
         }
+        NoticeMessage::MasterLowerComputer { before, now } => {
+            strings.invoke_notice_master_lower_computer(*before, *now)
+        }
         NoticeMessage::MasterStartsMuted => strings.get_notice_master_starts_muted(),
         NoticeMessage::MasterStartsAtZero => strings.get_notice_master_starts_at_zero(),
         NoticeMessage::NoSoundOutput => strings.get_notice_no_sound_output(),
@@ -8380,6 +8383,7 @@ fn notice_title(strings: &Strings<'_>, message: &NoticeMessage) -> SharedString 
         NoticeMessage::SettingsKeptAside { newer: true, .. } => (NoticeKind::SettingsFromNewer, ""),
         NoticeMessage::PairingsKeptAside { .. } => (NoticeKind::PairingsKeptAside, ""),
         NoticeMessage::MasterLowerNumber { .. }
+        | NoticeMessage::MasterLowerComputer { .. }
         | NoticeMessage::MasterStartsMuted
         | NoticeMessage::MasterStartsAtZero => (NoticeKind::Master, ""),
         NoticeMessage::NoSoundOutput => (NoticeKind::NoSoundOutput, ""),
@@ -24362,6 +24366,27 @@ pub(crate) mod tests {
         assert_eq!(
             notice_text(&app.strings(), &pair_first),
             "Unknown device stayed off. Pair it on this PC first."
+        );
+    }
+
+    // covers: S507
+    #[test]
+    fn a_lower_master_says_its_own_two_numbers_or_the_computers() {
+        let app = app_over(MockBackend::new());
+        let text = |message| notice_text(&app.strings(), &message).to_string();
+        assert_eq!(
+            text(NoticeMessage::MasterLowerComputer {
+                before: 100,
+                now: 40,
+            }),
+            "Master is your computer's volume now, so your computer went from 100 to 40. It sounds the same."
+        );
+        assert_eq!(
+            text(NoticeMessage::MasterLowerNumber {
+                before: 100,
+                now: 40,
+            }),
+            "Master is your computer's volume now, so it reads 40 instead of 100. It sounds the same."
         );
     }
 
