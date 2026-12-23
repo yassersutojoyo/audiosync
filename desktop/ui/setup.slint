@@ -267,6 +267,8 @@ export component SetupWindow inherits Window {
     background: Tokens.background;
     // SetupWindow.swift:114.
     width: 480px;
+    // The screen's work area less a margin, in logical pixels; 0 while unknown.
+    in property <length> room;
     default-font-family: Fluent.font;
     default-font-weight: Fluent.weight-regular;
     default-font-size: Tokens.font-size-body;

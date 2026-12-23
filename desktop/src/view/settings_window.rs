@@ -9,6 +9,13 @@ use slint::ComponentHandle;
 
 use super::{App, FLYOUT_FIRST_FRAME, Motion, SETTINGS_OPENING, with_app};
 
+/// The height a window may take, in logical pixels, on a screen with a work
+/// area of `height` physical pixels at `scale`. The margin leaves room for the
+/// title bar and a gap above the taskbar.
+pub(super) fn room_in(height: f64, scale: f64) -> f32 {
+    (height / scale - 80.0).max(200.0) as f32
+}
+
 impl App {
     pub(super) fn connect_settings(self: &Rc<Self>) {
         self.follow_frame(&self.settings(), "Settings");
@@ -99,9 +106,7 @@ impl App {
     pub(super) fn fit_settings_room(&self) {
         let at = self.settings().window().position();
         if let Some((work_area, scale)) = crate::platform::monitor_at(at.x.into(), at.y.into()) {
-            // The margin leaves room for the title bar and a gap above the taskbar.
-            self.settings()
-                .set_room((work_area.height / scale - 80.0).max(200.0) as f32);
+            self.settings().set_room(room_in(work_area.height, scale));
         }
     }
 

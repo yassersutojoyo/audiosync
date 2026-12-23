@@ -218,7 +218,8 @@ mod tests {
     use i_slint_backend_testing::{ElementHandle, ElementQuery};
     use slint::{ComponentHandle, Model, PhysicalPosition, PhysicalSize};
 
-    use super::super::tests::{app_over, draw_frames};
+    use super::super::settings_window::room_in;
+    use super::super::tests::{app_over, draw_frames, press};
     use crate::ui_model::MockBackend;
     use crate::window_rules::FocusInput;
     use crate::{KeyboardFocus, SetupMicrophone, SetupNetwork, SetupWindow};
@@ -394,6 +395,51 @@ mod tests {
             assert_eq!(app.main.global::<KeyboardFocus>().get_shown(), shown);
             assert_eq!(app.flyout.global::<KeyboardFocus>().get_shown(), shown);
         }
+    }
+
+    /// Each window's own scope for Escape took a Tab and showed nothing. A
+    /// window that isn't active draws no focus, so where the two pictures are
+    /// the same nothing shows it.
+    // covers: S452
+    #[test]
+    fn every_tab_stop_shows_the_focus_in_every_window() {
+        let app = app_over(MockBackend::new());
+        app.note_focus_input(FocusInput::Tab);
+        let mut wrong = Vec::new();
+        let mut check = |name: &str, window: &slint::Window| {
+            window.show().expect("the window shows");
+            draw_frames();
+            let picture = |active: bool| {
+                window.dispatch_event(slint::platform::WindowEvent::WindowActiveChanged(active));
+                draw_frames();
+                let shot = window.take_snapshot().expect("the window draws");
+                shot.as_bytes().to_vec()
+            };
+            picture(true);
+            let mut first = None;
+            for stop in 1..=40 {
+                press(window, slint::platform::Key::Tab);
+                let focused = picture(true);
+                if focused == picture(false) {
+                    wrong.push(format!("{name}: Tab {stop}"));
+                }
+                picture(true);
+                if first.as_ref() == Some(&focused) {
+                    break;
+                }
+                first.get_or_insert(focused);
+            }
+            window.hide().expect("the window hides");
+        };
+        macro_rules! shows {
+            ($name:ident) => {
+                check(stringify!($name), app.$name().window());
+            };
+        }
+        each_window!(shows);
+        // Built with the app.
+        check("flyout", app.flyout.window());
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     /// A window adapter that sizes a window as slint's winit backend 1.18
@@ -595,6 +641,8 @@ mod tests {
                     });
                 app.show_setup();
                 WinitLike::make_native_windows();
+                // Whatever the test machine's screen is.
+                setup.set_room(0.0);
                 // As a reading that comes in while the window shows.
                 setup.set_network(network);
                 setup.set_microphone(microphone);
@@ -615,6 +663,84 @@ mod tests {
             }
         }
         assert!(overlaps.is_empty(), "{overlaps:#?}");
+    }
+
+    /// Both warnings need more height than a 1080p screen has at 175 %.
+    // covers: S435
+    #[test]
+    fn setup_keeps_done_on_a_1080p_screen_and_scrolls_its_rows_only_when_it_must() {
+        slint::platform::set_platform(Box::new(WinitLikePlatform)).expect("a fresh test thread");
+        let app = app_over(MockBackend::new());
+        let mut wrong = Vec::new();
+        for (scale_factor, scrolls) in [(1.25, false), (1.75, true), (2.0, true)] {
+            let setup = app.setup();
+            let window = setup.window();
+            window
+                .dispatch_event(slint::platform::WindowEvent::ScaleFactorChanged { scale_factor });
+            app.show_setup();
+            WinitLike::make_native_windows();
+            // The work area over Windows' 48 px taskbar.
+            let scale = f64::from(scale_factor);
+            let room = room_in(1080.0 - 48.0 * scale, scale);
+            setup.set_room(room);
+            setup.set_network(SetupNetwork::Public);
+            setup.set_microphone(SetupMicrophone::Blocked);
+            let turns = |count: usize| {
+                for _ in 0..count {
+                    window.take_snapshot().expect("Setup draws");
+                    slint::platform::update_timers_and_animations();
+                }
+            };
+            turns(2);
+            let rows = || {
+                let rows = ElementQuery::from_root(&setup)
+                    .match_inherits("SetupRow")
+                    .find_all();
+                let (first, last) = (&rows[0], &rows[3]);
+                (
+                    first.absolute_position().y,
+                    last.absolute_position().y + last.size().height,
+                )
+            };
+            let done = ElementHandle::find_by_accessible_label(&setup, "Done")
+                .next()
+                .expect("the Done button");
+            let height = window.size().to_logical(scale_factor).height;
+            if height > room + 1.0 {
+                wrong.push(format!(
+                    "{scale_factor}x: {height} px high, with room for {room}"
+                ));
+            }
+            if done.absolute_position().y + done.size().height > height.min(room) {
+                wrong.push(format!("{scale_factor}x: Done is off the screen"));
+            }
+            let (top, _) = rows();
+            let position = slint::LogicalPosition::new(200.0, 150.0);
+            window.dispatch_event(slint::platform::WindowEvent::PointerMoved { position });
+            for _ in 0..10 {
+                window.dispatch_event(slint::platform::WindowEvent::PointerScrolled {
+                    position,
+                    delta_x: 0.0,
+                    delta_y: -120.0,
+                });
+                // The wheel glides on the real clock here.
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                turns(1);
+            }
+            let (scrolled, end) = rows();
+            if (scrolled < top - 1.0) != scrolls {
+                wrong.push(format!(
+                    "{scale_factor}x: the first row goes from {top} to {scrolled}"
+                ));
+            }
+            if end > done.absolute_position().y {
+                wrong.push(format!("{scale_factor}x: the last row ends under Done"));
+            }
+            app.hide_setup();
+            drop(setup);
+            app.drop_closed_windows();
+        }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]
