@@ -2475,6 +2475,9 @@ impl<D: Driver> Controller<D> {
             return lines;
         };
         let target = heard_instead(listed, &self.policy.enabled_ids());
+        let for_calls = listed
+            .iter()
+            .any(|output| output.communications && target == Some(output.id.as_str()));
         let active: Vec<String> = listed
             .iter()
             .map(|output| render_interface(&output.id))
@@ -2486,14 +2489,27 @@ impl<D: Driver> Controller<D> {
                 let mut outputs = listed.iter();
                 outputs.any(|output| output.id == id && output.swallows(&pids))
             };
-            let cable = audio.iter().find(|endpoint| {
-                let mut there = endpoint.active_pids.iter();
-                endpoint.is_default && there.any(|pid| pids.contains(pid)) && unheard(&endpoint.id)
-            });
+            let cable = audio
+                .iter()
+                .find(|endpoint| endpoint.is_default && unheard(&endpoint.id));
             let (Some(cable), Some(process)) = (cable, running.first()) else {
                 continue;
             };
-            self.app_redirect.lost(endpoints.as_mut(), process, &active);
+            let pinned = self
+                .app_redirect
+                .record()
+                .is_some_and(|record| record.calls.iter().any(|app| app.exe == *exe));
+            if cable.active_pids.iter().any(|pid| pids.contains(pid)) {
+                self.app_redirect.lost(endpoints.as_mut(), process, &active);
+            } else if !for_calls || !pinned {
+                continue;
+            } else if let Some(said) =
+                self.app_redirect
+                    .release(endpoints.as_mut(), store.as_mut(), process, &cable.id)
+            {
+                lines.extend(said);
+                continue;
+            }
             let said = match target {
                 Some(target) if self.app_redirect.pinned_to(exe, target) => continue,
                 Some(target) => self.app_redirect.pin(
