@@ -2069,6 +2069,28 @@ fn a_resumed_app_without_its_media_reloads_once() {
     device.join();
 }
 
+// covers: C81
+#[test]
+fn a_tv_whose_media_ended_in_an_outage_gets_its_stream_within_a_second_of_the_reconnect() {
+    // As a TV that got another address: its app is still ours, its player
+    // gave up on the stream.
+    let device = FakeDevice::start(Behavior {
+        on_media_status: OnMediaStatus::Empty,
+        ..Behavior::default()
+    });
+    let (mut session, _feed) = start(&device);
+    device.send(Command::DropConnection);
+    let dropped = Instant::now();
+    while count(&device, NS_MEDIA, "LOAD") < 2 && dropped.elapsed() < Duration::from_secs(10) {
+        session.run_for(Duration::from_millis(20));
+    }
+    let silent = dropped.elapsed();
+    session.stop();
+    device.join();
+    println!("the second LOAD came {silent:?} after the drop");
+    assert!(silent < Duration::from_secs(1), "{silent:?}");
+}
+
 const ELSEWHERE: &str = "http://192.0.2.9/elsewhere";
 
 /// Drops the channel of `session` with a level the device never got, its
