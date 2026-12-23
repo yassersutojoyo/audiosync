@@ -1,5 +1,5 @@
 //! An output that was the master's and plays on beside another default output
-//! (S522 to S526): it goes down with the others in its own volume, and gets
+//! (S523 to S527): it goes down with the others in its own volume, and gets
 //! its level back when it stops. The core decides how far.
 
 use audiosync_core::policy::device_volume::DeviceVolume;
@@ -26,7 +26,7 @@ pub(super) struct Following {
     /// When, until it shows.
     sent: Option<Duration>,
     reads_db: f64,
-    /// What AudioSync's gain takes of the way down (S526).
+    /// What AudioSync's gain takes of the way down (S527).
     gain_db: f64,
     mute_refused: bool,
 }
@@ -102,7 +102,7 @@ impl SystemMaster {
         sent.map(|_| (Level { position, db }, muted))
     }
 
-    /// Whether the level of output `id` is stored here (S522), and so not as
+    /// Whether the level of output `id` is stored here (S523), and so not as
     /// S472 has it.
     pub(in crate::audio::controller) fn has_follower(&self, id: &str) -> bool {
         self.follower(id).is_some()
@@ -290,7 +290,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The others play at another gain, or somewhere else: every output that
-    /// follows goes where that takes it (S522).
+    /// follows goes where that takes it (S523).
     pub(in crate::audio::controller) fn lower_followers(&mut self) {
         if self.system_master.rests() {
             return;
@@ -303,7 +303,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Output `id` is about to play. One folded by a version that kept no
-    /// level for it goes down from the one it has now (S522).
+    /// level for it goes down from the one it has now (S523).
     pub(in crate::audio::controller) fn starts_beside(&mut self, id: &str, in_call: bool) {
         if !self.follows_the_others(id) || self.system_master.live.is_none() {
             return;
@@ -353,7 +353,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Writes output `id`'s way down to its own volume, or takes it as a gain
-    /// where the volume doesn't take it (S523, S524, S526).
+    /// where the volume doesn't take it (S524, S525, S527).
     fn lower_follower(&mut self, id: &str) {
         if !self.system_master.following.contains_key(id) {
             let own_db = self.system_master.follower(id).map(|kept| kept.own_db());
@@ -468,7 +468,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Takes what output `id` reads after a write, which it may still have to
-    /// show: until then it is no louder than before (S523). `refused`: it
+    /// show: until then it is no louder than before (S524). `refused`: it
     /// won't.
     fn follower_shows(&mut self, id: &str, refused: bool) {
         let stalled = self.device_volumes.is_stalled(id);
@@ -568,8 +568,8 @@ impl<D: Driver> Controller<D> {
     }
 
     /// What output `id` reads that AudioSync didn't write is its user's: the
-    /// level it has from here, with the others' gain now (S522), or the mute
-    /// it gets back (S524).
+    /// level it has from here, with the others' gain now (S523), or the mute
+    /// it gets back (S525).
     pub(in crate::audio::controller) fn follower_takes(&mut self, id: &str) {
         let Some(kept) = self.system_master.follower(id) else {
             return;
@@ -621,7 +621,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// Gives back the level of every output that no longer plays through
-    /// AudioSync, but not of the one the system's sound goes to (S525). It
+    /// AudioSync, but not of the one the system's sound goes to (S526). It
     /// waits while an output fades or the default isn't back yet.
     pub(in crate::audio::controller) fn release_followers(&mut self) {
         if !self.retiring.is_empty() || self.leaves_system_outputs {
@@ -712,7 +712,7 @@ impl<D: Driver> Controller<D> {
     }
 
     /// The system's sound goes to output `id` as it stops playing through
-    /// AudioSync: what it plays at is its level from there (S525).
+    /// AudioSync: what it plays at is its level from there (S526).
     fn stays_as_it_plays(&mut self, id: &str, read: MasterReading) {
         let unseen = self.system_master.unseen_level(id);
         let (level, muted) = unseen.unwrap_or((read.level, read.muted));
@@ -747,7 +747,7 @@ impl<D: Driver> Controller<D> {
         (!owes || silent.as_ref() != Some(&output)).then_some(output)
     }
 
-    /// The outputs that follow, each at its own volume (S523).
+    /// The outputs that follow, each at its own volume (S524).
     pub(super) fn followers_own(&self) -> BTreeMap<String, DeviceVolume> {
         self.followers()
             .into_iter()

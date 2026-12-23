@@ -500,7 +500,7 @@ pub struct OutputPolicy {
     /// The gain on top of its own that an output is held down by (S502).
     held_down: BTreeMap<String, f64>,
     /// The master position of each output whose way down is in its own
-    /// volume (S523): what AudioSync's gain still takes of it.
+    /// volume (S524): what AudioSync's gain still takes of it.
     followers: BTreeMap<String, f64>,
     /// The zone volume of each endpoint ID in a zone (S249); one not here
     /// is in no zone.

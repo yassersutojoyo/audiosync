@@ -43,12 +43,12 @@ pub struct StoredMaster {
     /// version may play the other speakers: another value there at the next
     /// start is an older version's (S516).
     pub in_app: Option<f64>,
-    /// The outputs that were the master's, by endpoint ID (S522).
+    /// The outputs that were the master's, by endpoint ID (S523).
     pub followers: BTreeMap<String, StoredFollower>,
 }
 
 /// An output that was the master's and plays on beside another default output
-/// (S522).
+/// (S523).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct StoredFollower {
@@ -62,7 +62,7 @@ pub struct StoredFollower {
     /// (S472): what a stop gives back.
     pub found: Option<f64>,
     /// The position and mute AudioSync wrote last, until a stop gives back
-    /// its own (S525).
+    /// its own (S526).
     pub lowered: Option<(f64, bool)>,
 }
 
@@ -223,7 +223,7 @@ pub struct MasterView {
     /// Another one each time AudioSync itself puts the master on another
     /// number. A slider taken before that counts for nothing (S502).
     pub epoch: u32,
-    /// The outputs that go down with the others in their own volume (S523),
+    /// The outputs that go down with the others in their own volume (S524),
     /// each at the volume and mute that are its user's.
     pub followers: BTreeMap<String, DeviceVolume>,
 }

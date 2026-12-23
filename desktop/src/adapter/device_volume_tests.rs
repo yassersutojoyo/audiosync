@@ -519,7 +519,7 @@ fn headphones_show_no_device_volume_hint_and_speakers_still_do() {
 }
 
 /// Headphones took the default over from the playing speakers, and the master went down on them.
-// covers: S196, S523
+// covers: S196, S524
 #[test]
 fn a_speaker_that_goes_down_with_the_master_is_judged_by_its_own_volume() {
     for (own, expected) in [(50.0, None), (20.0, Some(Hint::Low { percent: 20 }))] {

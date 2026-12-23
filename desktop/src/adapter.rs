@@ -5497,7 +5497,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn speaker(&self, output: OutputInfo) -> Speaker {
         let id = speaker_key(&output.id);
         let mic_left_out = left_out(&output);
-        // One that goes down with the master is judged by its own volume (S523).
+        // One that goes down with the master is judged by its own volume (S524).
         let own = self.audio.master_view().followers.get(&output.id).copied();
         Speaker {
             auto_connect: self.auto_connect.contains(&id),
@@ -22427,7 +22427,7 @@ mod tests {
                     (SPEAKERS, [70.0, 80.0, 50.0]),
                     (HEADPHONES, [50.0, 40.0, 50.0]),
                 ] {
-                    // Beside another default output each keeps the level it had (S522).
+                    // Beside another default output each keeps the level it had (S523).
                     let chosen = chosen.map(position_db).iter().sum::<f64>();
                     let now = heard(&mut next, id);
                     if (now - chosen).abs() > 0.8 {
