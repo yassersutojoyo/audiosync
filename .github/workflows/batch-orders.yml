@@ -1,0 +1,50 @@
+name: Batch orders
+
+# Eight red volume orders on the batch as it stands, with what is heard from each red on.
+on:
+  push:
+    branches: [ci/batch-orders-1224]
+
+permissions:
+  contents: read
+
+jobs:
+  orders:
+    name: Eight orders
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      SLINT_COMPILER_DENY_WARNINGS: '1'
+      AUDIOSYNC_SEEDS: '620000340,610001374,610005127,610002479,620003192,620001072,400022110,300011916'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: System libraries
+        run: |
+          packages=(libssl-dev pkg-config libfontconfig1-dev libxkbcommon-dev libwayland-dev
+            libx11-dev libpipewire-0.3-dev clang libclang-dev)
+          sudo apt-get update -q
+          sudo apt-get install -y --no-install-recommends "${packages[@]}"
+
+      - name: Walk
+        run: |
+          set +e
+          env -C desktop cargo test --locked --bin audiosync -- in_any_order_no_other_speaker_is_louder > reds.log 2>&1
+          grep -aE '^error|^red seed|^after seed|test result' reds.log
+          true
+
+      - name: The reds in full
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: reds-batch
+          path: reds.log
