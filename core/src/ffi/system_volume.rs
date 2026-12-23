@@ -8,7 +8,7 @@
 use super::guard;
 use crate::policy::master_mute;
 use crate::policy::system_volume::{
-    self, Arrival, Before, Level, Lower, Master, MasterModel, Notice, Offset, SavedMaster,
+    self, Arrival, Before, Follower, Level, Lower, Master, MasterModel, Notice, Offset, SavedMaster,
 };
 
 /// [`MasterModel::SystemVolume`].
@@ -335,6 +335,38 @@ pub extern "C" fn asc_master_moved_row(
     })
 }
 
+/// [`Follower::level_db`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_follower(own_db: f64, own_gain_db: f64, gain_db: f64) -> f64 {
+    guard(own_db, || {
+        let follower = Follower {
+            own_db,
+            gain_db: own_gain_db,
+        };
+        follower.level_db(gain_db)
+    })
+}
+
+/// [`system_volume::follower_gain_db`]; `shows_later` says the write may still
+/// show, with `before` the gain until now.
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_follower_gain(
+    wanted_db: f64,
+    reads_db: f64,
+    shows_later: bool,
+    before: f64,
+) -> f64 {
+    guard(0.0, || {
+        system_volume::follower_gain_db(wanted_db, reads_db, shows_later.then_some(before))
+    })
+}
+
+/// [`system_volume::follower_row`].
+#[unsafe(no_mangle)]
+pub extern "C" fn asc_master_follower_row(row: f64, gain_db: f64) -> f64 {
+    guard(row, || system_volume::follower_row(row, gain_db))
+}
+
 /// [`Arrival::preset_row`]; `wrote` as in [`asc_master_settle`].
 #[unsafe(no_mangle)]
 pub extern "C" fn asc_master_preset_row(
@@ -607,5 +639,18 @@ mod tests {
         };
         assert!(!asc_master_settle(unknown, false, level(0.0)).settled);
         assert!(!asc_master_lower(unknown).writes);
+    }
+
+    // covers: S521
+    #[test]
+    fn the_rule_of_an_output_that_was_the_masters_crosses_the_boundary() {
+        assert!((asc_master_follower(-18.0, -18.0, -39.0) + 39.0).abs() < 1e-9);
+        assert_eq!(asc_master_follower(-18.0, -18.0, -6.0), -18.0);
+        assert!((asc_master_follower(-18.0, f64::NAN, -6.0) + 24.0).abs() < 1e-9);
+        assert_eq!(asc_master_follower_gain(-39.0, -18.0, false, 0.0), -21.0);
+        assert_eq!(asc_master_follower_gain(-39.0, -18.0, true, 0.0), 0.0);
+        assert_eq!(asc_master_follower_gain(-39.0, -39.4, false, 0.0), 0.0);
+        assert_eq!(asc_master_follower_row(100.0, -21.0), 44.0);
+        assert_eq!(asc_master_follower_row(60.0, 0.0), 60.0);
     }
 }

@@ -595,6 +595,61 @@ impl Mirror {
     }
 }
 
+/// An output that was the master's and plays on beside another default output
+/// (S521).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Follower {
+    /// D_o: its own volume as it stopped being the default, or as its user
+    /// set it since.
+    pub own_db: f64,
+    /// g_o: the other speakers' gain at that moment; not finite while none was
+    /// known, which counts as 0 dB.
+    pub gain_db: f64,
+}
+
+impl Follower {
+    /// The volume it plays at while the others have `gain_db`, never above D_o.
+    pub fn level_db(&self, gain_db: f64) -> f64 {
+        let then = if self.gain_db.is_finite() {
+            capped(self.gain_db)
+        } else {
+            0.0
+        };
+        let way = capped(gain_db) - then;
+        if way < -DB_SLACK {
+            self.own_db + way
+        } else {
+            self.own_db
+        }
+    }
+}
+
+/// How much louder than asked a device may round a volume, which is no refusal.
+const DEVICE_STEP_DB: f64 = 1.0;
+
+/// What AudioSync's own gain takes of the way down to `wanted_db`, in dB, with
+/// the output's volume at `reads_db` (S522, S525). While the write may still
+/// show, `before` is the gain until now: the output is then never louder than
+/// it was, nor lower than asked once it shows.
+pub fn follower_gain_db(wanted_db: f64, reads_db: f64, before: Option<f64>) -> f64 {
+    let left = wanted_db - reads_db;
+    // Silent, or no number: its mute is what counts.
+    if left.is_nan() || left > -DEVICE_STEP_DB {
+        return 0.0;
+    }
+    before.map_or(left, |before| left.max(before).min(0.0))
+}
+
+/// The row of an output that is the default again with `gain_db` still in
+/// AudioSync's gain (S525): rounded down as in S502 step 3.
+pub fn follower_row(row: f64, gain_db: f64) -> f64 {
+    if row <= 0.0 || gain_db >= 0.0 {
+        return row;
+    }
+    let lower = (master_for_gain(position_db(row) + gain_db) + ROUND_SLACK).floor();
+    lower.max(1.0).min(row)
+}
+
 /// A new network speaker's row (S503): 12 dB under full on the −30 + 0.3 × s
 /// line, with `gain_db`, the others' gain now, on top.
 pub fn first_network_row(gain_db: f64) -> f64 {
