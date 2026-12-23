@@ -428,10 +428,15 @@ impl SinkDefaults {
         copy(&self.shared).map_err(|error| error.to_string())
     }
 
+    /// The configured sink, else the one in use: also once the configured one
+    /// has gone, since the session manager then uses another. The own sink
+    /// counts while it is gone too, so a restore still finds the move.
     fn configured(&self) -> Result<Option<String>, String> {
         let graph = self.graph()?;
-        let name = locked(&self.shared.configured_sink).clone();
-        let name = name.or_else(|| graph.default_sink.clone());
+        let name = locked(&self.shared.configured_sink)
+            .clone()
+            .filter(|name| name == OWN_SINK || graph.named(name).is_some())
+            .or_else(|| graph.default_sink.clone());
         Ok(name.map(|name| graph.listed_name(name)))
     }
 
@@ -466,11 +471,29 @@ impl DefaultEndpoints for SinkDefaults {
         if self.configured()?.as_deref() == Some(id) {
             return Ok(());
         }
-        self.write(Some(id), |now| now == Some(id))
+        let graph = self.graph()?;
+        let gone = locked(&self.shared.configured_sink)
+            .clone()
+            .filter(|name| ![name.as_str(), id].contains(&OWN_SINK) && graph.named(name).is_none());
+        let Some(gone) = gone else {
+            return self.write(Some(id), |now| now == Some(id));
+        };
+        // Named again, the sink that has gone is used once it is back, and
+        // until then the one configured last before it, now `id`.
+        let in_use = || {
+            self.graph()
+                .is_ok_and(|graph| graph.default_sink.as_deref() == Some(id))
+        };
+        self.write(Some(id), |_| in_use())?;
+        self.write(Some(&gone), |_| in_use())
     }
 
     fn is_configured(&mut self) -> Option<bool> {
         Some(locked(&self.shared.configured_sink).is_some())
+    }
+
+    fn own(&self) -> Option<&'static str> {
+        Some(OWN_SINK)
     }
 
     /// Done once the session manager uses another sink than the own one.
