@@ -1308,7 +1308,7 @@ impl<D: Driver> Controller<D> {
         }
         let mut actions = Vec::new();
         match self.cast.as_mut().and_then(CastSpeakers::take_waiting) {
-            Some((id, true)) => self.on_demand.quiet_end(&id, now),
+            Some((id, true)) => self.on_demand.quiet_end(&id),
             Some((id, false)) => self.on_demand.taken(&id, now),
             None => {}
         }
@@ -1359,7 +1359,7 @@ impl<D: Driver> Controller<D> {
             actions.extend(self.on_demand.windows(peak, windows, now));
         }
         if let Some(cast) = self.cast.as_mut() {
-            cast.set_quiet(!self.on_demand.playing());
+            cast.set_quiet(!self.on_demand.playing_since_wake());
         }
         self.apply_on_demand(actions);
         let taken: BTreeSet<String> = self
@@ -4750,6 +4750,9 @@ impl<D: Driver> Controller<D> {
         self.power.window = RESUME_WINDOW_POLLS;
         let at = self.on_demand_now(Instant::now());
         self.on_demand.set_asleep(false, at);
+        // The next windows start here: Windows' clock ran on over the sleep,
+        // which is no pause in a song (S482).
+        self.on_demand_fed = None;
         if let Some(session) = self.session.as_mut() {
             if let Some(reopen) = session.reopen.as_mut() {
                 reopen.wait = reopen.wait.min(RESTART_DELAY_POLLS);
