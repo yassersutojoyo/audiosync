@@ -7,9 +7,13 @@ permissions:
 jobs:
   readback:
     runs-on: macos-15-intel
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+      - name: The runner's own volume, which starts at 0
+        run: |
+          osascript -e 'set volume output volume 75'
+          osascript -e 'output volume of (get volume settings)'
       - name: The script as it is
         run: |
           shasum -a 256 mac-volume-readback.swift
@@ -17,18 +21,32 @@ jobs:
       - name: Again, for the level it left
         if: always()
         run: swift mac-volume-readback.swift
+      - name: At another level
+        if: always()
+        run: |
+          osascript -e 'set volume output volume 31'
+          swift mac-volume-readback.swift
+          osascript -e 'output volume of (get volume settings)'
       - name: Stopped halfway by Ctrl-C
         if: always()
         run: |
+          set -m +e
           sed 's/^let rounds = 50$/let rounds = 100000000/' mac-volume-readback.swift > long.swift
           grep -n '^let rounds' long.swift
           swiftc long.swift -o long
-          for wait in 3 1.37 0.81 2.13 0.6; do
+          for seconds in 3 1.37 0.81 2.13 0.6; do
             ./long & pid=$!
-            sleep "$wait"
-            kill -INT "$pid"
-            wait "$pid" && echo "ended 0" || echo "ended $?"
+            sleep "$seconds"
+            kill -INT -- "-$pid"
+            wait "$pid"
+            echo "ended $?"
           done
+          swift long.swift & pid=$!
+          sleep 30
+          kill -INT -- "-$pid"
+          wait "$pid"
+          echo "through swift, ended $?"
+          swift mac-volume-readback.swift
       - name: While something plays
         if: always()
         run: |
