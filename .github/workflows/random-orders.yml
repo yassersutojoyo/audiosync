@@ -3,7 +3,7 @@ name: Random orders
 # The tests that walk random orders, with seeds the ordinary suites never see.
 on:
   push:
-    branches: [ci/random-orders-1224]
+    branches: [ci/late-file-orders-1224]
 
 concurrency:
   group: random-orders.yml-${{ github.ref }}
@@ -24,9 +24,9 @@ jobs:
           - { walk: again, block: 0 }
           - { walk: red, block: 0 }
           - { walk: fresh, block: 0 }
-          - { walk: levels, block: 24 }
-          - { walk: levels, block: 25 }
-          - { walk: levels, block: 26 }
+          - { walk: levels, block: 27 }
+          - { walk: levels, block: 28 }
+          - { walk: levels, block: 29 }
     defaults:
       run:
         shell: bash
@@ -67,6 +67,7 @@ jobs:
             a_move_that_ended_the_silence_before_the_fold_shows_lasts_over_a_stop_and_a_start
             a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it
             a_move_before_a_late_settings_file_ends_the_silence_it_tells_of
+            a_wait_over_a_late_settings_file_ends_at_the_level_its_offset_gives
             what_the_last_session_wrote_to_the_stand_in_moves_no_speaker_after_the_next_start
             what_the_user_puts_back_between_a_stop_and_a_start_reaches_the_stand_in
             others_that_play_at_the_very_first_start_play_again_after_a_kill
