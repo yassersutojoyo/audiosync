@@ -3964,6 +3964,31 @@ fn a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it() {
     assert!(now <= turned_down + 0.02, "{now}, not {turned_down}");
 }
 
+// covers: S212, S506
+#[test]
+fn a_move_before_a_late_settings_file_ends_the_silence_it_tells_of() {
+    for output in [SPEAKERS, HEADSET] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_master_volume(50.0);
+        let heard = gain_db(&backend, DESK);
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(output.to_owned()),
+            system_volume: true,
+            gain_db: Some(-5.0),
+            position: 0.5,
+            silent: true,
+            folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), heard);
+    }
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
