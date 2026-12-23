@@ -7,7 +7,7 @@ use super::version::Version;
 
 pub const EXE_NAME: &str = "audiosync.exe";
 pub const NOTICES_NAME: &str = "THIRD-PARTY-NOTICES.txt";
-/// The program that writes an install's uninstaller anew (spec S540).
+/// The program that writes an install's uninstaller anew (spec S521).
 pub const UNINSTALLER_NAME: &str = "uninstaller.bin";
 pub const MAX_UNPACKED: u64 = 256 * 1024 * 1024;
 

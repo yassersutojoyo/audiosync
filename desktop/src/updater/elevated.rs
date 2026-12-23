@@ -283,7 +283,7 @@ const SETUP_WAIT: std::time::Duration =
     std::time::Duration::from_secs(if cfg!(test) { 10 } else { 60 });
 
 /// Runs `setup`, which writes the uninstaller in `install_dir` anew, and puts
-/// the old one back when it fails (spec S540).
+/// the old one back when it fails (spec S521).
 #[cfg(windows)]
 fn renew_uninstaller(install_dir: &Path, setup: &[u8], files: &dyn Files) -> io::Result<()> {
     use std::fs;
@@ -1104,7 +1104,7 @@ class NewUninstaller {
         ("unins000.dat", "old list"),
     ];
 
-    // covers: S540
+    // covers: S521
     #[cfg(windows)]
     #[test]
     fn an_update_for_all_users_brings_its_uninstaller() {
@@ -1114,7 +1114,7 @@ class NewUninstaller {
         );
     }
 
-    // covers: S540
+    // covers: S521
     #[cfg(windows)]
     #[test]
     fn a_new_uninstaller_that_fails_leaves_the_old_one_as_it_was() {
@@ -1125,7 +1125,7 @@ class NewUninstaller {
         );
     }
 
-    // covers: S540
+    // covers: S521
     #[cfg(windows)]
     #[test]
     fn a_new_uninstaller_that_never_ends_leaves_the_old_one_as_it_was() {
@@ -1136,7 +1136,7 @@ class NewUninstaller {
         );
     }
 
-    // covers: S540
+    // covers: S521
     #[cfg(windows)]
     #[test]
     fn an_uninstaller_that_cant_be_kept_aside_leaves_nothing_behind() {
@@ -1147,7 +1147,7 @@ class NewUninstaller {
         );
     }
 
-    // covers: S540
+    // covers: S521
     #[cfg(windows)]
     #[test]
     fn a_copy_put_there_without_the_installer_gets_no_uninstaller() {

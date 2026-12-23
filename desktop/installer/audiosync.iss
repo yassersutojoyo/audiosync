@@ -2,7 +2,7 @@
 ; ISCC gets /DArch=x64 or /DArch=arm64 and /DSourceDir=<folder holding
 ; audiosync.exe and THIRD-PARTY-NOTICES.txt>, two of the zip's three files. With
 ; /DUninstallerOnly it builds the third: it installs no file and writes the
-; uninstaller anew, for an in-app update of an install for all users (S540).
+; uninstaller anew, for an in-app update of an install for all users (S521).
 
 #ifndef Arch
   #error Pass /DArch=x64 or /DArch=arm64
