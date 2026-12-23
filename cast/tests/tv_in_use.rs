@@ -68,12 +68,15 @@ enum Found {
     Plays(usize),
     InUse,
     Standby,
+    /// It waits for sound, left as it was.
+    Quiet,
 }
 
 fn waits(end: &SessionEnd) -> Found {
     match end {
         SessionEnd::Failed(SessionError::Launch(LaunchError::InUse(_))) => Found::InUse,
         SessionEnd::Failed(SessionError::Launch(LaunchError::Standby(_))) => Found::Standby,
+        SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)) => Found::Quiet,
         other => panic!("the session ended with {other:?}"),
     }
 }
@@ -451,6 +454,92 @@ fn a_click_whose_connection_came_much_later_looks_at_the_tv_first() {
         Some(HostEvent::Ended { end, .. }) => assert_eq!(waits(end), Found::InUse),
         _ => panic!("the film was cut"),
     }
+    assert_eq!(device.disturbed(), 0);
+    assert!(host.shutdown());
+    device.join();
+}
+
+/// A start of a device while our own network is down, until a connect failed
+/// on that.
+fn begin_offline(clicked: bool) -> (CastHost, Feed, GroupRecords) {
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (feed, reader) = ring();
+    let records = GroupRecords::new(vec![common::unrouted_address()]);
+    let target = CastTarget {
+        id: TV,
+        addresses: Vec::new(),
+        group: None,
+        records: Some(records.clone()),
+    };
+    host.start_with_artwork(target, 48_000, Metadata::default(), None, reader, clicked)
+        .expect("starts");
+    wait_for(&host, |event| {
+        matches!(event, HostEvent::Session {
+            event: SessionEvent::ConnectFailed { error, .. }, ..
+        } if error.own_network())
+    });
+    (host, feed, records)
+}
+
+/// Our own network is back: what the start finds on `device`.
+fn back_online(host: &CastHost, records: &GroupRecords, device: &FakeDevice) -> Found {
+    move_records(records, device.address);
+    let events = wait_for(host, |event| {
+        matches!(event, HostEvent::Started { .. } | HostEvent::Ended { .. })
+    });
+    match events.last() {
+        Some(HostEvent::Ended { end, .. }) => waits(end),
+        _ => Found::Plays(device.payloads(NS_RECEIVER, "LAUNCH").len()),
+    }
+}
+
+// The sound that asked for the start may be over by the time our own network
+// is back. Only the user's click still launches then.
+// covers: C80, C150, C151
+#[test]
+fn a_start_over_a_lost_network_waits_for_sound_once_that_is_over() {
+    let film = || runs(vec![tv_app(YOUTUBE)]);
+    let mut wrong = Vec::new();
+    for (clicked, over, tv, expected) in [
+        (false, true, Behavior::default(), Found::Quiet),
+        (false, true, film(), Found::Quiet),
+        (false, false, Behavior::default(), Found::Plays(1)),
+        (false, false, film(), Found::InUse),
+        (true, true, Behavior::default(), Found::Plays(1)),
+        (true, true, film(), Found::Plays(1)),
+    ] {
+        let row = format!(
+            "clicked {clicked}, sound over {over}, {} apps",
+            tv.apps.len()
+        );
+        let device = FakeDevice::start(Behavior {
+            watched: true,
+            ..tv
+        });
+        let (mut host, _feed, records) = begin_offline(clicked);
+        host.set_quiet(over);
+        let found = back_online(&host, &records, &device);
+        let left_alone = device.disturbed() == 0;
+        if found != expected || left_alone == matches!(expected, Found::Plays(_)) {
+            wrong.push(format!("{row}: {found:?}, expected {expected:?}"));
+        }
+        assert!(host.shutdown());
+        device.join();
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+// covers: C80, C151
+#[test]
+fn a_click_from_before_a_long_network_loss_waits_for_sound_too() {
+    let device = FakeDevice::start(Behavior {
+        watched: true,
+        ..Behavior::default()
+    });
+    let (mut host, _feed, records) = begin_offline(true);
+    host.set_quiet(true);
+    thread::sleep(Duration::from_secs(31));
+    assert_eq!(back_online(&host, &records, &device), Found::Quiet);
     assert_eq!(device.disturbed(), 0);
     assert!(host.shutdown());
     device.join();

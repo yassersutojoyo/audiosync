@@ -3161,7 +3161,7 @@ pub mod tests {
 
     // covers: C80
     #[test]
-    fn a_start_while_our_own_network_is_down_goes_off_at_its_third_failure() {
+    fn a_start_keeps_trying_while_our_own_network_is_down_and_that_counts_nothing() {
         let (fake, mut cast) = listed();
         cast.set_streaming(true);
         cast.set_enabled(KITCHEN, true).unwrap();
@@ -3169,12 +3169,19 @@ pub mod tests {
             id: KITCHEN.to_owned(),
             problem: CastProblem::NotResponding,
         };
-        let mut notices = Vec::new();
-        for _ in 0..3 {
-            fake.report(connect_failed(1, KITCHEN, network_down()));
-            notices.push(cast.poll().contains(&not_responding));
+        for own_network in [false, true, true, true, true, true, false] {
+            let error = if own_network {
+                network_down()
+            } else {
+                ConnectError::NoStatus
+            };
+            fake.report(connect_failed(1, KITCHEN, error));
+            assert!(!cast.poll().contains(&not_responding));
+            assert!(cast.speakers()[1].enabled);
+            assert_eq!(status(&cast, KITCHEN), CastStatus::Connecting);
         }
-        assert_eq!(notices, [false, false, true]);
+        fake.report(connect_failed(1, KITCHEN, ConnectError::NoStatus));
+        assert!(cast.poll().contains(&not_responding), "its own third");
         assert!(!cast.speakers()[1].enabled);
     }
 

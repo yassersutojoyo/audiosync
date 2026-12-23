@@ -1171,7 +1171,8 @@ fn the_stream_server_answers_the_address_the_channel_connected_to_whatever_the_r
 // covers: C80
 #[test]
 fn connect_retries_wait_1_s_then_double_while_the_device_stays_selected() {
-    let closed = common::refused_address();
+    // Port 0 fails on our own side outside Linux (C80); nothing listens on port 1.
+    let closed = SocketAddr::from(([127, 0, 0, 1], 1));
     let selected = AtomicBool::new(true);
     let mut waits = Vec::new();
     let started = Instant::now();

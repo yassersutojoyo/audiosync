@@ -15298,6 +15298,22 @@ do {
     check(beforeSleep && whileAsleep && lidClosed.apply(asleepFailed) == nil
             && lidClosed.apply(asleepFailed) == .turnedOff(den, problem: .notResponding),
           "cast: a connect failure while the Mac sleeps counts nothing toward turning the speaker off (S412)")
+    var wifiDown = CastModel()
+    wifiDown.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = wifiDown.turnOn(den)
+    wifiDown.startSent(den)
+    _ = wifiDown.started(den, attempt: 9, refusal: ASC_CAST_REFUSED_NONE)
+    let ownNetworkFailed = CastEvent.connectFailed(attempt: 9, error: CastError(ASC_CAST_ERROR_OWN_NETWORK), retryMs: 1000)
+    // covers: C80
+    check((1...5).allSatisfy { _ in wifiDown.apply(ownNetworkFailed) == nil } && wifiDown.enabled == den
+            && wifiDown.status(of: den) == .connecting,
+          "cast: a start keeps trying while the Mac's own network is down (C80)")
+    let soundOver = wifiDown.apply(.ended(attempt: 9, .quiet))
+    _ = wifiDown.turnOn(den)
+    // covers: C80, C151
+    check(soundOver == .waiting(den, quietEnd: true) && !wifiDown.letGo && wifiDown.takePick(streaming: true)
+            && wifiDown.plan(streaming: true) == .start(den),
+          "cast: a start whose sound ended while the Mac's own network was down waits for sound, and a click starts it (C80)")
 
     // covers: C56, C80, C83
     check(CastEnd.failed(.connect).problem == .notResponding && CastEnd.failed(.launch).problem == .refused

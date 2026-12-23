@@ -698,11 +698,28 @@ mod tests {
             feed(&mut policy, &mut now, 0.1, LOUD),
             [Action::Start("tv")]
         );
-        // Once sound has lasted, a later end counts from itself again.
-        feed(&mut policy, &mut now, 30.0, 0.0);
-        feed(&mut policy, &mut now, 3.0, LOUD);
-        policy.quiet_end(&"tv", now);
-        assert_eq!(feed(&mut policy, &mut now, 30.0, LOUD), []);
+    }
+
+    // The computer's own network comes back just as the user starts the music:
+    // the start that waited for it ends quiet, since that sound has not
+    // lasted yet, and the TV plays once it has.
+    // covers: S482
+    #[test]
+    fn music_that_began_just_before_a_quiet_end_starts_the_tv_once_it_has_lasted() {
+        for began in [0.5, 3.0, 4.5] {
+            let mut now = 0.0;
+            let mut policy = OnDemand::new(now);
+            policy.switched_on("tv");
+            feed(&mut policy, &mut now, 30.0, 0.0);
+            feed(&mut policy, &mut now, began, LOUD);
+            policy.quiet_end(&"tv", now);
+            assert_eq!(feed(&mut policy, &mut now, 4.9 - began, LOUD), []);
+            assert_eq!(
+                feed(&mut policy, &mut now, 0.1, LOUD),
+                [Action::Start("tv")],
+                "it began {began} s before the end"
+            );
+        }
     }
 
     /// Music plays for 8 s, the host sleeps an hour with or without its

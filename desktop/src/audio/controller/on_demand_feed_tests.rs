@@ -130,53 +130,76 @@ fn an_off_and_on_between_two_polls_brings_a_waiting_cast_speaker_back() {
 }
 
 // Lasting sound starts a waiting Cast speaker while the computer's own network
-// is down, and then ends. That start is over before the network is back, so
-// no TV starts into silence.
-// covers: C80, S482
+// is down, and is over before the network is back. The start goes on until
+// then and ends quiet, so no TV starts into silence. The next sound starts the
+// TV, which is looked at first, or the user's click does at once.
+// covers: C80, C151, S482
 #[test]
-fn a_cast_start_asked_by_sound_is_over_before_a_lost_network_is_back() {
+fn a_cast_start_over_a_lost_network_goes_on_and_then_waits_for_sound_or_a_click() {
     use crate::audio::cast::tests::{FakeCast, KITCHEN, connect_failed, id, network_down};
     use audiosync_cast::error::LaunchError;
     use audiosync_cast::host::{AttemptId, HostEvent};
     use audiosync_cast::session::{SessionEnd, SessionError};
-    let mut backend = MockBackend::empty();
-    let cast = FakeCast::default();
-    cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
-    backend.set_cast(cast.link());
-    backend.poll();
-    backend.set_cast_enabled(KITCHEN, true).unwrap();
-    backend.start(&SourceId::WholeSystem).unwrap();
-    backend.poll();
-    let attempt = cast.state().next;
-    cast.report(HostEvent::Ended {
-        attempt: AttemptId(attempt),
-        device: id(KITCHEN),
-        end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
-    });
-    backend.poll();
-    backend.poll();
-    let base = Instant::now();
-    let poll = Duration::from_millis(500);
-    for k in 1..=60u32 {
-        if (11..=22).contains(&k) {
-            backend.feed_capture_level(480, 0.1);
-        }
-        backend.feed_on_demand(base + poll * k);
-    }
-    assert_eq!(cast.state().started.len(), 2, "the sound asked for a start");
-    assert!(!backend.on_demand.playing(), "and it is over");
+    for click in [false, true] {
+        let mut backend = MockBackend::empty();
+        let cast = FakeCast::default();
+        cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
+        backend.set_cast(cast.link());
+        backend.poll();
+        backend.set_cast_enabled(KITCHEN, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        let quiet_end = |backend: &mut MockBackend| {
+            let attempt = cast.state().next;
+            cast.report(HostEvent::Ended {
+                attempt: AttemptId(attempt),
+                device: id(KITCHEN),
+                end: SessionEnd::Failed(SessionError::Launch(LaunchError::Quiet)),
+            });
+            backend.poll();
+            backend.poll();
+        };
+        quiet_end(&mut backend);
+        let base = Instant::now();
+        let poll = Duration::from_millis(500);
+        let feed = |backend: &mut MockBackend, polls: std::ops::RangeInclusive<u32>, sound| {
+            for k in polls {
+                if sound {
+                    backend.feed_capture_level(480, 0.1);
+                }
+                backend.feed_on_demand(base + poll * k);
+            }
+        };
+        feed(&mut backend, 1..=10, false);
+        feed(&mut backend, 11..=22, true);
+        feed(&mut backend, 23..=60, false);
+        assert_eq!(cast.state().started.len(), 2, "the sound asked for a start");
+        assert!(!backend.on_demand.playing(), "and it is over");
 
-    let attempt = cast.state().next;
-    let stops = cast.state().stops;
-    for _ in 0..3 {
-        cast.report(connect_failed(attempt, KITCHEN, network_down()));
+        let attempt = cast.state().next;
+        let stops = cast.state().stops;
+        for _ in 0..20 {
+            cast.report(connect_failed(attempt, KITCHEN, network_down()));
+        }
+        backend.poll();
+        assert_eq!(
+            cast.state().stops,
+            stops,
+            "it goes on while the network is down"
+        );
+        assert!(cast.state().quiet, "which the sender reads before a launch");
+
+        quiet_end(&mut backend);
+        feed(&mut backend, 61..=80, false);
+        assert_eq!(cast.state().started.len(), 2, "nothing starts into silence");
+        if click {
+            backend.set_cast_enabled(KITCHEN, false).unwrap();
+            backend.set_cast_enabled(KITCHEN, true).unwrap();
+        } else {
+            feed(&mut backend, 81..=92, true);
+        }
+        assert_eq!(cast.state().clicked[1..], [false, click]);
     }
-    backend.poll();
-    assert!(
-        cast.state().stops > stops,
-        "the start still waits for the network, to launch into silence"
-    );
-    assert_eq!(cast.state().started.len(), 2);
 }
 
 // A zone click while streaming is off switches a Cast member that is already
