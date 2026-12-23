@@ -3,7 +3,7 @@ name: Silent level orders
 # The silent output's own level told late as the default leaves it: random orders with and without the repair.
 on:
   push:
-    branches: [ci/silent-level-orders-1224]
+    branches: [ci/silent-level-orders-2-1224]
 
 concurrency:
   group: silent-level-orders.yml-${{ github.ref }}
@@ -25,7 +25,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        code: [repaired, base]
+        code: [base]
         block: [50, 51]
     defaults:
       run:
@@ -78,7 +78,7 @@ jobs:
           while [ "$runs" -lt 5 ] && [ "$(date +%s)" -lt "$DEADLINE" ]; do
             AUDIOSYNC_SEEDS="$seed..$((seed + 2000))" env -C desktop cargo test --locked \
               --bin audiosync -- in_any_order_no_other_speaker_is_louder > run.log 2>&1
-            grep -aE '^error|test result: .* 0 passed; 0 failed' run.log && exit 1
+            grep -aE '^error(\[|: could not compile)|test result: .* 0 passed; 0 failed' run.log && exit 1
             grep -aE '^red seed|^after seed' run.log >> reds.log
             runs=$((runs + 1)) seed=$((seed + 2000))
           done
