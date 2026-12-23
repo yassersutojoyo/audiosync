@@ -867,6 +867,29 @@ fn a_mute_audiosync_wrote_there_before_it_was_the_default_again_is_not_its_users
 
 // covers: S525
 #[test]
+fn a_mute_audiosync_wrote_to_headphones_unplugged_since_is_not_their_users() {
+    for (source, untagged) in ways() {
+        let (mut backend, fake) = speakers_at_50(&source, untagged);
+        headphones_in(&mut backend, &fake);
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.mute_master(true);
+        all_show(&mut backend);
+        make_default(&mut backend, &fake, HEADSET);
+        backend.disconnect_output(HEADSET);
+        make_default(&mut backend, &fake, SPEAKERS);
+        backend.connect_output(HEADSET, "Headset");
+        for id in [HEADSET, SPEAKERS] {
+            make_default(&mut backend, &fake, id);
+        }
+        backend.set_master_volume(90.0);
+        all_show(&mut backend);
+        let (_, muted) = volume(&mut backend, HEADSET);
+        assert!(!muted, "{source:?}, untagged {untagged}");
+    }
+}
+
+// covers: S525
+#[test]
 fn while_the_master_is_silent_that_speaker_is_muted_and_gets_its_own_mute_back() {
     for (source, untagged) in ways() {
         for own_mute in [false, true] {
@@ -5845,8 +5868,8 @@ struct Rounds {
     /// default for its fold, or after a start one that never was the default,
     /// for the level remembered for it (S472, whose own races aren't counted here).
     folds: Option<&'static str>,
-    /// Raised or unmuted by its user while the others were silent.
-    woken: Option<&'static str>,
+    /// Raised or unmuted by their user since each was last left as the default.
+    woken: std::collections::BTreeSet<&'static str>,
     /// Left as the default before its user's last move of the master showed.
     owed: std::collections::BTreeSet<&'static str>,
     /// The checks left until what was turned up plays.
@@ -5891,7 +5914,7 @@ impl Rounds {
             masters: [SPEAKERS].into(),
             newcomer: None,
             folds: None,
-            woken: None,
+            woken: std::collections::BTreeSet::new(),
             owed: std::collections::BTreeSet::new(),
             raised: 0,
         };
@@ -5945,7 +5968,8 @@ impl Rounds {
                 && (first || self.backend.oldest_late_write().is_some());
             // Only the others stay silent after a silent master (S506), and one its user raised or
             // unmuted by hand meanwhile plays as it was left.
-            let own = first || self.woken == Some(to);
+            let own = first || self.woken.contains(to);
+            self.woken.remove(left);
             // The quieter level counted while its user's last move hadn't shown (S523).
             if itself || self.owed.remove(to) || (own && self.others_are_silent()) {
                 self.newcomer = Some(to);
@@ -5992,10 +6016,19 @@ impl Rounds {
         }
     }
 
+    /// `span` goes by, in which every write shows that is as late as S496 lets it be.
+    fn waits(&mut self, span: Duration) {
+        while (self.backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE) {
+            self.backend.apply_late_write();
+            self.backend.follow_volumes();
+        }
+        passes(&mut self.backend, span);
+    }
+
     fn step(&mut self) {
         // No third move of a user's comes before the first one's write shows.
         let before = self.heard();
-        passes(&mut self.backend, MOVE);
+        self.waits(MOVE);
         while (self.backend.oldest_late_write()).is_some_and(|age| age >= MOVE * 2) {
             self.backend.apply_late_write();
             self.backend.follow_volumes();
@@ -6016,7 +6049,7 @@ impl Rounds {
                 }
                 self.backend.set_master_volume(f64::from(to) * 100.0);
                 if !self.streams {
-                    self.woken = Some(self.default);
+                    self.woken.insert(self.default);
                 }
                 self.takes_the_level(self.default, f64::from(to));
                 self.muted.remove(self.default);
@@ -6047,7 +6080,7 @@ impl Rounds {
                 }
                 self.steps.push(format!("{id}'s own slider to {to}"));
                 self.raises();
-                self.woken = Some(id);
+                self.woken.insert(id);
                 self.backend.set_output_level(id, to);
                 self.backend.follow_volumes();
                 self.takes_the_level(id, f64::from(to));
@@ -6067,12 +6100,13 @@ impl Rounds {
                 if !muted {
                     self.raises();
                 }
-                self.woken = (!muted).then_some(id);
                 self.backend.mute_output(id, muted);
                 if muted {
                     self.muted.insert(id);
+                    self.woken.remove(id);
                 } else {
                     self.muted.remove(id);
+                    self.woken.insert(id);
                 }
             }
             8 | 9 => {
@@ -6120,12 +6154,7 @@ impl Rounds {
             _ => {
                 let span = Duration::from_millis(self.random.below(800));
                 self.steps.push(format!("{span:?} pass"));
-                while (self.backend.oldest_late_write()).is_some_and(|age| age + span >= LATE_WRITE)
-                {
-                    self.backend.apply_late_write();
-                    self.backend.follow_volumes();
-                }
-                passes(&mut self.backend, span);
+                self.waits(span);
             }
         }
         self.backend.follow_volumes();

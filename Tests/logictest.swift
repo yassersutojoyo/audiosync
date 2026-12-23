@@ -23536,6 +23536,25 @@ do {
         backSoon.mac.deliver()
         check(isMutedNow && backSoon.mac.outputs[41]?.muted == false && near(backSoon.loudness(of: "built-in"), 100) && near(own(backSoon) * 100, 50),
               "system master: and plays at its user's level once unmuted", "\(isMutedNow) \(backSoon.loudness(of: "built-in")) \(own(backSoon))")
+
+        // covers: S525
+        let pulledMuted = playsOn()
+        _ = pulledMuted.master.set(0, by: .mute)
+        pulledMuted.timeOut()
+        pulledMuted.master.follow(speakers)
+        let mutedThen = pulledMuted.mac.outputs[41]
+        pulledMuted.mac.outputs[41] = nil
+        pulledMuted.master.follow(headphones)
+        pulledMuted.mac.outputs[41] = mutedThen
+        for next in [speakers, headphones] {
+            pulledMuted.master.follow(next)
+            _ = pulledMuted.master.plays("built-in", 41, found: nil)
+            pulledMuted.timeOut()
+        }
+        _ = pulledMuted.master.set(90, by: .slider)
+        pulledMuted.timeOut()
+        check(mutedThen?.muted == true && !ownMute(pulledMuted),
+              "system master: a mute AudioSync wrote to an output unplugged since is not its user's", "\(ownMute(pulledMuted))")
     }
 
     // covers: S499, S506 (a muted default output that goes)
