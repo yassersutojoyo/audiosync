@@ -707,6 +707,12 @@ struct CastModel {
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
+        let waits = enabled == old && letGo
+        if waits, let own = levels[old] {
+            // It comes back at the level its row shows (S341).
+            let from = zone(of: old), to = zoneLevels[new] ?? from
+            if from != to { levels[old] = asc_cast_zone_own_level(asc_cast_zone_level(from, own), to, own) }
+        }
         if enabled == old {
             // The same speaker: one let go stays so until sound or the user takes it back (S482).
             let (wasLetGo, wasTaken) = (letGo, taken)
@@ -716,8 +722,8 @@ struct CastModel {
         }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
-        // With no session for the address, a level the ID already has stays (S341).
-        if let level = levels.removeValue(forKey: old), attempt?.device == old || levels[new] == nil {
+        // With no session for the address, a level the ID already has stays, unless the speaker is let go (S341).
+        if let level = levels.removeValue(forKey: old), attempt?.device == old || waits || levels[new] == nil {
             levels[new] = level
         }
         let reportedUnderNew = attempt?.device == new && attempt?.heardVolume == true
