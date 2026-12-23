@@ -18,6 +18,8 @@ $setup = Join-Path $Pkg 'AudioSync-Setup.exe'
 $appsKey = 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{85361868-5B14-4E92-80A1-E6C401069633}_is1'
 $runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 $script:failed = 0
+$script:keeper = $null
+if (-not (Test-Path $runKey)) { New-Item -Path $runKey | Out-Null }
 function Say([string] $What) { "$(Get-Date -Format HH:mm:ss) $What" | Tee-Object -FilePath $result -Append }
 function Check([bool] $Ok, [string] $What) {
   Say "$(if ($Ok) { 'PASS' } else { 'FAIL' }) | $script:row | $What"
@@ -88,6 +90,7 @@ function Check-Gone {
 }
 
 function Clear-Row {
+  if ($script:keeper) { $script:keeper | Stop-Process -Force -ErrorAction SilentlyContinue; $script:keeper = $null }
   Get-Process audiosync* -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
   Start-Sleep -Seconds 1
   Remove-Item -Recurse -Force $script:dir, $script:apps -ErrorAction SilentlyContinue
@@ -103,7 +106,9 @@ function Row([string] $Name, [scriptblock] $Do) {
 Row 'update for all users' {
   Install (Get-Released '0.9.4' 'AudioSync-Setup.exe') 'ALLUSERS'
   $unins = Join-Path $script:dir 'unins000.exe'
-  $before = (Get-FileHash $unins).Hash
+  $data = Join-Path $script:dir 'unins000.dat'
+  $before = (Get-FileHash $data).Hash
+  $program = (Get-FileHash $unins).Hash
   $icon = Test-Path "$env:ProgramData\Microsoft\Windows\Start Menu\Programs\AudioSync.lnk"
   $zip = Join-Path $env:RUNNER_TEMP 'update.zip'
   Remove-Item $zip -ErrorAction SilentlyContinue
@@ -120,7 +125,9 @@ Row 'update for all users' {
   $said, $(if (Test-Path $env:RIG_LOG) { Get-Content $env:RIG_LOG }) | Out-File (Join-Path $Work 'update.txt')
   Check ($code -eq 0) 'the elevated copy says the update is installed'
   Check ((Get-FileHash $script:exe).Hash -eq (Get-FileHash (Join-Path $Pkg 'audiosync.exe')).Hash) 'the new audiosync.exe is in place'
-  Check ((Get-FileHash $unins).Hash -ne $before) 'the uninstaller is a new one'
+  # The same Inno Setup writes the same program; what it does is in the data.
+  Check ((Get-FileHash $data).Hash -ne $before) "the uninstaller's data is new"
+  Say "$script:row | the uninstaller's program is $(if ((Get-FileHash $unins).Hash -eq $program) { 'the same' } else { 'another' })"
   $names = @(Get-ChildItem -Force $script:dir | ForEach-Object Name)
   Check (-not ($names -match '^(uninstaller|unins001|is-)')) "nothing of the update stays in the folder ($($names -join ', '))"
   $entry = Get-ItemProperty $script:apps
@@ -144,10 +151,9 @@ Remove-ItemProperty -Path $runKey -Name AudioSync -ErrorAction SilentlyContinue
 foreach ($for in 'ALLUSERS', 'CURRENTUSER') {
   Row "started again and again, $for" {
     Install $setup $for
-    $stop = Join-Path $env:RUNNER_TEMP "stop-$for"
-    $keep = "while (-not (Test-Path '$stop')) { try { (Start-Process '$($script:exe)' -PassThru).WaitForExit() } catch { }; Start-Sleep -Milliseconds 100 }"
+    $keep = "while (`$true) { try { (Start-Process '$($script:exe)' -PassThru).WaitForExit() } catch { }; Start-Sleep -Milliseconds 100 }"
     $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($keep))
-    $keeper = Start-Process -FilePath (Get-Process -Id $PID).Path -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
+    $script:keeper = Start-Process -FilePath (Get-Process -Id $PID).Path -PassThru -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $encoded
     Start-Sleep -Seconds 15
     Set-ItemProperty -Path $runKey -Name AudioSync -Value "`"$($script:exe)`" --background"
     Check (@(Get-Process audiosync -ErrorAction SilentlyContinue).Count -gt 0) 'the app runs'
@@ -155,8 +161,6 @@ foreach ($for in 'ALLUSERS', 'CURRENTUSER') {
     Check $u.Ended "the uninstall ended by itself ($($u.Seconds) s)"
     Check-Gone
     Check ($null -eq (Get-ItemProperty $runKey).AudioSync) 'the sign-in entry is gone'
-    New-Item -Force $stop | Out-Null
-    if (-not $keeper.WaitForExit(5000)) { $keeper | Stop-Process -Force }
   }
   Remove-ItemProperty -Path $runKey -Name AudioSync -ErrorAction SilentlyContinue
 }
