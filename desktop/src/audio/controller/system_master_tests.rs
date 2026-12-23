@@ -3854,6 +3854,116 @@ fn a_fold_saved_while_the_others_wait_keeps_them_waiting_after_a_kill() {
     assert!(saved.silent);
 }
 
+// covers: S212, S502, S506
+#[test]
+fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
+    // The fold shows only once it plays again, or already between the two.
+    for shows in [false, true] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.8);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        silence(&mut backend, SPEAKERS, true);
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        backend.delay_volume_writes();
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(SPEAKERS.to_owned()),
+            system_volume: true,
+            gain_db: Some(-20.0),
+            position: 0.7,
+            folded: [SPEAKERS.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        follow_default(&mut backend);
+        assert!(backend.oldest_late_write().is_some(), "no fold on its way");
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "before the stop");
+        backend.stop();
+        if shows {
+            all_show(&mut backend);
+        }
+        backend.start(&SourceId::WholeSystem).unwrap();
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "shows {shows}");
+        assert_eq!(backend.master_view().silence, MasterSilence::Held);
+        all_show(&mut backend);
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "shows {shows}");
+        // The user's next move brings them back, from the file's level.
+        backend.set_master_volume(10.0);
+        all_show(&mut backend);
+        let others = gain_db(&backend, DESK) - row_db(60.0, 0.0);
+        assert!(others.is_finite() && others < -20.0, "{others}");
+    }
+}
+
+// covers: S502, S506
+#[test]
+fn a_move_that_ended_the_silence_before_the_fold_shows_lasts_over_a_stop_and_a_start() {
+    let played = [false, true].map(|stops| {
+        let mut backend = updated(50.0);
+        backend.read_decibels(true);
+        backend.connect_output(HEADSET, "Headset");
+        backend.set_output_level(HEADSET, 0.8);
+        backend.set_output_enabled(HEADSET, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        silence(&mut backend, SPEAKERS, true);
+        backend.delay_volume_writes();
+        backend.set_default_output(HEADSET);
+        follow_default(&mut backend);
+        assert!(backend.oldest_late_write().is_some(), "no fold on its way");
+        assert_eq!(gain_of(&backend, DESK), Some(0.0), "before the move");
+        backend.set_master_volume(30.0);
+        if stops {
+            backend.stop();
+            backend.start(&SourceId::WholeSystem).unwrap();
+        }
+        all_show(&mut backend);
+        gain_db(&backend, DESK)
+    });
+    near(played[1], played[0]);
+}
+
+// covers: S212, S506
+#[test]
+fn a_late_settings_file_plays_no_speaker_louder_than_the_user_has_it() {
+    for (output, k_db) in [(SPEAKERS, 15.0), (HEADSET, 0.0)] {
+        let mut backend = backend(false);
+        backend.connect_output(HEADSET, "Headset");
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        backend.set_master_volume(20.0);
+        let turned_down = gain_db(&backend, DESK);
+        backend.set_stored_master(Some(StoredMaster {
+            output: Some(output.to_owned()),
+            system_volume: true,
+            k_db,
+            anchor_db: position_db(70.0),
+            gain_db: Some(-5.0),
+            position: 0.7,
+            folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+            ..StoredMaster::default()
+        }));
+        backend.restore_in_app_master(100.0);
+        follow_default(&mut backend);
+        near(gain_db(&backend, DESK), turned_down);
+        backend.stop();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        near(gain_db(&backend, DESK), turned_down);
+    }
+    // Neither does one from before the update, whose master is AudioSync's own.
+    let mut backend = backend(false);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    backend.set_master_volume(20.0);
+    let turned_down = gain_db(&backend, DESK);
+    backend.set_stored_master(None);
+    backend.restore_in_app_master(100.0);
+    follow_default(&mut backend);
+    let now = gain_db(&backend, DESK);
+    assert!(now <= turned_down + 0.02, "{now}, not {turned_down}");
+}
+
 // covers: S506
 #[test]
 fn a_low_volume_right_after_another_jack_takes_no_other_speaker_down() {
