@@ -242,11 +242,36 @@ fn a_tv_found_in_use_right_after_a_wake_is_not_asked_again_by_the_same_sound() {
 
 const SLEEP: Duration = Duration::from_secs(120);
 const POLL: Duration = Duration::from_millis(500);
-/// Whether the system tells of the sleep, and whether the policy's clock runs
-/// on over it, as Windows' does.
-const WAKES: [(bool, bool); 4] = [(true, true), (true, false), (false, true), (false, false)];
 
-/// Eight seconds of music up to now, on a Cast speaker the user switched on.
+/// When the poll hears of a sleep. Late, with the wake: Windows slept before
+/// the next poll.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Notice {
+    InTime,
+    Late,
+    Missed,
+}
+
+/// Each way the PC wakes, and whether the policy's clock runs on over the
+/// sleep, as Windows' does.
+const WAKES: [(Notice, bool); 5] = [
+    (Notice::InTime, true),
+    (Notice::InTime, false),
+    (Notice::Missed, true),
+    (Notice::Missed, false),
+    (Notice::Late, true),
+];
+
+/// Eight seconds of music up to now.
+fn play_music(backend: &mut MockBackend) {
+    let now = backend.on_demand_now(Instant::now());
+    for n in (0..80).rev() {
+        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
+    }
+    backend.poll();
+}
+
+/// Music on a Cast speaker the user switched on.
 fn cast_playing_music(cast: &FakeCast) -> MockBackend {
     let mut backend = MockBackend::empty();
     cast.announce(KITCHEN, "Kitchen", audiosync_cast::discovery::DEVICE_PORT);
@@ -255,19 +280,15 @@ fn cast_playing_music(cast: &FakeCast) -> MockBackend {
     backend.set_cast_enabled(KITCHEN, true).unwrap();
     backend.start(&SourceId::WholeSystem).unwrap();
     backend.poll();
-    let now = backend.on_demand_now(Instant::now());
-    for n in (0..80).rev() {
-        backend.on_demand.window(0.1, now - f64::from(n) * 0.1);
-    }
-    backend.poll();
+    play_music(&mut backend);
     assert!(!cast.state().quiet, "music plays");
     backend
 }
 
-/// The PC sleeps two minutes and wakes, the last peak from before the sleep still
-/// unread.
-fn sleep_and_wake(backend: &mut MockBackend, noticed: bool, counts: bool) {
-    if noticed {
+/// The PC sleeps two minutes and wakes, the last peak from before the sleep
+/// still unread.
+fn sleep_and_wake(backend: &mut MockBackend, notice: Notice, counts: bool) {
+    if notice == Notice::InTime {
         backend.notify_power(PowerNotice::Suspend);
         backend.poll();
     }
@@ -279,7 +300,10 @@ fn sleep_and_wake(backend: &mut MockBackend, noticed: bool, counts: bool) {
             .on_demand_fed
             .map(|fed| fed.checked_sub(SLEEP).unwrap());
     }
-    if noticed {
+    if notice == Notice::Late {
+        backend.notify_power(PowerNotice::Suspend);
+    }
+    if notice != Notice::Missed {
         backend.notify_power(PowerNotice::Resume);
     }
     backend.poll();
@@ -303,12 +327,12 @@ fn end_cast(backend: &mut MockBackend, cast: &FakeCast, error: LaunchError) {
 // covers: C141, C150, S481, S482
 #[test]
 fn a_tv_that_dropped_the_app_over_a_sleep_starts_only_for_music_that_goes_on() {
-    for (noticed, counts) in WAKES {
+    for (notice, counts) in WAKES {
         for music_goes_on in [false, true] {
-            let case = format!("noticed {noticed}, counts {counts}, music {music_goes_on}");
+            let case = format!("notice {notice:?}, counts {counts}, music {music_goes_on}");
             let cast = FakeCast::default();
             let mut backend = cast_playing_music(&cast);
-            sleep_and_wake(&mut backend, noticed, counts);
+            sleep_and_wake(&mut backend, notice, counts);
             assert!(cast.state().quiet, "just woken: {case}");
             let base = Instant::now();
             for k in 1..=60u32 {
@@ -347,19 +371,60 @@ fn a_cast_session_is_quiet_from_the_sleep_notice_on() {
 // covers: S482
 #[test]
 fn a_tv_taken_before_a_sleep_is_not_asked_by_the_song_that_runs_through_it() {
-    for (noticed, counts) in WAKES {
+    for (notice, counts) in WAKES {
         let cast = FakeCast::default();
         let mut backend = cast_playing_music(&cast);
         let film = "active input true, standby absent, app 2C6A6E3D".to_owned();
         end_cast(&mut backend, &cast, LaunchError::InUse(film));
         backend.poll();
-        sleep_and_wake(&mut backend, noticed, counts);
+        sleep_and_wake(&mut backend, notice, counts);
         let base = Instant::now();
         for k in 1..=60u32 {
             backend.feed_capture_level(480, 0.1);
             backend.feed_on_demand(base + POLL * k);
         }
         let starts = cast.state().started.len();
-        assert_eq!(starts, 1, "noticed {noticed}, counts {counts}");
+        assert_eq!(starts, 1, "notice {notice:?}, counts {counts}");
+    }
+}
+
+// The AirPlay receiver answers after the wake and closes again two seconds
+// into the music that goes on: that is no yield, so it is started again.
+// covers: S481, S482
+#[test]
+fn an_airplay_speaker_that_closes_right_after_a_wake_with_music_on_is_retried() {
+    for (notice, counts) in WAKES {
+        let mut backend = MockBackend::empty();
+        let fake = FakeAirPlay::new();
+        backend.set_airplay(fake.link(), None);
+        let kitchen = device(1, "Kitchen", OPEN_TXT);
+        let id = id_of(&kitchen);
+        fake.appear(&kitchen);
+        backend.poll();
+        backend.set_airplay_enabled(&id, true).unwrap();
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        fake.state(&kitchen, SpeakerState::Playing);
+        play_music(&mut backend);
+        sleep_and_wake(&mut backend, notice, counts);
+        let base = Instant::now();
+        for k in 1..=4u32 {
+            backend.feed_capture_level(480, 0.1);
+            backend.feed_on_demand(base + POLL * k);
+        }
+        fake.state(&kitchen, SpeakerState::Playing);
+        backend.poll();
+        for report in [TakeoverReport::ClosedByReceiver, TakeoverReport::NoEvidence] {
+            fake.push(SenderEvent::Speaker {
+                key: kitchen.key.clone(),
+                event: SpeakerEvent::Takeover(report),
+            });
+            backend.poll();
+        }
+        assert_eq!(
+            backend.on_demand.status(&id),
+            Some(on_demand::Status::Active),
+            "notice {notice:?}, counts {counts}"
+        );
     }
 }
