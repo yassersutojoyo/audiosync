@@ -11,10 +11,9 @@ env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
   AUDIOSYNC_LAN_TESTS: '1'
-  RED: 83608517cafd322608e30894848c4746250d5d41
-  # Before the switch's focus was as large as its ring.
-  RING: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
-  FIX: 7d2c7790a6fa740c498a32dae0907629f9a84c8c
+  # The windows before the repairs.
+  RED: a0e969f54e63ee8c2cba5d008ee96561ac9b31dc
+  FIX: ddce1fed131ff7834deaecf2bb6a1b227820c265
 
 jobs:
   linux:
@@ -93,8 +92,9 @@ jobs:
 
       - name: Red (a control Tab passes over where a window scrolls, and a ring cut off)
         run: |
-          git checkout -q "$RED"
-          git checkout -q "$RING" -- ui/widgets.slint
+          git checkout -q "$FIX"
+          git checkout -q "$RED" -- ui
+          git diff --cached --stat
           status=0
           cargo test --locked view::on_demand:: 2>&1 | tee ../red.log || status=$?
           [ "$status" -ne 0 ]
