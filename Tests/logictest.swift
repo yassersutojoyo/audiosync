@@ -15019,6 +15019,7 @@ do {
         var watchedTV = CastModel()
         watchedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
         _ = watchedTV.turnOn(den)
+        _ = watchedTV.takePick(streaming: true)
         watchedTV.startSent(den)
         _ = watchedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
         var foundEnd = AscCastEvent()
@@ -15030,7 +15031,44 @@ do {
         check(foundOutcome == .waiting(den) && watchedTV.enabled == den && watchedTV.letGo
                 && watchedTV.plan(streaming: true) == .none,
               "cast: a TV a start nobody asked for finds \(found) stays on and waits for sound, with no notice")
+        let saysStandby = watchedTV.taken && watchedTV.standby == (found == "in standby")
+        watchedTV.letGo = false
+        let askedAgain = watchedTV.takePick(streaming: true)
+        // covers: C151, C152
+        check(saysStandby && !askedAgain && !watchedTV.taken && !watchedTV.standby
+                && watchedTV.plan(streaming: true) == .start(den),
+              "cast: the row of a TV found \(found) says so until fresh sound asks it again, a start nobody asked for")
     }
+    var pickedTV = CastModel()
+    pickedTV.savedOn = den
+    pickedTV.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    let relaunchPick = pickedTV.takePick(streaming: true)
+    pickedTV.pick()
+    let stoppedPick = pickedTV.takePick(streaming: false)
+    let streamPick = pickedTV.takePick(streaming: true)
+    // covers: C112, C151
+    check(!relaunchPick && !stoppedPick && streamPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for is a speaker saved as on, one the user asked for is the Stream switch, for one start")
+    pickedTV.letGo = true
+    pickedTV.pick()
+    pickedTV.letGo = false
+    let waitingPick = pickedTV.takePick(streaming: true)
+    _ = pickedTV.turnOn(den)
+    let switchPick = pickedTV.takePick(streaming: true)
+    pickedTV.startSent(den)
+    _ = pickedTV.started(den, attempt: 8, refusal: ASC_CAST_REFUSED_NONE)
+    _ = pickedTV.turnOn(den)
+    pickedTV.stopSent()
+    // covers: C151
+    check(!waitingPick && switchPick && !pickedTV.takePick(streaming: true),
+          "cast: a start nobody asked for follows the Stream switch on a waiting speaker, its own switch asks, "
+            + "and a pick while it plays asks for nothing")
+    _ = pickedTV.turnOn(den)
+    pickedTV.turnOff(den)
+    pickedTV.savedOn = den
+    pickedTV.apply(.changed(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    // covers: C151
+    check(pickedTV.enabled == den && !pickedTV.takePick(streaming: true), "cast: switching off takes the pick back")
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")
@@ -22159,6 +22197,13 @@ do {
             && takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true,
                                  unannounced: false, target: nil) == takenText.inUseByAnotherDevice,
           "taken: the row says In use by another device, over its reconnecting or Cast group note")
+    let onRow = SpeakerState(enabled: true, streaming: true)
+    // covers: S482
+    check(takenText.rowNote(cast: takenGroupRow, waitingForAirPlay2: false, taken: true, name: "TV",
+                            unannounced: false, target: nil, standby: true) == "TV is in standby"
+            && takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV") == "On, TV is in standby",
+          "taken: a Cast speaker that waits in standby says that instead",
+          takenText.rowValue(onRow, offline: false, taken: true, standby: true, name: "TV"))
     // covers: S482
     check(SpeakerState.look(.playing, taken: true) == .willPlay && SpeakerState.look(.playing, taken: false) == .playing
             && SpeakerState.look(.off, taken: true) == .off,
@@ -22305,6 +22350,9 @@ do {
             && t.statusInfoLabel("Standby", name: "Living Room") == "More about Standby on Living Room"
             && t.keepReachableInStandby == "Keep Reachable in Standby…",
           "row status: a receiver in standby names its network setting")
+    check(status(cast: CastRow(status: .idle, muted: false, volumeFixed: false, group: nil), taken: true, standby: true)
+            == RowStatus(word: "Standby", title: "Living Room is in standby", detail: nil, aside: nil),
+          "row status: a Cast speaker in standby says so and names no setting")
     check(status() == nil
             && t.rowNote(cast: nil, waitingForAirPlay2: false, unannounced: true, target: nil)
                 == "Not on the network right now, plays once it's back",

@@ -170,13 +170,16 @@ enum CastEnd: Equatable {
     /// Its channel died while nothing played and its app was gone: not
     /// relaunched, it waits for sound (C141).
     case quiet
+    /// A start nobody asked for found it in use or in standby and left it
+    /// alone: it waits for sound (C152). `detail` as in `failed`.
+    case leftAlone(standby: Bool, detail: String = "")
     /// `detail` is the core's text for the debug log.
     case failed(CastError?, detail: String = "")
 
     /// What the user is told; nil for a stop the user or AudioSync asked for.
     var problem: CastProblem? {
         switch self {
-        case .stopped, .deselected, .quiet: return nil
+        case .stopped, .deselected, .quiet, .leftAlone: return nil
         case .takenOver: return .takenOver
         case .failed(.connect, _): return .notResponding
         case .failed(.launch, _), .failed(.media, _): return .refused
@@ -291,6 +294,8 @@ enum CastEvent: Equatable {
             case ASC_CAST_END_TAKEN_OVER: end = .takenOver
             case ASC_CAST_END_DESELECTED: end = .deselected
             case ASC_CAST_END_QUIET: end = .quiet
+            case ASC_CAST_END_IN_USE: end = .leftAlone(standby: false, detail: detail)
+            case ASC_CAST_END_STANDBY: end = .leftAlone(standby: true, detail: detail)
             default: end = .failed(error, detail: detail)
             }
             underruns.forget(a)
@@ -503,16 +508,22 @@ struct CastModel {
     private(set) var devices: [String: CastDevice] = [:]
     /// The one device the user turned on.
     private(set) var enabled: String? {
-        didSet { if enabled != oldValue { letGo = false } }
+        didSet { if enabled != oldValue { (letGo, picked) = (false, false) } }
     }
     /// The device that is on is let go, released when nothing plays or
     /// waiting for sound: it stays on and runs no session (S482, S483, C142).
     var letGo = false {
-        didSet { if !letGo { taken = false } }
+        didSet { if !letGo { (taken, standby) = (false, false) } }
     }
     /// The let-go device waits for sound: its row says another device uses
     /// it (S482).
     var taken = false
+    /// It waits because its last start found it in standby, which its row
+    /// says instead (C152).
+    private(set) var standby = false
+    /// The user picked the device that is on and no start has used that up
+    /// yet (C151).
+    private var picked = false
     /// The device saved as on at the last quit: it turns on once listed,
     /// unless the user switched a Cast speaker on first (C112).
     var savedOn: String?
@@ -914,7 +925,22 @@ struct CastModel {
         savedOn = nil
         takenOver.remove(id)
         letGo = false
+        picked = (attempt?.device ?? starting) != id
         return nil
+    }
+
+    /// The user starts the stream: that picks a device that is on and not
+    /// waiting (C151).
+    mutating func pick() {
+        if enabled != nil, attempt == nil, starting == nil, !letGo { picked = true }
+    }
+
+    /// Whether the user asked for the start that is due now. A pick is for
+    /// now: a device listed later is looked at first (C151).
+    mutating func takePick(streaming: Bool) -> Bool {
+        guard streaming, !letGo, attempt == nil, starting == nil else { return false }
+        defer { picked = false }
+        return picked
     }
 
     /// What a new AirPlay sender's lasting-sound policy is told of the
@@ -1074,10 +1100,13 @@ struct CastModel {
             held = nil
             unanswered = []
             members = nil
-            if end == .quiet, enabled == id {
+            switch end {
+            case .quiet where enabled == id, .leftAlone where enabled == id:
                 letGo = true
                 taken = true
+                if case .leftAlone(true, _) = end { standby = true }
                 return .waiting(id)
+            default: break
             }
             if enabled == id { enabled = nil }
             if end == .takenOver { takenOver.insert(id) }

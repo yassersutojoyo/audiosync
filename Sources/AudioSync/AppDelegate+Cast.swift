@@ -182,7 +182,7 @@ extension AppDelegate {
                 postNotice(notice.text, subject: notice.subject, shortName: notice.shortName)
             }
         case .waiting(let id):
-            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays: "
+            DebugTrace.log("[AudioSync] Cast: \(castLabel(id)) ended while nothing plays or was left alone: "
                            + "started again after a sleep, else waiting for sound")
             nativeAirPlay?.demandTaken(CastID.app(id))
         case .answered(let id):
@@ -221,7 +221,9 @@ extension AppDelegate {
         clearNotices(Notice.castWarningsDone(in: appModel.notices, on: castModel.enabled))
         guard let sender = castSender else { return }
         nameCastSelection(to: sender)
-        switch castModel.plan(streaming: engine.isRunning) {
+        let plan = castModel.plan(streaming: engine.isRunning)
+        let clicked = castModel.takePick(streaming: engine.isRunning)
+        switch plan {
         case .none:
             return
         case .stop:
@@ -235,7 +237,7 @@ extension AppDelegate {
             nativeAirPlay?.demandSwitchedOn(CastID.app(id))
             let level = castModel.levelSet(of: id)
             let muted = castModel.volumes[id]?.muted ?? false
-            sender.startSession(castModel.senderID(of: id), level: level, muted: muted, clicked: true) {
+            sender.startSession(castModel.senderID(of: id), level: level, muted: muted, clicked: clicked) {
                 [weak self, weak sender] attempt, refused in
                 guard let self, let sender, self.castSender === sender else { return }
                 DebugTrace.log("[AudioSync] Cast: \(self.castLabel(id)) "
@@ -439,6 +441,7 @@ extension AppDelegate {
                                                   removable: castModel.manualAddresses[id] != nil,
                                                   volumeStep: volume?.step ?? 0),
                                     taken: castModel.enabled == id && castModel.taken,
+                                    standby: castModel.enabled == id && castModel.standby,
                                     product: device.product)
         }
     }
@@ -474,6 +477,7 @@ extension AppDelegate {
             return "attempt \(a): volume \(Int((level * 100).rounded())) gets no answer"
         case .commandFailed(let a, let error): return "attempt \(a): a request failed (\(String(describing: error)))"
         case .ended(let a, .failed(_, let detail)): return "attempt \(a) ended: failed: \(detail)"
+        case .ended(let a, .leftAlone(_, let detail)): return "attempt \(a) ended: \(detail)"
         case .ended(let a, let end): return "attempt \(a) ended: \(end)"
         case .note(let a, let line): return "attempt \(a): \(line)"
         case .members(let a, let list):
