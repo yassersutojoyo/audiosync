@@ -52,6 +52,8 @@ STEPS = {"start": "set", "minute": "set", "key-down": "set", "key-up": "set", "o
          "preset-again": "evening", "tv-raised": "mended", "saved-again": "mended", "restart-again": "mended",
          "recalled-again": "mended"}
 STARTS = ("start", "restart", "restart-again")
+# Another preset is picked right before these, so the recall of the one just saved is a change.
+FROM = {"saved-again": "own-again", "recalled-again": "own-again"}
 LAST_JUDGED = {"0": "key-down"}
 # 0.9.4's step that has the same scene.
 BEFORE = {"set": "start", "own": "own-preset", "loud": "loud-preset", "evening": "preset", "mended": "preset"}
@@ -399,8 +401,9 @@ class Update(rig.Proof):
             other["enabled"] = False
         members = [self.keys[name] for name in self.heard if name != "A"]
         if "R" in self.heard:
-            # In the zone its row reads 60 with this one, in 0.9.4's first steps too.
-            settings["airplay"][self.keys["R"].removeprefix("ap:")]["volume"] = ROWS["R"] * 100 / ZONE
+            # In the zone its row reads 60 with this one, in 0.9.4's first steps too, which keeps no entry for a speaker at 60.
+            settings["airplay"][self.keys["R"].removeprefix("ap:")] = {"enabled": False, "volume": ROWS["R"] * 100 / ZONE,
+                                                                       "delay_ms": 0.0}
         settings |= {
             "hidden_speakers": [{"key": self.hidden, "name": "Attic", "kind": "output"}],
             "speaker_names": {self.keys["T"]: f"{TV} upstairs"} if "T" in self.heard else {},
@@ -676,7 +679,7 @@ class Update(rig.Proof):
             for name in self.heard:
                 row, level = self.shown["new", step][name], self.found["new"][step][name]
                 want_row, want = self.expected(STEPS[step], name)[0], self.wanted(step, name)
-                last = self.wanted(steps[nth - 1], name) if step not in STARTS else want
+                last = self.wanted(FROM.get(step, steps[nth - 1]), name) if step not in STARTS else want
                 peak = max(want, last, QUIET)
                 if name == "A" and step in STARTS:
                     # The original, until AudioSync takes the output over: at the volume the computer was found at.
@@ -705,7 +708,7 @@ class Update(rig.Proof):
             judged = list(STEPS).index(step) <= list(STEPS).index(last)
             for name in self.heard:
                 old, new = self.was(step, name), self.found["new"][step][name]
-                during = max(old, old if step in STARTS else self.was(steps[nth - 1], name), QUIET) + LIMIT_DB
+                during = max(old, old if step in STARTS else self.was(FROM.get(step, steps[nth - 1]), name), QUIET) + LIMIT_DB
                 same = "restart" if step == "restart-again" else step
                 had = over(self.blocks["old"].get(same, {}).get(name, []), during)
                 has = over(self.blocks["new"][step][name], during)
