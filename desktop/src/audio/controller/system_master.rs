@@ -1644,6 +1644,12 @@ impl<D: Driver> Controller<D> {
         let now = self.driver.awake_clock();
         if live.heard.stand_in.as_deref() == Some(id) {
             if !self.still_stands_in(live) {
+                if !own {
+                    self.log.log(|| {
+                        let id = label(&self.names, id);
+                        format!("master: a change of {id} isn't copied, the default has left it")
+                    });
+                }
                 return false;
             }
             let Some(reading) = self.device_volumes.reading(id) else {
