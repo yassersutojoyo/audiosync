@@ -5461,8 +5461,12 @@ fn in_any_order_no_other_speaker_is_louder_than_the_law_and_only_the_users_moves
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     for (steps, seed, why) in &failed {
         let words = why.clone().unwrap_or_default();
+        let start = |text: &str| text.split(char::is_numeric).next().unwrap().to_owned();
+        let last = steps
+            .last()
+            .map(|step| start(step.split("; ").next().unwrap()));
         let kind = kinds
-            .entry(words.split(char::is_numeric).next().unwrap().to_owned())
+            .entry(start(&words) + &last.unwrap_or_default())
             .or_default();
         *kind += 1;
         if *kind <= 3 {
