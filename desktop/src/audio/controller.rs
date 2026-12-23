@@ -6098,7 +6098,8 @@ impl<D: Driver> Controller<D> {
     /// to an output and may follow the default again (S486), counted on the
     /// one captured, since its call may sound there any moment; one that only
     /// ever listened counts for [`LISTENS_ONLY_AFTER`], and one that played
-    /// there for [`CALL_GONE_AFTER`] more (S480).
+    /// there, or on the endpoint captured before and may follow to this one,
+    /// for [`CALL_GONE_AFTER`] more (S480).
     fn with_awaited_calls(
         &mut self,
         endpoints: &[EndpointAudio],
@@ -6122,20 +6123,25 @@ impl<D: Driver> Controller<D> {
             .find(|endpoint| endpoint.is_captured(named));
         if let Some(captured) = captured {
             let relays = relays(endpoints, processes);
-            let there = |pid: u32| captured.active_pids.contains(&pid) && !relays.contains(&pid);
+            let plays_on = |exe: &str, id: &str| {
+                let on = |endpoint: &&EndpointAudio| endpoint.id == id;
+                let pids = endpoints.iter().filter(on).flat_map(|on| &on.active_pids);
+                let mut pids = pids.filter(|pid| !relays.contains(pid));
+                pids.any(|&pid| processes.running(exe).any(|own| own == pid))
+            };
             for exe in self.call_listeners.left_out() {
-                if processes.running(exe).any(there) {
+                if plays_on(exe, &captured.id) {
                     let since = (captured.id.clone(), f64::INFINITY);
                     self.calls_there.insert(exe.to_owned(), since);
                 } else if plays(exe)
-                    && let Some((_, gone)) = self.calls_there.get_mut(exe)
+                    && let Some((id, gone)) = self.calls_there.get_mut(exe)
+                    && !plays_on(exe, id)
                 {
                     *gone = gone.min(now);
                 }
             }
             let left_out = |exe: &str| self.call_listeners.left_out().any(|out| out == exe);
-            self.calls_there
-                .retain(|exe, (id, _)| *id == captured.id && left_out(exe));
+            self.calls_there.retain(|exe, _| left_out(exe));
         }
         let sent = self.calls_sent && !self.default_switch.switched();
         let mut awaited = self.left_out_pids(processes);
