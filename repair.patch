@@ -1,0 +1,82 @@
+diff --git a/desktop/src/audio/controller/system_master.rs b/desktop/src/audio/controller/system_master.rs
+index 930de0665..27b014779 100644
+--- a/desktop/src/audio/controller/system_master.rs
++++ b/desktop/src/audio/controller/system_master.rs
+@@ -186,6 +186,8 @@ pub(super) struct SystemMaster {
+     holds: BTreeMap<String, Fold>,
+     since_fold: Option<SinceFold>,
+     asked: Option<Asked>,
++    /// The write last taken for undone, which may only be slow to show.
++    doubted: Option<Asked>,
+     /// AudioSync's writes to the output heard, where events carry no tag.
+     echo: Mirror,
+     /// The jack or port the output heard plays through.
+@@ -221,6 +223,7 @@ impl Default for SystemMaster {
+             holds: BTreeMap::new(),
+             since_fold: None,
+             asked: None,
++            doubted: None,
+             echo: Mirror::default(),
+             port: None,
+             before_swap: None,
+@@ -442,6 +445,7 @@ impl SystemMaster {
+         self.fold = None;
+         self.since_fold = None;
+         self.asked = None;
++        self.doubted = None;
+         self.echo = Mirror::default();
+         self.before_swap = None;
+         self.port_swapped = None;
+@@ -1509,6 +1513,7 @@ impl<D: Driver> Controller<D> {
+         state.moves_since_fold(position);
+         state.echo = echo;
+         state.written_to = Some(output.clone());
++        state.doubted = None;
+         state.asked = Some(Asked {
+             position,
+             muted,
+@@ -1707,6 +1712,17 @@ impl<D: Driver> Controller<D> {
+         let leveled = live.master.level.db != reading.level.db;
+         let muted = live.still_muted != reading.muted;
+         self.heard_reads(live, reading);
++        let shows = |asked: &mut Asked| {
++            asked.muted == reading.muted
++                && (asked.position - reading.level.position).abs() <= ROUNDED
++                && now.saturating_sub(asked.at) <= LATE_FOLD
++        };
++        if let Some(asked) = self.system_master.doubted.take_if(shows) {
++            live.move_to(asked.position, asked.muted);
++            live.ignored = None;
++            self.show_on_stand_in(live);
++            return true;
++        }
+         if own {
+             let late = self
+                 .system_master
+@@ -1868,10 +1884,8 @@ impl<D: Driver> Controller<D> {
+         let Some(mut live) = state.live.take() else {
+             return;
+         };
+-        let mut at_rest = false;
+-        if asked && let Some(asked) = state.asked.take() {
+-            at_rest = asked.at_rest;
+-        }
++        let written = state.asked.take_if(|_| asked);
++        let at_rest = written.is_some_and(|asked| asked.at_rest);
+         if (asked || fold.is_some() || since_fold.is_some())
+             && live.master.model == MasterModel::SystemVolume
+             && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
+@@ -1941,11 +1955,13 @@ impl<D: Driver> Controller<D> {
+                         // Set back by the user before the start.
+                         live.move_to(reading.level.position, reading.muted);
+                         live.ignored = None;
++                        self.system_master.doubted = written;
+                         self.show_on_stand_in(&mut live);
+                     } else if reading.muted && !live.master.muted {
+                         // The user's mute, which read like AudioSync's write.
+                         live.master.muted = true;
+                         live.ignored = None;
++                        self.system_master.doubted = written;
+                         self.show_on_stand_in(&mut live);
+                     }
+                 }
