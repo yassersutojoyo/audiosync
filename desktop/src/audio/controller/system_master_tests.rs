@@ -1801,7 +1801,7 @@ fn a_speaker_unplugged_before_its_fold_shows_comes_back_as_loud_and_moves_from_t
 /// with the plug where `unplugged`.
 fn loses_its_fold(source: &SourceId, unplugged: bool) -> MockBackend {
     let mut backend = updated(50.0);
-    backend.read_decibels(true);
+    backend.read_decibels(std::env::var_os("TAGGED").is_none());
     backend.connect_output(HEADSET, "Headset");
     backend.set_output_level(HEADSET, 0.5);
     backend.add_app(4242, "player.exe");
@@ -1863,7 +1863,7 @@ fn a_speaker_that_lost_its_fold_is_as_loud_at_the_next_launch() {
                 plugs_in(&mut backend, 0.7);
             }
             let mut next = relaunched(&mut backend, default, Some((stored, row)));
-            next.read_decibels(true);
+            next.read_decibels(std::env::var_os("TAGGED").is_none());
             next.list_outputs().unwrap();
             next.start(&SourceId::WholeSystem).unwrap();
             next.poll();
@@ -1987,7 +1987,7 @@ fn next_launch(old: &mut MockBackend) -> MockBackend {
     let stored = old.stored_master().unwrap();
     plugs_in(old, 0.7);
     let mut next = relaunched(old, SPEAKERS, Some((stored, row)));
-    next.read_decibels(true);
+    next.read_decibels(std::env::var_os("TAGGED").is_none());
     next.list_outputs().unwrap();
     next.start(&SourceId::WholeSystem).unwrap();
     next.poll();
@@ -2039,7 +2039,7 @@ fn a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker
 /// The first start after the update, with the fold still on its way.
 fn folding(source: &SourceId, stand_in: bool) -> MockBackend {
     let mut backend = updated(50.0);
-    backend.read_decibels(true);
+    backend.read_decibels(std::env::var_os("TAGGED").is_none());
     backend.connect_output(HEADSET, "Headset");
     backend.add_app(4242, "player.exe");
     backend.list_outputs().unwrap();
@@ -2232,7 +2232,7 @@ fn with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud() {
     for away in [100, 1000] {
         for back in [None, Some(0), Some(1000)] {
             let mut backend = updated(50.0);
-            backend.read_decibels(true);
+            backend.read_decibels(std::env::var_os("TAGGED").is_none());
             backend.connect_output(HEADSET, "Headset");
             backend.list_outputs().unwrap();
             let _fakes = with_stand_in(&mut backend);
@@ -4810,4 +4810,45 @@ fn a_default_output_that_takes_over_its_own_settings_under_a_new_id_folds_no_sec
     backend.poll();
     near(level(&mut backend, AGAIN), folded);
     near(gain_db(&backend, DESK), others);
+}
+
+#[test]
+fn printed_landed_move_behind_a_stand_in() {
+    let (_, desk) = chosen_db();
+    let mut prompt = updated(50.0);
+    prompt.start(&SourceId::WholeSystem).unwrap();
+    let folded = position_db(level(&mut prompt, SPEAKERS) * 100.0);
+    for stand_in in [true, false] {
+        for away in [1, 6] {
+            for slider in [10.0, 60.0] {
+                for at in [slider / 100.0, 0.7] {
+                    for heard in [true, false] {
+                        let mut backend = folding(&SourceId::WholeSystem, stand_in);
+                        backend.set_master_volume(slider);
+                        if heard {
+                            stand_in_shows(&mut backend);
+                        }
+                        unplugs(&mut backend, Duration::from_secs(away));
+                        comes_back(&mut backend, at, stand_in);
+                        backend.follow_volumes();
+                        passes(&mut backend, Duration::from_secs(1));
+                        stand_in_shows(&mut backend);
+                        passes(&mut backend, Duration::from_secs(1));
+                        let now = output_db(&mut backend, SPEAKERS);
+                        let others = gain_db(&backend, DESK);
+                        let shown = level(&mut backend, SPEAKERS);
+                        let row = backend.policy.settings(SPEAKERS).volume;
+                        let case = format!(
+                            "stand-in {stand_in}, {away} s, {slider}, back at {at}, {heard}"
+                        );
+                        println!(
+                            "{case}: {now:.2} dB at {shown:.2} row {row:.1}, desk {others:.2} \
+                             from {desk:.2}, the move {:.2}",
+                            position_db(slider) - folded
+                        );
+                    }
+                }
+            }
+        }
+    }
 }
