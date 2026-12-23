@@ -517,7 +517,8 @@ mod tests {
                 app.settings().set_room(height as f32);
                 focus_drawn(window, height)
             });
-            let mut scrolled = 0;
+            // Shrinking to LOW already scrolls to the control with the focus.
+            let mut scrolled = None;
             let mut scrolls = false;
             for (step, (whole, low)) in whole.iter().zip(&low).enumerate() {
                 let stop = format!("{name}, key {}", step + 1);
@@ -531,14 +532,18 @@ mod tests {
                 if now == (WHOLE - LOW) as i32 {
                     continue;
                 }
-                let stays = whole[1] >= scrolled && whole[3] <= scrolled + VIEW;
-                if stays && (now - scrolled).abs() > 1 {
-                    wrong.push(format!("{stop}: the view moves from {scrolled} to {now}"));
+                if let Some(before) = scrolled.replace(now)
+                    && whole[1] >= before
+                    && whole[3] <= before + VIEW
+                    && (now - before).abs() > 1
+                {
+                    wrong.push(format!("{stop}: the view moves from {before} to {now}"));
                 }
                 scrolls |= now > 0;
-                scrolled = now;
             }
-            assert!(scrolls, "{name} never scrolls: {whole:?}, {low:?}");
+            if !scrolls {
+                wrong.push(format!("{name} never scrolls"));
+            }
             window.hide().expect("the window hides");
         };
         check("Setup", app.setup().window());
