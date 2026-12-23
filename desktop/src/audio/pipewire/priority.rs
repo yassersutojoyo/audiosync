@@ -2,7 +2,11 @@
 //! (S323, C144). An app may not raise its own threads there, so RealtimeKit,
 //! the system service desktops run for that, is asked over D-Bus.
 
+use std::future::poll_fn;
+use std::io;
+use std::pin::{Pin, pin};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Poll;
 use std::thread;
 use std::time::Duration;
 
@@ -17,7 +21,8 @@ const OBJECT: &str = "/org/freedesktop/RealtimeKit1";
 const ANSWER: Duration = Duration::from_secs(5);
 
 /// Asks for the calling thread, on a thread of its own so that a slow service
-/// holds up no sound. The first refusal of a run is logged.
+/// holds up no sound. A refused thread is not asked for again, and the first
+/// refusal of a run is logged.
 pub fn raise_this_thread() {
     static NOTED: AtomicBool = AtomicBool::new(false);
     // SAFETY: takes nothing and cannot fail.
@@ -36,9 +41,17 @@ pub fn raise_this_thread() {
         });
 }
 
-/// Logs in to `bus`, where a call then waits `limit` for its answer.
+/// Logs in to `bus`; the login and each call after it wait at most `limit`.
 fn login(bus: connection::Builder<'_>, limit: Duration) -> zbus::Result<Connection> {
-    async_io::block_on(bus.method_timeout(limit).build()).map(Connection::from)
+    let mut login = pin!(bus.method_timeout(limit).build());
+    let mut late = async_io::Timer::after(limit);
+    async_io::block_on(poll_fn(|cx| match login.as_mut().poll(cx) {
+        Poll::Pending => Pin::new(&mut late)
+            .poll(cx)
+            .map(|_| Err(io::Error::from(io::ErrorKind::TimedOut).into())),
+        done => done,
+    }))
+    .map(Connection::from)
 }
 
 /// Has RealtimeKit give `thread` the lowest nice value it grants.
@@ -71,7 +84,7 @@ fn refusal_note(raised: zbus::Result<()>, noted: &AtomicBool) -> Option<String> 
         return None;
     }
     Some(format!(
-        "network speakers: RealtimeKit gave no audio priority ({error}); they are fed at normal priority"
+        "network speakers: RealtimeKit gave a thread no audio priority ({error}); it stays at normal priority, and later refusals are not logged"
     ))
 }
 

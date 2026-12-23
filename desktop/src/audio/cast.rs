@@ -431,6 +431,8 @@ impl HostLink {
         fingerprints: audiosync_cast::client::FingerprintBook,
         device_keys: audiosync_cast::device_keys::DeviceKeyBook,
     ) -> io::Result<(HostLink, Option<String>)> {
+        #[cfg(target_os = "linux")]
+        audiosync_cast::raise_threads_with(super::pipewire::priority::raise_this_thread);
         let host = CastHost::with_books(memory, fingerprints, device_keys)?;
         let (browser, error) = match MdnsBrowser::new() {
             Ok(browser) => (Some(browser), None),
