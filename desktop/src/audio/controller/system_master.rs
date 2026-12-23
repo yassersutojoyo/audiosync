@@ -497,6 +497,19 @@ impl<D: Driver> MirrorStart for Starting<'_, D> {
         self.0
             .master_arrives(record.console.clone(), Some(record.silent.clone()), true);
     }
+
+    /// Stops the copy there and doesn't wait for its fade (S186): the check
+    /// runs again until it has faded.
+    fn quiet(&mut self, speaker: &str) -> bool {
+        self.0.stop_copy_on(speaker);
+        self.0.reap(false);
+        if self.0.retiring.is_empty() {
+            return true;
+        }
+        self.0.giving_back = Some(speaker.to_owned());
+        self.0.default_checked = None;
+        false
+    }
 }
 
 impl<D: Driver> Controller<D> {

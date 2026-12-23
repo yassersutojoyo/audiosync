@@ -2066,6 +2066,13 @@ pub trait Backend {
         false
     }
 
+    /// Whether the default output goes back to a speaker once its copy there
+    /// has faded (S522); the UI then calls [`Self::follow_outputs`] soon.
+    #[cfg_attr(test, allow(dead_code))]
+    fn gives_default_back(&self) -> bool {
+        false
+    }
+
     /// While an input device is captured, the largest sample magnitude
     /// since the last call (1 is full scale), for the level meter; `None`
     /// for any other source and while stopped. The UI calls it every

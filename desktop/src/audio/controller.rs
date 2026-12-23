@@ -1144,6 +1144,9 @@ pub struct Controller<D: Driver> {
     /// The output whose copy stopped since it became the default, until a
     /// listing names another or the stream ends.
     new_default: Option<String>,
+    /// The output AudioSync gives the default back to once its copy there has
+    /// faded (S522).
+    giving_back: Option<String>,
     /// When the first AirPlay speaker that plays is heard, while the computer
     /// plays by itself.
     heard_at: Option<Duration>,
@@ -1465,6 +1468,7 @@ impl<D: Driver> Controller<D> {
             unplayable: BTreeSet::new(),
             own_output_plays: false,
             new_default: None,
+            giving_back: None,
             heard_at: None,
             stalled: BTreeMap::new(),
             hung: BTreeSet::new(),
@@ -2574,6 +2578,7 @@ impl<D: Driver> Controller<D> {
         if !whole_system {
             // The next stream moves the default off that output itself (S469).
             self.new_default = None;
+            self.giving_back = None;
         }
         let chosen: Vec<String> = self
             .policy
@@ -2604,12 +2609,19 @@ impl<D: Driver> Controller<D> {
             )
         } else if due {
             self.default_checked = Some(Instant::now());
-            switch.check(
+            // Said again by the check while it still holds.
+            self.giving_back = None;
+            let silent = switch.pair().map(|(_, silent)| silent.to_owned());
+            let lines = switch.check(
                 endpoints.as_mut(),
                 store.as_mut(),
                 &mut Starting(self),
                 &chosen,
-            )
+            );
+            if let Some(silent) = silent.filter(|_| !switch.switched()) {
+                self.hold_out_given_back(endpoints.as_mut(), &silent);
+            }
+            lines
         } else {
             Vec::new()
         };
@@ -2655,8 +2667,24 @@ impl<D: Driver> Controller<D> {
             .filter(|endpoint| holds && endpoint.is_default)
             .map(|endpoint| &endpoint.id)
             .chain(&self.new_default)
+            .chain(&self.giving_back)
             .cloned()
             .collect()
+    }
+
+    fn stop_copy_on(&mut self, speaker: &str) {
+        let stopped = [speaker.to_owned()];
+        self.detach_outputs(&stopped, &stopped);
+    }
+
+    /// Keeps the copy off the output the default went back to from `silent`,
+    /// since the listing still has the old default. After a refused move the
+    /// copy starts again (S522).
+    fn hold_out_given_back(&mut self, endpoints: &mut dyn DefaultEndpoints, silent: &str) {
+        let now = endpoints.default_id(Role::Console).ok().flatten();
+        if let Some(now) = now.filter(|now| now != silent) {
+            self.new_default = Some(now);
+        }
     }
 
     pub fn set_debug_log(&mut self, log: DebugLog) {
@@ -6543,12 +6571,24 @@ impl<D: Driver> AudioBackend for Controller<D> {
 
     fn restore_default_output(&mut self) {
         let streaming = moves_default(self.running_source().as_ref());
-        let Some((endpoints, store)) = self.default_output.as_mut() else {
+        let Some((mut endpoints, mut store)) = self.default_output.take() else {
             return;
         };
+        let pair = self.default_switch.pair();
+        let pair = pair.map(|(speaker, silent)| (speaker.to_owned(), silent.to_owned()));
+        if let Some((speaker, _)) = &pair {
+            // Windows may end the process once this returns, so the fade is
+            // waited for (S522).
+            self.stop_copy_on(speaker);
+            self.reap(true);
+        }
         let lines = self
             .default_switch
             .restore(endpoints.as_mut(), store.as_mut(), streaming);
+        if let Some((_, silent)) = pair.filter(|_| streaming) {
+            self.hold_out_given_back(endpoints.as_mut(), &silent);
+        }
+        self.default_output = Some((endpoints, store));
         for line in lines {
             self.log.log(|| format!("Windows session ends: {line}"));
         }
@@ -7366,10 +7406,13 @@ impl<D: Driver> AudioBackend for Controller<D> {
         let default = (self.default_output.as_mut())
             .and_then(|(endpoints, _)| endpoints.default_id(Role::Console).ok().flatten());
         if let Some(default) = default.filter(|id| self.playing_ids().contains(id)) {
-            let stopped = [default.clone()];
+            self.stop_copy_on(&default);
             self.new_default = Some(default);
-            self.detach_outputs(&stopped, &stopped);
         }
+    }
+
+    fn gives_default_back(&self) -> bool {
+        self.giving_back.is_some()
     }
 
     fn follow_outputs(&mut self) -> bool {
@@ -7385,13 +7428,21 @@ impl<D: Driver> AudioBackend for Controller<D> {
         if self.default_switch.left(default.as_deref()) {
             self.default_checked = None;
         }
+        let gave_back = self.gives_default_back();
         self.sync_default_output(true);
+        if gave_back && !self.gives_default_back() {
+            // The capture follows the default at once, as for a call's notice.
+            self.check_routing(Instant::now());
+        }
         // A call whose output left plays into the stream until it is moved (S487).
         self.sync_call_listeners();
         let failures = self.sync_outputs();
         self.report_failures(failures);
         self.release_held_leads(false);
         self.retime();
+        if self.gives_default_back() {
+            return true;
+        }
         // An app that opens its sound again for the new default misses its first
         // pin, and the second isn't left to the next regular look (S486).
         let now = self.calls_clock.elapsed().as_secs_f64();
@@ -9392,6 +9443,10 @@ mod tests {
             backend.poll();
             assert!(!given_back(), "{why}: the copy still sounds");
             assert!(!copied(&backend), "{why}: told to stop");
+            assert!(
+                backend.gives_default_back(),
+                "{why}: the UI calls again soon"
+            );
             assert!(backend.follow_outputs(), "{why}: called again soon");
             assert!(!given_back(), "{why}: the copy still sounds");
             assert!(!copied(&backend), "{why}: not started again meanwhile");

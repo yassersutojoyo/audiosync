@@ -1472,6 +1472,12 @@ pub trait AudioBackend {
         false
     }
 
+    /// Whether the default output goes back to a speaker once its copy there
+    /// has faded (S522), so the UI calls [`AudioBackend::follow_outputs`] soon.
+    fn gives_default_back(&self) -> bool {
+        false
+    }
+
     /// Quit's teardown: the outputs fade out, the AirPlay and Cast senders
     /// stop. A later call, or the drop, does nothing more.
     #[cfg_attr(not(windows), allow(dead_code))]
