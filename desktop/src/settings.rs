@@ -4560,7 +4560,7 @@ mod tests {
         let path = test_dir("settings-record-during-save").join(FILE_NAME);
         let file = SettingsFile::at(path.clone());
         file.slow_writes(std::time::Duration::from_millis(500));
-        let record = Settings::every_field().default_output;
+        let record = every_field().default_output;
         assert!(record.is_some());
         let settings = Settings {
             master_volume: 33.0,
