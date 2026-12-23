@@ -499,9 +499,8 @@ fn negotiated(param: &Pod) -> Negotiated {
 }
 
 /// The `EnumFormat` param that asks for `asked`, as a serialized pod: front
-/// left and right for stereo and first in the `whole_system`'s capture, else
-/// the device's channels in order.
-fn enum_format(asked: StreamFormat, whole_system: bool) -> Result<Vec<u8>, BackendError> {
+/// left and right for stereo, else the device's channels in order.
+fn enum_format(asked: StreamFormat) -> Result<Vec<u8>, BackendError> {
     if asked.channels > format::MAX_CHANNELS {
         return Err(BackendError::UnsupportedFormat);
     }
@@ -510,16 +509,13 @@ fn enum_format(asked: StreamFormat, whole_system: bool) -> Result<Vec<u8>, Backe
     info.set_rate(asked.rate);
     info.set_channels(u32::from(asked.channels));
     let mut position = [0; spa::sys::SPA_AUDIO_MAX_CHANNELS as usize];
-    let slots = &mut position[..usize::from(asked.channels)];
-    let numbered = if asked.channels == 2 || whole_system {
-        slots[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
-        slots[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
-        &mut slots[2..]
+    if asked.channels == 2 {
+        position[0] = spa::sys::SPA_AUDIO_CHANNEL_FL;
+        position[1] = spa::sys::SPA_AUDIO_CHANNEL_FR;
     } else {
-        slots
-    };
-    for (slot, channel) in numbered.iter_mut().zip(0..) {
-        *slot = spa::sys::SPA_AUDIO_CHANNEL_AUX0 + channel;
+        for (channel, slot) in (0..u32::from(asked.channels)).zip(&mut position) {
+            *slot = spa::sys::SPA_AUDIO_CHANNEL_AUX0 + channel;
+        }
     }
     info.set_position(position);
     let object = Value::Object(Object {
@@ -693,8 +689,7 @@ fn serve(
         .register()
         .map_err(|_| BackendError::DeviceGone)?;
 
-    let whole_system = matches!(plan.filter, Some(Filter::Except(_)));
-    connect(&stream, wiring, &enum_format(asked, whole_system)?)?;
+    connect(&stream, wiring, &enum_format(asked)?)?;
 
     // The `default` metadata and its listener, once the registry announces it.
     let defaults: Rc<RefCell<Option<(Metadata, MetadataListener)>>> = Rc::default();
@@ -1354,7 +1349,7 @@ mod tests {
 
     #[test]
     fn the_asked_format_serializes() {
-        let bytes = enum_format(CAPTURE_FORMAT, false).unwrap();
+        let bytes = enum_format(CAPTURE_FORMAT).unwrap();
         let pod = Pod::from_bytes(&bytes).unwrap();
         assert_eq!(
             negotiated(pod),
@@ -1373,11 +1368,8 @@ mod tests {
             channels,
             ..CAPTURE_FORMAT
         };
-        assert!(enum_format(asked(64), false).is_ok());
-        assert_eq!(
-            enum_format(asked(65), false),
-            Err(BackendError::UnsupportedFormat)
-        );
+        assert!(enum_format(asked(64)).is_ok());
+        assert_eq!(enum_format(asked(65)), Err(BackendError::UnsupportedFormat));
     }
 
     // The last period with the call in it may still be on its way when the

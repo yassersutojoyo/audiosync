@@ -30,7 +30,7 @@ jobs:
 
       - name: Rust toolchain (1.100.1)
         run: |
-          rustup toolchain install 1.100.1 --profile minimal
+          rustup toolchain install 1.100.1 --profile minimal --component clippy
           rustup default 1.100.1
 
       - name: System libraries
@@ -59,8 +59,17 @@ jobs:
             status=0
             cargo test --locked audio:: 2>&1 | tee ../periods.txt || status=$?
             cargo test --locked -- --ignored --test-threads 1 audio::pipewire::live_tests:: 2>&1 | tee -a ../periods.txt || status=$?
+            for again in 1 2 3 4; do
+              for name in a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink a_call_takes_nothing_from_the_music_and_is_never_captured; do
+                cargo test --locked -- --ignored --test-threads 1 $name 2>&1 | tee -a ../periods.txt || status=$?
+              done
+            done
             exit $status
           '
+
+      - name: Clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy --locked --all-targets -- -D warnings 2>&1 | tee -a ../periods.txt
 
       - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
         if: ${{ !cancelled() }}

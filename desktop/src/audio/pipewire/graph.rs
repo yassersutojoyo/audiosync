@@ -842,7 +842,7 @@ impl Graph {
         let (default, node) = self.named(self.default_sink.as_deref()?)?;
         let serial = node.prop("object.serial");
         let sinks: BTreeSet<u32> = self.sinks().map(|(id, _)| id).collect();
-        let mut links = self.channel_links(default, true, capture, FRONT_PORTS);
+        let mut links = self.channel_links(default, true, capture, MONITOR_PORTS);
         if links.is_empty() {
             return None;
         }
@@ -855,7 +855,7 @@ impl Graph {
                 .collect();
             if takes(stream) {
                 if !outputs.is_empty() && !outputs.contains(&default) {
-                    links.extend(self.channel_links(stream, false, capture, FRONT_PORTS));
+                    links.extend(self.channel_links(stream, false, capture, MONITOR_PORTS));
                 }
                 continue;
             }
@@ -935,16 +935,19 @@ impl Graph {
 /// The links of a capture.
 pub struct CaptureLinks {
     pub links: BTreeSet<Link>,
-    /// Whether [`FRONT_PORTS`] hold all it records: the streams of chosen
-    /// apps or the default output's monitor. Else only [`STREAM_PORTS`] do.
+    /// Whether the first pair of ports holds all it records: the streams of
+    /// chosen apps or the default output's monitor. Else only
+    /// [`STREAM_PORTS`] do.
     pub front: bool,
 }
 
-/// A capture's front input ports, left and right.
+/// The input ports of a capture of apps, left and right.
 const FRONT_PORTS: [&str; 2] = ["FL", "FR"];
 
-/// The whole system's capture has two more, for the apps' own streams (S540).
-const STREAM_PORTS: [&str; 2] = ["AUX0", "AUX1"];
+/// The whole system's capture has a pair for the default output's monitor
+/// and one for the apps' own streams (S540).
+const MONITOR_PORTS: [&str; 2] = ["AUX0", "AUX1"];
+const STREAM_PORTS: [&str; 2] = ["AUX2", "AUX3"];
 
 /// The capture's stereo channels a stream's channel goes to: front and
 /// centre or mono to both, sides and rears to their own side; LFE and the
@@ -1454,7 +1457,8 @@ mod tests {
                 ("node.name", "audiosync-capture"),
             ]),
         );
-        for (index, channel) in ["FL", "FR", "AUX0", "AUX1"].into_iter().enumerate() {
+        let ports = [MONITOR_PORTS, STREAM_PORTS, FRONT_PORTS].concat();
+        for (index, channel) in ports.into_iter().enumerate() {
             graph.add(
                 900 + index as u32,
                 Kind::Port,
@@ -1545,13 +1549,11 @@ mod tests {
 
     /// The links of `kept` into the pair that plays.
     fn heard(graph: &Graph, kept: CaptureLinks) -> BTreeSet<Link> {
-        let pair = if kept.front {
-            FRONT_PORTS
-        } else {
-            STREAM_PORTS
-        };
         let mut links = kept.links;
-        links.retain(|link| pair.contains(&graph.ports[&link.input_port].channel.as_str()));
+        links.retain(|link| {
+            let port = graph.ports[&link.input_port].channel.as_str();
+            STREAM_PORTS.contains(&port) != kept.front
+        });
         links
     }
 
