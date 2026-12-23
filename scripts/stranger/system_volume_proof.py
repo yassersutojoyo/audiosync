@@ -4186,6 +4186,9 @@ def main():
         print(f"rows {', '.join(short)} need mpv and Chrome: REAL_APPS=true", file=sys.stderr)
         return 2
     host = (make_windows()[0] if WINDOWS else Linux)(options)
+    if options.rows.startswith("win-"):
+        from windows_putback import Rest
+        return Rest(host, options).run(options.rows)
     return Proof(host, options).run(options.rows.split(","))
 
 
