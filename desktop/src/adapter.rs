@@ -21546,8 +21546,9 @@ mod tests {
             .expect("the preset exists");
         adapter.poll();
         let kitchen = ap(&device(1, "Kitchen", OPEN_TXT));
-        let row = |id: &str| (speaker_of(&adapter, id).volume * 100.0).round() / 100.0;
-        assert_eq!([row(&key(HEADPHONES)), row(&kitchen)], [20.0, 19.79]);
+        // A network row shows its level rounded down (S290).
+        let row = |id: &str| speaker_of(&adapter, id).volume.round();
+        assert_eq!([row(&key(HEADPHONES)), row(&kitchen)], [20.0, 19.0]);
         let (rows, _) = preset_rows(&adapter.current_settings());
         assert_eq!(rows, [[20.0, 19.79, 0.0]]);
     }
