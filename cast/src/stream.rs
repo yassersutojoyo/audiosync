@@ -673,13 +673,14 @@ impl StreamServer {
         let accept = spawn_accept(listener, &shared, &accept_quit)?;
         let pump = {
             let shared = Arc::clone(&shared);
+            let refused = Arc::clone(&shared);
             let failed = Arc::clone(&shared);
             // Without the pump no audio comes again: the server stops, so
             // the device sees its stream end instead of waiting on silence.
             worker::spawn_audio(
                 "cast-pump",
                 move || pump(reader, shared),
-                || {},
+                move || refused.report(ServerEvent::PriorityRefused),
                 move || {
                     failed.stopped.store(true, Ordering::SeqCst);
                     failed.wake.notify_all();
@@ -954,6 +955,7 @@ fn accept_loop(listener: TcpListener, shared: Arc<Shared>, quit: Arc<AtomicBool>
                             let _ = closer.shutdown(std::net::Shutdown::Both);
                         }
                     },
+                    // The pump, refused as well, logged it.
                     || {},
                     // Closed, the device fetches again (C61).
                     move || {
