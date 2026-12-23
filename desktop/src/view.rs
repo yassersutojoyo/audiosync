@@ -5070,9 +5070,8 @@ impl App {
     pub fn at_session_end(&self) -> bool {
         self.stop_remote_at_exit();
         self.updater_at_exit();
-        let saved = self.save_settings();
-        self.backend.borrow_mut().shut_down();
-        saved
+        self.save_settings();
+        self.backend.borrow_mut().shut_down()
     }
 
     /// When Windows asks whether the session may end: Windows' default

@@ -15204,6 +15204,12 @@ do {
     pickedTV.apply(.changed(CastDevice(id: den, name: "Den"), offsetMs: nil))
     // covers: C151
     check(pickedTV.enabled == den && !pickedTV.takePick(streaming: true), "cast: switching off takes the pick back")
+    var stalePick = CastModel()
+    stalePick.apply(.appeared(CastDevice(id: den, name: "Den"), offsetMs: nil))
+    _ = stalePick.turnOn(den)
+    let stalePickCounts = stalePick.takePick(streaming: true, at: .now.advanced(by: .seconds(31)))
+    // covers: C151
+    check(!stalePickCounts, "cast: a pick no start used within 30 s is a start nobody asked for")
     quietCast.letGo = false
     // covers: S482
     check(quietCast.plan(streaming: true) == .start(den), "cast: a waiting speaker taken back starts again")
@@ -21710,6 +21716,17 @@ do {
     check(lvmKillBack.isEmpty && lvmKill.found.isEmpty && lvmKill.left == ["k": 0.38] && lvmKill.remembered == ["k": 0.38],
           "macOS volume: after a crash, a level changed in macOS since is kept and remembered, not overwritten by the found one",
           "\(lvmKillBack) \(lvmKill)")
+    // covers: S456
+    var lvmQuieter = LocalVolumeMemory(remembered: ["k": 0.2], found: ["k": 0.8])
+    let lvmQuieterBack = lvmQuieter.recover(current: ["k": 0.8])
+    check(lvmQuieterBack.isEmpty && lvmQuieter.switchedOn("k", current: 0.8) == 0.2,
+          "macOS volume: ended right after the found level went back, the next start sets the quieter remembered one",
+          "\(lvmQuieterBack) \(lvmQuieter)")
+    var lvmLouder = LocalVolumeMemory(remembered: ["k": 0.8], found: ["k": 0.2])
+    let lvmLouderBack = lvmLouder.recover(current: ["k": 0.2])
+    check(lvmLouderBack.isEmpty && lvmLouder.switchedOn("k", current: 0.2) == nil,
+          "macOS volume: ended right after the found level went back, a louder remembered one is not set again",
+          "\(lvmLouderBack) \(lvmLouder)")
     check(LocalVolumeMemory.putBackAfterS > 0.5,
           "macOS volume: the found level is put back only after the output's fade-out, which ends within 500 ms (S186)")
 
