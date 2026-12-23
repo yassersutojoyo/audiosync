@@ -2649,25 +2649,7 @@ impl App {
             }
             crate::platform::repaint_frame(window, false, dark);
         }
-        macro_rules! dress_built {
-            ($($name:ident),+) => {$(
-                if let Some(window) = self.$name.built() {
-                    self.dress(&window);
-                }
-            )+};
-        }
-        dress_built!(
-            equalizer,
-            zone_dialog,
-            pin_dialog,
-            password_dialog,
-            about,
-            guide,
-            help,
-            remote_window,
-            setup,
-            settings
-        );
+        self.dress_built_windows();
     }
 
     fn color_scheme(&self) -> slint::language::ColorScheme {
@@ -2679,12 +2661,17 @@ impl App {
         }
     }
 
-    /// Gives a window built on demand the appearance: its palette and title bar.
+    /// Gives a window built on demand the appearance, its palette and title
+    /// bar, and the focus ring while the keyboard is in use.
     fn dress<T: ComponentHandle>(&self, window: &T)
     where
         for<'a> Palette<'a>: slint::Global<'a, T>,
+        for<'a> KeyboardFocus<'a>: slint::Global<'a, T>,
     {
         let dark = self.shows_dark();
+        window
+            .global::<KeyboardFocus>()
+            .set_shown(self.focus_ring_shown.get());
         window
             .global::<Palette>()
             .set_color_scheme(self.color_scheme());
@@ -2780,12 +2767,7 @@ impl App {
         }
         self.main.global::<KeyboardFocus>().set_shown(shown);
         self.flyout.global::<KeyboardFocus>().set_shown(shown);
-        if let Some(equalizer) = self.equalizer.built() {
-            equalizer.global::<KeyboardFocus>().set_shown(shown);
-        }
-        if let Some(help) = self.help.built() {
-            help.global::<KeyboardFocus>().set_shown(shown);
-        }
+        self.show_focus_ring_in_built_windows(shown);
     }
 
     /// Gives a titled window (every window but the flyout) its frame each

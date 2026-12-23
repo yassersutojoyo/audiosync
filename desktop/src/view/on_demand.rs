@@ -103,6 +103,22 @@ macro_rules! on_demand_windows {
             }
         )+
 
+            pub(super) fn dress_built_windows(&self) {
+                $(
+                    if let Some(window) = self.$name.built() {
+                        self.dress(&window);
+                    }
+                )+
+            }
+
+            pub(super) fn show_focus_ring_in_built_windows(&self, shown: bool) {
+                $(
+                    if let Some(window) = self.$name.built() {
+                        window.global::<KeyboardFocus>().set_shown(shown);
+                    }
+                )+
+            }
+
             /// Drops every window built on demand that is closed, noting
             /// where each shown one is so its rebuild opens there.
             pub(super) fn drop_closed_windows(&self) {
@@ -144,9 +160,6 @@ impl App {
     fn wire_equalizer(self: &Rc<Self>) {
         let window = self.equalizer();
         let m = &self.models;
-        window
-            .global::<KeyboardFocus>()
-            .set_shown(self.focus_ring_shown.get());
         window.set_gains(ModelRc::from(m.gains.clone()));
         window.set_preset_names(ModelRc::from(m.presets.clone()));
         let band_hz: Vec<f32> = eq::BAND_CENTERS_HZ.iter().map(|&hz| hz as f32).collect();
@@ -169,9 +182,6 @@ impl App {
 
     fn wire_help(self: &Rc<Self>) {
         let window = self.help();
-        window
-            .global::<KeyboardFocus>()
-            .set_shown(self.focus_ring_shown.get());
         window.set_updater_available(self.has_updater());
         window.on_exit_requested(quit);
         menu_keys!(self, &window);
@@ -226,6 +236,44 @@ mod tests {
             $check!(setup);
             $check!(settings);
         };
+    }
+
+    /// The list hands a window the appearance and the focus ring, so one
+    /// added to ui/ must be on it, and among the windows these tests check.
+    // covers: S452
+    #[test]
+    fn every_window_in_the_ui_files_is_on_the_list_and_checked() {
+        let source = include_str!("on_demand.rs").replace("\r\n", "\n");
+        let list = source
+            .split_once("\non_demand_windows! {\n")
+            .and_then(|(_, rest)| rest.split_once("\n}\n"))
+            .expect("the list")
+            .0;
+        for file in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/ui")).unwrap() {
+            let ui = std::fs::read_to_string(file.unwrap().path()).unwrap();
+            for line in ui.lines() {
+                let Some((window, "Window {" | "Dialog {")) = line
+                    .strip_prefix("export component ")
+                    .and_then(|rest| rest.split_once(" inherits "))
+                else {
+                    continue;
+                };
+                // Built with the app, and named in `note_focus_input`.
+                if ["MainWindow", "TrayFlyout"].contains(&window) {
+                    continue;
+                }
+                let entry = list
+                    .lines()
+                    .find(|entry| {
+                        entry
+                            .replace("crate::", "")
+                            .contains(&format!(": {window} =>"))
+                    })
+                    .unwrap_or_else(|| panic!("{window} is not on the list"));
+                let name = entry.trim().split(':').next().unwrap_or_default();
+                assert!(source.contains(&format!("$check!({name});")), "{name}");
+            }
+        }
     }
 
     #[test]
