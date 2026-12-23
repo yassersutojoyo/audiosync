@@ -735,6 +735,17 @@ class Update(rig.Proof):
             with open(summary, "a", encoding="utf-8") as out:
                 out.write("\n".join(table) + "\n")
 
+    def joins(self):
+        """What the AirPlay receiver was sent in the first 2 s of each time a version joined it, sample by sample."""
+        recording = self.host.recordings["R"]
+        times = [at for at, _ in recording.peaks]
+        for before, at in zip([-math.inf, *times], times):
+            if at - before > 0.5:
+                peak = max(high for when, high in recording.peaks if at <= when < at + 2)
+                loudest = max(db for _, db in self.loud("R", at, at + 2))
+                self.line(f"JOIN case={self.case} at={at:.3f} speaker=R highest_sample={round(peak * 32768)} "
+                          f"loudest_10ms={loudest:.2f}")
+
     def finish(self):
         for name, recording in self.host.recordings.items():
             with open(os.path.join(self.host.options.work, f"blocks-{self.case}-{name}.csv"), "w", encoding="ascii") as out:
@@ -765,6 +776,8 @@ def main():
         if host.app and os.path.exists(host.log):
             shutil.copy(host.log, os.path.join(options.work, f"app-{proof.case}-stopped.log"))
     proof.judge()
+    if "R" in host.recordings:
+        proof.joins()
     proof.finish()
     proof.line(f"VERDICT case={proof.case} {'FAIL' if proof.failed else 'PASS'}")
     return 1 if proof.failed else 0

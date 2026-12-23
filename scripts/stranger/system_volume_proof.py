@@ -174,6 +174,7 @@ class Recording:
         self.blocks = []
         self.tones = []
         self.seconds = []
+        self.peaks = []
         # The receiver's last 6 s as it came, for a fault worth listening to.
         self.raw = collections.deque(maxlen=600)
 
@@ -186,6 +187,7 @@ class Recording:
 
     def add(self, at, samples, left):
         self.blocks.append((at, block_db(samples)))
+        self.peaks.append((at, max(map(abs, samples))))
         music, voice, second = tone_dbs(left)
         self.tones.append((at, music, voice))
         self.seconds.append((at, second))
@@ -280,15 +282,19 @@ class Recording:
 def record_pipe(recording, stream, rate, kind):
     """Blocks from interleaved stereo PCM arriving in real time."""
     size = rate // 100 * 2 * (4 if kind == "f" else 2)
-    while True:
-        data = stream.read(size)
+    data, last = b"", now()
+    while more := stream.read1(size - len(data)):
+        # The end of the sound before a pause is no part of the first block after it.
+        data = more if now() - last > 0.5 else data + more
+        last = now()
         if len(data) < size:
-            return
+            continue
         samples = array.array(kind, data)
         if kind == "h":
             recording.raw.append(data)
             samples = array.array("f", [s / 32768 for s in samples])
         recording.add(now(), samples, samples[0::2])
+        data = b""
 
 
 def open_thread(pid, name):
