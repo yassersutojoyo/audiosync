@@ -172,9 +172,11 @@ final class SystemMaster {
         /// An output's own row, 0 to 100; nil when it was never heard through one.
         var row: (String) -> Double? = { _ in nil }
         var setRow: (String, Double) -> Void = { _, _ in }
-        /// An output was folded: its row in each preset goes through the first too, with that preset's own master, or
-        /// through the second when it was set since the fold (S516).
-        var foldPresets: (String, (Double, Double) -> Double, (Double) -> Double) -> Void = { _, _, _ in }
+        /// An output was folded: its row in each preset goes through the first too, or through the second when it was
+        /// set since the fold (S516).
+        var foldPresets: (String, (Double) -> Double, (Double) -> Double) -> Void = { _, _, _ in }
+        /// No gain of the others is known above volume 0, so the presets give up the whole of their own master (S516).
+        var foldPresetsWhole: () -> Void = {}
         /// AudioSync's own master, 0 to 100.
         var inAppMaster: () -> Double = { 100 }
         var setInAppMaster: (Double) -> Void = { _ in }
@@ -613,7 +615,7 @@ final class SystemMaster {
                 if isMove { after(Self.settleTime) { [weak self] in self?.giveWay(fold.id, from: passing, to: now.levels) } }
                 return host.changed()
             }
-            settle(fold, fold.asked.to_zero ? fold.target : passing ?? before)
+            overtakes(fold, from: passing ?? before)
             if passing != nil { epoch += 1 }
         } else if let passing, !isSent(now.levels) {
             goOn(from: passing)
@@ -662,11 +664,17 @@ final class SystemMaster {
     /// No other source came with `levels`, so the user moved the volume before the fold showed.
     private func giveWay(_ id: Int, from passing: Reading?, to levels: [Double]) {
         guard let fold, fold.id == id, let now = reading, now.levels == levels else { return }
-        settle(fold, fold.asked.to_zero ? fold.target : passing ?? fold.found)
+        overtakes(fold, from: passing ?? fold.found)
         epoch += 1
         reading?.muted = now.muted
         take(now)
         beforeSwap = nil
+    }
+
+    /// The user moved the volume from `level` before the output showed `fold`.
+    private func overtakes(_ fold: Fold, from level: Reading) {
+        settle(fold, fold.asked.to_zero ? fold.target : level)
+        if fold.asked.to_zero { host.foldPresetsWhole() }
     }
 
     /// The last change was the jack's, so what was learned from it goes back.
@@ -903,6 +911,22 @@ final class SystemMaster {
 
     // MARK: Starts and changes of the default output
 
+    /// `output` as a start takes it when it reads `found`.
+    private func arrival(of output: Output, _ found: Reading, _ last: MasterMemory.Last?) -> AscMasterArrival {
+        let row = host.row(output.uid)
+        return AscMasterArrival(
+            arrival: arrivalKind(output), old_master: host.inAppMaster(), saved: Self.saved(last),
+            found: found.level, muted: found.muted, lowest_db: lowestDb(output.device) ?? found.db,
+            folded: memory.folded.contains(output.uid), has_row: row != nil, row: row ?? 0, fell_db: turnedDownDb)
+    }
+
+    /// Whether the presets lose the old master once a session starts, asked before a recall takes their rows (S516).
+    var losesOldMaster: Bool {
+        guard let output, let found = reading else { return false }
+        let now = arrival(of: output, found, memory.last)
+        return asc_master_loses_old(now, false, found.level) && !asc_master_lower(now).to_zero
+    }
+
     /// The fold, K and what the others keep, for the default output now.
     private func arrive() {
         guard fold == nil else { return }   // it waits on, across a stop and a start
@@ -913,11 +937,7 @@ final class SystemMaster {
         let left = leftFolds.removeValue(forKey: output.key).flatMap { $0.isShown(found) ? nil : $0 }
         let isSame = arrivalKind(output) == UInt32(ASC_MASTER_ARRIVAL_SAME)
         let last = left != nil && isSame ? left?.last : memory.last
-        let row = host.row(output.uid)
-        var arrival = AscMasterArrival(
-            arrival: arrivalKind(output), old_master: host.inAppMaster(), saved: Self.saved(last),
-            found: found.level, muted: found.muted, lowest_db: lowestDb(output.device) ?? found.db,
-            folded: memory.folded.contains(output.uid), has_row: row != nil, row: row ?? 0, fell_db: turnedDownDb)
+        var arrival = self.arrival(of: output, found, last)
         if let left, isSame {
             arrival = left.arrival
         } else if let left {
@@ -988,8 +1008,9 @@ final class SystemMaster {
     }
 
     private func foldPresets(_ fold: Fold, _ wrote: Bool, _ level: AscMasterLevel) {
+        if asc_master_loses_old(fold.arrival, wrote, level) { host.foldPresetsWhole() }
         guard !fold.arrival.folded else { return }
-        host.foldPresets(fold.output.uid, { asc_master_preset_row(fold.arrival, wrote, level, $0, $1) }, {
+        host.foldPresets(fold.output.uid, { asc_master_preset_row(fold.arrival, wrote, level, $0) }, {
             asc_master_moved_row(fold.arrival, $0, fold.given?.level ?? level, level)
         })
     }

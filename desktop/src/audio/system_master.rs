@@ -121,26 +121,18 @@ pub struct RowFold {
 }
 
 impl RowFold {
-    /// What the `row` of a preset saved at master `saved_at` is after it.
-    pub fn row(&self, row: f64, saved_at: Option<f64>) -> f64 {
-        self.arrival
-            .preset_row(row, saved_at.unwrap_or(100.0), self.read_back)
+    pub fn row(&self, row: f64) -> f64 {
+        self.arrival.preset_row(row, self.read_back)
     }
 
-    /// [`RowFold::row`] with this level after `last`, the same fold at
+    /// What a preset's `row` is with this level after `last`, the same fold at
     /// another one. `before`: its row from before the fold, if it was there.
-    pub fn row_after(
-        &self,
-        last: &RowFold,
-        before: Option<f64>,
-        row: f64,
-        saved_at: Option<f64>,
-    ) -> f64 {
+    pub fn row_after(&self, last: &RowFold, before: Option<f64>, row: f64) -> f64 {
         let level = |fold: &RowFold| fold.read_back.unwrap_or(fold.arrival.found);
         match before {
             // It goes on matching what the user gave the output since (S253).
             _ if row == self.own.0 && row != last.own.1 => self.own.1,
-            Some(before) if last.row(before, saved_at) == row => self.row(before, saved_at),
+            Some(before) if last.row(before) == row => self.row(before),
             _ => self.arrival.moved_row(row, level(last), level(self)),
         }
     }

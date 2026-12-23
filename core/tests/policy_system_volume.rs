@@ -845,46 +845,51 @@ fn a_presets_row_rises_by_what_the_fold_took_out_of_its_outputs_volume() {
     let read_back = at(driver_rounds(target(arrival)));
     for row in [0.0, 5.0, 30.0, 45.0, 60.0] {
         let before = -10.0 + position_db(50.0) + position_db(row);
-        let now = read_back.db + position_db(arrival.preset_row(row, 50.0, Some(read_back)));
+        let now = read_back.db + position_db(arrival.preset_row(row, Some(read_back)));
         let same = row == 0.0 || now > before - 1.0;
         assert!(now <= before + 1e-6 && same, "{row}: {now}, not {before}");
     }
     let exact = Some(at(target(arrival)));
-    assert_eq!(arrival.preset_row(60.0, 50.0, exact), 100.0);
-    assert!(near(arrival.preset_row(30.0, 50.0, exact), 50.0, 1e-9));
-    assert_eq!(
-        arrival.preset_row(80.0, 50.0, exact),
-        100.0,
-        "the slider's end"
-    );
+    assert_eq!(arrival.preset_row(60.0, exact), 100.0);
+    assert!(near(arrival.preset_row(30.0, exact), 50.0, 1e-9));
+    assert_eq!(arrival.preset_row(80.0, exact), 100.0, "the slider's end");
     let unread = Level {
         position: 0.5,
         db: f64::NEG_INFINITY,
     };
-    assert_eq!(arrival.preset_row(30.0, 50.0, Some(unread)), 30.0);
-    assert!(
-        arrival.preset_row(30.0, 50.0, None) <= 30.0,
-        "nothing written"
-    );
+    assert_eq!(arrival.preset_row(30.0, Some(unread)), 30.0);
+    assert!(arrival.preset_row(30.0, None) <= 30.0, "nothing written");
+    assert!(!arrival.loses_the_old_master(Some(read_back)));
     let found_at_0 = Arrival {
         found: ZERO,
         ..arrival
     };
     for silent in [found_at_0, update(0.0, -10.0, Some(80.0))] {
         assert_eq!(silent.settle(Some(ZERO)).unwrap().row, Some(100.0));
-        assert_eq!(silent.preset_row(30.0, 50.0, Some(ZERO)), 30.0);
+        assert_eq!(silent.preset_row(30.0, Some(ZERO)), 30.0);
+        assert!(!silent.loses_the_old_master(Some(ZERO)));
     }
-    // Refused or with no row to fold, it plays on.
-    for row in [Some(80.0), None] {
-        let loud = update(0.0, -10.0, row);
-        assert_eq!(loud.preset_row(30.0, 50.0, None), 15.0);
-        assert_eq!(loud.preset_row(0.0, 50.0, None), 0.0);
+    // Refused, with no row to fold or on another output, it plays on.
+    let moved = Arrival {
+        before: Before::Changed(SavedMaster {
+            gain_db: f64::NEG_INFINITY,
+            ..SavedMaster::default()
+        }),
+        ..arrival
+    };
+    for loud in [
+        update(0.0, -10.0, Some(80.0)),
+        update(0.0, -10.0, None),
+        moved,
+    ] {
+        assert!(loud.loses_the_old_master(None));
     }
+    assert!(!change(-5.0, -10.0, None).loses_the_old_master(None));
     let folded = Arrival {
         folded: true,
         ..arrival
     };
-    assert_eq!(folded.preset_row(30.0, 50.0, None), 30.0);
+    assert_eq!(folded.preset_row(30.0, None), 30.0);
 }
 
 // covers: S502, S516

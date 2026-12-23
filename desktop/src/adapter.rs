@@ -1200,7 +1200,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let mut presets = self.presets.clone();
         if let Some(fold) = &fold {
             let last = self.preset_folds.get(&fold.output);
-            Self::fold_into(&mut presets, last, fold);
+            Self::fold_into(&mut presets, &self.zones, last, fold);
         }
         let kept = self
             .audio
@@ -2888,6 +2888,11 @@ impl<A: AudioBackend> AudioAdapter<A> {
         id: &str,
         keep_off: &[String],
     ) -> Option<Vec<(String, LeftOff)>> {
+        if self.audio.loses_the_old_master() {
+            for preset in &mut self.presets {
+                preset.fold_master(100.0, None, &self.zones);
+            }
+        }
         let mut preset = self.presets.iter().find(|preset| preset.id == id)?.clone();
         self.picked_preset = Some(preset.id.clone());
         let state = self.snapshot();
@@ -3479,7 +3484,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     fn fold_presets(&mut self) {
         for fold in self.audio.take_row_folds() {
             let last = self.preset_folds.get(&fold.output);
-            let before = Self::fold_into(&mut self.presets, last, &fold);
+            let before = Self::fold_into(&mut self.presets, &self.zones, last, &fold);
             self.preset_folds
                 .insert(fold.output.clone(), (fold, before));
         }
@@ -3490,6 +3495,7 @@ impl<A: AudioBackend> AudioAdapter<A> {
     /// from those rows, and from the row as it is where that was set since.
     fn fold_into(
         presets: &mut [Preset],
+        zones: &Zones,
         last: Option<&(RowFold, BTreeMap<String, f64>)>,
         fold: &RowFold,
     ) -> BTreeMap<String, f64> {
@@ -3497,17 +3503,19 @@ impl<A: AudioBackend> AudioAdapter<A> {
         let mut before = last.map(|(_, rows)| rows.clone()).unwrap_or_default();
         let key = speaker_key(&fold.output);
         for preset in presets {
-            let saved_at = preset.held_at();
+            if fold.arrival.loses_the_old_master(fold.read_back) {
+                preset.fold_master(100.0, None, zones);
+            }
             let mut members = preset.members.iter_mut();
             let Some(member) = members.find(|member| member.key == key) else {
                 continue;
             };
             let Some(row) = member.volume else { continue };
             member.volume = Some(if let Some((last, _)) = last {
-                fold.row_after(last, before.get(&preset.id).copied(), row, saved_at)
+                fold.row_after(last, before.get(&preset.id).copied(), row)
             } else {
                 before.insert(preset.id.clone(), row);
-                fold.row(row, saved_at)
+                fold.row(row)
             });
         }
         before

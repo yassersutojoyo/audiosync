@@ -422,10 +422,8 @@ impl Arrival {
 
     /// The row a preset keeps for this output, `row` before (S516): above it
     /// by what the fold took out of the output's volume, as read back, and as
-    /// it was at volume 0 or one with no level. `saved_at` is the preset's own
-    /// master, which the row gives up where the output plays on after an old
-    /// master of 0.
-    pub fn preset_row(&self, row: f64, saved_at: f64, read_back: Option<Level>) -> f64 {
+    /// it was at volume 0 or one with no level.
+    pub fn preset_row(&self, row: f64, read_back: Option<Level>) -> f64 {
         let level = read_back.unwrap_or(self.found);
         let arrival = Arrival {
             row: Some(row),
@@ -438,9 +436,17 @@ impl Arrival {
                 let own = own.flatten().and_then(|settled| settled.row);
                 own.unwrap_or_else(|| master_for_gain(target - level.db))
             }
-            _ if self.all_silent_before() && !level.is_zero() => row * saved_at / 100.0,
             _ => row,
         }
+    }
+
+    /// Whether the output is above 0 with no gain of the others known, so
+    /// nothing carries a preset's own master and each gives up the whole of it
+    /// (S516): the others come in at the output's own level (S506).
+    pub fn loses_the_old_master(&self, read_back: Option<Level>) -> bool {
+        matches!(self.before, Before::Update { .. } | Before::Changed(_))
+            && self.gain_db().is_none()
+            && !read_back.unwrap_or(self.found).is_zero()
     }
 }
 

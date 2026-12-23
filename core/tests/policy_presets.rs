@@ -981,10 +981,12 @@ impl File {
             Lower::Zero => ZERO,
         });
         let settled = arrival.settle(lowered).unwrap();
+        if arrival.loses_the_old_master(lowered) {
+            self.preset.fold_master(100.0, None, &Zones::default());
+        }
         if !arrival.folded {
-            let saved_at = self.preset.held_at().unwrap_or(100.0);
             let row = &mut self.preset.members[0].volume;
-            *row = row.map(|row| arrival.preset_row(row, saved_at, lowered));
+            *row = row.map(|row| arrival.preset_row(row, lowered));
         }
         self.row = settled.row.unwrap_or(self.row);
         let now = Master {

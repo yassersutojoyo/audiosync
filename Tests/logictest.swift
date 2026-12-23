@@ -22532,6 +22532,9 @@ do {
             host.foldPresets = { [unowned self] uid, fold, moved in
                 self.presets = self.presetFolds.folded(self.presets, "lc:" + uid, own: self.rows[uid], fold, moved)
             }
+            host.foldPresetsWhole = { [unowned self] in
+                self.presets = self.presets.map { $0.foldingMaster(at: 100, zones: []) }
+            }
             host.inAppMaster = { [unowned self] in self.inApp }
             host.setInAppMaster = { [unowned self] in self.inApp = $0 }
             host.setInAppUnmute = { [unowned self] in self.unmuteTo = $0 }
