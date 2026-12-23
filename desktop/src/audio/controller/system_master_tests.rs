@@ -3635,6 +3635,43 @@ fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
     assert_eq!(backend.master_view().silence, MasterSilence::Held);
 }
 
+// covers: S212, S506
+#[test]
+fn a_move_made_while_closed_counts_for_silent_others_once_the_settings_file_is_read() {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.3);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    // The last session left the headset at 50.
+    let (gain, left) = (-20.0, position_db(50.0));
+    backend.set_stored_master(Some(StoredMaster {
+        output: Some(HEADSET.to_owned()),
+        system_volume: true,
+        k_db: gain - left,
+        anchor_db: left,
+        gain_db: Some(gain),
+        position: 0.5,
+        folded: [SPEAKERS.to_owned(), HEADSET.to_owned()].into(),
+        ..StoredMaster::default()
+    }));
+    follow_default(&mut backend);
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+    let kept = gain + position_db(backend.master_volume()) - left;
+    backend.mute_output(SPEAKERS, false);
+    backend.set_default_output(SPEAKERS);
+    follow_default(&mut backend);
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+    let number = backend.master_volume();
+    backend.set_output_level(SPEAKERS, 0.4);
+    backend.follow_volumes();
+    let others = kept + position_db(backend.master_volume()) - position_db(number);
+    near(gain_db(&backend, DESK), others);
+}
+
 // covers: S502, S506
 #[test]
 fn a_slider_taken_on_another_jack_before_the_start_counts_for_nothing_after_it() {

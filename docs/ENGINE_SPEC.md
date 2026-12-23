@@ -5424,6 +5424,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_stand_in_the_user_turns_up_right_after_the_fold_is_followed (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S502 |
 | a_fold_saved_while_the_others_wait_keeps_them_waiting_after_a_kill (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S502, S506 |
 | others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S502, S506 |
+| a_move_made_while_closed_counts_for_silent_others_once_the_settings_file_is_read (`desktop/src/audio/controller/system_master_tests.rs`) | S212, S506 |
 | a_low_volume_right_after_another_jack_takes_no_other_speaker_down (`desktop/src/audio/controller/system_master_tests.rs`) | S506 |
 | the_stand_in_comes_to_a_level_set_back_right_before_the_start (`desktop/src/audio/controller/system_master_tests.rs`) | S496 |
 | a_mute_the_last_jack_took_mutes_no_other_jack (`desktop/src/audio/controller/system_master_tests.rs`) | S496, S506 |
