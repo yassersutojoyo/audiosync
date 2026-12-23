@@ -22718,6 +22718,25 @@ pub(crate) mod tests {
         }
     }
 
+    /// A speaker whose password is kept plays again without asking, so the
+    /// notice promises no prompt.
+    // covers: S356
+    #[test]
+    fn an_airplay_speaker_that_asks_for_a_password_says_only_to_turn_it_on_again() {
+        let app = app_over(MockBackend::new());
+        let off = notice_text(
+            &app.strings(),
+            &NoticeMessage::AirPlayCantPlay {
+                speaker: "Kitchen".into(),
+                problem: ui_model::AirPlayProblem::NeedsPassword,
+            },
+        );
+        assert_eq!(
+            off,
+            "Kitchen asks for a password, so it's off.\nTurn it on again."
+        );
+    }
+
     /// The TV's own controls end the stream too, so the notice blames no
     /// other app, as on the Mac.
     // covers: C43, C114
