@@ -33,6 +33,8 @@ struct MasterMemory: Codable, Equatable {
     var lastHeard: Double?
     /// The channels' volumes the user last had, by output and data source, on one with a volume per channel.
     var balances: [String: [Double]] = [:]
+    /// The outputs that were the master's and play on beside another, by UID (S521); nil in 0.9.5's.
+    var followers: [String: KeptFollower]?
 }
 
 /// Why every other speaker is silent, the first that applies: the default
@@ -188,6 +190,10 @@ final class SystemMaster {
         /// A gain, the master or the model may have changed.
         var changed: () -> Void = {}
         var notice: (MasterNotice) -> Void = { _ in }
+        /// Local output `uid`'s device; nil when it isn't listed.
+        var device: (String) -> AudioDeviceID? = { _ in nil }
+        /// Whether local output `uid` plays through AudioSync.
+        var plays: (String) -> Bool = { _ in true }
     }
 
     private(set) var memory: MasterMemory
@@ -216,7 +222,10 @@ final class SystemMaster {
     private var turnedFrom: AscMasterLevel?
 
     private let access: SystemVolumeAccess
-    private let host: Host
+    private var host: Host
+    private let followers: MasterFollowers
+    /// The output whose volume was the master, from the change of the default output until the others' gain moves over.
+    private var leaving: (uid: String, device: AudioDeviceID, own: KeptFollower.Level, showing: [Double]?)?
     private let schedule: (@escaping () -> Void) -> Void
     private let after: (Double, @escaping () -> Void) -> Void
     private let log: (() -> String) -> Void
@@ -259,9 +268,9 @@ final class SystemMaster {
     /// How long a write may take to show; one that shows later counts as the user's.
     private static let lateTime = 3.0
     /// How long a fold may take to show, as on Windows and Linux (S502).
-    private static let lateFold = 5.0
+    static let lateFold = 5.0
     /// Half of a sixteenth, the coarsest step an output rounds to.
-    private static let halfStep = 0.032
+    static let halfStep = 0.032
     private var controls = DeviceVolumeControls()
     /// The outputs AudioSync wrote a volume to within `lateTime`, each with its last write.
     private var written: [String: Int] = [:]
@@ -299,7 +308,21 @@ final class SystemMaster {
         self.log = log
         offset = AscMasterOffset(k_db: memory.last?.kDb ?? 0, anchor_db: memory.last?.anchorDb ?? 0)
         held = memory.last?.silent ?? false
+        followers = MasterFollowers(kept: memory.followers ?? [:], access: access, schedule: schedule, after: after, log: log)
+        followers.onKept = { [weak self] in
+            self?.memory.followers = $0
+            self?.saveMemory()
+        }
+        followers.onGain = { [weak self] in self?.host.changed() }
+        followers.gainDb = { [weak self] in self?.othersGainDb ?? -.infinity }
+        followers.lastGainDb = { [weak self] in self?.memory.last?.gainDb }
+        self.host.changed = { [weak self] in
+            self?.lowerFollowers()
+            host.changed()
+        }
     }
+
+    private func saveMemory() { host.save(memory) }
 
     // MARK: What the app shows and plays
 
@@ -324,6 +347,7 @@ final class SystemMaster {
         let isDefault = uid != nil && uid == output?.uid
         // Its own sound still plays there, and both together are up to 6 dB louder.
         if isDefault, streaming, !silencing { return 0 }
+        if !isDefault, let gain = uid.flatMap(followers.gain) { return asc_master_for_gain(gain) }
         // Passed on as it is, so a master of 100 stays exactly 1.
         guard isSystemVolume else { return held && !isDefault ? 0 : host.inAppMaster() }
         if let fold = fold ?? waiting {
@@ -351,6 +375,69 @@ final class SystemMaster {
         guard isSystemVolume else { return nil }
         let db = asc_master_position_db(position(for: nil))
         return db.isFinite ? Int((-db).rounded()) : nil
+    }
+
+    // MARK: The outputs that were the master's (S521 to S525)
+
+    /// Each that goes down with the others now, at its own volume.
+    var followersOwn: [String: DeviceVolumeReading] { followers.own }
+
+    /// Whether the level of local output `uid` is kept here.
+    func keepsLevel(of uid: String) -> Bool { followers.kept[uid] != nil }
+
+    /// Local output `uid` plays, or is about to, on `device`; true when its level is kept here. `found`: the
+    /// volume it had before it played.
+    func plays(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
+        guard streaming, uid != output?.uid else { return false }
+        if !keepsLevel(of: uid) {
+            guard memory.folded.contains(uid), followers.adopts(uid, device, found: found) else { return false }
+        }
+        followers.plays(uid, device)
+        return true
+    }
+
+    /// Local output `uid` no longer plays, and the system's sound goes to `defaultUID` (S524).
+    func givesBack(_ uid: String, _ device: AudioDeviceID, defaultUID: String?) {
+        followers.givesBack(uid, device, isDefault: uid == defaultUID)
+    }
+
+    private var othersGainDb: Double {
+        streaming ? asc_master_position_db(position(for: nil)) : -.infinity
+    }
+
+    private func lowerFollowers() {
+        guard streaming else { return }
+        followers.kept.keys.sorted().filter(host.plays).forEach(followers.lower)
+    }
+
+    /// The last output whose volume was the master plays on beside the one now.
+    private func lastPlaysOn() {
+        let left = leaving
+        leaving = nil
+        guard let last = memory.last, last.systemVolume, let uid = last.output, uid != output?.uid, !keepsLevel(of: uid) else { return }
+        if let left, left.uid == uid {
+            followers.leaves(uid, left.device, left.own, showing: left.showing, gainDb: last.gainDb)
+        } else if let device = host.device(uid), let now = access.reading(device, DeviceVolumeControls.find(on: device, access)) {
+            let own = KeptFollower.Level(levels: now.levels, muted: now.muted)
+            followers.leaves(uid, device, own, showing: nil, gainDb: last.gainDb)
+        }
+    }
+
+    /// `next` plays beside no other any more: what AudioSync's gain still takes goes to its row (S525), and a
+    /// level it was written and doesn't show yet counts as there.
+    private func isBack(_ next: Output, _ back: (gainDb: Double, unseen: KeptFollower.Level?), _ now: Reading?) -> Reading? {
+        if back.gainDb < 0, let row = host.row(next.uid) {
+            host.setRow(next.uid, asc_master_follower_row(row, back.gainDb))
+        }
+        guard var now, let unseen = back.unseen, unseen.levels.count == now.levels.count, unseen.levels != now.levels else { return now }
+        folds += 1
+        let id = folds
+        older[next.key] = (id, [now.levels])
+        after(Self.lateFold) { [weak self] in self?.giveUp(id) }
+        now.position = unseen.levels.reduce(0, +) / Double(max(1, unseen.levels.count))
+        now.db = db(at: now.position, next.device) ?? now.db
+        now.levels = unseen.levels
+        return now
     }
 
     /// The row of a speaker that plays for the first time (S503), `uid` nil
@@ -401,8 +488,9 @@ final class SystemMaster {
         let number = shown
         let passing = passed
         if !sameOutput, !isJack { recent = [:] }
+        let back = next.flatMap { followers.returns($0.uid) }   // before its listener is another's
         if !sameOutput {
-            closeFold()
+            leaves()
             asked = nil
             afterSwap = nil
         }
@@ -421,7 +509,8 @@ final class SystemMaster {
         let wasReadable = reading != nil
         let turnedDown = turnedDownDb
         output = next
-        let now = read(mutedBefore: sameOutput && wasMuted, arrives: !sameOutput)
+        var now = read(mutedBefore: sameOutput && wasMuted, arrives: !sameOutput)
+        if let next, let back { now = isBack(next, back, now) }
         if isJack { note(.jack) }
         if isJack, let now, let before {
             var first = now.levels == before.levels ? now : before
@@ -458,6 +547,18 @@ final class SystemMaster {
         if streaming || (now == nil && next != nil && memory.last?.systemVolume == true) { arrive() }
         renumbered(from: sameOutput ? number : nil)
         host.changed()
+    }
+
+    /// Another output is the default from here: this one keeps the level it has, a write that hasn't shown counted as through.
+    private func leaves() {
+        let unseen = asked.flatMap { askedShown ? nil : channelLevels($0) }
+        let wasFolding = fold != nil
+        let shows = readOutput(reading?.muted == true)
+        closeFold()
+        guard streaming, isSystemVolume, let output, let reading else { return leaving = nil }
+        let levels = wasFolding ? reading.levels : unseen ?? shows?.levels ?? reading.levels
+        leaving = (output.uid, output.device, KeptFollower.Level(levels: levels, muted: shows?.muted ?? reading.muted),
+                   shows.flatMap { $0.levels == levels ? nil : $0.levels })
     }
 
     /// AudioSync itself has moved the slider from `number`; nil for another output's, whose jack may have moved it already.
@@ -520,6 +621,7 @@ final class SystemMaster {
     func restarted() {
         stopListening()
         controls = DeviceVolumeControls()
+        followers.restarted()
     }
 
     /// A session starts with the default output `now`, whose own sound it has
@@ -565,6 +667,10 @@ final class SystemMaster {
         waiting = nil
         turnedFrom = nil
         afterSwap = nil
+        after(LocalVolumeMemory.putBackAfterS) { [weak self] in
+            guard let self, !self.streaming else { return }
+            self.followers.givesBackAll(but: self.output?.uid)
+        }
     }
 
     /// Output `old` is listed under the new UID `new` (S384). It stays the last
@@ -730,12 +836,7 @@ final class SystemMaster {
     }
 
     private func readOutput(_ mutedBefore: Bool) -> Reading? {
-        guard let device = output?.device, !controls.volume.isEmpty else { return nil }
-        let volume = controls.read(device, access)
-        let levels = controls.volume.compactMap { access.read(device, DeviceVolumeControl(part: .volume, element: $0)) }
-        guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device) : access.readDb(device, controls.volume[0]),
-              position <= 0 || db.isFinite else { return nil }
-        return Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty), levels: levels)
+        output.flatMap { access.reading($0.device, controls, mutedBefore: mutedBefore) }
     }
 
     // MARK: The user's moves
@@ -911,6 +1012,7 @@ final class SystemMaster {
         guard !isSystemVolume else { return }
         held = false
         if memory.last?.systemVolume == false { remember() }
+        lowerFollowers()
     }
 
     // MARK: Starts and changes of the default output
@@ -934,6 +1036,7 @@ final class SystemMaster {
     /// The fold, K and what the others keep, for the default output now.
     private func arrive() {
         guard fold == nil else { return }   // it waits on, across a stop and a start
+        lastPlaysOn()
         waiting = nil
         defer { if waiting == nil { turnedFrom = nil } }
         guard let output, let found = reading else { return arriveInApp() }
@@ -1145,18 +1248,11 @@ final class SystemMaster {
     /// `asked`, with the channels at their balance.
     private func lowered(_ asked: AscMasterWrite, from found: Reading, _ device: AudioDeviceID) -> [Double] {
         if asked.to_zero { return controls.volume.map { _ in 0 } }
-        var low = 0.0, high = found.position
-        for _ in 0..<20 {
-            let middle = (low + high) / 2
-            if let db = db(at: middle, device), db <= asked.level_db { low = middle } else { high = middle }
-        }
-        return zip(channelLevels(low), found.levels).map(min)   // a channel that rounded to 0 stays there
+        let position = access.position(atMost: asked.level_db, under: found.position, device, controls)
+        return zip(channelLevels(position), found.levels).map(min)   // a channel that rounded to 0 stays there
     }
 
-    /// The level at `position`; over several channels that is their mean, so one that lands before another never raises it.
-    private func db(at position: Double, _ device: AudioDeviceID) -> Double? {
-        controls.volume.first.flatMap { access.db(at: position, device, $0) }.flatMap { $0.isNaN ? nil : $0 }
-    }
+    private func db(at position: Double, _ device: AudioDeviceID) -> Double? { access.db(at: position, device, controls) }
 
     /// The dB of the lowest whole percent that isn't position 0's; nil when
     /// the device doesn't say, and then nothing may be lowered.
@@ -1188,6 +1284,34 @@ final class SystemMaster {
         AscSavedMaster(offset: AscMasterOffset(k_db: last?.kDb ?? 0, anchor_db: last?.anchorDb ?? 0),
                        gain_db: last?.gainDb ?? -.infinity, position: last?.position ?? 0,
                        silent: last?.silent ?? false)
+    }
+}
+
+extension SystemVolumeAccess {
+    /// `mutedBefore`: what counts while the mute doesn't answer.
+    func reading(_ device: AudioDeviceID, _ controls: DeviceVolumeControls, mutedBefore: Bool = false) -> SystemMaster.Reading? {
+        guard !controls.volume.isEmpty else { return nil }
+        let volume = controls.read(device, self)
+        let levels = controls.volume.compactMap { read(device, DeviceVolumeControl(part: .volume, element: $0)) }
+        guard let position = volume.volume, let db = levels.count > 1 ? db(at: position, device, controls) : readDb(device, controls.volume[0]),
+              position <= 0 || db.isFinite else { return nil }
+        return SystemMaster.Reading(position: position, db: db, muted: volume.muted ?? (mutedBefore && !controls.mute.isEmpty),
+                                    levels: levels)
+    }
+
+    /// The level at `position`; over several channels that is their mean, so one that lands before another never raises it.
+    func db(at position: Double, _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Double? {
+        controls.volume.first.flatMap { db(at: position, device, $0) }.flatMap { $0.isNaN ? nil : $0 }
+    }
+
+    /// The highest position under `top` whose level is at or below `asked` dB.
+    func position(atMost asked: Double, under top: Double, _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Double {
+        var low = 0.0, high = top
+        for _ in 0..<20 {
+            let middle = (low + high) / 2
+            if let db = db(at: middle, device, controls), db <= asked { low = middle } else { high = middle }
+        }
+        return low
     }
 }
 

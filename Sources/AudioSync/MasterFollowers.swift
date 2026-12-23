@@ -1,0 +1,366 @@
+import CAudioSyncCore
+import CoreAudio
+import Foundation
+
+/// What is kept of an output that was the master's and plays on beside another
+/// default output (S521).
+struct KeptFollower: Codable, Equatable {
+    struct Level: Codable, Equatable {
+        /// Each volume control's own position, in `DeviceVolumeControls.volume`'s order.
+        var levels: [Double]
+        var muted: Bool
+
+        fileprivate var position: Double { levels.reduce(0, +) / Double(max(1, levels.count)) }
+    }
+
+    /// The volume and mute its user has it at.
+    var own: Level
+    /// The other speakers' gain then; nil while none was known.
+    var gainDb: Double?
+    /// The levels a stop gives back instead, where it had others before it played.
+    var found: [Double]?
+    /// What AudioSync left it at, until it has its own back.
+    var wrote: Level?
+
+    fileprivate var home: Level { Level(levels: found ?? own.levels, muted: own.muted) }
+    fileprivate var reads: Level { wrote ?? home }
+
+    fileprivate mutating func leaves(_ level: Level) { wrote = level == home ? nil : level }
+}
+
+/// The outputs that were the master's and play on beside another default
+/// output (S521 to S525): each goes down with the others in its own macOS
+/// volume and gets its level back when it stops. The core decides how far.
+/// Main thread.
+final class MasterFollowers {
+    private struct Asked: Equatable {
+        var db: Double
+        /// Silent with the master.
+        var silent: Bool
+    }
+
+    private struct Following {
+        let device: AudioDeviceID
+        let controls: DeviceVolumeControls
+        var ownDb: Double
+        var readsDb: Double
+        /// nil while its volume doesn't answer.
+        var asked: Asked?
+        /// Its writes until it shows the last one, and the levels it had before that one.
+        var sent: [KeptFollower.Level] = []
+        var from: [Double] = []
+        var write = 0
+        /// What AudioSync's gain takes of the way down (S525).
+        var gainDb: Double
+        var muteRefused = false
+        var isListening = false
+    }
+
+    private(set) var kept: [String: KeptFollower] {
+        didSet { if kept != oldValue { onKept(kept) } }
+    }
+    var onKept: ([String: KeptFollower]) -> Void = { _ in }
+    /// An output's gain changed on its own.
+    var onGain: () -> Void = {}
+    /// The other speakers' gain now, in dB; -infinity while they are silent or nothing streams.
+    var gainDb: () -> Double = { -.infinity }
+    /// Their gain at the last position above 0.
+    var lastGainDb: () -> Double? = { nil }
+
+    private var following: [String: Following] = [:]
+    private var writes = 0
+    private var writing = false
+    private let access: SystemVolumeAccess
+    private let schedule: (@escaping () -> Void) -> Void
+    private let after: (Double, @escaping () -> Void) -> Void
+    private let log: (() -> String) -> Void
+
+    init(kept: [String: KeptFollower], access: SystemVolumeAccess, schedule: @escaping (@escaping () -> Void) -> Void,
+         after: @escaping (Double, @escaping () -> Void) -> Void, log: @escaping (() -> String) -> Void) {
+        self.kept = kept
+        self.access = access
+        self.schedule = schedule
+        self.after = after
+        self.log = log
+    }
+
+    /// The outputs that go down with the others now, each at its own volume.
+    var own: [String: DeviceVolumeReading] {
+        kept.filter { following[$0.key]?.isListening == true }
+            .mapValues { DeviceVolumeReading(volume: $0.own.position, muted: $0.own.muted) }
+    }
+
+    /// What AudioSync's gain takes from output `uid` for the master, in dB; nil for one that isn't here.
+    func gain(of uid: String) -> Double? {
+        guard let now = following[uid], now.isListening else { return nil }
+        return now.asked?.silent == true ? -.infinity : now.gainDb
+    }
+
+    // MARK: Which outputs
+
+    /// Output `uid` was the master's at `own` and another is the default now. `showing`: what it still
+    /// shows of the time before AudioSync wrote that.
+    func leaves(_ uid: String, _ device: AudioDeviceID, _ own: KeptFollower.Level, showing: [Double]?, gainDb: Double?) {
+        kept[uid] = KeptFollower(own: own, gainDb: gainDb)
+        let controls = DeviceVolumeControls.find(on: device, access)
+        let ownDb = access.db(at: own.position, device, controls) ?? 0
+        var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: ownDb,
+                            asked: Asked(db: ownDb, silent: false), gainDb: 0)
+        if let showing { sends(&now, uid, own, over: showing) }
+        following[uid] = now
+        listen(uid)
+    }
+
+    /// Output `uid` is about to play, on `device`.
+    func plays(_ uid: String, _ device: AudioDeviceID) {
+        guard let kept = kept[uid] else { return }
+        let last = following[uid]
+        if last?.device != device || last?.isListening != true {
+            stopListening(uid)
+            let controls = DeviceVolumeControls.find(on: device, access)
+            let read = access.reading(device, controls)
+            let ownDb = access.db(at: kept.own.position, device, controls) ?? last?.ownDb ?? 0
+            var now = Following(device: device, controls: controls, ownDb: ownDb, readsDb: read?.db ?? ownDb, gainDb: -.infinity)
+            if let last { (now.sent, now.from, now.write) = (last.sent, last.from, last.write) }
+            following[uid] = now
+            listen(uid)
+            // Back from an unplug it may read anything; else its user may have set it since it last played.
+            if last == nil, let read { take(uid, read) }
+        }
+        lower(uid)
+    }
+
+    /// Output `uid`, folded by a version that kept no level for it, plays from the one it has now (S521);
+    /// `found`: the one a stop gives back.
+    func adopts(_ uid: String, _ device: AudioDeviceID, found: Double?) -> Bool {
+        guard let read = access.reading(device, DeviceVolumeControls.find(on: device, access)) else { return false }
+        let other = found.flatMap { found in
+            read.position > 0 && abs(found - read.position) > Self.rounding
+                ? read.levels.map { min(1, $0 * found / read.position) } : nil
+        }
+        var kept = KeptFollower(own: KeptFollower.Level(levels: read.levels, muted: read.muted), found: other)
+        kept.leaves(kept.own)
+        self.kept[uid] = kept
+        return true
+    }
+
+    /// Output `uid` is the default again: its volume as it stands is the master, and nothing is written to
+    /// it. `gainDb` is what AudioSync's gain still takes; `unseen` the level it was written and doesn't show yet.
+    func returns(_ uid: String) -> (gainDb: Double, unseen: KeptFollower.Level?)? {
+        guard let kept = kept[uid] else { return nil }
+        stopListening(uid)
+        self.kept[uid] = nil
+        guard let last = following.removeValue(forKey: uid) else { return (0, nil) }
+        let gainDb = last.asked.map { !$0.silent ? last.gainDb : last.muteRefused ? -.infinity : 0 }
+        return (gainDb ?? 0, last.sent.isEmpty ? nil : kept.reads)
+    }
+
+    /// Output `uid` no longer plays through AudioSync, so it gets its own level and mute back; not one that
+    /// `isDefault`, where the original sound goes: it keeps the volume it plays at (S524).
+    func givesBack(_ uid: String, _ device: AudioDeviceID, isDefault: Bool) {
+        guard var kept = kept[uid] else { return }
+        stopListening(uid)
+        let last = following.removeValue(forKey: uid)
+        if isDefault {
+            if kept.wrote != nil { (kept.own, kept.gainDb, kept.found) = (kept.reads, lastGainDb(), nil) }
+            kept.wrote = nil
+            return self.kept[uid] = kept
+        }
+        let waits = last?.sent.isEmpty == false
+        guard kept.wrote != nil || waits else { return }
+        let controls = DeviceVolumeControls.find(on: device, access)
+        guard let read = access.reading(device, controls) else { return }
+        if !waits { kept.takes(read, gainDb: lastGainDb()) }
+        let home = kept.home
+        writing = true
+        var done = !waits && Self.isNear(read.levels, home.levels, 1e-4) || write(home.levels, device, controls)
+        // After the level, so an unmute never plays the old one.
+        if done, waits || read.muted != home.muted { done = write(mute: home.muted, device, controls) }
+        writing = false
+        kept.wrote = nil
+        self.kept[uid] = kept
+        if done, let now = access.reading(device, controls), !Self.isNear(now.levels, home.levels, Self.rounding) {
+            var back = Following(device: device, controls: controls, ownDb: now.db, readsDb: now.db, gainDb: -.infinity)
+            sends(&back, uid, home, over: now.levels)
+            following[uid] = back
+        }
+        log { "[AudioSync] master: \(uid) back at \(Int((home.position * 100).rounded()))% of its own volume"
+            + (done ? "" : ": refused") }
+    }
+
+    func givesBackAll(but defaultUID: String?) {
+        for (uid, now) in following where now.isListening { givesBack(uid, now.device, isDefault: uid == defaultUID) }
+    }
+
+    /// Core Audio's service restarted and dropped its listeners (S335).
+    func restarted() { following.keys.forEach(stopListening) }
+
+    // MARK: The way down
+
+    /// The others play at another gain, so output `uid` goes where that takes it: in its own volume, or as
+    /// AudioSync's gain where the volume doesn't take it (S522, S523, S525).
+    func lower(_ uid: String) {
+        guard let kept = kept[uid], var now = following[uid], now.isListening else { return }
+        let gainDb = self.gainDb()
+        let silent = !gainDb.isFinite
+        let level = silent ? now.asked?.db ?? now.ownDb   // muted where it stands
+            : kept.own.position <= 0 ? now.ownDb : asc_master_follower(now.ownDb, kept.gainDb ?? 0, gainDb)
+        let asked = Asked(db: level, silent: silent)
+        guard now.asked != asked else { return }
+        let before = now.asked?.silent == true ? -.infinity : now.gainDb
+        guard let read = access.reading(now.device, now.controls) else {
+            now.asked = nil
+            now.gainDb = silent ? -.infinity : asc_master_follower_gain(level, now.readsDb, false, 0)
+            return following[uid] = now
+        }
+        var to = kept.reads
+        if !silent { to.levels = level >= now.ownDb ? kept.own.levels : lowered(kept.own, to: level, now) }
+        to.muted = silent || kept.own.muted
+        let settled = now.sent.isEmpty
+        let movesLevel = !silent && !(settled && Self.isNear(read.levels, to.levels, 1e-4))
+        let movesMute = !settled || read.muted != to.muted
+        writing = true
+        let tookLevel = !movesLevel || write(to.levels, now.device, now.controls)
+        // After the level, so an unmute never plays the old one.
+        let tookMute = !movesMute || write(mute: to.muted, now.device, now.controls)
+        writing = false
+        if !tookLevel { to.levels = kept.reads.levels }
+        if !tookMute { to.muted = kept.reads.muted }
+        now.asked = asked
+        now.gainDb = before
+        now.muteRefused = silent && !tookMute
+        if movesLevel && tookLevel || movesMute && tookMute { sends(&now, uid, to, over: read.levels) }
+        following[uid] = now
+        self.kept[uid]?.leaves(to)
+        if !tookLevel || now.muteRefused, before > -1 {   // once, not at each step of a drag
+            log { "[AudioSync] master: \(uid) refused its way down; AudioSync's gain takes it" }
+        }
+        shows(uid, refused: !tookLevel)
+    }
+
+    /// Each channel under its own level by the same share, their mean at or below `db`.
+    private func lowered(_ own: KeptFollower.Level, to db: Double, _ now: Following) -> [Double] {
+        let position = access.position(atMost: db, under: own.position, now.device, now.controls)
+        return own.levels.map { $0 * position / own.position }
+    }
+
+    private func sends(_ now: inout Following, _ uid: String, _ level: KeptFollower.Level, over levels: [Double]) {
+        writes += 1
+        let write = writes
+        now.sent.append(level)
+        (now.from, now.write) = (levels, write)
+        after(SystemMaster.lateFold) { [weak self] in
+            guard let self, let now = self.following[uid], now.write == write, !now.sent.isEmpty else { return }
+            guard now.isListening else { return self.following[uid] = nil }
+            self.shows(uid, late: true)
+            self.onGain()
+        }
+    }
+
+    /// What output `uid` reads after a write, which it may still have to show: until then it is no louder
+    /// than before (S522). `refused` or `late`: it won't.
+    private func shows(_ uid: String, refused: Bool = false, late: Bool = false) {
+        guard var now = following[uid], var kept = kept[uid], let asked = now.asked else { return }
+        guard let read = access.reading(now.device, now.controls) else {
+            if !asked.silent { now.gainDb = asc_master_follower_gain(asked.db, now.readsDb, false, 0) }
+            return following[uid] = now
+        }
+        let to = kept.reads
+        now.readsDb = read.db
+        let shown = read.muted == to.muted && (now.sent.isEmpty || Self.isShown(read.levels, to.levels, over: now.from))
+        if shown || late { now.sent = [] }
+        if late, asked.silent, !shown, !read.muted { now.muteRefused = true }
+        if !asked.silent {
+            now.gainDb = asc_master_follower_gain(asked.db, read.db, !(shown || late || refused), now.gainDb)
+        }
+        following[uid] = now
+        guard shown, kept.wrote != nil else { return }
+        kept.leaves(KeptFollower.Level(levels: read.levels, muted: to.muted))   // it may have rounded it
+        self.kept[uid] = kept
+    }
+
+    // MARK: Its user's own moves
+
+    private func changed(_ uid: String) {
+        guard !writing, let now = following[uid], now.isListening,
+              let read = access.reading(now.device, now.controls) else { return }
+        if now.sent.contains(where: { Self.isNear(read.levels, $0.levels, SystemMaster.halfStep) })
+            || (!now.sent.isEmpty && Self.isNear(read.levels, now.from, Self.rounding)) {
+            shows(uid)
+        } else {
+            take(uid, read)
+        }
+        onGain()
+    }
+
+    /// What output `uid` reads that AudioSync didn't write is its user's: the level it has from here, with
+    /// the others' gain now (S521), or the mute it gets back (S523).
+    private func take(_ uid: String, _ read: SystemMaster.Reading) {
+        guard var kept = kept[uid], var now = following[uid] else { return }
+        now.readsDb = read.db
+        let gainDb = self.gainDb()
+        if kept.takes(read, gainDb: gainDb.isFinite ? gainDb : lastGainDb()) {
+            now.sent = []
+            now.ownDb = read.db
+            now.gainDb = 0
+            now.asked = Asked(db: read.db, silent: !gainDb.isFinite)
+        }
+        now.muteRefused = false
+        following[uid] = now
+        self.kept[uid] = kept
+    }
+
+    // MARK: Core Audio
+
+    private func listen(_ uid: String) {
+        guard let now = following[uid] else { return }
+        for control in now.controls.all {
+            _ = access.listen(now.device, control) { [weak self] in self?.schedule { self?.changed(uid) } }
+        }
+        following[uid]?.isListening = true
+    }
+
+    private func stopListening(_ uid: String) {
+        guard let now = following[uid], now.isListening else { return }
+        now.controls.all.forEach { access.stopListening(now.device, $0) }
+        following[uid]?.isListening = false
+    }
+
+    private func write(_ levels: [Double], _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Bool {
+        zip(controls.volume, levels).map {
+            access.write(device, DeviceVolumeControl(part: .volume, element: $0), $1)
+        }.contains(noErr)
+    }
+
+    private func write(mute: Bool, _ device: AudioDeviceID, _ controls: DeviceVolumeControls) -> Bool {
+        controls.mute.map { access.write(device, DeviceVolumeControl(part: .mute, element: $0), mute ? 1 : 0) }
+            .contains(noErr)
+    }
+
+    /// How far a level reads from the one it was set to, on an output without steps.
+    fileprivate static let rounding = 0.005
+
+    fileprivate static func isNear(_ levels: [Double], _ others: [Double], _ slack: Double) -> Bool {
+        levels.count == others.count && zip(levels, others).allSatisfy { abs($0 - $1) <= slack }
+    }
+
+    /// `levels` are where `to` was written, or at the nearest step of an output with whole steps.
+    private static func isShown(_ levels: [Double], _ to: [Double], over from: [Double]) -> Bool {
+        guard isNear(levels, to, SystemMaster.halfStep) else { return false }
+        return isNear(levels, to, 1e-4) || from.count != to.count
+            || zip(levels, zip(to, from)).allSatisfy { abs($0 - $1.0) <= abs($0 - $1.1) }
+    }
+}
+
+private extension KeptFollower {
+    /// Its user's own move since AudioSync last wrote; true when the level is another.
+    @discardableResult
+    mutating func takes(_ read: SystemMaster.Reading, gainDb: Double?) -> Bool {
+        let was = reads
+        let moved = !MasterFollowers.isNear(read.levels, was.levels, MasterFollowers.rounding)
+        if read.muted != was.muted { own.muted = read.muted }
+        if moved { (own.levels, self.gainDb, found) = (read.levels, gainDb, nil) }
+        if moved || read.muted != was.muted { leaves(Level(levels: read.levels, muted: read.muted)) }
+        return moved
+    }
+}

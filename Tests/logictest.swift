@@ -22863,6 +22863,7 @@ do {
                 self.gainPushes += 1
             }
             host.notice = { [unowned self] in self.notices.append($0) }
+            host.device = { ["built-in": 41, "headphones": 52, "hdmi": 63][$0] }
             return SystemMaster(memory: kept, access: mac, host: host, schedule: { $0() },
                                 after: { [unowned self] in self.timers.append((self.clock + $0, $1)) }, log: { _ in })
         }()
@@ -23453,6 +23454,61 @@ do {
         let left = db(refusing.loudness(of: "built-in"))
         check(own(refusing) == 0.5 && left <= way + 0.01 && left > way - 1,
               "system master: and as the default its row takes it", "\(refusing.rows)")
+
+        let byHand = playsOn()
+        _ = byHand.master.set(20, by: .slider)
+        byHand.timeOut()
+        byHand.mac.change(41) { $0.position = 0.35 }
+        _ = byHand.master.set(40, by: .slider)
+        byHand.timeOut()
+        check(own(byHand) == 0.35, "system master: a volume its user sets there is the one it goes back up to", "\(own(byHand))")
+        _ = byHand.master.set(10, by: .slider)
+        byHand.timeOut()
+        check(near(own(byHand) * 100, 25), "system master: and goes down from", "\(own(byHand))")
+
+        for isDefault in [false, true] {
+            let crashed = playsOn()
+            _ = crashed.master.set(20, by: .slider)
+            crashed.timeOut()
+            let next = crashed.relaunched()
+            next.master.follow(isDefault ? speakers : headphones)
+            next.master.givesBack("built-in", 41, defaultUID: isDefault ? "built-in" : "headphones")
+            check(near(own(next) * 100, isDefault ? down * 100 : 50),
+                  "system master: the launch after a crash \(isDefault ? "leaves the default output's level" : "puts that output's level back")",
+                  "\(own(next))")
+        }
+
+        let away = FakeApp(macWith(0.5), kept: MasterMemory(fresh: true))
+        away.master.start(speakers)
+        away.master.stop()
+        away.timeOut()
+        away.master.follow(headphones)
+        away.master.start(headphones)
+        _ = away.master.set(20, by: .slider)
+        away.timeOut()
+        check(near(own(away) * 100, down * 100), "system master: a change of the default output between sessions counts as well", "\(own(away))")
+
+        let slow = playsOn()
+        slow.mac.late = true
+        _ = slow.master.set(20, by: .slider)
+        slow.mac.deliver(1)   // the headphones', whose change takes the speakers down
+        slow.mac.lose()
+        slow.timeOut()
+        check(own(slow) == 0.5 && near(db(slow.loudness(of: "built-in")), way),
+              "system master: a write that output never shows leaves the way to AudioSync's gain", "\(slow.loudness(of: "built-in"))")
+        _ = slow.master.set(21, by: .slider)
+        slow.mac.deliver()
+        _ = slow.master.set(20, by: .slider)
+        slow.mac.deliver()
+        check(near(own(slow) * 100, down * 100) && slow.master.position(for: "built-in") == 100,
+              "system master: which gives it up once a lower volume shows", "\(own(slow)) \(slow.master.position(for: "built-in"))")
+        _ = slow.master.set(10, by: .slider)
+        slow.mac.deliver(1)
+        let heard = slow.others
+        slow.master.follow(speakers)
+        slow.mac.deliver()
+        check(near(own(slow) * 100, 20) && near(slow.others, heard),
+              "system master: a level still on its way when that output is the default again moves no other speaker", "\(slow.others) \(heard)")
     }
 
     // covers: S499, S506 (a muted default output that goes)

@@ -79,6 +79,14 @@ struct LocalVolumeMemory: Equatable {
         left[uid] = nil
     }
 
+    /// Output `uid` plays from the level SystemMaster keeps for it, so none is put back or set again here (S521).
+    mutating func followsMaster(_ uid: String) {
+        playing.insert(uid)
+        unread.remove(uid)
+        found[uid] = nil
+        left[uid] = nil
+    }
+
     /// The device refused the level `switchedOn` returned: it keeps its own,
     /// so there is nothing to put back.
     mutating func refused(_ uid: String) {
