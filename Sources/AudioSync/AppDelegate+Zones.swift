@@ -323,9 +323,43 @@ extension AppDelegate {
     private func addZone(members: [String]) -> String {
         let name = GroupName.forNewGroup(typed: "", existing: zones.map(\.name), numbered: text.numberedZone)
         let id = UUID().uuidString
-        zones = ZoneEdit.adding(id: id, name: name, members: members, to: zones)
+        changeZones(ZoneEdit.adding(id: id, name: name, members: members, to: zones))
         pushModel()
         return id
+    }
+
+    /// The user edited who is in which zone: a speaker that left or joined
+    /// one gets the own volume that keeps the level heard, here and in the
+    /// presets (S518).
+    func changeZones(_ edited: [SpeakerZone]) {
+        var own: [String: Double] = [:]
+        for (key, from, to) in SpeakerZone.moved(zones, edited) {
+            own[key] = ownKept(key, from: from?.volume ?? SpeakerZone.noZoneVolume,
+                               to: to?.volume ?? SpeakerZone.noZoneVolume)
+        }
+        presets = SpeakerPreset.following(zones, to: edited, in: presets)
+        setZones(edited, own: own)
+    }
+
+    /// The own volume that keeps speaker `key` at the level heard as it goes
+    /// from a zone at `from` to one at `to`; nil when it has that already, or
+    /// its level isn't known.
+    private func ownKept(_ key: String, from: Double, to: Double) -> Double? {
+        guard let (id, kind) = SpeakerKey.parseAny(key) else { return nil }
+        let own: Double
+        let heard: Double
+        switch kind {
+        case .local:
+            own = localVolume[id] ?? AppSettings.defaultVolume
+            heard = asc_airplay_device_level(own, from)
+        case .airplay:
+            own = NativeAirPlayModel.ownVolume(id, stored: airplayVolume)
+            heard = AirPlayDeviceLevel.level(own: own, zone: from, held: airplayHeldLevel[id])
+        case .cast:
+            return castModel.levelHeard(id, zone: from).map { SpeakerZone.own(key, heard: $0, joining: to) }
+        }
+        let kept = SpeakerZone.own(key, heard: heard, joining: to)
+        return kept == own ? nil : kept
     }
 
     /// The new zone's name field opens empty in its header, its numbered name
@@ -348,18 +382,18 @@ extension AppDelegate {
     /// Delete Zone: its members return to the plain lists; nothing else changes.
     func deleteZone(_ id: String) {
         guard zones.contains(where: { $0.id == id }) else { return }
-        zones.removeAll { $0.id == id }
+        changeZones(zones.filter { $0.id != id })
         appModel.calibrateAll = CalibrateAllFlow.deletingZone(id, from: appModel.calibrateAll)
         pushModel()
     }
 
     func moveToZone(_ key: String, _ id: String) {
-        zones = ZoneEdit.moving(key, to: id, in: zones)
+        changeZones(ZoneEdit.moving(key, to: id, in: zones))
         pushModel()
     }
 
     func removeFromZone(_ key: String) {
-        zones = ZoneEdit.removing(key, from: zones)
+        changeZones(ZoneEdit.removing(key, from: zones))
         pushModel()
     }
 
@@ -402,7 +436,7 @@ extension AppDelegate {
         let target = SpeakerKey.make(id: NativeAirPlayID.app(receiver), kind: .airplay)
         let members = (nativeAirPlay?.model.members(of: receiver) ?? [])
             .map { SpeakerKey.make(id: NativeAirPlayID.app($0), kind: .airplay) }
-        zones = ZoneEdit.usingTarget(target, for: Set(members + [key]), in: id, zones: zones)
+        changeZones(ZoneEdit.usingTarget(target, for: Set(members + [key]), in: id, zones: zones))
         pushModel()
     }
 

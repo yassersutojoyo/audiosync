@@ -518,3 +518,73 @@ jobs:
           path: keys
           if-no-files-found: warn
           retention-days: 7
+
+  update-windows:
+    # The in-app update of an install for everyone, up to the latest release.
+    # Manual runs only: what it ends on depends on what is published that day.
+    name: Windows update (installed for everyone, admin question, new version)
+    needs: [proven, skia]
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain (1.100.1)
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustup target add x86_64-pc-windows-msvc
+
+      - name: Skia cache key
+        id: skia
+        run: echo "key=$(bash scripts/skia_cache_key.sh x86_64-pc-windows-msvc)" >> "$GITHUB_OUTPUT"
+
+      - name: Skia (stored by skia.yml)
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: skia-cache
+          key: ${{ steps.skia.outputs.key }}
+          fail-on-cache-miss: true
+
+      # The updater is on and the version is below every release, so the app
+      # offers the latest one. Nothing built here is kept.
+      - name: Release build as version 0.0.1, and its notices
+        working-directory: desktop
+        env:
+          AUDIOSYNC_RELEASE_BUILD: '1'
+        run: |
+          sed -i '0,/^version = .*/s//version = "0.0.1"/' Cargo.toml
+          sed -i '/^name = "audiosync-desktop"/{n;s/.*/version = "0.0.1"/}' Cargo.lock
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
+
+      # Pinned and checked by hash, as in windows.yml.
+      - name: Inno Setup 6.7.3
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
+          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+
+      - name: Installer
+        working-directory: desktop
+        run: bash ../scripts/build_installer.sh x64 target/x86_64-pc-windows-msvc/release target/installer-x64
+
+      - name: Install for everyone, press Install Update, see the admin question, end on the new version
+        shell: pwsh
+        timeout-minutes: 25
+        run: ./scripts/stranger/windows_update.ps1 -Setup desktop/target/installer-x64/AudioSync-Setup.exe -Work update
+
+      - name: Upload the results, pictures and debug logs (workflow artifact)
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        with:
+          name: stranger-windows-update
+          path: update
+          if-no-files-found: warn
+          retention-days: 7

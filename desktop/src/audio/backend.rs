@@ -16,6 +16,7 @@ use audiosync_core::eq::EqSettings;
 use audiosync_core::policy::airplay_standby::StandbyMarks;
 use audiosync_core::policy::device_volume::DeviceVolume;
 use audiosync_core::policy::source_quit::WhenSourceQuits;
+use audiosync_core::policy::speakers::SpeakerKey;
 
 use super::calibration::{CalibrationTap, Engine, Microphone, MicrophoneError};
 use super::cast_address::CastAddress;
@@ -628,8 +629,8 @@ pub enum BackendEvent {
         /// The endpoint ID.
         id: String,
     },
-    /// An output whose device Windows still lists has refused to open for
-    /// about thirty seconds (S331). The output stays on and is tried again
+    /// An output whose device Windows still lists has refused to open, or
+    /// hasn't answered, for about thirty seconds (S331). The output stays on and is tried again
     /// every few seconds; [`BackendEvent::OutputPlaysAgain`] tells once it
     /// plays.
     OutputRefused {
@@ -1050,8 +1051,15 @@ pub trait AudioBackend {
 
     /// Sets every zone volume (spec S249): playing members get their new
     /// gain or level at once, as a master change gives them, and a member
-    /// started later starts at it.
-    fn set_zone_volumes(&mut self, zones: ZoneVolumes);
+    /// started later starts at it. The own volumes in `own` are set in the
+    /// same step, so a speaker gets one level, the final one, and none when
+    /// its level stays (spec S252, S518).
+    fn set_zone_volumes(&mut self, zones: ZoneVolumes, own: &[(SpeakerKey, f64)]);
+
+    /// The level speaker `key`, on or off, is heard at through its zone, 0
+    /// to 100, which it keeps in another zone or none (spec S518). `None`
+    /// when it isn't known here.
+    fn level_heard(&self, key: &SpeakerKey) -> Option<f64>;
 
     /// The master volume slider position: the default output's own volume
     /// where it is the master (S493).
@@ -1071,8 +1079,12 @@ pub trait AudioBackend {
     /// readable volume uses (S505), to save it.
     fn in_app_master(&self) -> f64;
 
-    /// What to save of the master as the system volume (S506).
+    /// What to save of the master as the system volume (S506), with a fold
+    /// still on its way counted as through (S502).
     fn stored_master(&self) -> Option<StoredMaster>;
+
+    /// That fold, for the rows to save with it.
+    fn fold_on_its_way(&self) -> Option<RowFold>;
 
     /// Takes in [`AudioBackend::stored_master`] as read; `None` for a file
     /// from before the update.
@@ -1295,9 +1307,6 @@ pub trait AudioBackend {
     fn cast_on_to_save(&self) -> Option<String> {
         None
     }
-
-    /// Sets a Cast speaker's own volume, at least 0 (spec S415).
-    fn set_cast_volume(&mut self, _id: &str, _position: f64) {}
 
     /// A Cast speaker's row moved to `row`, its device level (spec S415).
     fn move_cast_row(&mut self, _id: &str, _row: f64) {}

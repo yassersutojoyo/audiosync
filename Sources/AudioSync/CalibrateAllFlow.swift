@@ -588,7 +588,7 @@ enum CalibrateAllFlow {
     static func end(start: CalibrateAllContext, now: CalibrateAllContext, taking: [String]) -> CalibrateAllEnd? {
         if now.source != start.source { return .sourceChanged }
         if !now.streaming || taking.contains(where: { !now.playing.contains($0) }) { return .speakerOff }
-        // A speaker that was still connecting starts playing unmuted and would hear another's sweep.
+        // The run was planned without a speaker that was still connecting when it started.
         let joined = now.playing.subtracting(start.playing).subtracting(taking)
         if joined.contains(where: now.switchedOn.contains) { return .speakersChanged }
         if now.session != start.session || now.switchedOn != start.switchedOn || now.reference != start.reference {
@@ -599,6 +599,12 @@ enum CalibrateAllFlow {
             guard let kept = now.zoneMembers, members.allSatisfy(kept.contains) else { return .speakersChanged }
         }
         return nil
+    }
+
+    /// The AirPlay speakers kept silent while AirPlay speaker `measured` is
+    /// swept: every one that is on, since one still connecting may join mid-sweep.
+    static func silentAirPlay(_ now: CalibrateAllContext, measured: String) -> Set<String> {
+        now.switchedOn.filter { NativeAirPlayID.receiver($0) != nil && $0 != measured }
     }
 
     /// Whether a step ends the run as no microphone: no frame within 2 s of opening it (S240).

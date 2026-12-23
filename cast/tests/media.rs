@@ -501,6 +501,65 @@ fn steps_move_by_the_step_interval_from_the_reported_level() {
 
 // covers: C69
 #[test]
+fn a_step_interval_above_one_counts_as_missing_and_sends_nothing() {
+    // One arrow press on the Mac takes the sender's step; with a step of 1.5
+    // it sent level 1.0 from 0.4, full volume the user never chose. Windows
+    // reads such a step as missing (`volume_step`), so the sender must too.
+    let start = Instant::now();
+    for step in [1.5, 5.0] {
+        let reported = json!({"level": 0.4, "controlType": "attenuation", "stepInterval": step});
+        let mut channel = running(start, reported);
+        assert_eq!(
+            channel.step_volume(start, true),
+            Err(VolumeError::NoStep),
+            "step {step}"
+        );
+        assert!(
+            !sent(&mut channel)
+                .iter()
+                .any(|(_, _, payload)| payload["type"] == "SET_VOLUME"),
+            "step {step} sent a level"
+        );
+    }
+}
+
+// covers: C69
+#[test]
+fn a_step_that_is_zero_negative_or_no_number_counts_as_missing() {
+    let start = Instant::now();
+    for step in [json!(0), json!(-0.05), json!("NaN"), json!(null)] {
+        let reported = json!({"level": 0.4, "controlType": "attenuation", "stepInterval": step});
+        let mut channel = running(start, reported);
+        assert_eq!(
+            channel.status().expect("status").volume.step_interval,
+            None,
+            "step {step}"
+        );
+        assert_eq!(channel.step_volume(start, true), Err(VolumeError::NoStep));
+    }
+}
+
+// covers: C69, C70
+#[test]
+fn a_change_from_elsewhere_is_no_answer_to_ours_on_a_device_with_a_step_above_one() {
+    let start = Instant::now();
+    let reported =
+        |level: f64| json!({"level": level, "controlType": "attenuation", "stepInterval": 1.5});
+    let mut channel = running(start, reported(0.4));
+    channel.ask_volume(start, 7, 0.5).expect("sent");
+    channel.handle(
+        start,
+        status(
+            0,
+            vec![app(DEFAULT_MEDIA_RECEIVER, "s-1", "t-1")],
+            reported(0.9),
+        ),
+    );
+    assert_eq!(channel.take_unanswered_volume(), Some((7, 0.5)));
+}
+
+// covers: C69
+#[test]
 fn a_step_before_any_reported_level_builds_only_on_a_level_sent() {
     let start = Instant::now();
     let no_level = json!({"controlType": "attenuation", "stepInterval": 0.05});
@@ -760,6 +819,57 @@ fn before_playing_a_status_of_an_earlier_media_session_changes_nothing() {
     assert!(events(&mut channel).contains(&Event::Playing {
         media_session_id: 7
     }));
+}
+
+// covers: C43, C49
+#[test]
+fn the_end_of_the_stream_a_load_replaces_never_fails_that_load() {
+    let start = Instant::now();
+    let media = |request_id: u32, entries: Value| {
+        json_message(
+            "t-1",
+            "*",
+            NS_MEDIA,
+            json!({"type": "MEDIA_STATUS", "requestId": request_id, "status": entries}),
+        )
+    };
+    let replaced = |id: &Value| json!({"mediaSessionId": id, "playerState": "IDLE", "idleReason": "INTERRUPTED"});
+    let ours = json!({"mediaSessionId": 8, "playerState": "BUFFERING"});
+    let replies = [json!([]), json!([ours]), json!([replaced(&json!(7)), ours])];
+    for new_channel in [false, true] {
+        for old_id in [json!(7), Value::Null] {
+            for reply in &replies {
+                let (mut channel, load_id) = if new_channel {
+                    (running(start, volume()), 102)
+                } else {
+                    (playing(start), 103)
+                };
+                channel
+                    .load(start, &request(Metadata::default()))
+                    .expect("loads");
+                sent(&mut channel);
+                channel.handle(start, media(0, json!([replaced(&old_id)])));
+                channel.handle(start, media(load_id, reply.clone()));
+                channel.handle(start, media(0, json!([replaced(&old_id)])));
+                channel.handle(start, media_status("t-1", 0, 8, "PLAYING", None));
+                let seen = events(&mut channel);
+                let case = format!("new channel {new_channel}, old id {old_id}, reply {reply}");
+                assert!(
+                    !seen.iter().any(|event| matches!(
+                        event,
+                        Event::LoadFailed(_) | Event::PlaybackEnded(_) | Event::Ended(_)
+                    )),
+                    "{case}: {seen:?}"
+                );
+                assert!(
+                    seen.contains(&Event::Playing {
+                        media_session_id: 8
+                    }),
+                    "{case}: {seen:?}"
+                );
+            }
+        }
+    }
 }
 
 // covers: C50

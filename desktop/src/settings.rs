@@ -1511,6 +1511,22 @@ impl Settings {
         }
     }
 
+    /// The presets with what an edit of the zones before S518 left in them
+    /// read as it played: see [`Preset::read_left_zones`]. It comes before
+    /// [`Settings::with_presets_folded`], which counts the zones that are left.
+    pub fn with_left_zones_read(mut self) -> Settings {
+        let zones = self.stored_zones();
+        for saved in &mut self.speaker_presets {
+            let mut preset = saved.preset();
+            preset.read_left_zones(&zones);
+            *saved = SavedPreset {
+                reference_member: saved.reference_member,
+                ..SavedPreset::from(preset)
+            };
+        }
+        self
+    }
+
     /// The fold of the masters the presets keep from before the system
     /// volume was the master (spec S516), after
     /// [`Settings::with_presets_migrated`]: of all at the first start after
@@ -2141,6 +2157,7 @@ pub fn fold_saver(path: Option<PathBuf>) -> FoldSaver {
         settings = settings
             .with_zones_migrated()
             .with_presets_migrated()
+            .with_left_zones_read()
             .with_presets_folded();
         if let Some(output) = &master.output {
             settings.outputs.entry(output.clone()).or_default().volume = row;
@@ -4452,6 +4469,77 @@ mod tests {
         assert!(DefaultRecordFile(None).save(None).is_err());
     }
 
+    /// The fold of speakers at row 80 at the first start after the update from
+    /// master 50.
+    fn speakers_fold() -> RowFold {
+        let arrival = Arrival {
+            before: Before::Update { master: 50.0 },
+            found: Level {
+                position: 0.7,
+                db: 0.0,
+            },
+            muted: false,
+            lowest_db: -65.0,
+            folded: false,
+            row: Some(80.0),
+            fell_db: 0.0,
+        };
+        let Some(Lower::To(db)) = arrival.lower() else {
+            panic!("it is lowered");
+        };
+        RowFold {
+            output: "speakers".to_owned(),
+            arrival,
+            read_back: Some(Level { position: 0.4, db }),
+            own: (80.0, 100.0),
+        }
+    }
+
+    // covers: S502, S516, S518
+    #[test]
+    fn a_fold_saved_at_once_reads_a_preset_row_from_a_zone_its_speaker_left() {
+        let path = test_dir("settings-fold-zone").join(FILE_NAME);
+        let file = SettingsFile::at(path.clone());
+        let settings = Settings {
+            master_volume: 50.0,
+            system_master: None,
+            speaker_zones_migrated: true,
+            speaker_zones: vec![SavedZone {
+                id: "zone:1".to_owned(),
+                name: "Downstairs".to_owned(),
+                volume: 50.0,
+                ..SavedZone::default()
+            }],
+            speaker_presets_migrated: true,
+            speaker_presets: vec![SavedPreset {
+                master_volume: Some(25.0),
+                zones: vec![SavedPresetZone {
+                    id: "zone:1".to_owned(),
+                    volume: 50.0,
+                }],
+                // Only a network speaker's row may pass 100 (S251).
+                members: vec![SavedPresetMember {
+                    key: "ap:kitchen".to_owned(),
+                    volume: Some(150.0),
+                }],
+                ..every_field().speaker_presets[0].clone()
+            }],
+            ..Settings::default()
+        };
+        file.save(&settings).expect("saved");
+        let read = file.load().0;
+        let launched = read.with_left_zones_read().with_presets_folded();
+        let master = StoredMaster::default();
+        fold_saver(Some(path))(&master, 100.0, &speakers_fold()).expect("written");
+        for settings in [launched, file.load().0] {
+            let row = settings.speaker_presets[0].members[0].volume;
+            let row = row.expect("it has one");
+            // 150 in the zone at 50 is 75, and half the old master is left of it.
+            let left = 75.0 - 200.0 * 2f64.log10();
+            assert!((row - left).abs() < 1e-9, "{row}, not {left}");
+        }
+    }
+
     // covers: S502, S516
     #[test]
     fn a_fold_is_saved_into_the_settings_file_with_the_row() {
@@ -4477,23 +4565,7 @@ mod tests {
             in_app: Some(45.0),
             ..StoredMaster::default()
         };
-        let level = |position, db| Level { position, db };
-        let arrival = Arrival {
-            before: Before::Update { master: 50.0 },
-            found: level(0.7, 0.0),
-            muted: false,
-            lowest_db: -65.0,
-            folded: false,
-            row: Some(80.0),
-        };
-        let Some(Lower::To(target)) = arrival.lower() else {
-            panic!("it is lowered");
-        };
-        let fold = RowFold {
-            output: "speakers".to_owned(),
-            arrival,
-            read_back: Some(level(0.4, target)),
-        };
+        let fold = speakers_fold();
         fold_saver(Some(path.clone()))(&master, 100.0, &fold).expect("written");
         let (read, _) = file.load();
         assert_eq!(read.system_master.as_ref(), Some(&master));
@@ -4501,14 +4573,19 @@ mod tests {
         assert_eq!(read.master_volume, 45.0, "where the others play now");
         let preset = &read.speaker_presets[0];
         assert_eq!(preset.master_volume, Some(25.0), "for an older version");
-        let rows: Vec<_> = preset.members.iter().map(|member| member.volume).collect();
-        assert_eq!(rows, [Some(50.0), Some(40.0)]);
+        let member = |member: &SavedPresetMember| member.volume.unwrap_or(-1.0);
+        let rows = preset.members.iter().map(member);
+        let rounded: Vec<_> = rows.map(|row| (row * 1e9).round() / 1e9).collect();
+        assert_eq!(rounded, [50.0, 40.0]);
         assert_eq!(read.clone().with_presets_folded(), read, "only once");
 
         // Lowered to 0, no offset carries the old master.
         file.save(&settings).expect("saved");
         let silent = RowFold {
-            read_back: Some(level(0.0, -65.0)),
+            read_back: Some(Level {
+                position: 0.0,
+                db: -65.0,
+            }),
             ..fold.clone()
         };
         fold_saver(Some(path))(&StoredMaster::default(), 100.0, &silent).expect("written");
@@ -4546,6 +4623,54 @@ mod tests {
         let read = settings.with_presets_folded();
         let row = read.speaker_presets[0].members[0].volume;
         assert_eq!(row, Some(40.0));
+    }
+
+    // covers: S516, S518
+    #[test]
+    fn a_preset_with_the_marks_of_a_fold_loads_the_same_twice() {
+        let zone = |id: &str, volume| SavedPresetZone {
+            id: id.to_owned(),
+            volume,
+        };
+        let member = |key: &str, volume| SavedPresetMember {
+            key: key.to_owned(),
+            volume: Some(volume),
+        };
+        let settings = Settings {
+            master_volume: 50.0,
+            system_master: Some(StoredMaster {
+                output: Some("speakers".to_owned()),
+                system_volume: true,
+                gain_db: Some(position_db(50.0)),
+                in_app: Some(50.0),
+                ..StoredMaster::default()
+            }),
+            speaker_zones: vec![SavedZone {
+                id: "zone:1".to_owned(),
+                name: "Downstairs".to_owned(),
+                members: vec!["ap:kitchen".to_owned()],
+                volume: 10.0,
+                ..SavedZone::default()
+            }],
+            speaker_presets: vec![SavedPreset {
+                master_volume: Some(15.0),
+                zones: vec![
+                    zone("zone:1", 10.0),
+                    zone(presets::FOLDED_ZONE, 60.0),
+                    zone(presets::SYSTEM_VOLUME_ZONE, 15.0),
+                ],
+                members: vec![member("ap:kitchen", 500.0), member("lc:desk", 80.0)],
+                ..every_field().speaker_presets[0].clone()
+            }],
+            ..Settings::default()
+        };
+        let load = |settings: &Settings| {
+            let (read, _) = Settings::from_json(&settings.to_json()).expect("reads");
+            read.with_left_zones_read().with_presets_folded()
+        };
+        let once = load(&settings);
+        assert_eq!(once.speaker_presets, settings.speaker_presets);
+        assert_eq!(load(&once), once);
     }
 
     // covers: S516

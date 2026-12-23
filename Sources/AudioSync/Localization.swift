@@ -104,6 +104,7 @@ struct UIStrings {
     let groupsBecameZonesNoticeName = "groups became zones"
     let masterIsSystemVolumeNoticeName = "Master is your computer's volume"
     let presetLeftOffNoticeName = "some speakers stayed off"
+    let presetNothingChangedNoticeName = "nothing changed"
     func launchAtLoginNoticeName(turningOn on: Bool) -> String {
         on ? "launch at login failed" : "launch at login still on"
     }
@@ -118,7 +119,7 @@ struct UIStrings {
         case .appNotRunning(let bundleID): return "\(SourceApps.name(for: bundleID)) \(sourceNotRunningNote)"
         case .appsNotRunning(let bundleIDs): return "\(listed(bundleIDs.map(SourceApps.name(for:)))) \(sourceNotRunningNote)"
         case .inputNotFound, .inputDisconnected: return "\(input) not connected"
-        case .inputHandsFree: return nil
+        case .inputHandsFree: return handsFreeNoticeName
         default: return captureFailedNoticeName
         }
     }
@@ -126,12 +127,13 @@ struct UIStrings {
     func sourceStoppedNoticeName(_ error: SourceCapture.CaptureError, input: String) -> String? {
         switch error {
         case .inputDisconnected, .inputNotFound: return "\(input) was disconnected, streaming stopped"
-        case .inputHandsFree: return nil
+        case .inputHandsFree: return handsFreeNoticeName
         case .appNotRunning(let bundleID): return sourceQuitNoticeName(SourceApps.name(for: bundleID))
         default: return "capture stopped"
         }
     }
     private let captureFailedNoticeName = "capture didn't start"
+    private let handsFreeNoticeName = "hands-free microphone"
     let dismissAllNotices = "Dismiss All"
     let previousTrack = "Previous Track"
     let nextTrack = "Next Track"

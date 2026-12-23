@@ -325,6 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     var runawayRetry = OutputRunawayRetry()
     /// Local outputs whose listed device refuses to start, until one starts (S331).
     var refusalRetry = OutputRefusalRetry()
+    /// Local outputs whose device start hasn't returned (S331).
+    var startWait = OutputStartWait()
     var goneNotices = OutputGoneNotices()
     /// The wrong-format pairings notice was posted; it shows once per launch, as on Windows.
     var pairingsIgnoredPosted = false
@@ -563,7 +565,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             }
             self.checkBriefLosses()   // its start lead counts for 10 s at most (S328)
         }
-        engine.onOutputStarted = { [weak self] in self?.followOwnOutput() }
+        engine.onOutputStarted = { [weak self] in self?.outputsStarted() }
         engine.onSourceSilenced = { [weak self] in self?.systemMaster.silences(true) }
         engine.onOutputRunaway = { [weak self] uid, percent in
             self?.outputRanAway(uid, percent: percent)

@@ -7,10 +7,11 @@
 
 use super::speakers::{SpeakerKey, new_group_name, renamed_group};
 use super::system_volume::{MasterModel, position_db};
-use super::zones::{self, MemberKind, SavedGroup, Zones, zone_volume};
+use super::zones::{self, MemberKind, SavedGroup, Zone, ZoneMove, Zones, zone_volume};
 use crate::eq::{BAND_COUNT, quantize_gain_db};
 use crate::volume::{
-    DEFAULT_MASTER_POSITION, MAX_POSITION, device_level, sanitize_own, sanitize_position,
+    DEFAULT_MASTER_POSITION, MAX_POSITION, NO_ZONE_POSITION, device_level, own_joining,
+    sanitize_own, sanitize_position,
 };
 
 /// One stored member: its speaker key and its own volume slider position,
@@ -29,6 +30,11 @@ pub const FOLDED_ZONE: &str = "folded";
 /// Marks a preset saved with the master as the system volume the same way:
 /// its master is for older versions only (S516).
 pub const SYSTEM_VOLUME_ZONE: &str = "system-volume";
+
+/// Whether a preset's zone entry is one of the marks above and no zone.
+fn is_mark(id: &str) -> bool {
+    id == FOLDED_ZONE || id == SYSTEM_VOLUME_ZONE
+}
 
 /// A zone volume a preset stores, by zone ID (S245).
 #[derive(Clone, Debug, PartialEq)]
@@ -312,6 +318,63 @@ impl Preset {
         )
     }
 
+    /// A speaker left or joined a zone: at the zone volumes stored here its
+    /// own volume changes as the live one does, so a recall plays it as loud
+    /// as before or quieter (S518).
+    pub fn zone_changed(&mut self, moved: &ZoneMove<'_>) {
+        let stored = |zone: Option<&Zone>| {
+            let id = &zone?.id;
+            let kept = self.zones.iter().find(|kept| kept.id == *id)?;
+            Some(kept.volume)
+        };
+        let (from, to) = (stored(moved.from), stored(moved.to));
+        if from.is_none() && to.is_none() {
+            return;
+        }
+        let from = from.unwrap_or(NO_ZONE_POSITION);
+        let to = to.unwrap_or(NO_ZONE_POSITION);
+        let members = self.members.iter_mut();
+        for member in members.filter(|member| member.key == moved.key) {
+            member.volume = member.volume.map(|own| own_after(moved.key, own, from, to));
+        }
+    }
+
+    /// At load, the stored zones that are deleted leave the preset (S518). It
+    /// doesn't say who was in them, so their lowest volume goes into every
+    /// member no other stored zone holds. An own volume above 100 was set in a
+    /// zone that played, maybe one that stays and was left before S518: it is
+    /// read at the lowest such zone, unless only it can be from a deleted one.
+    pub fn read_left_zones(&mut self, zones: &Zones) {
+        let is_zone = |zone: &&PresetZone| !is_mark(&zone.id);
+        let deleted = |zone: &&PresetZone| is_zone(zone) && zones.get(&zone.id).is_none();
+        let gone = self.zones.iter().filter(deleted);
+        let gone = gone.map(|zone| zone.volume).reduce(f64::min);
+        let volumes = self.zones.iter().filter(is_zone).map(|zone| zone.volume);
+        let audible = volumes.clone().filter(|&volume| volume > 0.0);
+        let lowest = audible.reduce(f64::min).or(volumes.reduce(f64::min));
+        let stored = &self.zones;
+        let held = |key: &str| {
+            let now = zones.zone_of(key);
+            now.is_some_and(|now| stored.iter().any(|zone| zone.id == now.id))
+        };
+        let left = self.members.iter().filter(|member| !held(&member.key));
+        let alone = left.count() == 1;
+        for member in &mut self.members {
+            if held(&member.key) {
+                continue;
+            }
+            let Some(own) = member.volume else { continue };
+            // Half a point for rounding: no row went above 100 in its zone.
+            let fits = |zone: f64| own * zone / MAX_POSITION < MAX_POSITION + 0.5;
+            let from_gone = own <= MAX_POSITION || (alone && gone.is_some_and(fits));
+            if let Some(zone) = if from_gone { gone } else { lowest } {
+                member.volume = Some(own_after(&member.key, own, zone, NO_ZONE_POSITION));
+            }
+        }
+        self.zones
+            .retain(|zone| is_mark(&zone.id) || zones.get(&zone.id).is_some());
+    }
+
     /// A speaker's key changed from `from` to `to` (S204): `to` takes
     /// `from`'s place, unless the preset holds `to` already, which then
     /// keeps its place and `from` goes.
@@ -411,6 +474,18 @@ pub struct ZoneNow {
     pub stored: f64,
     /// The zone's volume now; none once the zone is deleted.
     pub volume: Option<f64>,
+}
+
+/// Speaker `key`'s own volume `own` after it went from a zone at `from` to
+/// one at `to` (S518). A Cast speaker's own level is kept from 0 to 1, so it
+/// is stored as it reads back: [`matches`] allows no difference.
+fn own_after(key: &str, own: f64, from: f64, to: f64) -> f64 {
+    let own = own_joining(device_level(own, from), to);
+    if SpeakerKey::cast_id(key).is_some() {
+        own / MAX_POSITION * MAX_POSITION
+    } else {
+        own
+    }
 }
 
 /// The master position and the ten gains.
