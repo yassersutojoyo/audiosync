@@ -9448,6 +9448,53 @@ mod tests {
         assert_eq!(playing(&backend), [HEADPHONES]);
     }
 
+    /// Streaming the whole system to `on` while a silent cable was Windows'
+    /// default before the stream, so the switch had nothing to move.
+    fn with_a_cable_as_the_default(
+        on: &[&str],
+    ) -> (MockBackend, switch_fakes::Shared<switch_fakes::Fake>) {
+        let mut backend = backend();
+        let (calls, fake, _) = with_switch(&mut backend);
+        for id in [SPEAKERS, HEADPHONES] {
+            backend.set_output_enabled(id, on.contains(&id)).unwrap();
+        }
+        windows_picks(&mut backend, &fake, switch_fakes::CABLE);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.poll();
+        assert!(calls.borrow().is_empty(), "{:?}", calls.borrow());
+        assert_eq!(playing(&backend), on);
+        (backend, fake)
+    }
+
+    // covers: S469, S470
+    #[test]
+    fn a_speaker_picked_over_a_cable_that_was_the_default_plays_it_once() {
+        let (mut backend, fake) = with_a_cable_as_the_default(&[HEADPHONES, SPEAKERS]);
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        backend.stop_new_defaults_copy();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+        backend.follow_outputs();
+        assert_eq!(playing(&backend), [HEADPHONES], "as the outputs are listed");
+        backend.open_session(PLAYER_PID, SPEAKERS);
+        backend.follow_new_sessions();
+        assert_eq!(playing(&backend), [HEADPHONES], "as the app plays there");
+        backend.default_checked = None;
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES], "at a later poll");
+    }
+
+    // covers: S469, S470
+    #[test]
+    fn a_speaker_switched_on_after_it_was_picked_over_a_cable_gets_no_copy() {
+        let (mut backend, fake) = with_a_cable_as_the_default(&[HEADPHONES]);
+        windows_picks(&mut backend, &fake, SPEAKERS);
+        backend.stop_new_defaults_copy();
+        backend.follow_outputs();
+        backend.set_output_enabled(SPEAKERS, true).unwrap();
+        backend.poll();
+        assert_eq!(playing(&backend), [HEADPHONES]);
+    }
+
     // covers: S469, S470
     #[test]
     fn a_speaker_made_the_default_mid_stream_loses_its_copy_before_the_next_poll() {
