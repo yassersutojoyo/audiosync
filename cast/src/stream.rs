@@ -10,6 +10,7 @@ use std::collections::VecDeque;
 use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::os::fd::AsRawFd;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -623,6 +624,105 @@ fn authority(address: SocketAddr) -> String {
     }
 }
 
+/// What a response does to its socket's send side. For the measurement of
+/// tests/mac_socket.rs only; this branch never merges.
+#[doc(hidden)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SendSide {
+    Shipped,
+    Alone,
+    Half,
+    /// As shipped, in segments the size of a Wi-Fi network's.
+    Segments,
+    /// The size set on the listening socket instead of the accepted one.
+    Listener,
+    /// As shipped, and each block waits until less than one is unsent.
+    NotSent,
+    /// As shipped, and each block waits until it fits the 200 ms.
+    Gate,
+}
+
+#[doc(hidden)]
+pub struct Probe {
+    pub side: SendSide,
+    pub calls: String,
+    pub socket: Option<TcpStream>,
+}
+
+#[doc(hidden)]
+pub static PROBE: Mutex<Probe> = Mutex::new(Probe {
+    side: SendSide::Shipped,
+    calls: String::new(),
+    socket: None,
+});
+
+const BLOCK_BYTES: usize = 3_840;
+const SO_NWRITE: libc::c_int = 0x1024;
+#[cfg(target_os = "macos")]
+const TCP_NOTSENT_LOWAT: libc::c_int = 0x201;
+#[cfg(not(target_os = "macos"))]
+const TCP_NOTSENT_LOWAT: libc::c_int = 25;
+
+fn set_tcp_option(stream: &TcpStream, name: libc::c_int, value: libc::c_int) -> io::Result<()> {
+    // SAFETY: the descriptor is open while `stream` lives, and the option is
+    // one c_int that outlives the call.
+    let result = unsafe {
+        libc::setsockopt(
+            stream.as_raw_fd(),
+            libc::IPPROTO_TCP,
+            name,
+            (&raw const value).cast(),
+            size_of::<libc::c_int>() as libc::socklen_t,
+        )
+    };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
+/// An integer option at the socket level; `None` where the system has none.
+#[doc(hidden)]
+pub fn socket_option(socket: &impl AsRawFd, name: libc::c_int) -> Option<usize> {
+    let mut value: libc::c_int = 0;
+    let mut size = size_of::<libc::c_int>() as libc::socklen_t;
+    // SAFETY: the descriptor is open while `socket` lives, and `value` and
+    // `size` describe one writable c_int.
+    let result = unsafe {
+        libc::getsockopt(
+            socket.as_raw_fd(),
+            libc::SOL_SOCKET,
+            name,
+            (&raw mut value).cast(),
+            &raw mut size,
+        )
+    };
+    (result == 0).then(|| usize::try_from(value).unwrap_or(0))
+}
+
+fn wait_writable(stream: &TcpStream) {
+    let fd = stream.as_raw_fd();
+    let mut timeout = libc::timeval {
+        tv_sec: 10,
+        tv_usec: 0,
+    };
+    // SAFETY: the probe opens few descriptors, so `fd` is below FD_SETSIZE,
+    // and every pointer is to a live local.
+    unsafe {
+        let mut writable: libc::fd_set = std::mem::zeroed();
+        libc::FD_ZERO(&raw mut writable);
+        libc::FD_SET(fd, &raw mut writable);
+        libc::select(
+            fd + 1,
+            std::ptr::null_mut(),
+            &raw mut writable,
+            std::ptr::null_mut(),
+            &raw mut timeout,
+        );
+    }
+}
+
 impl StreamServer {
     /// Opens the listener on `config.local_ip` with a port the system picks
     /// (C56) and starts the pump on `reader`.
@@ -632,6 +732,9 @@ impl StreamServer {
         let address = listener.local_addr().map_err(StreamError::Bind)?;
         listener.set_nonblocking(true).map_err(StreamError::Bind)?;
         let format = config.format;
+        if lock(&PROBE).side == SendSide::Listener {
+            let _ = socket2::SockRef::from(&listener).set_send_buffer_size(10 * BLOCK_BYTES);
+        }
         let limit_frames = format.rate() as usize * QUEUE_LIMIT.as_millis() as usize / 1000;
         let shared = Arc::new(Shared {
             pump_format: format,
@@ -1147,7 +1250,30 @@ fn serve_stream(
         format.content_type()
     );
     let bytes = format.rate() as usize * FRAME_BYTES * SEND_BUFFER.as_millis() as usize / 1000;
-    let _ = socket2::SockRef::from(&stream).set_send_buffer_size(bytes);
+    let side = {
+        let mut probe = lock(&PROBE);
+        let socket = socket2::SockRef::from(&stream);
+        let before = socket.send_buffer_size();
+        let set = match probe.side {
+            SendSide::Alone | SendSide::Listener => None,
+            SendSide::Half => Some(socket.set_send_buffer_size(bytes / 2)),
+            _ => Some(socket.set_send_buffer_size(bytes)),
+        };
+        let extra = match probe.side {
+            SendSide::Segments => Some(set_tcp_option(&stream, libc::TCP_MAXSEG, 1_448)),
+            SendSide::NotSent => Some(set_tcp_option(
+                &stream,
+                TCP_NOTSENT_LOWAT,
+                BLOCK_BYTES as libc::c_int,
+            )),
+            _ => None,
+        };
+        let after = socket.send_buffer_size();
+        probe.calls =
+            format!("sndbuf before {before:?} set {set:?} after {after:?} extra {extra:?}");
+        probe.socket = stream.try_clone().ok();
+        probe.side
+    };
     if stream.write_all(headers.as_bytes()).is_err() || head {
         let _ = stream.flush();
         return;
@@ -1160,7 +1286,7 @@ fn serve_stream(
         mine
     };
     shared.wake.notify_all();
-    let end = stream_body(&mut stream, mine, format, shared);
+    let end = stream_body(&mut stream, mine, format, shared, side);
     lock(&shared.live).responses.close(mine);
     if end != ResponseEnd::ClosedByDevice {
         let _ = stream.write_all(b"0\r\n\r\n");
@@ -1174,6 +1300,7 @@ fn stream_body(
     mine: u64,
     format: StreamFormat,
     shared: &Shared,
+    side: SendSide,
 ) -> ResponseEnd {
     let Ok(mut encoder) = format.encoder() else {
         return ResponseEnd::EncodeFailed;
@@ -1205,6 +1332,17 @@ fn stream_body(
         let Ok(bytes) = encoder.encode(block) else {
             return ResponseEnd::EncodeFailed;
         };
+        match side {
+            SendSide::NotSent => wait_writable(stream),
+            SendSide::Gate => {
+                while !shared.stopped.load(Ordering::SeqCst)
+                    && socket_option(&*stream, SO_NWRITE).unwrap_or(0) > 9 * BLOCK_BYTES
+                {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            _ => {}
+        }
         if write_chunk(stream, &mut scratch, &bytes)
             .and_then(|()| stream.flush())
             .is_err()

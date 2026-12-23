@@ -1,0 +1,49 @@
+name: Cast socket measurement
+
+on:
+  push:
+    branches: [ci/cast-mac-socket-1223]
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    name: Measure (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+        working-directory: cast
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - name: Rust toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+
+      - name: OpenSSL headers (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
+
+      - name: System and its TCP settings
+        run: |
+          uname -a
+          if [ "$RUNNER_OS" = macOS ]; then
+            sw_vers
+            sysctl kern.ipc.maxsockbuf net.inet.tcp.sendspace net.inet.tcp.recvspace \
+              net.inet.tcp.doautosndbuf net.inet.tcp.doautorcvbuf \
+              net.inet.tcp.autosndbufmax net.inet.tcp.autorcvbufmax || true
+            ifconfig lo0 | head -1
+          fi
+
+      - name: Measure
+        run: cargo test --test mac_socket -- --nocapture
