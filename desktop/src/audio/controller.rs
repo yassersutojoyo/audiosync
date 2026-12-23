@@ -9402,8 +9402,8 @@ mod tests {
         backend.poll();
         backend.stop_new_defaults_copy();
         assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-        fake.0.borrow_mut().console = Some(switch_fakes::SPEAKERS.to_owned());
-        fake.0.borrow_mut().multimedia = Some(switch_fakes::SPEAKERS.to_owned());
+        fake.0.borrow_mut().console = Some(SPEAKERS.to_owned());
+        fake.0.borrow_mut().multimedia = Some(SPEAKERS.to_owned());
         backend.set_default_output(SPEAKERS);
         backend.stop_new_defaults_copy();
         assert_eq!(playing(&backend), [HEADPHONES]);
