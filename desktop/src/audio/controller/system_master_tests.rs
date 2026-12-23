@@ -4461,7 +4461,8 @@ impl Walk {
         let (found, ..) = self.folded_at;
         let shown = (self.backend.master_volume() / 100.0) as f32;
         let at_found = |at: f32| (at - found).abs() < ROUNDED;
-        if self.folding.is_some() && at_found(shown) && !at_found(to) {
+        // Read in dB, the slider shows the fold's level at once.
+        if self.folding.is_some() && !self.untagged && at_found(shown) && !at_found(to) {
             self.folding = None;
             self.arrives(Some(found));
         }
@@ -4640,7 +4641,9 @@ impl Walk {
         let slack = 3.0 * STEP_DB;
         let older = |top: f32| position > top + ROUNDED;
         let law = if !muted && (self.folding.is_some() || self.since_fold.is_some_and(older)) {
-            self.kept
+            // The level they had, or the one the user's own number gives.
+            let own = f64::from(self.wanted.0);
+            self.kept.max(self.law_at(own, muted))
         } else {
             self.law(muted)
         };
