@@ -705,7 +705,13 @@ struct CastModel {
             foundIDs[address.text] = new
         }
         if takenOver.remove(old) != nil { takenOver.insert(new) }
-        if enabled == old { enabled = new }
+        if enabled == old {
+            // The same speaker: one let go stays so until sound or the user takes it back (S482).
+            let (wasLetGo, wasTaken) = (letGo, taken)
+            enabled = new
+            letGo = wasLetGo
+            taken = wasTaken
+        }
         if savedOn == old { savedOn = new }
         if starting == old { starting = new }
         // With no session for the address, a level the ID already has stays (S341).
