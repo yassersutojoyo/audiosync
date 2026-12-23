@@ -11,7 +11,9 @@ param(
   [Parameter(Mandatory)] [string] $Setup,
   [Parameter(Mandatory)] [string] $Work,
   [ValidateSet('ALLUSERS', 'CURRENTUSER')] [string] $For = 'ALLUSERS',
-  [ValidateSet('A', 'AB')] [string] $Play = 'A'
+  [ValidateSet('A', 'AB')] [string] $Play = 'A',
+  # The rows below, or those of uninstall_folders.ps1.
+  [ValidateSet('levels', 'folders')] [string] $Part = 'levels'
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this installs a driver and changes volumes: GitHub runners only' }
@@ -134,6 +136,10 @@ function Start-Playing {
 $table = @()
 $failed = 0
 $n = 0
+if ($Part -eq 'folders') {
+  . (Join-Path $PSScriptRoot 'uninstall_folders.ps1')
+  exit [int]($failed -gt 0)
+}
 # "Updated" rows start from the settings an earlier version left, with A's own
 # slider at its first position, 60; the others from a new install's.
 $rows = @(

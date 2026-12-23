@@ -1,6 +1,6 @@
 name: Uninstall rest
 
-# The uninstaller's and the updater's tests, before and after the change.
+# What an uninstall leaves behind and what it writes, before and after the change.
 on:
   push:
     branches: ['ci/setup-rest-*']
@@ -11,12 +11,18 @@ concurrency:
 
 permissions:
   contents: read
+  actions: read
+  checks: write
 
 env:
   SLINT_COMPILER_DENY_WARNINGS: '1'
   SKIA_BINARIES_URL: file://${{ github.workspace }}/skia-cache/{tag}/skia-binaries-{key}.tar.gz
-  BEFORE: 05d84db679cbd036b87a07feb7a7564b9f96632f
-  AFTER: 1d6cacf330b6fe5253e9a3b4ae9e64b1837d304b
+  # The commit of the failing tests, and the change.
+  BEFORE: 1b740869fffd2b27791d580fa44cc9d97ae72b31
+  AFTER: 496747c6e0df06473895e37327f94e7d1c6629ba
+  # The builds of an earlier run here: pkg-after is 3cdb18fb0, before the four
+  # repairs, and pkg-before is 3c75cc8d1, 0.9.5's app.
+  BUILDS: '51370983163'
 
 jobs:
   build:
@@ -26,13 +32,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        what: [Tests]
-        path: [before, after]
+        include:
+          - { what: Tests, path: before }
+          - { what: Tests, path: after }
+          - { what: Installer, path: after }
     defaults:
       run:
         shell: bash
     steps:
-      # Before is the commit of the failing tests.
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
@@ -65,4 +72,167 @@ jobs:
       - name: The uninstaller's and the updater's tests
         if: ${{ !cancelled() && matrix.what == 'Tests' }}
         working-directory: desktop
-        run: 'cargo test --locked -- restore_guard updater::'
+        run: 'cargo test --locked -- restore_guard account_rights updater:: silent_output settings::'
+
+      # 0.9.10 is above 0.9.6 as a number and below it as text.
+      - name: Label the build 0.9.10
+        if: ${{ !cancelled() && matrix.path == 'after' }}
+        run: |
+          sed -i '0,/^version = ".*"/s//version = "0.9.10"/' desktop/Cargo.toml
+          sed -i '/^name = "audiosync-desktop"/{n;s/^version = ".*"/version = "0.9.10"/}' desktop/Cargo.lock
+          git diff --stat
+          git diff -U0 | grep '^[-+]version'
+
+      - name: The tests with the update step for a real install
+        if: ${{ !cancelled() && matrix.what == 'Tests' && matrix.path == 'after' }}
+        run: |
+          git fetch --depth 1 origin "$GITHUB_SHA"
+          MSYS2_ARG_CONV_EXCL="*" git show "$GITHUB_SHA:scripts/stranger/update_rig.rs" >> desktop/src/updater/mod.rs
+          cd desktop
+          exe=$(cargo test --locked --no-run --message-format json | python -c "import json,sys; print([m['executable'] for m in map(json.loads, sys.stdin) if m.get('profile', {}).get('test') and m.get('executable') and m['target']['name'] == 'audiosync'][-1])")
+          mkdir -p ../pkg
+          cp "$(cygpath -u "$exe")" ../pkg/update-rig.exe
+
+      - name: Release build and notices
+        if: matrix.what == 'Installer'
+        working-directory: desktop
+        run: |
+          cargo build --locked --release --target x86_64-pc-windows-msvc
+          python -I ../scripts/windows_notices.py x86_64-pc-windows-msvc
+
+      - name: Inno Setup 6.7.3
+        if: matrix.what == 'Installer'
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/innosetup.exe" https://github.com/jrsoftware/issrc/releases/download/is-6_7_3/innosetup-6.7.3.exe
+          echo "9c73c3bae7ed48d44112a0f48e66742c00090bdb5bef71d9d3c056c66e97b732  $RUNNER_TEMP/innosetup.exe" | sha256sum -c
+          MSYS2_ARG_CONV_EXCL="*" "$RUNNER_TEMP/innosetup.exe" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER
+
+      - name: Installer
+        if: matrix.what == 'Installer'
+        working-directory: desktop
+        run: |
+          built=target/x86_64-pc-windows-msvc/release
+          bash ../scripts/build_installer.sh x64 $built ../pkg
+          cp $built/audiosync.exe $built/THIRD-PARTY-NOTICES.txt ../pkg/
+          if [ -f $built/uninstaller.bin ]; then cp $built/uninstaller.bin ../pkg/; fi
+          ls -l ../pkg
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() && matrix.path == 'after' }}
+        with:
+          name: pkg-after-${{ matrix.what }}
+          path: pkg
+          if-no-files-found: error
+          retention-days: 7
+
+  measure:
+    name: Rows (${{ matrix.path }})
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [before, after]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: pkg-after-*
+          path: pkg
+          merge-multiple: true
+          run-id: ${{ matrix.path == 'before' && env.BUILDS || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: pkg-before-Installer
+          path: older
+          run-id: ${{ env.BUILDS }}
+          github-token: ${{ github.token }}
+
+      - name: Update and uninstall
+        shell: pwsh
+        timeout-minutes: 34
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Uninstall rest heartbeat (${{ matrix.path }}, run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 30 -Work rest -Script scripts/stranger/uninstall_rest.ps1 -Pkg pkg -Older older/audiosync.exe
+
+      - name: The rows
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: if (Test-Path rest/result.txt) { Get-Content rest/result.txt }; if (Test-Path rest/update.txt) { Get-Content rest/update.txt }
+
+      - name: Install, launch, uninstall
+        if: ${{ !cancelled() && matrix.path == 'after' }}
+        shell: pwsh
+        timeout-minutes: 12
+        run: |
+          $failed = 0
+          foreach ($for in 'ALLUSERS', 'CURRENTUSER') {
+            try {
+              ./scripts/stranger/windows_run.ps1 -Setup pkg/AudioSync-Setup.exe -Work rest/run-$for -For $for *>&1 | Tee-Object rest/install-run-$for.txt
+              if ($LASTEXITCODE -ne 0) { $failed = 1 }
+            } catch { "$_"; $failed = 1 }
+          }
+          exit $failed
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: rest-${{ matrix.path }}
+          path: rest
+          retention-days: 7
+
+  sound:
+    name: Folders and levels (${{ matrix.path }})
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: windows-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        path: [before, after]
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: pkg-after-Installer
+          path: pkg
+          run-id: ${{ matrix.path == 'before' && env.BUILDS || github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: What the uninstall writes
+        shell: pwsh
+        timeout-minutes: 26
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Uninstall folders heartbeat (${{ matrix.path }}, run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work folders -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -Part folders
+
+      - name: Uninstall while it plays
+        if: ${{ !cancelled() && matrix.path == 'after' }}
+        shell: pwsh
+        timeout-minutes: 26
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEARTBEAT_NAME: Uninstall levels heartbeat (run ${{ github.run_id }})
+        run: ./scripts/stranger/with_deadline.ps1 -Minutes 20 -Work levels -Script scripts/stranger/uninstall_levels.ps1 -Setup pkg/AudioSync-Setup.exe -For ALLUSERS
+
+      - uses: actions/upload-artifact@330a01c490aca151604b8cf639adc76d48f6c5d4 # v5
+        if: ${{ !cancelled() }}
+        with:
+          name: sound-${{ matrix.path }}
+          path: |
+            folders
+            levels
+          retention-days: 7

@@ -4,14 +4,17 @@
 #   pwsh scripts/stranger/uninstall_rest.ps1 -Pkg <folder> -Work <folder>
 # -Pkg holds AudioSync-Setup.exe, audiosync.exe, THIRD-PARTY-NOTICES.txt,
 # uninstaller.bin when the build makes one, and update-rig.exe, the desktop
-# tests with update_rig.rs in them.
+# tests with update_rig.rs in them. -Older is an audiosync.exe of an earlier
+# version that knows two arguments of the uninstaller.
 param(
   [Parameter(Mandatory)] [string] $Pkg,
+  [Parameter(Mandatory)] [string] $Older,
   [Parameter(Mandatory)] [string] $Work
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'this installs and uninstalls: GitHub runners only' }
 $Pkg = (Resolve-Path $Pkg).Path
+$Older = (Resolve-Path $Older).Path
 $Work = (New-Item -ItemType Directory -Force -Path $Work).FullName
 $result = Join-Path $Work 'result.txt'
 $setup = Join-Path $Pkg 'AudioSync-Setup.exe'
@@ -163,6 +166,20 @@ foreach ($for in 'ALLUSERS', 'CURRENTUSER') {
     Check ($null -eq (Get-ItemProperty $runKey).AudioSync) 'the sign-in entry is gone'
   }
   Remove-ItemProperty -Path $runKey -Name AudioSync -ErrorAction SilentlyContinue
+}
+
+Row 'an earlier version put into the folder, running' {
+  Install $setup 'CURRENTUSER'
+  Copy-Item -Force $Older $script:exe
+  Say "$script:row | in the folder: $((Get-Item $script:exe).VersionInfo.ProductVersion)"
+  $app = Start-Process -FilePath $script:exe -PassThru
+  $null = $app.Handle
+  Start-Sleep -Seconds 15
+  Check (-not $app.HasExited) 'the app runs'
+  $u = Uninstall 90
+  Check $u.Ended "the uninstall ended by itself ($($u.Seconds) s)"
+  Check ($app.HasExited -and $app.ExitCode -eq 0) "the app quit when asked (exit $($app.ExitCode))"
+  Check-Gone
 }
 
 foreach ($version in '0.9.2', '0.9.4') {
