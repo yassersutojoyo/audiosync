@@ -1791,7 +1791,6 @@ impl<D: Driver> Controller<D> {
         let past = |at: Duration, limit: Duration| now.saturating_sub(at) > limit;
         if let (Some(live), Some(fold)) = (&state.live, &mut state.fold)
             && live.heard.stand_in.is_none()
-            && !fold.closed
             && fold.settled_on == fold.target
             && !self
                 .present
@@ -1799,7 +1798,9 @@ impl<D: Driver> Controller<D> {
                 .any(|endpoint| endpoint.id == live.heard.output)
         {
             fold.gone = Some(now);
-            // What was asked before the fold is lost with it.
+            // What was asked before the fold is lost with it, and so is a move
+            // that closed it.
+            fold.closed = false;
             state.since_fold = None;
         }
         let asked = state.asked.is_some_and(|asked| past(asked.at, LATE_WRITE));
