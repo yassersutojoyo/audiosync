@@ -134,6 +134,7 @@ pub fn sink_traits(node: &Node) -> DeviceTraits {
         Some("headphone") => Some(form_factor::HEADPHONES),
         Some("headset") => Some(form_factor::HEADSET),
         Some("handset") => Some(form_factor::HANDSET),
+        _ if node.name().contains("__Headphones") => Some(form_factor::HEADPHONES),
         _ => None,
     };
     let enumerator = if sink_kind(node) == OutputKind::Virtual {

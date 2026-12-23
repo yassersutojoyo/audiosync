@@ -22,12 +22,16 @@ enum LocalDelay {
     /// the first built-in device whose first output stream is a speaker, else
     /// the first that doesn't say it is the headphone jack, else the first
     /// built-in device, else none. Whether a device is switched on doesn't
-    /// matter.
+    /// matter. One whose delay in `offsetsAtStart`, those saved when the app
+    /// started, isn't 0 was tuned around the reference before 0.9.5, which
+    /// didn't look for the headphone jack, so that one stays.
     static func reference(in devices: [AudioDevices.Device], offsetsAtStart: [String: Double] = [:]) -> String? {
         let candidates = devices.filter { $0.transport == kAudioDeviceTransportTypeBuiltIn && !$0.uid.isEmpty }
         let speaker = UInt32(kAudioStreamTerminalTypeSpeaker)
-        return (candidates.first { $0.outputTerminal == speaker }
-            ?? candidates.first { !saysHeadphones($0) } ?? candidates.first)?.uid
+        let former = candidates.first { $0.outputTerminal == speaker } ?? candidates.first
+        guard former?.outputTerminal != speaker, let own = candidates.first(where: { !saysHeadphones($0) }),
+              offsetsAtStart[own.uid] ?? 0 == 0 else { return former?.uid }
+        return own.uid
     }
 
     /// Whether a built-in device says it is the headphone jack: by its

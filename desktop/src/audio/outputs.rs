@@ -500,6 +500,9 @@ pub struct OutputPolicy {
     listed: BTreeSet<String>,
     /// The reference among them (S174).
     reference: Option<String>,
+    /// The outputs' settings at the first listing, as the last run saved
+    /// them: their delays choose the reference for the whole run (S174).
+    at_start: Option<BTreeMap<String, OutputSettings>>,
     /// The switched-on outputs whose devices left the list a moment ago,
     /// still counted (S328).
     brief_losses: BriefLosses,
@@ -524,6 +527,7 @@ impl OutputPolicy {
             last_sender_latency_ms: airplay.sender_latency_ms(),
             listed: BTreeSet::new(),
             reference: None,
+            at_start: None,
             brief_losses: BriefLosses::default(),
             clock: Duration::ZERO,
             cast_offset: None,
@@ -587,7 +591,20 @@ impl OutputPolicy {
     /// which one is the reference (S174).
     pub fn set_listed(&mut self, listed: &[Endpoint]) {
         self.listed = listed.iter().map(|endpoint| endpoint.id.clone()).collect();
-        self.reference = reference_output(listed).map(str::to_owned);
+        let at_start = self.at_start.get_or_insert_with(|| self.settings.clone());
+        let mut reference = reference_output(listed);
+        if reference
+            .and_then(|id| at_start.get(id))
+            .is_some_and(|saved| saved.delay_ms != 0.0)
+        {
+            // Tuned around the reference before 0.9.5, so that one stays.
+            reference = listed
+                .iter()
+                .filter(|endpoint| endpoint.kind == OutputKind::BuiltIn)
+                .map(|endpoint| endpoint.id.as_str())
+                .min();
+        }
+        self.reference = reference.map(str::to_owned);
         let settings = &self.settings;
         self.brief_losses.note_listing(
             self.listed.iter().map(String::as_str),
