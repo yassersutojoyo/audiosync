@@ -3609,6 +3609,35 @@ fn a_stand_in_the_user_turns_up_right_after_the_fold_is_followed() {
     }
 }
 
+// covers: S212, S502, S506
+#[test]
+fn others_silent_before_a_late_settings_file_stay_so_over_a_stop_and_a_start() {
+    let mut backend = backend(false);
+    backend.connect_output(HEADSET, "Headset");
+    backend.set_output_level(HEADSET, 0.8);
+    backend.start(&SourceId::WholeSystem).unwrap();
+    backend.poll();
+    silence(&mut backend, SPEAKERS, true);
+    backend.set_default_output(HEADSET);
+    follow_default(&mut backend);
+    backend.delay_volume_writes();
+    backend.set_stored_master(Some(StoredMaster {
+        output: Some(SPEAKERS.to_owned()),
+        system_volume: true,
+        gain_db: Some(-20.0),
+        position: 0.7,
+        folded: [SPEAKERS.to_owned()].into(),
+        ..StoredMaster::default()
+    }));
+    follow_default(&mut backend);
+    assert!(backend.oldest_late_write().is_some(), "no fold on its way");
+    assert_eq!(gain_of(&backend, DESK), Some(0.0), "before the stop");
+    backend.stop();
+    backend.start(&SourceId::WholeSystem).unwrap();
+    assert_eq!(gain_of(&backend, DESK), Some(0.0));
+    assert_eq!(backend.master_view().silence, MasterSilence::Held);
+}
+
 // covers: S496, S506
 #[test]
 fn a_mute_the_last_jack_took_mutes_no_other_jack() {
