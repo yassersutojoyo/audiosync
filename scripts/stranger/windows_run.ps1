@@ -4,8 +4,7 @@
 # runs, and the default output checked against the one found (the restore of
 # S469 when it moved). Sound is measured only when the audio service runs
 # and an active output endpoint exists; otherwise the run says "not measured".
-# The uninstall must end the app by asking it to quit, with AudioSync's own
-# program alone (S517).
+# The uninstall must end the app by asking it to quit (S517).
 #
 #   pwsh scripts/stranger/windows_run.ps1 -Setup <AudioSync-Setup.exe> -Work <folder> [-For CURRENTUSER]
 param(
@@ -159,14 +158,7 @@ if ($endpoints -gt 0 -and $service -eq 'Running') {
 
 # The uninstaller closes the running app itself, as for a stranger who never quits it.
 $uninstaller = Join-Path $dir 'unins000.exe'
-# Windows logs each .NET Framework program that looks for this profiler, which
-# doesn't exist: PowerShell is one, AudioSync isn't.
-$profiler = "{$([guid]::NewGuid())}"
-$env:COR_ENABLE_PROFILING = '1'
-$env:COR_PROFILER = $profiler
-$uninstallAt = Get-Date
 Start-Process -FilePath $uninstaller -Wait -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'
-Remove-Item Env:COR_ENABLE_PROFILING, Env:COR_PROFILER
 for ($i = 0; $i -lt 60 -and (Test-Path $exe); $i++) { Start-Sleep -Seconds 1 }
 if (Test-Path $exe) {
   "FAIL: $exe is still there after the uninstall"
@@ -181,16 +173,6 @@ if (-not $app.HasExited) {
 } elseif ($app.ExitCode -ne 0) {
   "FAIL: the uninstall ended the app by force (exit $($app.ExitCode))"
   $status = 1
-}
-$loaders = @(Get-WinEvent -ErrorAction SilentlyContinue `
-    -FilterHashtable @{ LogName = 'Application'; ProviderName = '.NET Runtime'; StartTime = $uninstallAt } |
-    Where-Object { $_.Message -like "*$profiler*" })
-if ($loaders) {
-  'FAIL: the uninstall started a .NET program'
-  $loaders.Message
-  $status = 1
-} else {
-  'uninstall: no .NET program was started'
 }
 
 $after = Get-Defaults

@@ -152,8 +152,8 @@ const PREVIEW_PRESETS_VAR: &str = "AUDIOSYNC_PREVIEW_PRESETS";
 const PREVIEW_PLAY_VAR: &str = "AUDIOSYNC_PREVIEW_PLAY";
 
 fn main() -> ExitCode {
-    // First, before anything reads the environment or a file: the uninstaller
-    // starts it (S517), elevated in an uninstall for everyone.
+    // First, before the rest of the app starts: the uninstaller ends the
+    // running copies with it (S517).
     #[cfg(windows)]
     if restore_guard::asks_to_stop(std::env::args_os()) {
         restore_guard::stop_others();

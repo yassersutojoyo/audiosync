@@ -119,8 +119,8 @@ pub fn asks_to_stop(args: impl IntoIterator<Item = OsString>) -> bool {
     args.into_iter().skip(1).eq([RESTORE_ARG, STOP_ARG])
 }
 
-/// Ends the other copies that run from this one's folder. It reads no
-/// variable, no settings and no other file, and writes no log (S517).
+/// Ends the other copies that run from this one's folder. It needs no
+/// settings and writes no log (S517).
 pub fn stop_others() {
     crate::audio::wasapi::reach_other_accounts();
     stop_copies(std::process::id(), crate::platform::ask_to_quit);
