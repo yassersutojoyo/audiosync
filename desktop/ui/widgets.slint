@@ -1819,7 +1819,12 @@ export component PowerSwitch inherits Rectangle {
         root.toggled();
     }
 
+    // As large as the ring: a scroll view shows the whole of the item a Tab reaches.
     focus := FocusScope {
+        x: -3px;
+        y: -3px;
+        width: parent.width + 6px;
+        height: parent.height + 6px;
         focus-on-click: false;
         key-pressed(event) => {
             if event.text == " " || event.text == Key.Return {
