@@ -2790,24 +2790,32 @@ class Proof:
             self.row(f"12-mic-only-{which}-{self.round}", [], **steps, measured_ms=1000 * (end - began))
             self.tell_routes(said)
 
-    def sound_after_a_call(self):
-        """A call hung up while its Chrome goes on with other sound, as a video in the next tab does: how long both the
-        computer's output and the receiver play that in the 15 s after. AudioSync takes the app back into the stream 3 s
-        after the microphone closed; from then only the receiver should."""
-        host, second = self.host, 0.1
+    def sound_after_a_call(self, earlier=0):
+        """A call hung up while its Chrome goes on with other sound, as a video in the next tab does, and the first
+        speaker switched on so many seconds `earlier`: how long both the computer's output and the receiver play that
+        sound in the 15 s after. The default leaves the computer's output while the app is kept there; AudioSync takes
+        the app back into the stream 3 s after the microphone closed, and from then only the receiver should play it. In
+        a longer call the default stays: the runner's one microphone is the cable's, and only v0.9.4 moves it then."""
+        host, second, a = self.host, 0.1, self.host.ids["A"]
         self.start_for_a_call(lambda: host.stop_recorders("C"), own=False)
-        if host.default() == host.ids["A"]:
-            raise RuntimeError("the default output is the computer's own before the call")
+        host.turn(RECEIVER, False)
+        time.sleep(2)
         began, at, said = now(), clock(), len(self.routes_told())
         host.tell_call("video on")
-        time.sleep(4)
-        called, steps = now(), {"mic_ms": self.in_a_call()}
+        time.sleep(2)
+        steps = {"mic_ms": self.in_a_call()}
         host.tell_call("tone on")
-        time.sleep(6)
+        host.stream(True)
+        time.sleep(4)
+        host.turn(RECEIVER, True)
+        switched = now()
+        moved = until(earlier, lambda: host.default() != a) and now()
+        time.sleep(max(0, switched + earlier - now()))
         closed, hung_up = now(), clock()
-        host.tell_call("tone off")
         host.tell_call("mic off")
-        time.sleep(16)
+        host.tell_call("tone off")
+        moved = moved or until(5, lambda: host.default() != a) and now()
+        time.sleep(closed + 16 - now())
         row = f"12-sound-after-call-{self.round}"
         self.answered(row, at, began)
 
@@ -2819,11 +2827,15 @@ class Proof:
 
         on_a, on_r = plays("A", closed, closed + 15), plays("R", closed, closed + 15)
         self.row(row, [("once", len(on_a & on_r) <= 1)], at=at, hung_up=hung_up, **steps,
-                 r_before_ms=100 * len(plays("R", called - 2, called)), a_in_call_ms=100 * len(plays("A", closed - 2, closed)),
+                 moved_ms=1000 * (moved - closed) if moved else math.nan,
+                 a_in_call_ms=100 * len(plays("A", closed - 2, closed)),
                  both_ms=100 * len(on_a & on_r), a_ms=100 * len(on_a), r_ms=100 * len(on_r),
                  neither_ms=100 * (150 - len(on_a | on_r)), a_until_ms=100 * max(on_a, default=-1) + 100,
                  r_from_ms=100 * min(on_r) if on_r else math.nan)
         self.tell_routes(said)
+
+    def sound_after_a_call_with_a_speaker_on(self):
+        self.sound_after_a_call(earlier=6)
 
     def call_as_the_first_speaker_comes_on(self):
         """The first speaker switched on in a call: once it is heard, the default leaves the output that is captured. The
@@ -3628,6 +3640,7 @@ class Proof:
                  "12j": [[self.apps_after_a_stall]] * 12,
                  "12j1": [[self.apps_after_a_stall]],
                  **{row: [[step]] * sessions for row, (sessions, step) in ways.items()},
+                 "12-sound-after-call-earlier": [[self.sound_after_a_call_with_a_speaker_on]] * 12,
                  "12-each": [[step] for _, step in ways.values()],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,

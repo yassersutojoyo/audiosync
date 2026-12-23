@@ -66,11 +66,12 @@ REST = "12-mic-first-late"
 OWN, TICKS, TICK_MS, LOUDER = "12-own-output", 10, 20, 0.5
 TICK = re.compile(rf"^(ROW|TICK) row={OWN}-(\d+) ")
 # The app's other sound after a call: how many calls, the ms both may play it, and how soon R does again; the app counts as
-# out of its call after 3 s.
+# out of its call after 3 s. The other row switches the speaker on earlier in the call.
 AFTER, AFTER_CALLS, BOTH_MS, BACK_MS = "12-sound-after-call", 10, 100, 5000
+EARLIER = f"{AFTER}-earlier"
 PAGE = re.compile(r"^(HUNG|DROPPED) row=(\S+) ")
 # The rows that can be judged alone.
-ALONE = {"12k", "12-mic-only", REST, OWN, AFTER, *(f"12-{way}" for way in WAYS)}
+ALONE = {"12k", "12-mic-only", REST, OWN, AFTER, EARLIER, *(f"12-{way}" for way in WAYS)}
 
 
 def median(values):
@@ -176,7 +177,8 @@ def ways(rows, changes, judged):
 
 def after_call(rows):
     """Prints on which speakers an app's other sound was after a call; whether it holds, and what doesn't."""
-    counted = [(where, values) for where, values in rows if float(values["r_before_ms"]) >= 1000]
+    counted = [(where, values) for where, values in rows
+               if float(values["a_in_call_ms"]) >= 1000 and values["moved_ms"] != "nan"]
     both = numbers(counted, "both_ms")
     print(f"WAY sound-after-call: {len(counted)} of {len(rows)} calls counted, {AFTER_CALLS} needed\n"
           f"  in the 15 s after the call on the computer's output and on R at once {share(both)}\n"
@@ -264,7 +266,7 @@ def main(folders, only=()):
         held, broken = own_output(own["ROW"], own["TICK"])
         passed &= held
         bad += broken
-    if judged(AFTER):
+    if judged(AFTER) or EARLIER in only:
         held, broken = after_call(rows["sound-after-call"])
         passed &= held
         bad += broken
@@ -319,7 +321,7 @@ def self_test():
                             a_holes=0, a_holes_later=0, a_longest_ms=0, a_lost_ms=0,
                             r_holes=holes, r_holes_later=0, r_longest_ms=10.2, r_lost_ms=20)
                 for n in range(AFTER_CALLS):
-                    row(f"ROW row={AFTER}-{n}", "sound-after-call", "call", n, r_before_ms=2000, both_ms=0, a_until_ms=3100, neither_ms=300,
+                    row(f"ROW row={AFTER}-{n}", "sound-after-call", "call", n, a_in_call_ms=2000, moved_ms=1900, both_ms=0, a_until_ms=3100, neither_ms=300,
                         r_from_ms=3400)
                 for n in range(TICKS // 2):
                     row(f"ROW row={OWN}-{n}", "own-output", "call", n, r_call_ms=0, **no_holes("r"))
@@ -369,7 +371,8 @@ def self_test():
              ("a microphone short", verdict(once("mic-only", "second", 2, r_played_ms=0)), False),
              ("a video on both after a call", verdict(once("sound-after-call", "call", both_ms=11600)), False),
              ("a video that never comes back to R", verdict(once("sound-after-call", "call", r_from_ms="nan")), False),
-             ("a video not on R before the call", verdict(once("sound-after-call", "call", r_before_ms=0)), False),
+             ("a video not on A in the call", verdict(once("sound-after-call", "call", a_in_call_ms=0)), False),
+             ("a default still on A after a call", verdict(once("sound-after-call", "call", moved_ms="nan")), False),
              ("no video after a call", verdict(without("sound-after-call", "call")), False),
              ("no app that only listens", verdict(without("mic-only", "first", "second")), False)]
     ours, alone = "HUNG row=12k-first-with-audiosync-3", "HUNG row=12k-first-without-audiosync-4"
@@ -401,6 +404,7 @@ def self_test():
               for kind, side, name in [*((kind, *of) for kind in KINDS for of in (("with", "a"), ("with", "r"), ("without", "a"))),
                                        *((way, "call", "r") for way in (*WAYS, "mic-first-late"))]]
     cases += [("the video after a call alone", verdict(other_than("sound-after-call"), only=[AFTER]), True),
+              ("the video after a call with a speaker on alone", verdict(other_than("sound-after-call"), only=[EARLIER]), True),
               ("the own output's switch alone", verdict(other_than("own-output"), only=[OWN]), True),
               ("no switch of the own output", verdict(lambda k, s, n: None if k == "own-output" else {}), False),
               ("switches in a call short", verdict(lambda k, s, n: None if (s, n) == ("call-on", 3) else {}), False),
