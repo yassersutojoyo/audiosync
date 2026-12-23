@@ -13,10 +13,10 @@ static RAISE: OnceLock<fn()> = OnceLock::new();
 
 /// Sets how the threads of every later stream ask for audio priority (C144).
 /// `raise` runs on the thread itself and must not wait; a refusal is the
-/// host's to log.
+/// host's to log. False when a way was set before, which stays.
 #[cfg(not(any(windows, target_os = "macos")))]
-pub fn raise_threads_with(raise: fn()) {
-    let _ = RAISE.set(raise);
+pub fn raise_threads_with(raise: fn()) -> bool {
+    RAISE.set(raise).is_ok()
 }
 
 /// Starts the thread `name` running `body`. A panic in `body` ends only this

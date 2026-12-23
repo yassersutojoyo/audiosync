@@ -431,8 +431,6 @@ impl HostLink {
         fingerprints: audiosync_cast::client::FingerprintBook,
         device_keys: audiosync_cast::device_keys::DeviceKeyBook,
     ) -> io::Result<(HostLink, Option<String>)> {
-        #[cfg(target_os = "linux")]
-        audiosync_cast::raise_threads_with(super::pipewire::priority::raise_this_thread);
         let host = CastHost::with_books(memory, fingerprints, device_keys)?;
         let (browser, error) = match MdnsBrowser::new() {
             Ok(browser) => (Some(browser), None),
@@ -6202,5 +6200,19 @@ pub mod tests {
         cast.set_zones(BTreeMap::from([(KITCHEN.to_owned(), 40.0)]));
         assert_eq!(row(&cast), 100.0);
         assert_eq!(shown(&cast, KITCHEN), 100.0);
+    }
+
+    // covers: C144
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_app_sets_how_the_cast_threads_ask_for_audio_priority() {
+        let link = HostLink::start(
+            DeviceMemory::default(),
+            Default::default(),
+            Default::default(),
+        );
+        assert!(link.is_ok(), "the Cast worker");
+        let unset = audiosync_cast::raise_threads_with(|| {});
+        assert!(!unset, "the app's start left the threads no way to ask");
     }
 }

@@ -7,7 +7,7 @@ use std::thread;
 use std::time::Duration;
 
 use zbus::blocking::Connection;
-use zbus::blocking::connection::Builder;
+use zbus::connection;
 use zbus::zvariant::OwnedValue;
 
 use crate::debug_log::DebugLog;
@@ -25,8 +25,8 @@ pub fn raise_this_thread() {
     let _ = thread::Builder::new()
         .name("audio-priority".to_owned())
         .spawn(move || {
-            let raised = Builder::system()
-                .and_then(|bus| bus.method_timeout(ANSWER).build())
+            let raised = connection::Builder::system()
+                .and_then(|bus| login(bus, ANSWER))
                 .and_then(|bus| raise(&bus, caller));
             if let Some(line) = refusal_note(raised, &NOTED) {
                 let log = DebugLog::appending_from_env();
@@ -34,6 +34,11 @@ pub fn raise_this_thread() {
                 log.flush(Duration::from_secs(1));
             }
         });
+}
+
+/// Logs in to `bus`, where a call then waits `limit` for its answer.
+fn login(bus: connection::Builder<'_>, limit: Duration) -> zbus::Result<Connection> {
+    async_io::block_on(bus.method_timeout(limit).build()).map(Connection::from)
 }
 
 /// Has RealtimeKit give `thread` the lowest nice value it grants.
@@ -73,7 +78,9 @@ fn refusal_note(raised: zbus::Result<()>, noted: &AtomicBool) -> Option<String> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::os::unix::net::UnixStream;
+    use std::sync::{Arc, Mutex, mpsc};
+    use zbus::blocking::connection::Builder;
 
     struct FakeKit {
         asked: Arc<Mutex<Vec<(u64, i32)>>>,
@@ -105,7 +112,7 @@ mod tests {
         let bus = session().build().expect("connected");
         let noted = AtomicBool::new(false);
         let absent = refusal_note(raise(&bus, 7), &noted).expect("an absent service is noted");
-        assert!(absent.contains("normal priority"), "{absent}");
+        assert!(absent.contains("it stays at normal priority"), "{absent}");
         for refuses in [false, true] {
             let asked = Arc::default();
             let kit = session()
@@ -127,5 +134,18 @@ mod tests {
             assert_eq!(refusal_note(raised, &noted), None, "noted before");
             drop(kit);
         }
+    }
+
+    // covers: S323
+    #[test]
+    fn a_bus_that_never_answers_the_login_is_given_up() {
+        let (ours, _silent) = UnixStream::pair().expect("a socket pair");
+        let (tell, told) = mpsc::channel();
+        thread::spawn(move || {
+            let bus = connection::Builder::async_io_unix_stream(ours);
+            let _ = tell.send(login(bus, Duration::from_millis(50)).map(drop));
+        });
+        let answer = told.recv_timeout(Duration::from_secs(10));
+        assert!(matches!(answer, Ok(Err(_))), "{answer:?}");
     }
 }
