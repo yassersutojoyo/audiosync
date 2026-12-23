@@ -9751,6 +9751,88 @@ mod tests {
         call_was_never_captured(&backend, before);
     }
 
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_that_reaches_an_output_the_default_already_left_stays_out() {
+        let mut backend = in_a_call_on_the_default();
+        backend.connect_output(switch_fakes::HEADSET, "Headset");
+        let mut music = SPEAKERS;
+        for id in [switch_fakes::HEADSET, TV] {
+            backend.set_default_output(id);
+            backend.move_session(PLAYER_PID, music, id);
+            backend.check_routing_now();
+            music = id;
+        }
+        backend.move_session(CALL_PID, SPEAKERS, switch_fakes::HEADSET);
+        backend.check_routing_now();
+        backend.calls_clock -= Duration::from_millis(250);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    /// As a browser's video that follows the default before the browser's call.
+    // covers: S480, S485
+    #[cfg(windows)]
+    #[test]
+    fn a_call_stays_out_after_another_sound_of_its_app_came_and_went_on_the_new_default() {
+        let mut backend = in_a_call_on_the_default();
+        backend.set_default_output(TV);
+        backend.move_session(PLAYER_PID, SPEAKERS, TV);
+        backend.play_on(CALL_PID, TV);
+        backend.check_routing_now();
+        backend.pause_on(CALL_PID, TV);
+        backend.check_routing_now();
+        backend.calls_clock -= Duration::from_millis(250);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    /// The default moved first, so for a look it was an app on another output.
+    // covers: S480
+    #[cfg(windows)]
+    #[test]
+    fn music_on_no_endpoint_on_its_way_to_the_new_default_keeps_its_stream_in_a_call() {
+        let mut backend = in_a_call_on_the_default();
+        backend.set_default_output(TV);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(Vec::new()));
+        backend.pause_on(PLAYER_PID, SPEAKERS);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+    }
+
+    /// The pin holds it on the speakers, so the cable's loopback has no call.
+    // covers: S480, S486
+    #[cfg(windows)]
+    #[test]
+    fn a_call_counts_on_no_silent_endpoint_the_default_moves_to_during_it() {
+        let mut backend = backend();
+        let (switch, _apps) = with_a_call_app_and_no_stream(&mut backend);
+        backend.connect_output(switch_fakes::SPEAKERS, "Original");
+        backend.set_default_output(switch_fakes::SPEAKERS);
+        let cable = switch.0.borrow_mut().endpoints.remove(2);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        backend.play_on(PLAYER_PID, switch_fakes::SPEAKERS);
+        backend.play_on(CALL_PID, switch_fakes::SPEAKERS);
+        backend.listen(CALL_PID, true);
+        backend.poll();
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), Some(vec![PLAYER_PID]));
+        switch.0.borrow_mut().endpoints.push(cable);
+        for _ in 0..2 {
+            backend.default_checked = None;
+            backend.poll();
+            backend.default_switch.settled();
+        }
+        assert!(backend.default_switch.switched());
+        backend.set_default_output(switch_fakes::CABLE);
+        backend.move_session(PLAYER_PID, switch_fakes::SPEAKERS, switch_fakes::CABLE);
+        backend.check_routing_now();
+        assert_eq!(backend.driver().capture_players(), None);
+        backend.stop();
+    }
+
     /// Its old stream sounds on for a moment as the one on the other output
     /// starts, and the endpoint's loopback brings what was mixed before.
     // covers: S480, S485
@@ -10087,9 +10169,17 @@ mod tests {
     /// A whole-system stream with the default switched to the listed cable
     /// and the per-app seam set, knowing the player and a call app.
     fn with_a_call_app(backend: &mut MockBackend) -> AppFakes {
+        let (_, fakes) = with_a_call_app_and_no_stream(backend);
+        backend.start(&SourceId::WholeSystem).unwrap();
+        fakes
+    }
+
+    fn with_a_call_app_and_no_stream(
+        backend: &mut MockBackend,
+    ) -> (switch_fakes::Shared<switch_fakes::Fake>, AppFakes) {
         backend.connect_output(switch_fakes::CABLE, "Cable");
         backend.add_app(CALL_PID, "call.exe");
-        with_switch(backend);
+        let (_, switch, _) = with_switch(backend);
         let calls = app_fakes::Calls::default();
         let known = [
             app_fakes::process(PLAYER_PID, "player.exe"),
@@ -10104,8 +10194,7 @@ mod tests {
             failing: false,
         })));
         backend.set_app_output(Box::new(fake.clone()), Box::new(store.clone()));
-        backend.start(&SourceId::WholeSystem).unwrap();
-        (fake, store)
+        (switch, (fake, store))
     }
 
     fn call_output(fake: &app_fakes::Shared<app_fakes::Fake>) -> String {
