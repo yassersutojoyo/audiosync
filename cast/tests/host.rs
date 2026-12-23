@@ -12,8 +12,9 @@ use std::time::{Duration, Instant};
 
 use audiosync_cast::audio::{AudioReader, AudioWriter, Codec, StreamFormat, audio_ring};
 use audiosync_cast::client::{Fingerprint, FingerprintBook, FingerprintChange};
-use audiosync_cast::discovery::DeviceId;
+use audiosync_cast::discovery::{DeviceId, DeviceKey, DeviceList};
 use audiosync_cast::error::LaunchError;
+use audiosync_cast::group::GroupRecords;
 use audiosync_cast::host::{
     AttemptId, CastHost, CastTarget, DeviceMemory, HostEvent, MAX_HOST_EVENTS, MAX_MEMORY_DEVICES,
     MAX_OFFSET, MEMORY_VERSION, OUTPUT_SYNC, OutputSync, StartRefused,
@@ -452,6 +453,38 @@ fn artwork_reaches_the_first_load_and_every_load_after_set_artwork() {
         })
     );
     assert!(host.shutdown());
+    device.join();
+}
+
+// covers: C18
+#[test]
+fn the_address_a_session_reached_is_stored_under_the_id_a_browse_found() {
+    let device = FakeDevice::start(Behavior::default());
+    let typed = device.address;
+    let mut list = DeviceList::new();
+    list.found_as(typed, A);
+    list.add_manual(typed);
+    let records = GroupRecords::new(vec![typed]);
+    list.follow(DeviceKey::Manual(typed), &records);
+    let mut host = CastHost::new(DeviceMemory::default()).expect("worker");
+    let (_feed, reader) = ring();
+    let found = CastTarget {
+        records: Some(records),
+        ..target(B, &device)
+    };
+    host.start(found, 48_000, Metadata::default(), reader)
+        .expect("starts");
+    let events = wait_for(&host, Duration::from_secs(10), started(B));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, HostEvent::MemoryChanged)),
+        "the app is told to store it"
+    );
+    let stored: Value = serde_json::from_str(&host.memory().to_json()).expect("JSON");
+    assert_eq!(stored[A.to_string()]["address"], json!(typed.to_string()));
+    host.stop();
+    wait_for(&host, Duration::from_secs(15), ended(B));
     device.join();
 }
 
