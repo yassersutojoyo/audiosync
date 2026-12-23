@@ -2237,12 +2237,8 @@ fn by_hand_photos() {
                 let scale = f64::from(scale_factor);
                 let room = super::settings_window::room_in(1080.0 - 48.0 * scale, scale);
                 s.app.setup().set_room(room);
-                // Too low a window lays out at its least height.
-                window.set_size(LogicalSize::new(480.0, 10.0));
-                settle(window);
-                let done = find(&s.app.setup(), "Done").expect("Done");
-                let height = done.absolute_position().y + done.size().height + 20.0;
-                println!("Setup {state} at {scale_factor}x: {height} px high");
+                // The heights the run of 24 Dec 01.37 measured, up to the room.
+                let height = if first { 569.0_f32 } else { 636.0 }.min(room);
                 window.set_size(LogicalSize::new(480.0, height));
                 settle(window);
                 save(&format!("setup-{state}-{theme}-{scale_factor}x"), window);
