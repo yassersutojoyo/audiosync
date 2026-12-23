@@ -253,6 +253,26 @@ fn an_output_asked_to_stop_fades_out_and_stays_closed_until_it_stops() {
     assert!(largest_step(&rig.played) <= ramp_step(f64::from(A), F) + TOLERANCE);
 }
 
+// covers: S522
+#[test]
+fn a_copy_the_original_takes_over_from_fades_out_in_5_ms_without_a_step() {
+    let mut rig = Rig::new(1000, Signal::Constant);
+    rig.play_until_open();
+    rig.ticks(3);
+    let from = rig.played.len();
+    rig.control.request_quick_fade_out();
+    rig.ticks(2);
+    let quick = F / 4;
+    assert_fade(&rig.played[from..], f64::from(A), quick, w_out, "fade-out");
+    assert!(
+        rig.played[from + quick - 1..]
+            .iter()
+            .all(|&sample| sample == 0.0)
+    );
+    assert!(rig.control.fade_rendered());
+    assert!(largest_step(&rig.played) <= ramp_step(f64::from(A), quick) + TOLERANCE);
+}
+
 // covers: S185, S191
 #[test]
 fn with_a_device_that_plays_a_buffer_and_a_safety_offset_late_no_faded_frame_is_cut() {

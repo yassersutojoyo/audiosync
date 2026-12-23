@@ -380,6 +380,12 @@ pub trait RendererHandle {
     /// out together before they are dropped.
     fn request_stop(&mut self);
 
+    /// [`RendererHandle::request_stop`] for an output on which the original
+    /// is about to play or plays already (S522).
+    fn request_quick_stop(&mut self) {
+        self.request_stop();
+    }
+
     /// Whether it stopped by itself, because its device went away or failed.
     fn has_ended(&self) -> bool;
 
@@ -9417,7 +9423,7 @@ mod tests {
 
     // covers: S469, S522
     #[test]
-    fn a_copy_is_silent_before_the_default_is_given_back_to_its_speaker() {
+    fn a_copy_stops_right_before_the_default_is_given_back_to_its_speaker() {
         type Ends = fn(&mut MockBackend, &switch_fakes::Shared<switch_fakes::Fake>);
         let ends: [(&str, Ends); 3] = [
             ("another app uses the cable", |_, fake| {
@@ -9434,47 +9440,33 @@ mod tests {
         ];
         let systems = [None, Some(SPEAKERS)];
         for (by_itself, (why, end)) in systems.iter().flat_map(|by| ends.map(|end| (*by, end))) {
-            let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), by_itself);
+            let (logged_to, log, dir) = logged_backend("controller-gives-back");
+            let (mut backend, (_, fake, _)) = with_a_default_to_give_back(logged_to, by_itself);
             let copied = |backend: &MockBackend| playing(backend).iter().any(|id| id == SPEAKERS);
-            let given_back = || console(&fake).as_deref() == Some(SPEAKERS);
+            // Its device still plays what the copy has left (S186).
             backend.driver().hold_fades(true);
             end(&mut backend, &fake);
             backend.default_checked = None;
             backend.poll();
-            assert!(!given_back(), "{why}: the copy still sounds");
-            assert!(!copied(&backend), "{why}: told to stop");
-            assert!(
-                backend.gives_default_back(),
-                "{why}: the UI calls again soon"
+            assert_eq!(
+                console(&fake).as_deref(),
+                Some(SPEAKERS),
+                "{why}: in the same pass"
             );
-            assert!(backend.follow_outputs(), "{why}: called again soon");
-            assert!(!given_back(), "{why}: the copy still sounds");
-            assert!(!copied(&backend), "{why}: not started again meanwhile");
-            backend.driver().hold_fades(false);
-            backend.follow_outputs();
-            assert!(given_back(), "{why}: the copy is silent");
             assert!(!copied(&backend), "{why}: the original plays there");
+            assert!(backend.driver().quick_stops() > 0, "{why}");
+            assert_in_order(
+                &logged(&log, &dir),
+                &[
+                    "output \"Speakers\" (speakers) stopped: the source plays there itself",
+                    "default output: Console ",
+                ],
+            );
+            backend.driver().hold_fades(false);
             backend.poll();
             assert!(!copied(&backend), "{why}: before the new default is listed");
             backend.stop();
         }
-    }
-
-    // covers: S522
-    #[test]
-    fn a_call_that_ends_before_the_default_goes_back_gives_the_copy_back() {
-        let (mut backend, (_, fake, _)) = with_a_default_to_give_back(backend(), None);
-        backend.driver().hold_fades(true);
-        fake.0.borrow_mut().endpoints[2].relayed = true;
-        backend.default_checked = None;
-        backend.poll();
-        assert_eq!(playing(&backend), [HEADPHONES]);
-        fake.0.borrow_mut().endpoints[2].relayed = false;
-        backend.follow_outputs();
-        assert_eq!(console(&fake).as_deref(), Some(switch_fakes::CABLE));
-        assert_eq!(playing(&backend), [HEADPHONES, SPEAKERS]);
-        backend.driver().hold_fades(false);
-        backend.stop();
     }
 
     // covers: S469, S522
@@ -9625,8 +9617,10 @@ mod tests {
         fake.0.borrow_mut().console = Some(SPEAKERS.to_owned());
         fake.0.borrow_mut().multimedia = Some(SPEAKERS.to_owned());
         backend.set_default_output(SPEAKERS);
+        assert_eq!(backend.driver().quick_stops(), 0);
         backend.stop_new_defaults_copy();
         assert_eq!(playing(&backend), [HEADPHONES]);
+        assert_eq!(backend.driver().quick_stops(), 1);
         // Nor does it start again before the outputs are listed.
         backend.open_session(PLAYER_PID, SPEAKERS);
         backend.follow_new_sessions();

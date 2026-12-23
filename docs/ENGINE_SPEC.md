@@ -5433,8 +5433,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_cable_endpoint_another_app_uses_the_cable_beside_is_never_the_silent_one (`desktop/src/audio/default_output.rs`) | S469 |
 | a_cable_another_app_starts_using_hands_the_switch_to_the_next_silent_endpoint (`desktop/src/audio/default_output.rs`) | S469 |
 | a_cable_counts_as_used_by_another_apps_session_on_another_of_its_endpoints (`desktop/src/audio/default_output.rs`) | S469 |
-| a_copy_is_silent_before_the_default_is_given_back_to_its_speaker (`desktop/src/audio/controller.rs`) | S469, S522 |
-| a_call_that_ends_before_the_default_goes_back_gives_the_copy_back (`desktop/src/audio/controller.rs`) | S522 |
+| a_copy_stops_right_before_the_default_is_given_back_to_its_speaker (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_speaker_the_default_is_refused_gets_its_copy_back_at_its_level (`desktop/src/audio/controller.rs`) | S469, S522 |
 | a_copy_is_silent_before_the_session_query_gives_the_default_back (`desktop/src/audio/controller.rs`) | S469, S522 |
 | the_capture_is_told_which_processes_a_call_leaves_out (`desktop/src/audio/controller.rs`) | S487 |

@@ -252,4 +252,3 @@ S515 host only (Mac, Windows, Linux): which speakers count as met, and the saved
 S517 Windows host only: a close request to the hidden window quits the app; the desktop tests named in the clause check it.
 S519 Windows and Linux host only: what the keyboard and a screen reader reach in the app's windows; the desktop tests named in the clause check it.
 S521 Linux host only: the two pairs of ports of the PipeWire capture, one of which plays; the desktop tests named in the clause check it.
-S522 Windows and Linux host only: the copy on a speaker stops before the default output goes back to it; the desktop tests named in the clause's table rows check it.

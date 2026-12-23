@@ -624,6 +624,12 @@ impl RendererControl {
         self.shared.fade_out.store(true, Ordering::Release);
     }
 
+    /// [`RendererControl::request_fade_out`] for an output on which the
+    /// original is about to play or plays already (S522).
+    pub fn request_quick_fade_out(&self) {
+        self.request_fade_out();
+    }
+
     /// Whether a fade-out was asked for.
     pub fn fade_out_requested(&self) -> bool {
         self.shared.fade_out.load(Ordering::Relaxed)
