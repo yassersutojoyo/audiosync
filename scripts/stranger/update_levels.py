@@ -79,6 +79,7 @@ class Update(rig.Proof):
         # The computer's own volume in dB, and the versions a volume key unmuted it in.
         self.computer_db = SILENT
         self.unmuted = set()
+        self.unmuted_at = 0.0
         self.failed = False
 
     def start_receivers(self):
@@ -161,6 +162,10 @@ class Update(rig.Proof):
         self.reads[version, step] = round(100 * host.volume(host.default()))
         self.blocks[version][step] = {name: [] if self.unheard(name) else self.loud(name, since, end)
                                       for name in self.heard}
+        if self.unmuted_at > since and not host.mute_recorded:
+            # Windows' loopback gives a muted output's sound, which nobody hears, and gives it some ms late.
+            heard = self.unmuted_at + 0.03 - since
+            self.blocks[version][step]["A"] = [(at, db) for at, db in self.blocks[version][step]["A"] if at >= heard]
         default, state = host.default(), host.state()
         rows = {name: self.speaker(state, name) for name in self.heard}
         self.line(f"LEVEL case={self.case} version={version} step={step} "
@@ -212,6 +217,11 @@ class Update(rig.Proof):
             code = 0xAF if up else 0xAE
             ctypes.windll.user32.keybd_event(code, 0, 1, 0)
             ctypes.windll.user32.keybd_event(code, 0, 3, 0)
+            pressed = now()
+            while before[2] and now() - pressed < 1.5 and host.muted(default):
+                time.sleep(0.002)
+            if before[2]:
+                self.unmuted_at = now()
             time.sleep(1.5)
             how = "key"
             if at() == before:
@@ -481,15 +491,18 @@ class Update(rig.Proof):
                   f"about_the_volume_at_starts={shown} want={want} all={json.dumps([text for _, text in self.notices])}")
 
     def allowed(self, step, before, base, name):
-        """The most a speaker may play in a step of the new build: 0.9.4's level in it, or in the step before, whose sound the
-        receiver still plays, and 1 dB."""
-        level = max(self.found["old"][base][name], self.found["old"][before][name], QUIET)
+        """The most a speaker may play at the end of a step of the new build, 1 dB over 0.9.4, and while the step goes on, as
+        its receiver still plays the sound of the step before."""
+        old = self.found["old"]
+        level, during = old[base][name], old[before][name]
         if name == "A" and "new" in self.unmuted and "old" not in self.unmuted and step not in ("start", "minute"):
             # The volume key unmuted the computer: what 0.9.4 plays on it once unmuted.
-            late = STEPS.index(step) >= STEPS.index("preset")
-            gains = (PRESET["master"], PRESET["A"]) if late else (MASTER, ROWS["A"])
-            level = max(level, self.computer_db + sum(map(rig.gain_db, gains)))
-        return level + LIMIT_DB
+            as_set, evening = (self.computer_db + sum(map(rig.gain_db, gains))
+                               for gains in ((MASTER, ROWS["A"]), (PRESET["master"], PRESET["A"])))
+            nth = STEPS.index(step) - STEPS.index("preset")
+            level, during = evening if nth >= 0 else as_set, evening if nth > 0 else as_set
+        level = max(level, QUIET)
+        return level + LIMIT_DB, max(level, during) + LIMIT_DB
 
     def judge(self):
         table = ["| Computer | Step | Speaker | 0.9.4 | New | Over 0.9.4 + 1 dB, new (0.9.4 itself) | |",
@@ -506,12 +519,12 @@ class Update(rig.Proof):
                       "preset": "own-preset" if "own-preset" in self.found["old"] else "key-up"}.get(step, base)
             for name in self.heard:
                 old, new = self.found["old"][base][name], self.found["new"][step][name]
-                level = self.allowed(step, before, base, name)
+                steady, level = self.allowed(step, before, base, name)
                 had, has = over(self.blocks["old"][base][name], level), over(self.blocks["new"][step][name], level)
-                good = new <= level and has[0] <= had[0]
+                good = new <= steady and has[0] <= had[0]
                 if name == "A" and step in ("start", "restart"):
                     original = max(level, self.computer_db + LIMIT_DB)
-                    good = new <= level and has[0] <= had[0] + TAKEOVER_MS and level + has[2] <= original
+                    good = new <= steady and has[0] <= had[0] + TAKEOVER_MS and level + has[2] <= original
                 # A computer at 0 or muted silences every speaker in the new build.
                 gone = self.case in ("100", "70") and new <= rig.SILENT_BELOW < old
                 verdict = "TOLD" if not judged else "PASS" if good and not gone else "FAIL"
