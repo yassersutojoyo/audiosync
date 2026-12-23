@@ -98,6 +98,13 @@ A speaker that drops out while the computer sleeps is tried again by itself afte
 
 - **Linux without logind** (another init system, or a sandbox with no system bus): AudioSync can't tell a sleep happened, so a speaker that drops out across it counts as taken over by another device and comes back once music has played for a few seconds.
 
+## A speaker or TV someone else is using
+
+When music starts by itself, AudioSync leaves a speaker or TV alone that another device or app is using, on the Mac, Windows and Linux alike. What it can know differs by kind of speaker:
+
+- **Google Cast:** the device says which app it runs, and a TV that can tell also says whether it's on another input or in standby. AudioSync asks before it plays. A TV app that doesn't show up there can't be seen, so AudioSync plays over it.
+- **AirPlay:** a speaker doesn't say reliably that it's in use, so AudioSync tries to play, and a speaker that's busy refuses.
+
 ## A graphics driver reset
 
 - **Mac:** not applicable. The Mac app's windows are AppKit's and don't draw through the renderer the other two use.
