@@ -2101,15 +2101,19 @@ pub trait Backend {
     fn set_view_settings(&mut self, _settings: ViewSettings) {}
 
     /// Saves the settings now, without waiting for the next poll: the app
-    /// is about to quit. Returns whether no change is left unsaved.
+    /// is about to quit. A save a busy disk still works on goes on. Returns
+    /// whether no change is left unsaved.
     fn save_settings(&mut self) -> bool {
         true
     }
 
     /// Runs Quit's teardown now, for a process that may end before the
-    /// backend drops.
+    /// backend drops, and then waits for the saves. Returns whether no
+    /// change is left unsaved.
     #[cfg_attr(not(windows), allow(dead_code))]
-    fn shut_down(&mut self) {}
+    fn shut_down(&mut self) -> bool {
+        true
+    }
 
     /// Puts Windows' default output back as Windows asks to end the
     /// session (S469).

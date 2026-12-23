@@ -48,6 +48,9 @@ impl LocalVolumes {
     }
 }
 
+/// Has the levels on disk as it returns.
+pub type LevelSaver = Box<dyn FnMut(&LocalVolumes) -> Result<(), String> + Send>;
+
 /// The stored levels and the outputs playing through AudioSync now.
 #[derive(Debug, Default)]
 pub struct LocalVolumeMemory {
@@ -182,7 +185,9 @@ impl LocalVolumeMemory {
 
     /// At launch, before anything plays: the found levels a crash left on
     /// the outputs read now (`current`), to put back. One whose level was
-    /// changed in Windows since keeps it; one not read waits.
+    /// changed in Windows since keeps it; one not read waits. One that reads
+    /// its found level got it back just before the end: its remembered level
+    /// stays, but not a louder one, which may be older than the last one set.
     pub fn recover(&mut self, current: &BTreeMap<String, f64>) -> BTreeMap<String, f64> {
         let mut back = BTreeMap::new();
         let stored = &mut self.stored;
@@ -205,8 +210,12 @@ impl LocalVolumeMemory {
                 back.insert(id.clone(), level);
                 stored.left.insert(id, level);
             } else {
+                let level = match stored.remembered.get(&id) {
+                    Some(&kept) if (level - now).abs() < SAME => kept.min(now),
+                    _ => now,
+                };
                 stored.left.insert(id.clone(), now);
-                stored.remembered.insert(id, now);
+                stored.remembered.insert(id, level);
             }
         }
         back
@@ -328,6 +337,29 @@ mod tests {
         };
         assert_eq!(changed.recover(&levels(0.3)), BTreeMap::new());
         assert_eq!(changed.switched_on(ID, Some(0.3)), None);
+    }
+
+    /// Killed after the found level went back and before the file said so.
+    // covers: S472
+    #[test]
+    fn a_kill_between_the_put_back_and_its_save_makes_the_next_start_no_louder() {
+        let left_by = |found: f64, remembered: f64| {
+            let mut memory = LocalVolumeMemory::default();
+            memory.switched_on(ID, Some(found));
+            memory.reported(ID, remembered);
+            LocalVolumeMemory {
+                stored: memory.stored,
+                ..LocalVolumeMemory::default()
+            }
+        };
+        let mut turned_down = left_by(0.8, 0.2);
+        assert_eq!(turned_down.recover(&levels(0.8)), BTreeMap::new());
+        assert_eq!(turned_down.switched_on(ID, Some(0.8)), Some(0.2));
+
+        // The louder level in the file may be older than the last one set.
+        let mut turned_up = left_by(0.2, 0.8);
+        assert_eq!(turned_up.recover(&levels(0.2)), BTreeMap::new());
+        assert_eq!(turned_up.switched_on(ID, Some(0.2)), None);
     }
 
     // covers: S472
