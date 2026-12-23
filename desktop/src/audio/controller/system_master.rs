@@ -1558,7 +1558,9 @@ impl<D: Driver> Controller<D> {
                 }
                 return self.port_arrives(live, kept);
             }
-            self.system_master.asked = None;
+            let state = &mut self.system_master;
+            state.asked = None;
+            state.renumbers(live.master.level.position, reading.level.position);
             live.master.level.position = reading.level.position;
             live.master.muted = reading.muted;
             return true;
@@ -1769,6 +1771,7 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let mut arrived = false;
+        let mut renumbered = false;
         if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
             let reads = self.driver.master_reading(&live.heard.output);
@@ -1786,6 +1789,7 @@ impl<D: Driver> Controller<D> {
                 swapped.mute = before.kept.silent && !live.is_silent();
                 kept.silent |= before.kept.silent;
                 if before.level {
+                    renumbered = true;
                     swapped.moved = (!came).then_some(kept.gain_db);
                     kept.gain_db = if came {
                         quieter(before.kept.gain_db, kept.gain_db)
@@ -1805,6 +1809,10 @@ impl<D: Driver> Controller<D> {
         self.system_master.live = Some(live);
         if arrived {
             self.master_moved();
+        } else if renumbered {
+            // The port's volume came first, as a move of the user's.
+            self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
+            self.tell_master();
         }
     }
 
