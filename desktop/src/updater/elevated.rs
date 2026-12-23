@@ -941,13 +941,31 @@ pub mod tests {
 
     #[cfg(windows)]
     const NEW_UNINSTALLER: &str = r#"
+using System.Diagnostics;
 using System.IO;
+using System.Threading;
 class NewUninstaller {
+    // As Setup does: a second program, from the folder for temporary files.
+    static int Second(string arg) {
+        string own = Process.GetCurrentProcess().MainModule.FileName;
+        string second = Path.Combine(Path.GetTempPath(), "second.exe");
+        File.Copy(own, second);
+        var start = new ProcessStartInfo(second, "\"" + arg + "\"");
+        start.UseShellExecute = false;
+        using (var running = Process.Start(start)) {
+            running.WaitForExit();
+            return running.ExitCode;
+        }
+    }
     static int Main(string[] args) {
         foreach (string arg in args) {
             if (!arg.StartsWith("/DIR=")) continue;
             string dir = arg.Substring(5);
             File.WriteAllText(Path.Combine(dir, "unins000.dat"), "new list");
+            if (File.Exists(Path.Combine(dir, "hang"))) {
+                if (args.Length > 1) return Second(arg);
+                Thread.Sleep(25000);
+            }
             if (File.Exists(Path.Combine(dir, "refuse"))) return 1;
             File.WriteAllText(Path.Combine(dir, "unins000.exe"), "new uninstaller");
             return 0;
@@ -998,7 +1016,7 @@ class NewUninstaller {
         .unwrap();
         let installed = outcome_of(code, archive::EXE_NAME);
         assert!(matches!(installed, Installed::Done(_)), "{installed:?}");
-        let known = [archive::EXE_NAME, "audiosync.exe.bak", "refuse"];
+        let known = [archive::EXE_NAME, "audiosync.exe.bak", "refuse", "hang"];
         for entry in std::fs::read_dir(&install_dir).unwrap() {
             let name = entry.unwrap().file_name().into_string().unwrap();
             assert!(
@@ -1042,6 +1060,28 @@ class NewUninstaller {
         assert_eq!(
             after_an_update("uninstaller-fails", &[refuse, exe, list]).map(Option::unwrap),
             ["new exe", "old uninstaller", "old list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn a_new_uninstaller_that_never_ends_leaves_the_old_one_as_it_was() {
+        let [hang, exe, list] = [("hang", ""), UNINSTALLER[0], UNINSTALLER[1]];
+        assert_eq!(
+            after_an_update("uninstaller-hangs", &[hang, exe, list]).map(Option::unwrap),
+            ["new exe", "old uninstaller", "old list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn an_uninstaller_that_cant_be_kept_aside_leaves_nothing_behind() {
+        // Its program is missing, so the copy fails as on a full disk.
+        assert_eq!(
+            after_an_update("uninstaller-half", &UNINSTALLER[1..]),
+            [Some("new exe"), None, Some("old list")].map(|text| text.map(str::to_owned))
         );
     }
 
