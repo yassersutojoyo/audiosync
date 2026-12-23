@@ -1,7 +1,10 @@
 name: Load flakes
 
 # Temporary, never merged: runs the tests known to fail only on a busy machine
-# 40 times each on a runner with every core taken.
+# 40 times each while the whole process is kept off the CPU for part of every
+# period, as a loaded host does. Without fix/load-flakes-1224 on the remote it
+# runs them as they were; a rerun once the branch is there runs them repaired,
+# then with the guard each one covers taken out.
 on:
   push:
     branches: [ci/load-flakes-1224]
@@ -9,36 +12,75 @@ on:
 permissions:
   contents: read
 
+env:
+  BASE: 939b2ff11
+  FIX: fix/load-flakes-1224
+
 jobs:
   load:
-    name: Load (${{ matrix.crate }})
+    name: ${{ matrix.id }}
     strategy:
       fail-fast: false
+      max-parallel: 5
       matrix:
         include:
-          - crate: cast
-            tests: |
-              stall_across_resume a_rebuffer_the_channel_drop_cut_short
-              playback the_start_up_buffering_after_a_load_is_neither
-              playback a_device_whose_reload_held_gets_the_first_spacing_again
-              pause_resume a_pause_that_captures_nothing_then_a_resume
-          - crate: airplay
-            tests: |
-              staggered_connects six_starts_connect_in_turn
-              ap2_samsung
-          - crate: core
-            tests: |
-              lib a_poll_on_another_thread_reads_every_band_of_a_capture
+          - id: stall
+            crate: cast
+            target: --test stall_across_resume
+            filter: a_rebuffer_the_channel_drop_cut_short
+            old: b06f15403^:cast/tests/stall_across_resume.rs
+            file: src/session.rs
+            from: "self.stall_since.is_some() || self.start_up_stall.is_some();"
+            to: "false;"
+          - id: start_up
+            crate: cast
+            target: --test playback
+            filter: the_start_up_buffering_after_a_load_is_neither
+            file: src/session.rs
+            from: "Event::Rebuffering if self.playing_since.elapsed() < START_UP_BUFFERING => {"
+            to: "Event::Rebuffering if false => {"
+          - id: held
+            crate: cast
+            target: --test playback
+            filter: a_device_whose_reload_held_gets_the_first_spacing_again
+            file: src/session.rs
+            from: "self.lag_reload_held = None;\n                self.lag_doublings = 0;\n"
+            to: "self.lag_reload_held = None;\n"
+          - id: pause
+            crate: cast
+            target: --test pause_resume
+            filter: a_pause_that_captures_nothing_then_a_resume
+            file: src/stream.rs
+            from: "            self.dry = true;\n            Pace::Silence"
+            to: "            return Pace::Wait;"
+          - id: six
+            crate: airplay
+            target: --test staggered_connects
+            filter: six_starts_connect_in_turn
+            file: src/connects.rs
+            from: "        self.last_connect = Some(self.last_connect.map_or(at, |last| last.max(at)));"
+            to: "        self.last_connect = Some(self.last_connect.map_or(at, |last| last.max(at)));\n        std::thread::sleep(Duration::from_millis(250));"
+          - id: samsung
+            crate: airplay
+            target: --test ap2_samsung
+            filter: ''
+          - id: ring
+            crate: core
+            target: --lib
+            filter: a_poll_on_another_thread_reads_every_band_of_a_capture
+            file: src/ring.rs
+            from: "        self.band_rate.store(rate, Ordering::Release);\n"
+            to: "\n"
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 150
     defaults:
       run:
         shell: bash
-        working-directory: ${{ matrix.crate }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
+          fetch-depth: 0
 
       - name: Rust toolchain (1.100.1)
         run: |
@@ -48,37 +90,84 @@ jobs:
       - name: OpenSSL headers
         run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends libssl-dev pkg-config
 
-      - name: 40 runs of each test under load
+      - name: 40 runs of the test per load
         env:
-          TESTS: ${{ matrix.tests }}
+          ID: ${{ matrix.id }}
+          CRATE: ${{ matrix.crate }}
+          TARGET: ${{ matrix.target }}
+          FILTER: ${{ matrix.filter }}
+          OLD: ${{ matrix.old }}
+          FILE: ${{ matrix.file }}
+          FROM: ${{ matrix.from }}
+          TO: ${{ matrix.to }}
         run: |
-          cores=$(nproc)
-          # name, busy loops, niceness of the test, copies at once
-          loads=("even $((cores * 4)) 0 4" "starved $((cores * 2)) 10 4")
-          while read -r target filter; do
-            [ -n "$target" ] || continue
-            if [ "$target" = lib ]; then pick=(--lib); else pick=(--test "$target"); fi
-            exe=$(cargo test --locked "${pick[@]}" --no-run --message-format=json 2> build.log |
+          build() { # tree
+            local exe
+            cd "$1/$CRATE"
+            # shellcheck disable=SC2086
+            exe=$(CARGO_TARGET_DIR=$1-target cargo test --locked $TARGET --no-run --message-format=json 2> "$1.log" |
               jq -r 'select(.reason == "compiler-artifact" and .profile.test and .executable) | .executable' | tail -1) || true
-            [ -n "$exe" ] || { tail -60 build.log; exit 1; }
-            for load in "${loads[@]}"; do
-              read -r name busy nice copies <<< "$load"
-              out=$RUNNER_TEMP/$target-$filter-$name
-              mkdir -p "$out"
-              loops=()
-              for _ in $(seq "$busy"); do sh -c 'while :; do :; done' & loops+=("$!"); done
-              export exe filter nice out
-              began=$SECONDS
-              seq 40 | xargs -P "$copies" -I{} bash -c \
-                'nice -n "$nice" timeout 400 "$exe" $filter > "$out/{}.txt" 2>&1 && ! grep -q "^running 0 tests" "$out/{}.txt" && touch "$out/{}.ok"' || true
-              kill "${loops[@]}"; wait "${loops[@]}" 2> /dev/null || true
-              failed=$((40 - $(find "$out" -name '*.ok' | wc -l)))
-              echo "RESULT $target $filter load=$name failed $failed/40 in $((SECONDS - began)) s" | tee -a "$RUNNER_TEMP/results"
-              for run in $(seq 40); do
-                [ -e "$out/$run.ok" ] && continue
-                echo "-- run $run: $(grep -E '^test .* FAILED$' "$out/$run.txt" | sort -u | tr '\n' ' ')"
-                grep -A3 'panicked at' "$out/$run.txt" | cut -c1-500 | head -12
-              done | head -160 || true
-            done
-          done <<< "$TESTS"
+            [ -n "$exe" ] || { grep -A12 '^error' "$1.log" | head -120 >&2; exit 1; }
+            echo "$exe"
+          }
+
+          cat > "$RUNNER_TEMP/runs.sh" <<'RUNS'
+          # exe crate-dir out runs nice loops
+          export exe=$1 out=$3 nice=$5
+          cd "$2"; mkdir -p "$out"
+          loops=()
+          for _ in $(seq "$6"); do nice -n 5 sh -c 'while :; do :; done' & loops+=("$!"); done
+          seq "$4" | xargs -P 8 -I{} bash -c \
+            'nice -n "$nice" timeout 500 "$exe" $FILTER > "$out/{}.txt" 2>&1; code=$?; grep -q "^running 0 tests" "$out/{}.txt" && code=99; echo "$code" > "$out/{}.code"'
+          kill "${loops[@]}"
+          RUNS
+
+          load() { # label tree exe runs name quota period nice loops
+            local out=$RUNNER_TEMP/$1-$5 began=$SECONDS failed
+            local limit=(-p "CPUQuota=$6" -p "CPUQuotaPeriodSec=$7")
+            [ "$6" != none ] || limit=()
+            sudo systemd-run --quiet --scope --uid="$(id -u)" --gid="$(id -g)" "${limit[@]}" \
+              env FILTER="$FILTER" bash "$RUNNER_TEMP/runs.sh" "$3" "$2/$CRATE" "$out" "$4" "$8" "$9" || true
+            failed=$(($4 - $(cat "$out"/*.code | grep -cx 0 || true)))
+            echo "RESULT $ID $1 load=$5 failed $failed/$4 in $((SECONDS - began)) s" | tee -a "$RUNNER_TEMP/results"
+            for run in $(seq "$4"); do
+              [ "$(cat "$out/$run.code")" != 0 ] || continue
+              grep -A2 'panicked at' "$out/$run.txt" | grep -v '^--$\|RUST_BACKTRACE' | cut -c1-420 | sed "s/^/MSG $1 $5 run $run: /" ||
+                echo "MSG $1 $5 run $run: exit $(cat "$out/$run.code") without a panic"
+            done | head -40 || true
+          }
+
+          ladder() { # label tree exe runs
+            load "$1" "$2" "$3" "$4" frozen100of200 200% 200ms 0 8
+            load "$1" "$2" "$3" "$4" frozen200of400 200% 400ms 0 8
+            [ "$ID" = samsung ] || load "$1" "$2" "$3" "$4" frozen350of500 120% 500ms 0 8
+            [ "$ID" = samsung ] || load "$1" "$2" "$3" "$4" nice19 none none 19 32
+          }
+
+          repo=$PWD
+          if git fetch -q origin "$FIX" 2> /dev/null; then
+            git worktree add -q "$RUNNER_TEMP/after" FETCH_HEAD
+            git -C "$RUNNER_TEMP/after" log --oneline -1
+            exe=$(build "$RUNNER_TEMP/after")
+            ladder after "$RUNNER_TEMP/after" "$exe" 40
+            if [ -n "$FILE" ]; then
+              cp -r "$RUNNER_TEMP/after" "$RUNNER_TEMP/unguarded"
+              FROM=$(printf '%b' "$FROM.") TO=$(printf '%b' "$TO.") python3 - "$RUNNER_TEMP/unguarded/$CRATE/$FILE" <<'PY'
+          import os, sys
+          path = sys.argv[1]
+          text = open(path, encoding="utf-8").read()
+          old, new = os.environ["FROM"][:-1], os.environ["TO"][:-1]
+          assert text.count(old) == 1, text.count(old)
+          open(path, "w", encoding="utf-8").write(text.replace(old, new))
+          PY
+              exe=$(build "$RUNNER_TEMP/unguarded")
+              load unguarded "$RUNNER_TEMP/unguarded" "$exe" 16 frozen100of200 200% 200ms 0 8
+            fi
+          else
+            git worktree add -q "$RUNNER_TEMP/before" "$BASE"
+            [ -z "$OLD" ] || git show "$OLD" > "$RUNNER_TEMP/before/${OLD#*:}"
+            exe=$(build "$RUNNER_TEMP/before")
+            ladder before "$RUNNER_TEMP/before" "$exe" 40
+          fi
+          cd "$repo"
           echo; cat "$RUNNER_TEMP/results"
