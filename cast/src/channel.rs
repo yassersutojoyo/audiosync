@@ -931,10 +931,12 @@ impl Channel {
             .as_ref()
             .is_some_and(|content| *content != media.content_id);
         // The stream this LOAD replaces ends this way too, at times without
-        // an id, or on a channel that never knew its id (C43).
+        // an id, or on a channel that never knew its id (C43). Once ours plays,
+        // only the end of another one by its id says nothing about it (C86).
         let own_id =
             status.media_session_id.is_some() && status.media_session_id == media.media_session_id;
-        if !media.played && status.is_interrupted() && !own_id {
+        let another_ended = !media.played || status.media_session_id.is_some();
+        if status.is_interrupted() && !own_id && another_ended {
             return;
         }
         if media.media_session_id.is_none()
