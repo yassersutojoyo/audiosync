@@ -110,7 +110,7 @@ An AirPlay speaker that drops out while the computer sleeps is tried again by it
 
 ## Removing AudioSync
 
-Only the Windows uninstaller takes AudioSync's Launch at Sign-In entry along; on the Mac you delete the app yourself and a Linux package leaves your home folder alone, so turn off Launch at Login (Mac) or Launch at Sign-In (Linux) before you remove the app, though a Linux entry left behind starts nothing once the program is gone.
+Only the Windows uninstaller takes AudioSync's Launch at Sign-In entry along, and only the entry of the account that runs it; on the Mac you delete the app yourself and a Linux package leaves your home folder alone, so turn off Launch at Login (Mac) or Launch at Sign-In (Linux) before you remove the app, though a Windows or Linux entry left behind starts nothing once the program is gone.
 
 ## A speaker's status popover
 
