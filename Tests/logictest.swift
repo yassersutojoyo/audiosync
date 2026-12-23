@@ -23540,6 +23540,41 @@ do {
                   "system master: and so does a preset, saved meanwhile or before", "\(name): \(rowsNow) \(app.rows)")
         }
     }
+    // covers: S502 (an output pulled before it shows the fold, whose write macOS may lose with it)
+    for (name, away, isDefault) in [
+        ("back soon as the default output", 1, true), ("back later as the default output", 20, true),
+        ("back soon beside another default output", 1, false), ("back later beside another default output", 20, false),
+    ] as [(String, Double, Bool)] {
+        for (isLost, restarts) in [(true, false), (true, true), (false, false), (false, true)] {
+            let mac = macWith(0.4)
+            mac.outputs[52]?.position = 0.9
+            mac.late = true
+            var app = FakeApp(mac, rows: ["headphones": 60, "built-in": 100], inApp: 50)
+            app.master.start(headphones)
+            let folded = mac.written.last?.to ?? 0.9
+            mac.lose()
+            mac.late = false
+            mac.outputs[52] = nil
+            app.master.follow(speakers)
+            app.timeOut(away)
+            if restarts {
+                app.master.stop()
+                app = app.relaunched()
+                app.master.start(speakers)
+            }
+            mac.outputs[53] = .init(position: isLost ? 0.9 : folded)
+            app.master.follow(isDefault ? SystemMaster.Output(uid: "headphones", device: 53) : speakers)
+            let heard = [0, 1, 10].map { (wait: Double) -> Double in
+                app.timeOut(wait)
+                return (mac.db(at: mac.outputs[53]?.position ?? 1, 53, kAudioObjectPropertyElementMain) ?? 0)
+                    + db(app.loudness(of: "headphones"))
+            }
+            let chosen = -6.45 + db(60) + db(50)
+            check(heard.allSatisfy { $0 < chosen + 0.01 },
+                  "system master: an output pulled before it shows the lower volume, \(name), is never louder than it was",
+                  "write \(isLost ? "lost" : "through"), \(restarts ? "restarted" : "running on"): \(heard), chosen \(chosen)")
+        }
+    }
     // covers: S502 (the master moved right before the first start)
     do {
         let mac = macWith(0.9)

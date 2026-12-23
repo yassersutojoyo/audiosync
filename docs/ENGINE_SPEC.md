@@ -5008,6 +5008,7 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | system master: N before the lower volume shows is heard at once | S502 |
 | system master: and stays as loud when N | S502 |
 | system master: and so does a preset, saved meanwhile or before | S502, S516 |
+| system master: an output pulled before it shows the lower volume, N, is never louder than it was | S502 |
 | system master: a start right after a move, then N: no speaker moves before the output shows any of it | S502 |
 | system master: the move from before the start shows after it, then N: it raises no speaker and no slider | S502 |
 | system master: N from there moves every speaker by as much as the volume moved | S500, S502 |
