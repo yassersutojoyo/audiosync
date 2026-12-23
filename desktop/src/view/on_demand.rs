@@ -218,7 +218,7 @@ mod tests {
     use i_slint_backend_testing::{ElementHandle, ElementQuery};
     use slint::{ComponentHandle, Model, ModelRc, PhysicalPosition, PhysicalSize, VecModel};
 
-    use super::super::settings_window::room_in;
+    use super::super::settings_window::{room_in, top_in};
     use super::super::tests::{
         advance_clock, app_over, draw_frames, draw_frames_at, hold_clock, press,
     };
@@ -768,6 +768,31 @@ mod tests {
             }
         }
         assert!(overlaps.is_empty(), "{overlaps:#?}");
+    }
+
+    /// Setup opened at 130 on an 800 x 600 screen and grew to 472 px, so Done
+    /// was under the taskbar.
+    // covers: S435
+    #[test]
+    fn a_window_that_grows_past_the_screens_end_moves_up_by_what_is_missing() {
+        let work_area = |scale: f64| crate::placement::Bounds {
+            x: 0.0,
+            y: 0.0,
+            width: 800.0 * scale,
+            height: 552.0 * scale,
+        };
+        for scale in [1.0, 1.5] {
+            let top = |top: f64, height: f64| {
+                top_in(top * scale, height * scale, work_area(scale), scale) / scale
+            };
+            assert_eq!(
+                top(130.0, 472.0),
+                41.0,
+                "{scale}: its end is off the screen"
+            );
+            assert_eq!(top(20.0, 472.0), 20.0, "{scale}: it fits where it is");
+            assert_eq!(top(130.0, 600.0), 0.0, "{scale}: taller than the screen");
+        }
     }
 
     /// Both warnings need more height than a 1080p screen has at 175 %.

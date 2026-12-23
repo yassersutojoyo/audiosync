@@ -2871,6 +2871,14 @@ impl App {
                         with_app(&weak, App::fit_rooms);
                     });
                 }
+                WindowEvent::Resized(_) if name == "Settings" || name == "Check Setup" => {
+                    let handle = handle.clone();
+                    Timer::single_shot(Duration::ZERO, move || {
+                        if let Some(component) = handle.upgrade() {
+                            settings_window::keep_end_on_screen(component.window());
+                        }
+                    });
+                }
                 // Slint reads the Windows accent and theme after this filter
                 // returns.
                 WindowEvent::ThemeChanged(_) => {
