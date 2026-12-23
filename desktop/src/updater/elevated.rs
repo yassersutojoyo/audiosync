@@ -849,6 +849,122 @@ pub mod tests {
         assert_eq!(exe, new_exe);
     }
 
+    #[cfg(windows)]
+    const NEW_UNINSTALLER: &str = r#"
+using System.IO;
+class NewUninstaller {
+    static int Main(string[] args) {
+        foreach (string arg in args) {
+            if (!arg.StartsWith("/DIR=")) continue;
+            string dir = arg.Substring(5);
+            File.WriteAllText(Path.Combine(dir, "unins000.dat"), "new list");
+            if (File.Exists(Path.Combine(dir, "refuse"))) return 1;
+            File.WriteAllText(Path.Combine(dir, "unins000.exe"), "new uninstaller");
+            return 0;
+        }
+        return 2;
+    }
+}"#;
+
+    /// An update from a package with a new uninstaller, run by the elevated
+    /// copy in an install folder that holds `files` besides the old exe. What
+    /// the folder's exe and its uninstaller's two files hold afterwards.
+    #[cfg(windows)]
+    fn after_an_update(name: &str, files: &[(&str, &str)]) -> [Option<String>; 3] {
+        use crate::updater::archive::tests::{fake_exe_reporting, zip_of};
+
+        let dir = crate::updater::tests::test_dir(name);
+        let install_dir = dir.join("install for all");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        for (file, text) in [(archive::EXE_NAME, "old exe")].iter().chain(files) {
+            std::fs::write(install_dir.join(file), text).unwrap();
+        }
+        let new = crate::updater::tests::compile(&dir, "new.exe", NEW_UNINSTALLER);
+        let exe = fake_exe_reporting([0, 9, 0, 0], b"new exe");
+        let bytes = zip_of(&[
+            (archive::EXE_NAME, exe.as_slice()),
+            ("uninstaller.bin", std::fs::read(new).unwrap().as_slice()),
+        ]);
+        let zip = dir.join("update.zip");
+        std::fs::write(&zip, &bytes).unwrap();
+        let key = signature::test_key::new();
+        let signed = signature::test_key::sign(&key, &bytes);
+        let args = [
+            OsStr::new(MARKER),
+            zip.as_os_str(),
+            OsStr::new("0.9.0"),
+            OsStr::new(&signed),
+        ]
+        .map(OsStr::to_os_string);
+        let code = run_args(
+            &args,
+            &install_dir,
+            &key.verifying_key(),
+            &Version::parse("0.8.0").unwrap(),
+            Arch::X64,
+            &RealFiles,
+            &DebugLog::default(),
+        )
+        .unwrap();
+        let installed = outcome_of(code, archive::EXE_NAME);
+        assert!(matches!(installed, Installed::Done(_)), "{installed:?}");
+        let known = [archive::EXE_NAME, "audiosync.exe.bak", "refuse"];
+        for entry in std::fs::read_dir(&install_dir).unwrap() {
+            let name = entry.unwrap().file_name().into_string().unwrap();
+            assert!(
+                known.contains(&name.as_str()) || name.starts_with("unins000."),
+                "{name} stays in the install folder"
+            );
+        }
+        let read = |file: &str| {
+            let bytes = std::fs::read(install_dir.join(file)).ok()?;
+            Some(String::from_utf8_lossy(&bytes).into_owned())
+        };
+        let new_exe = std::fs::read(install_dir.join(archive::EXE_NAME)).unwrap() == exe;
+        [
+            Some(if new_exe { "new exe" } else { "another" }.to_owned()),
+            read("unins000.exe"),
+            read("unins000.dat"),
+        ]
+    }
+
+    #[cfg(windows)]
+    const UNINSTALLER: [(&str, &str); 2] = [
+        ("unins000.exe", "old uninstaller"),
+        ("unins000.dat", "old list"),
+    ];
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn an_update_for_all_users_brings_its_uninstaller() {
+        assert_eq!(
+            after_an_update("uninstaller-new", &UNINSTALLER).map(Option::unwrap),
+            ["new exe", "new uninstaller", "new list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn a_new_uninstaller_that_fails_leaves_the_old_one_as_it_was() {
+        let [refuse, exe, list] = [("refuse", ""), UNINSTALLER[0], UNINSTALLER[1]];
+        assert_eq!(
+            after_an_update("uninstaller-fails", &[refuse, exe, list]).map(Option::unwrap),
+            ["new exe", "old uninstaller", "old list"]
+        );
+    }
+
+    // covers: S540
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_put_there_without_the_installer_gets_no_uninstaller() {
+        assert_eq!(
+            after_an_update("uninstaller-none", &[]),
+            [Some("new exe".to_owned()), None, None]
+        );
+    }
+
     // covers: S457, S315
     #[cfg(windows)]
     #[test]

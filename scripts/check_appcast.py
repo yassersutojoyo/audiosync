@@ -602,7 +602,8 @@ def self_test():
         nested = os.path.join(folder, "nested", "AudioSync-0.8.0-windows-arm64.zip")
         os.mkdir(os.path.dirname(nested))
         write_zip(mac, {"AudioSync.app/Contents/Info.plist": "plist"})
-        windows = {"audiosync.exe": fake_exe(), "THIRD-PARTY-NOTICES.txt": "notices"}
+        windows = {"audiosync.exe": fake_exe(), "THIRD-PARTY-NOTICES.txt": "notices",
+                   "uninstaller.bin": "uninstaller"}
         write_zip(x64, windows)
         write_zip(arm, {**windows, "audiosync.exe": fake_exe() + b"arm"})
         exes = {}

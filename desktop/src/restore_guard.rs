@@ -882,22 +882,8 @@ class StandIn : Form {
     impl Copies {
         fn new(folder: &str) -> Copies {
             let dir = crate::updater::tests::test_dir(folder);
-            let source = dir.join("stand_in.cs");
-            std::fs::write(&source, STAND_IN).unwrap();
-            let exe = dir.join("audiosync.exe");
-            let compiled = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command"])
-                .arg(
-                    "Add-Type -Path $env:STAND_IN_SOURCE -OutputAssembly $env:STAND_IN_EXE \
-                     -OutputType WindowsApplication -ReferencedAssemblies System.Windows.Forms",
-                )
-                .env("STAND_IN_SOURCE", &source)
-                .env("STAND_IN_EXE", &exe)
-                .output()
-                .expect("PowerShell starts");
-            assert!(exe.exists(), "{compiled:?}");
             Copies {
-                exe,
+                exe: crate::updater::tests::compile(&dir, "audiosync.exe", STAND_IN),
                 running: Vec::new(),
             }
         }
@@ -976,6 +962,37 @@ class StandIn : Form {
         std::fs::copy(&old, &copies.exe).unwrap();
         copies.uninstall();
         assert!(copies.said("quit"), "it was ended without being asked");
+    }
+
+    // covers: S517
+    #[test]
+    fn an_account_that_keeps_starting_audiosync_leaves_no_copy_behind() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let mut copies = Copies::new("uninstall-restarts");
+        copies.start_app("refuses");
+        let exe = copies.exe.clone();
+        let over = std::sync::Arc::new(AtomicBool::new(false));
+        let ended = over.clone();
+        let account = std::thread::spawn(move || {
+            while !ended.load(Ordering::Relaxed) {
+                // It ends with this test, so only the uninstaller ends it before.
+                let copy = std::process::Command::new(&exe)
+                    .arg(std::process::id().to_string())
+                    .spawn();
+                if let Ok(mut copy) = copy {
+                    let _ = copy.wait();
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        copies.uninstall();
+        std::thread::sleep(Duration::from_millis(500));
+        let left = running_copies(copies.exe.parent().unwrap());
+        over.store(true, Ordering::Relaxed);
+        left.iter().for_each(RunningCopy::end);
+        account.join().unwrap();
+        assert_eq!(left.len(), 0, "a copy still runs");
     }
 
     // covers: S517
