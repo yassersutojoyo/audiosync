@@ -12,7 +12,7 @@ name: Levels across the update from 0.9.4
 # the runner only. It is not bundled, vendored or a dependency of AudioSync.
 on:
   push:
-    branches: [ci/update-levels-r2-1224]
+    branches: [wip/update-levels-r2-1224]
 
 permissions:
   actions: read
