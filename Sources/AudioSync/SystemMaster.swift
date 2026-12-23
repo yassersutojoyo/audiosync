@@ -593,6 +593,7 @@ final class SystemMaster {
     /// `passing`: what the output showed instead of `reading`.
     private func take(_ now: Reading, from passing: Reading? = nil) {
         guard let before = reading, now != before else { return }
+        let number = shown
         let passing = now.levels == before.levels ? nil : passing
         if before.isSilent, !now.isSilent {
             note(.unmute)
@@ -609,7 +610,6 @@ final class SystemMaster {
             // Another level is the user's move in macOS, or a headphone jack's, which says so within `settleTime`.
             let isMove = now.levels != before.levels && !fold.isShown(now, orFound: true)
             guard isMove, output?.source == nil else {
-                let number = shown
                 if fold.isShown(now) { shows(fold, now) } else { reading = now }
                 renumbered(from: number)
                 if isMove { after(Self.settleTime) { [weak self] in self?.giveWay(fold.id, from: passing, to: now.levels) } }
@@ -651,6 +651,8 @@ final class SystemMaster {
         let isUnmuted = before.muted && !now.muted
         if recent[.jack] == nil, moved || isUnmuted { endHold() }   // else it may be the new source's
         noteShown(after: before.levels)
+        // It may be the jack's, and the slider was taken before it came.
+        if !streaming, recent[.jack] != nil { renumbered(from: number) }
         if streaming { remember() }
         if swap != nil {
             if mayBeOwn { swap?.mayBeOwn = true }

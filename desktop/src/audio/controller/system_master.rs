@@ -546,6 +546,13 @@ impl<D: Driver> Controller<D> {
             self.write_owed();
             return;
         }
+        let before = self.system_master.live.as_ref().map(|live| &live.heard);
+        if before
+            .is_some_and(|before| (&before.output, before.listed) != (&heard.output, heard.listed))
+        {
+            // Another output has an offset of its own, at the same number too.
+            self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
+        }
         self.leave_written_output(&heard.output);
         if streaming && !renews {
             self.system_master.starts_on(&heard);
@@ -684,6 +691,34 @@ impl<D: Driver> Controller<D> {
         first: bool,
     ) {
         let number = self.shown_master();
+        if let Some(fold) = self.system_master.fold
+            && !fold.closed
+            && heard.stand_in.is_none()
+            && self.system_master.asked.is_none()
+            && fold.settled_on != fold.arrival.found
+            && reading
+                .as_ref()
+                .is_ok_and(|now| now.level == fold.arrival.found)
+        {
+            // The slider goes back to the level found, and a move counts from there.
+            let found = fold.arrival.found;
+            let stored = self.system_master.stored.as_ref();
+            let silent = stored.is_some_and(|stored| stored.silent);
+            self.settle_on(
+                &heard.output,
+                fold.arrival,
+                Some(found),
+                Some(fold.settled_on),
+            );
+            let state = &mut self.system_master;
+            if let Some(stored) = &mut state.stored {
+                stored.silent = silent;
+            }
+            state.fold = Some(Fold {
+                settled_on: found,
+                ..fold
+            });
+        }
         let before = self.came_from(&heard.output);
         let state = &mut self.system_master;
         state.rests_in_call = reading.as_ref().is_ok_and(|reading| reading.hands_free);
@@ -1558,7 +1593,9 @@ impl<D: Driver> Controller<D> {
                 }
                 return self.port_arrives(live, kept);
             }
-            self.system_master.asked = None;
+            let state = &mut self.system_master;
+            state.asked = None;
+            state.renumbers(live.master.level.position, reading.level.position);
             live.master.level.position = reading.level.position;
             live.master.muted = reading.muted;
             return true;
@@ -1620,6 +1657,10 @@ impl<D: Driver> Controller<D> {
         };
         self.system_master
             .renumbers(live.master.level.position, level.position);
+        // Any level still asked is from before the fold.
+        if let Some(asked) = &mut self.system_master.asked {
+            asked.position = level.position;
+        }
         live.master = Master {
             muted: self.system_master.asked.map_or(muted, |asked| asked.muted),
             held: live.master.held,
@@ -1671,7 +1712,14 @@ impl<D: Driver> Controller<D> {
             && live.master.model == MasterModel::SystemVolume
             && let Some(reading) = self.read_move(&live.heard.output, live.still_muted)
         {
-            let older = self.system_master.passed_top(reading.level).is_some();
+            let state = &mut self.system_master;
+            let waits = state.fold.is_some_and(|fold| {
+                !fold.closed && fold.arrival.found != reading.level && !fold.shows(reading.level)
+            });
+            let shown = reading_at(reading.level.position, reading.muted);
+            // Until the fold shows, any level asked before it is still to give way.
+            let older = state.passed_top(reading.level).is_some()
+                || (waits && state.echo.echoes(shown, now));
             match fold {
                 Some(mut fold)
                     if !older
@@ -1769,6 +1817,7 @@ impl<D: Driver> Controller<D> {
             return;
         };
         let mut arrived = false;
+        let mut renumbered = false;
         if known && live.master.model == MasterModel::SystemVolume {
             let now = self.driver.awake_clock();
             let reads = self.driver.master_reading(&live.heard.output);
@@ -1786,6 +1835,7 @@ impl<D: Driver> Controller<D> {
                 swapped.mute = before.kept.silent && !live.is_silent();
                 kept.silent |= before.kept.silent;
                 if before.level {
+                    renumbered = true;
                     swapped.moved = (!came).then_some(kept.gain_db);
                     kept.gain_db = if came {
                         quieter(before.kept.gain_db, kept.gain_db)
@@ -1805,6 +1855,10 @@ impl<D: Driver> Controller<D> {
         self.system_master.live = Some(live);
         if arrived {
             self.master_moved();
+        } else if renumbered {
+            // The port's volume came first, as a move of the user's.
+            self.system_master.epoch = self.system_master.epoch.wrapping_add(1);
+            self.tell_master();
         }
     }
 

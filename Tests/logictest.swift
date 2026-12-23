@@ -23554,6 +23554,22 @@ do {
         _ = app.master.set(shown - 6.25, by: .slider)
         check(app.others < 50, "system master: and the slider turned down from there turns the others down", "\(app.others)")
     }
+    // covers: S502, S500 (the master moved after a stop, before the output shows the fold)
+    do {
+        let mac = macWith(0.9)
+        mac.late = true
+        let app = FakeApp(mac, rows: ["built-in": 60], inApp: 50)
+        app.master.start(speakers)
+        app.master.stop()
+        _ = app.master.set(80, by: .slider)
+        mac.deliver()
+        app.timeOut()
+        app.master.start(speakers)
+        mac.deliver()
+        check(near(app.others, position(db(50) - 64.5 * 0.1)),
+              "system master: a move after a stop, before the lower volume shows, moves every speaker by as much",
+              "\(app.others) \(app.master.shown)")
+    }
     for next in ["nothing", "a move", "a volume key", "a move, then a volume key", "the output keeps the first", "a move, and the output keeps the first"] {
         let mac = macWith(0.7)
         mac.late = true
@@ -23659,8 +23675,32 @@ do {
         app.master.start(speakers)
         check(app.master.epoch == again, "system master: the user's own moves, a mute, a stop and a start let no slider go",
               "\(app.master.epoch) \(again)")
+        mac.outputs[headphones.device]?.position = app.master.shown / 100
         app.master.follow(headphones)
-        check(app.master.epoch != again, "system master: another default output's volume does", "\(app.master.epoch)")
+        check(app.master.epoch != again, "system master: another default output's volume does, at the same number too",
+              "\(app.master.epoch)")
+    }
+    // covers: S502 (a slider taken at rest between another headphone jack and its volume)
+    for late in [false, true] {
+        let mac = macWith(0.6)
+        mac.outputs[41]?.source = 1
+        mac.late = late
+        let app = FakeApp(mac, kept: MasterMemory(fresh: true))
+        app.master.start(SystemMaster.Output(uid: "built-in", device: 41, source: 1))
+        app.master.stop()
+        mac.change(41) { $0.source = 2 }
+        let taken = app.master.epoch
+        mac.change(41) { $0.position = 0.1 }
+        app.slide(to: 58, since: taken)
+        mac.deliver()
+        check(near(app.master.shown, 10), "system master: a slider taken before the jack's volume moves nothing after it, \(late ? "late" : "at once")",
+              "\(app.master.shown)")
+        let again = app.master.epoch
+        app.slide(to: 20, since: again)
+        mac.deliver()
+        app.slide(to: 25, since: again)
+        mac.deliver()
+        check(near(app.master.shown, 25), "system master: taken again it moves the Mac's volume", "\(app.master.shown)")
     }
     do {
         var drag = MasterDrag()
