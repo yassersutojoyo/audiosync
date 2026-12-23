@@ -1039,6 +1039,13 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         } else {
             run("wpctl", &["set-volume", &speaker, "0"]);
         }
+        // Numbers under the own sink's, free again when the observer starts.
+        for room in 0..4 {
+            let props = format!(
+                "{{ factory.name=support.null-audio-sink node.name=ci-room-{room} media.class=Audio/Source/Virtual object.linger=true }}"
+            );
+            run("pw-cli", &["create-node", "adapter", &props]);
+        }
         wait();
         let mut backend = super::open().unwrap();
         wait();
@@ -1057,6 +1064,10 @@ fn a_speaker_found_muted_or_at_0_comes_back_with_the_own_sink() {
         };
         settle(&mut backend);
         let own = node_id(graph::OWN_SINK).to_string();
+        for room in 0..4 {
+            let room = node_id(&format!("ci-room-{room}")).to_string();
+            run("pw-cli", &["destroy", &room]);
+        }
         let observer = Registry::start().unwrap();
         wait();
         let found = volume_of(&observer, graph::OWN_SINK);
