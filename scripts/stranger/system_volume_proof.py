@@ -1098,9 +1098,9 @@ def make_windows():
         release(enumerator)
         return face
 
-    def default_id(enumerator, flow=0):
+    def default_id(enumerator, flow=0, role=0):
         device, text = c_void_p(), c_void_p()
-        if call(enumerator, 4, c_int(flow), c_int(0), byref(device), check=False) < 0:
+        if call(enumerator, 4, c_int(flow), c_int(role), byref(device), check=False) < 0:
             return None
         call(device, 5, byref(text))
         release(device)
@@ -1621,6 +1621,10 @@ def make_windows():
 
         def microphone(self):
             return default_id(devices(), 1)
+
+        def calls_on(self):
+            """The output Windows uses for calls."""
+            return self.label(default_id(self.enumerator, role=2))
 
         def call_python(self):
             """Under an executable of its own: AudioSync leaves an app out by its executable, and this
@@ -3267,19 +3271,20 @@ class Proof:
             time.sleep(4)
         self.end_call("headphones-out-call", steady)
 
-    def end_cable_call(self, kind, steady):
+    def end_cable_call(self, kind, steady, **steps):
         """Ends a call with the cable as the default: each time, the caller on the output named from 3 s after the change."""
         self.changed()
         checks = [(what, 10 * len(self.host.recordings[output].call_heard(at + 3, end)) >= 900 * (end - at - 3))
                   for at, _, what, output, end in self.changes]
-        self.end_call(kind, steady, checks=checks)
+        self.end_call(kind, steady, checks=checks, **steps)
 
     def cable_call_on_a_headset(self):
         """The cable is the default since before AudioSync started and the headset (B) is the output for calls: it is pulled
-        out in the call and comes back."""
+        out in the call and comes back. Neither card is on in AudioSync, so only the call plays there, on one at a time:
+        machines were lost with two."""
         host = self.host
-        steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"]),
-                                                host.set_default(host.ids["B"], (2,))))["R"]
+        steady = self.start_for_a_call(lambda: (host.stop_recorders("C"), host.set_default(host.ids["C"], (0, 1)),
+                                                host.set_default(host.ids["B"], (2,))), own=False)["R"]
         self.begin_call()
         self.changed("headset", "B")
         time.sleep(8)
@@ -3287,11 +3292,14 @@ class Proof:
         host.unplug("B")
         try:
             time.sleep(8)
+            out = host.calls_on()
             self.changed("headset-back", "B")
         finally:
-            host.plug("B")
+            # Its recorder alone: `plug` would start the cable's too.
+            host.plug("B", record=False)
+            host.recorders.append(("B", host.record(host.recordings["B"], host.ids["B"])))
         time.sleep(8)
-        self.end_cable_call("cable-call-headset", steady)
+        self.end_cable_call("cable-call-headset", steady, calls_on_when_out=out, calls_on_when_back=host.calls_on())
 
     def cable_call_as_its_recorder_stops(self):
         """An app plays the cable on to A, as an equalizer does, so the call is heard there; it stops during the call."""
