@@ -25140,7 +25140,9 @@ do {
                     _ = perform("a write shows", .none) { mac.deliver(1) }
                     let moved = real.indices.filter { !was.indices.contains($0) || real[$0] != was[$0] }
                     if stale.isEmpty { counting = found }
-                    if isOlder { stale.formUnion(moved) } else { stale.subtract(moved) }
+                    // One at the very level the fold took is as good as the fold's (S502).
+                    let isTheFolds = pending.map { fold in moved.allSatisfy { abs(real[$0] - fold.wanted[$0]) < 1e-9 } } ?? false
+                    if isOlder, !isTheFolds { stale.formUnion(moved) } else { stale.subtract(moved) }
                     // One channel of two at 0 is a move to 0 half done.
                     let isHalf = toZero && level > 0 && zip(levels, found).allSatisfy { (now: Double, then: Double) in now == then || now == 0 }
                     changed(from: found, wasMuted, isHalf: isHalf)
