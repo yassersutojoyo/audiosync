@@ -25,7 +25,8 @@ name: System volume proof
 # With hole_linux as well, the calls are counted on Linux instead, on that ref's package: eight runners measure 128
 # calls whose microphone and sound begin at once and 40 of each of five other kinds, the music in mpv and the call in
 # the image's Google Chrome (rows 12-linux-*). With rows too, one runner measures those; 12-linux-each is one session
-# of each kind, too few for the count to pass.
+# of each kind, too few for the count to pass. A row fails when an output was louder than the level set for it at any
+# moment of its calls.
 #
 #   gh workflow run system-volume-proof.yml --ref <branch> -f package_run=0 -f hole_count=<ref to measure> -f hole_linux=true
 #
@@ -386,12 +387,13 @@ jobs:
       fail-fast: false
       max-parallel: 4
       matrix:
-        # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other.
+        # Every kind has a runner to spare: three of the four give 96 of the first kind, one of two 20 of each other. The
+        # row made 6 dB too loud on purpose tries the check on the levels, and the count fails when it was missed.
         include: >-
           ${{ fromJSON(inputs.rows && format('[{{"rows":"{0}","take":1}}]', inputs.rows) || '[
           {"rows":"12-linux-together","take":1},{"rows":"12-linux-together","take":2},
           {"rows":"12-linux-together","take":3},{"rows":"12-linux-together","take":4},
-          {"rows":"12-linux-mic-first,12-linux-running","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
+          {"rows":"12-linux-mic-first,12-linux-running,12-linux-too-loud","take":1},{"rows":"12-linux-mic-first,12-linux-running","take":2},
           {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":1},
           {"rows":"12-linux-new-default,12-linux-output-left,12-linux-no-speaker","take":2}]') }}
     steps:

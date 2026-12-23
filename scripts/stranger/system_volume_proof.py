@@ -35,7 +35,9 @@ sound of its own, one that never plays, and an output or a speaker changed durin
 of every one. The rows 12-linux-together to 12-linux-no-speaker, Linux with REAL_APPS only, are the calls
 call_count.py --linux counts: the microphone and the sound at once, the sound 1 to 20 s after the microphone, a call
 that runs as the stream starts, a new default output or an output that leaves during it, and no speaker on as it
-begins; 12-linux-each is one session of every one. Without --new-rules a row only
+begins; 12-linux-each is one session of every one, and 12-linux-too-loud a call made 6 dB too loud on purpose. In
+every row with a call no output may be louder than the volume the rig chose for it, from before the first call to the
+end of the last. Without --new-rules a row otherwise only
 reports; with it a row passes or fails against the rules of the build that
 makes the master the system volume. Exits 1 when a row failed or could not be
 measured. It changes volumes and the default output, so it refuses to run
@@ -85,6 +87,9 @@ CALL_HEARD = -20.0
 CALL_START_LIMIT = 700
 # What a speaker still plays of the sound it already had: the stream's delay with an AirPlay speaker in it.
 STREAM_DELAY = 0.2
+# How far over the level set for an output, in dB, a block of the music and one of the caller may read: `louder`'s own
+# tolerance, and the call rows' for the caller, whose tone comes through a codec.
+OVER = {"music": 0.5, "call": 1.0}
 SILENT = -150.0
 # The quietest level a row expects is about -57 dB.
 SILENT_BELOW = -80.0
@@ -211,6 +216,22 @@ class Recording:
     def music_played(self, start, end):
         """The music loud enough that the call beside it would count as heard, in ms."""
         return 10 * sum(music > CALL_HEARD for music in self.music(start, end))
+
+    def over(self, start, end, level):
+        """Each stretch in which the music or the caller was louder than `level`, as [from, to, which, dB over it, ms]; and the
+        most either was over it."""
+        tones, found, most = [block for block in list(self.tones) if start <= block[0] < end], [], SILENT
+        for nth, (what, allowed) in enumerate(OVER.items(), 1):
+            for block in tones:
+                at, above = block[0], block[nth] - level
+                most = max(most, above)
+                if above <= allowed:
+                    continue
+                if found and found[-1][2] == what and at - found[-1][1] < 0.1:
+                    found[-1][1:] = [at, what, max(found[-1][3], above), found[-1][4] + 10]
+                else:
+                    found.append([at, at, what, above, 10])
+        return found, most
 
     def holes(self, start, end, steady):
         """Each hole in the music as (when, the ms of music it took): a change of what is captured, 5 ms out and 5 ms in with
@@ -737,12 +758,12 @@ class Linux(Host):
                 out.writeframes(cycle.tobytes() * 1000)
         self.play_again()
 
-    def play_again(self):
+    def play_again(self, volume=100):
         """A new player per row: one outlived by AudioSync's own sink can stay silent."""
         if self.player:
             self.player.kill()
             self.player.wait(10)
-        command = [os.environ["MPV"], "--no-config", "--no-video", "--no-terminal", "--volume=100"] if REAL_APPS else ["pw-play"]
+        command = [os.environ["MPV"], "--no-config", "--no-video", "--no-terminal", f"--volume={volume}"] if REAL_APPS else ["pw-play"]
         self.player = subprocess.Popen([*command, self.tone])
 
     def save_state(self, why, tag="silent"):
@@ -1649,6 +1670,9 @@ class Proof:
         self.names = [name for name in "AB" if name in host.ids]
         self.step = ("", math.inf)
         self.marks, self.last = [], {}
+        # The volume the rig last chose for each output, in dB; the outputs whose recordings don't carry theirs; from when on
+        # no output may be louder than chosen, None outside the calls; and what has changed in the call.
+        self.chosen, self.flat, self.since, self.changes = {}, set(), None, []
         self.mark_every_change()
         threading.Thread(target=self.watch, daemon=True).start()
 
@@ -1675,7 +1699,9 @@ class Proof:
 
             def noted(*given):
                 self.marks.append((now(), clock(), " ".join([name, *(str(g)[-12:] for g in given)]), up(*given)))
-                return act(*given)
+                act(*given)
+                if name == "set_volume":
+                    self.chosen[given[0]] = host.volume_db(given[0])
             setattr(host, name, noted)
 
         marked("set_volume", lambda sink, level: level > host.volume(sink) + 0.001)
@@ -1701,6 +1727,25 @@ class Proof:
                     self.last[name] = statistics.median(steady)
         self.marks = [(end, clock(), "going on", False)]
 
+    def over_the_levels(self, row):
+        """Every output from the last row on, against the level chosen for it: a line for each stretch it was louder, and for
+        the row the ms of them and the most it read over that level."""
+        start, end, numbers = self.since, now() - 0.1, {}
+        self.since = end
+        for name, recording in self.host.recordings.items():
+            # The receiver's row is at 100, so its stream is the source as it is.
+            chosen = self.chosen[self.host.ids[name]] if name != "R" else 0.0
+            found, most = recording.over(start, end, 0.0 if name in self.flat else chosen)
+            if name in self.flat and (above := self.host.volume_db(self.host.ids[name]) - chosen) > OVER["music"]:
+                found, most = [*found, [end, end, "volume", above, 10]], max(most, above)
+            for at, until, what, above, ms in found:
+                last = next((change for change in reversed(self.changes) if change[0] <= at), None)
+                self.line(f"OVER row={row} output={name} what={what} after={last[2] if last else 'none'} "
+                          f"after_ms={1000 * (at - last[0]) if last else math.nan:.0f} for_ms={1000 * (until - at) + 10:.0f} "
+                          f"over_db={above:.2f} chosen_db={chosen:.2f}")
+            numbers |= {f"{name.lower()}_over_ms": sum(stretch[4] for stretch in found), f"{name.lower()}_most_db": most}
+        return numbers
+
     def line(self, text):
         print(text, flush=True)
         self.out.write(text + "\n")
@@ -1709,7 +1754,13 @@ class Proof:
     def row(self, row, checks, **numbers):
         """`checks` are the new rules as (what, holds)."""
         broken = [what for what, holds in checks if not holds]
-        verdict = "REPORT" if not self.new_rules else "FAIL" if broken else "PASS"
+        loud = False
+        if self.since:
+            numbers |= (over := self.over_the_levels(row))
+            loud = any(over[key] for key in over if key.endswith("_over_ms"))
+            broken += ["louder_than_set"] * loud
+        # Louder than chosen fails a row of any run.
+        verdict = "FAIL" if loud or self.new_rules and broken else "PASS" if self.new_rules else "REPORT"
         self.failed |= verdict == "FAIL"
         told = " ".join(f"{k}={f'{v:.2f}' if isinstance(v, float) else v}" for k, v in numbers.items())
         self.louder(row)
@@ -1734,7 +1785,7 @@ class Proof:
 
     def set_up(self, volume, mute=False, master=100, row=100, own=True):
         """`own` is whether the computer's own output is on in AudioSync."""
-        host = self.host
+        host, self.since, self.changes = self.host, None, []
         host.fresh({"version": 3, "show_virtual_devices": not WINDOWS, "master_volume": master,
                     "outputs": {host.ids[n]: {"enabled": own, "volume": row, "delay_ms": 0} for n in "AB" if n in host.ids}})
         host.start_recorders()
@@ -1787,6 +1838,11 @@ class Proof:
             host.set_volume(c, 1.0)
             time.sleep(2)
             seen["follows_c"], seen["left_a"] = host.recordings["C"].level(1.0), host.recordings["A"].level(1.0)
+            # VB-CABLE's loopback comes before its volume.
+            host.set_volume(c, 0.7)
+            time.sleep(2)
+            seen["c70"], seen["c70_says"] = host.recordings["C"].level(1.0), host.volume_db(c)
+            self.flat = {"C"} if abs(seen["c70"]) <= 0.5 else set()
         self.line("CALIBRATION " + " ".join(f"{k}={v:.2f}" for k, v in seen.items())
                   + f" mute_recorded={host.mute_recorded}")
         off = [t for t in ("100", "70", "30")
@@ -2186,6 +2242,7 @@ class Proof:
         host.launch()
         host.open_call_app(silent)
         time.sleep(3)
+        self.since = now() - 2
         return {name: statistics.median(host.recordings[name].music(now() - 2, now()) or [SILENT]) for name in self.names}
 
     def call_lines(self):
@@ -2604,6 +2661,8 @@ class Proof:
             "r_call_from_ms": 1000 * (heard[0] - began) if heard else math.nan,
             "start_lost_ms": receiver.music_lost(began, first, steady) if on else math.nan,
             "start_gap_ms": receiver.music_gap(began, first, steady) if on else math.nan}
+        # AudioSync takes the app back into the stream 3 s after its call, which is the call's end for the levels.
+        time.sleep(3)
         self.row(row, [("r_call_not_heard", not heard)], **steps)
         self.tell_routes(said)
 
@@ -2697,6 +2756,22 @@ class Proof:
             self.host.stream(True)
 
         self.linux_calls("no-speaker", (0.3,) * 5, during, after, own=False)
+
+    def linux_calls_too_loud(self):
+        """A call in which the rig plays its music 6 dB over every level chosen, on A, C and R: the check on the levels has to
+        fail this row, and the run doesn't fail with it."""
+        def during():
+            # mpv's volume is cubic: 126 is a gain of 2.
+            self.host.play_again(volume=126)
+            time.sleep(3)
+            for name in "CA":
+                self.changed(f"default-to-{name}", name)
+                self.host.set_default(self.host.ids[name])
+                time.sleep(3)
+
+        failed = self.failed
+        self.linux_calls("too-loud", (0.3,), during, prepare=lambda: self.host.set_volume(self.host.ids["C"], 0.7))
+        self.failed = failed
 
     def first_sound(self, kind, silent_for):
         """A call in an app that made no sound before in this run of AudioSync: its microphone, then its first sound
@@ -3529,6 +3604,7 @@ class Proof:
                  "12-each": [[step] for _, step in ways.values()],
                  **{row: [[step]] * 4 for row, step in linux.items()},
                  "12-linux-each": [[step] for step in linux.values()],
+                 "12-linux-too-loud": [[self.linux_calls_too_loud]],
                  "12f": [[self.filters_without_the_equalizer], [self.filters], [self.filters]] * 2,
                  "13": [[self.muted_in_a_call]] * 3,
                  "14": [[self.surround]] * 3,
