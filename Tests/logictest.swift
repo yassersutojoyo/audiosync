@@ -4860,6 +4860,40 @@ do {
               "\(awayAnswer)")
     }
     do {
+        // What the user cancelled stays off by itself, however the speaker asks.
+        let cancelled: [(String, NativeReceiver.Availability, NativeSpeakerEvent.Problem)] = [
+            ("password, announced", .needsPassword, .passwordRequired),
+            ("password, unannounced", .available, .passwordRequired),
+            ("code, announced", .needsPin, .pairingRequired),
+            ("code, unannounced", .available, .pairingRequired)
+        ]
+        for (asking, listed, problem) in cancelled {
+            var m = NativeAirPlayModel()
+            m.apply(.appeared(receiver("B2", "Study", listed)))
+            if m.turnedOnByUser("B2") == nil {
+                m.added("B2")
+                _ = m.apply(.error(id: "B2", problem, retryMs: nil, detail: ""))
+            }
+            if problem == .pairingRequired { _ = m.apply(.pinNeeded(id: "B2")) }
+            let prompt = m.nextPrompt()
+            let answer = prompt.map { m.answered($0, code: nil) }
+            _ = m.turnedOff("B2")
+            m.removed("B2")
+            m.apply(.gone(id: "B2", name: nil))
+            m.apply(.appeared(receiver("B2", "Study", listed)))
+            let joins = m.joinable(["native:B2"], after: [], stopped: false)
+            let notices = m.appearedAsking(["native:B2"], after: [], stopped: false)
+            // covers: S520
+            check(answer == .turnOff(.cancelled) && joins.isEmpty && notices.isEmpty && m.nextPrompt() == nil,
+                  "native pairing: a speaker whose prompt the user cancelled stays off for auto-connect, with no notice (\(asking))",
+                  "\(String(describing: answer)), joins \(joins), notices \(notices)")
+            _ = m.turnedOnByUser("B2")
+            // covers: S520
+            check(m.refusedOff.isEmpty && m.attempts == ["B2"],
+                  "native pairing: turned on by the user after a Cancel, it is tried again (\(asking))")
+        }
+    }
+    do {
         // Auto-connect and restored switches never pair or prompt.
         var m = NativeAirPlayModel()
         m.apply(.appeared(receiver("B2", "B2", .available)))
@@ -6351,6 +6385,18 @@ do {
             && autoOff.plan(streaming: true, enabled: [app(pair)]).add == [pair],
           "P176 native airplay: a pair whose member refused stays off for auto-connect and the phone until turned on at the Mac",
           "refused \(autoOff.refusedOff)")
+    var cancelledPair = listedPair()
+    _ = cancelledPair.turnedOnByUser(pair)
+    cancelledPair.added(pair)
+    _ = cancelledPair.apply(.error(id: right, .passwordRequired, retryMs: nil, detail: ""))
+    let cancelledPrompt = cancelledPair.nextPrompt()
+    let cancelledAnswer = cancelledPrompt.map { cancelledPair.answered($0, code: nil) }
+    _ = cancelledPair.turnedOff(pair)
+    cancelledPair.removed(pair)
+    // covers: S520, P176
+    check(cancelledAnswer == .turnOff(.cancelled)
+            && cancelledPair.joinable([app(pair)], after: [], stopped: false).isEmpty,
+          "P176 native airplay: a pair whose member's password prompt the user cancelled stays off for auto-connect")
     var fromPhone = listedPair()
     fromPhone.apply(.appeared(NativeReceiver(id: "D4", name: "Den", model: "", availability: .available, reason: nil,
                                              hints: [])))
