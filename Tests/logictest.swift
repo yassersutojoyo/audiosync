@@ -17977,6 +17977,26 @@ do {
     check(pickedEarly.enabled == realID && pickedEarly.takePick(streaming: true),
           "cast: a speaker picked by its address right before a browse finds it still starts as one the user asked for")
 
+    var letGoFound = CastModel()
+    letGoFound.addedManually(manualID, address: lounge)
+    letGoFound.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))
+    _ = letGoFound.turnOn(manualID)
+    letGoFound.letGo = true
+    letGoFound.apply(.gone(id: manualID))
+    let letGoFoundOutcome = browsed.flatMap { letGoFound.apply($0) }
+    let letGoFoundWaits = letGoFound.enabled == realID && letGoFound.letGo && letGoFound.taken
+        && letGoFound.plan(streaming: true) == .none
+    letGoFound.letGo = false
+    // covers: C18, S339
+    check(letGoFoundOutcome == .waiting(realID, quietEnd: true) && letGoFoundWaits
+            && letGoFound.plan(streaming: true) == .start(realID) && !letGoFound.takePick(streaming: true),
+          "cast model: a let-go speaker added by address that a browse finds waits for sound under its id",
+          "\(String(describing: letGoFoundOutcome)) let go \(letGoFoundWaits)")
+    let castHost = (try? String(contentsOfFile: "Sources/AudioSync/AppDelegate+Cast.swift", encoding: .utf8)) ?? ""
+    // covers: S339
+    check(castHost.contains("nativeAirPlay?.demandSwitchedOn(CastID.app(id))\n                castOutcome(outcome)"),
+          "cast: the policy holds a let-go speaker under the id a browse found before it is told that it waits")
+
     var moving = CastModel()
     moving.addedManually(manualID, address: lounge)
     moving.apply(.appeared(CastDevice(id: manualID, name: "", manual: true), offsetMs: nil))

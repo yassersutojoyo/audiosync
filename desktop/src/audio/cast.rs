@@ -3502,6 +3502,31 @@ pub mod tests {
         assert_eq!(fake.state().start_levels[1..], [Some(0.25)]);
     }
 
+    // Its last start found it in standby. Sound asked for it while it was
+    // away, so it waits as after a quiet end, and its row says so.
+    // covers: C152, S339
+    #[test]
+    fn a_speaker_left_in_standby_that_sound_asked_for_is_not_in_standby_once_it_is_back() {
+        let (fake, mut cast) = listed();
+        cast.set_streaming(true);
+        cast.set_enabled(KITCHEN, true).unwrap();
+        fake.report(HostEvent::Ended {
+            attempt: AttemptId(1),
+            device: id(KITCHEN),
+            end: SessionEnd::Failed(SessionError::Launch(LaunchError::Standby(
+                "standby true".to_owned(),
+            ))),
+        });
+        cast.poll();
+        assert!(listed_row(&cast, KITCHEN).is_some_and(|row| row.standby));
+        fake.withdraw(KITCHEN, "Kitchen");
+        cast.poll();
+        cast.set_let_go(false);
+        fake.announce(KITCHEN, "Kitchen", DEVICE_PORT);
+        cast.poll();
+        assert!(listed_row(&cast, KITCHEN).is_some_and(|row| row.enabled && !row.standby));
+    }
+
     // covers: C2, S339
     #[test]
     fn a_let_go_speaker_off_the_network_gives_way_to_another_and_leaves_with_its_switch() {
