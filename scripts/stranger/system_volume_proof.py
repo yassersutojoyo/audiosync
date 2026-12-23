@@ -2903,6 +2903,14 @@ class Proof:
                  a_before=before["A"], c_before=before["C"], player="ended" if host.player.poll() is not None else "plays",
                  ending_ms=1000 * (ended - ending), heard_ms=1000 * (first - ending), **found)
 
+    def back_in_use(self, row):
+        """The headphones come back: 5 s later the computer plays on them again, as it did before they left."""
+        host = self.host
+        host.plug("C")
+        time.sleep(SETTLE)
+        found = host.default()
+        self.row(f"{row}-back-{self.round}", [("headphones_not_used_again", found == host.ids["C"])], default_back=found)
+
     def headphones_pulled_at_rest(self, row, relaunch=False):
         """The headphones the computer plays on, in use since before the start, are pulled out 5 s after streaming is
         switched off; with `relaunch` AudioSync quits in between and starts again, with nothing pressed, once they went."""
@@ -2930,7 +2938,7 @@ class Proof:
                 host.start()
             self.heard_after(row, before, "A", ending, found)
         finally:
-            host.plug("C")
+            self.back_in_use(row)
 
     def headphones_pulled(self, row, worn=False, back=False, leave=False):
         """The headphones the computer plays on are pulled out while a network speaker plays: picked as it played or, with
@@ -2970,7 +2978,7 @@ class Proof:
             self.heard_after(row, before, there, ending, found)
         finally:
             if there == "A":
-                host.plug("C")
+                self.back_in_use(row)
 
     def picked_pulled_stop(self):
         self.headphones_pulled("12-pulled-stop")
