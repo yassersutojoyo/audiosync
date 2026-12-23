@@ -204,6 +204,82 @@ fn a_stop_writes_nothing_to_the_speaker_and_gives_the_stand_in_its_level_back() 
     near(backend.master_volume(), 45.0);
 }
 
+// covers: S496, S497
+#[test]
+fn the_silent_endpoints_own_level_reaches_no_speaker_once_the_default_has_left_it() {
+    let heads_to = |backend: &mut MockBackend, fake: &Shared<Fake>, id: &str| {
+        backend.set_default_output(id);
+        {
+            let mut fake = fake.0.borrow_mut();
+            fake.console = Some(id.to_owned());
+            fake.multimedia = Some(id.to_owned());
+        }
+        backend.follow_outputs();
+    };
+    let mut louder = Vec::new();
+    for untagged in [false, true] {
+        for way in ["headphones", "third output", "stop", "last speaker off"] {
+            for told in ["again by the driver", "late of the user's key"] {
+                for wait in [0, 20, 50, 85, 200] {
+                    let mut backend = backend(untagged);
+                    backend.set_output_level(SPEAKERS, 0.3);
+                    backend.set_output_level(DESK, 0.4);
+                    backend.set_output_level(CABLE, 1.0);
+                    let (fake, _store) = with_stand_in(&mut backend);
+                    backend.start(&SourceId::WholeSystem).unwrap();
+                    backend.poll();
+                    near(level(&mut backend, CABLE), 0.3);
+                    backend.connect_output(HEADSET, "Headset");
+                    backend.set_output_level(HEADSET, 0.5);
+                    backend.poll();
+                    let real = [SPEAKERS, DESK, HEADSET];
+                    let before = real.map(|id| level(&mut backend, id));
+                    let writes = backend.volume_record().writes().len();
+
+                    if told == "late of the user's key" {
+                        backend.hold_volume_notifications(true);
+                        backend.set_output_level(CABLE, 0.32);
+                    }
+                    match way {
+                        "headphones" => heads_to(&mut backend, &fake, HEADSET),
+                        "third output" => heads_to(&mut backend, &fake, DESK),
+                        "stop" => backend.stop(),
+                        _ => {
+                            for id in [SPEAKERS, DESK] {
+                                backend.set_output_enabled(id, false).unwrap();
+                            }
+                            backend.poll();
+                        }
+                    }
+                    backend.hold_ui_loop(Duration::from_millis(wait));
+                    if told == "again by the driver" {
+                        let own = volume(&mut backend, CABLE).0;
+                        backend.set_output_level(CABLE, own);
+                    }
+                    backend.hold_volume_notifications(false);
+                    backend.follow_volumes();
+                    let after = real.map(|id| level(&mut backend, id));
+                    backend.poll();
+                    let written = backend.volume_record().writes().split_off(writes);
+                    let raised = real.iter().zip(before).any(|(id, before)| {
+                        written.iter().any(|write| {
+                            matches!(write, VolumeWrite::Level { id: to, level }
+                                if to == id && f64::from(*level) > before + 0.021)
+                        })
+                    });
+                    if raised {
+                        louder.push(format!(
+                            "untagged {untagged}, {way}, told {told} after {wait} ms: \
+                             {before:?} to {after:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(louder.is_empty(), "{}\n{}", louder.len(), louder.join("\n"));
+}
+
 // covers: S469, S497
 #[test]
 fn the_last_output_on_going_off_or_busy_gives_the_speaker_back_at_the_level_in_force() {
