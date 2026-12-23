@@ -5277,6 +5277,8 @@ The master as the system volume on the Mac (logic suite, N is 27 and 100, or the
 | a_slider_moved_in_the_app_while_the_speaker_is_unplugged_leaves_every_speaker_as_loud (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_slider_moved_right_before_the_plug_is_pulled_makes_no_speaker_louder (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | a_speaker_back_at_a_third_volume_makes_no_speaker_louder (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
+| a_speaker_back_as_the_default_at_another_volume_first_makes_no_speaker_louder (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
+| a_slider_moved_down_around_the_return_of_a_speaker_stays_down_for_every_speaker (`desktop/src/audio/controller/system_master_tests.rs`) | S502, S506 |
 | with_a_stand_in_a_fold_lost_with_the_plug_leaves_the_next_launch_as_loud (`desktop/src/audio/controller/system_master_tests.rs`) | S502 |
 | a_fold_lost_before_another_outputs_first_one_leaves_the_presets_as_loud (`desktop/src/adapter.rs`) | S502, S516 |
 | two_speakers_unplugged_before_their_folds_show_are_as_loud_at_the_next_launch (`desktop/src/adapter.rs`) | S502 |
