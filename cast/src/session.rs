@@ -47,7 +47,7 @@ pub const MAX_SESSION_EVENTS: usize = 64;
 pub const FINISHED_WINDOW: Duration = Duration::from_secs(10 * 60);
 const SLICE: Duration = Duration::from_millis(50);
 /// How long a click holds for a start that is still connecting (C151).
-const CLICK_HOLDS: Duration = Duration::from_secs(30);
+pub const CLICK_HOLDS: Duration = Duration::from_secs(30);
 /// How long an app that lists no media is asked again before its media
 /// counts as ended: another sender may stand between its `LAUNCH` and its
 /// `LOAD` (C81).
